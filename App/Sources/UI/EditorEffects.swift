@@ -18,6 +18,9 @@ struct EditorEffects: View {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
                         if controls {
+                            if let title = clip.title {
+                                TitleStyleButton(model: model, clipID: clip.id, title: title)
+                            }
                             clipControls(clip, item: item, track: track)
                         } else if track.kind == .video {
                             preset("Zoom in") { $0.transform.scale = 1.25 }

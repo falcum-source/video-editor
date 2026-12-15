@@ -32,6 +32,8 @@ private struct AutoCaptionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var trackID: UUID?
     @State private var selected = "clean"
+    @State private var custom: TitleContent?
+    @State private var editingStyle = false
     @State private var language = Locale.current.identifier
     @State private var submitting = false
     @State private var cancelling = false
@@ -75,6 +77,9 @@ private struct AutoCaptionSheet: View {
             }
         }
         .interactiveDismissDisabled(submitting || progress.isRunning)
+        .sheet(isPresented: $editingStyle) {
+            TitleStyleSheet(look: style.title, rate: model.project.settings.frameRate) { custom = $0 }
+        }
     }
 
     private var options: some View {
@@ -107,8 +112,16 @@ private struct AutoCaptionSheet: View {
                     Text("Update the look and vertical position of every title on this track. Words and timing stay the same.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Text("Style").font(.headline)
-                CaptionStyles(selected: selected) { preset in selected = preset.id }
+                HStack {
+                    Text("Style").font(.headline)
+                    Spacer()
+                    Button("Customize style") { editingStyle = true }.frame(minHeight: 44)
+                }
+                if let custom { CaptionSample(look: custom, animate: true) }
+                CaptionStyles(selected: custom == nil ? selected : nil) { preset in
+                    selected = preset.id
+                    custom = nil
+                }
             }
             .pickerStyle(.menu)
             .padding()
@@ -128,8 +141,15 @@ private struct AutoCaptionSheet: View {
         }
     }
 
+    private var style: CaptionStyle {
+        var result = EditorModel.captionPresets.first { $0.id == selected }?.style ?? CaptionStyle()
+        if let custom { result.title = custom }
+        return result
+    }
+
     private func submit() {
-        guard !submitting, let style = EditorModel.captionPresets.first(where: { $0.id == selected })?.style else { return }
+        guard !submitting else { return }
+        let style = self.style
         error = nil
         cancelling = false
         submitting = true
