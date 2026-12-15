@@ -483,7 +483,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard let drag = TimelineDrag(mode: mode, id: id, origin: origin, project: model.project,
                                           scale: scale, playhead: model.player.time) else { return }
             model.player.pause()
-            gesture = drag
+            gesture = drag.snapping(using: model.snapPoints(ignoring:extra:))
             activeRecognizer = sender
             model.selection = id
             selectedIDs = Set(model.linkedClips(of: id).map(\.id))

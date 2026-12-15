@@ -172,6 +172,9 @@ struct EditorEffects: View {
                 fadeSlider(sound, incoming: true).disabled(soundTrack.locked)
                 fadeSlider(sound, incoming: false).disabled(soundTrack.locked)
             }
+            BeatControls(model: model, sound: sound, progress: model.audioAnalysis)
+                .id(sound.id)
+                .disabled(soundTrack.locked)
             Toggle("Mute clip", isOn: Binding(
                 get: { sound.muted },
                 set: { muted in
