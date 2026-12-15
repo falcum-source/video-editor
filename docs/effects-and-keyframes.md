@@ -27,7 +27,8 @@ public struct EasingControlPoints: Hashable, Sendable {
     public var x1, y1, x2, y2: Double
     public var clamped: EasingControlPoints
 }
-public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
+public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing
+                                               public var temporal: KeyframeTemporal?; public var spatial: SpatialTangents? }   // see "Keyframe graph"
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
     public var value: Double
@@ -112,6 +113,130 @@ EditorModel (App/Sources/Engine/EditorModel+Keyframes.swift), each one undo step
 can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in:at:)`,
 `setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
 arguments as the Project edits).
+
+## Keyframe graph: temporal and spatial interpolation (Core: KeyframeGraph.swift, KeyframeGraphEdits.swift; engine: EditorModel+KeyframeGraph.swift)
+
+Premiere's Effect Controls graph (with After Effects' keyframe velocity) for every keyframed number of a clip.
+
+**Temporal interpolation.** Each keyframe can have `temporal: KeyframeTemporal?`: an incoming side (linear or
+Bézier) and an outgoing side (linear, Bézier or hold), a handle per side (`TemporalHandle`: `speed` = slope of the
+value graph in value units per second of SOURCE time, `influence` 0…1 = how far into the stretch on that side it
+reaches) and a `HandleMode` (`broken`, `continuous`: one speed through the keyframe, `auto`: worked out from the
+neighbours whenever they change: the slope between them, 0 at a peak or dip, limited so it never overshoots
+(Fritsch–Carlson), the straight slope at an end). A stretch is the cubic Bézier in (time, value) through both
+keyframes and the earlier one's out handle / the later one's in handle (a linear side's handle lies on the straight
+line at a third); it is solved for its parameter at a time (Newton, bisection fallback) and never runs back in time.
+A stretch follows the handles only when both keyframes have them, else the earlier keyframe's `easing` as before.
+
+Backward compatibility: keyframes from older files have no `temporal` and play exactly as before; the first graph
+edit of a number gives all its keyframes handles made from their easing (exactly the same curve, except a custom
+curve with x1 = 0 and y1 ≠ 0, which has no speed and is flattened). `easing` is kept up to date beside the handles
+(the closest 0 → 1 curve, y clamped to −1…2), so versions without handles still play something close; the old
+`setKeyframeEasing` edits still work and turn into handles. Saved: `"temporal": {"incoming","outgoing","mode",
+"inHandle":{"speed","influence"},"outHandle":…}` and `"spatial"` only when set; unknown kinds open as linear/broken/
+auto Bézier, out-of-range numbers are clamped.
+
+```swift
+public enum KeyframedProperty: Hashable, Sendable {
+    case clip(ClipProperty), effect(UUID, parameter: String), audioEffect(UUID, parameter: String)
+    case mask(UUID, MaskParameter), shape(UUID, GraphicParameter), lutIntensity
+}
+public enum KeyframeInterpolation: String, CaseIterable { case linear, bezier, autoBezier, continuousBezier, hold, easeIn, easeOut, easyEase; var title: String }
+public enum TemporalSide { case linear, bezier, hold }      public enum HandleMode { case broken, continuous, auto }
+public enum KeyframeHandleSide { case incoming, outgoing }
+public struct TemporalHandle { var speed: Double; var influence: Double }   // defaultInfluence 1/3
+public struct KeyframeTemporal { var incoming, outgoing: TemporalSide; var mode: HandleMode; var inHandle, outHandle: TemporalHandle
+                                 var interpolation: KeyframeInterpolation? }   // nil: a mix no menu item gives
+// Keyframe gains: temporal: KeyframeTemporal?, spatial: SpatialTangents?
+
+// Project (Core). Times are TIMELINE times; keyframes are found within half a frame of them (they needn't be on a frame).
+func graphSamples(property: KeyframedProperty, clip: UUID, range: TimeRange, count: Int) throws -> KeyframeGraph
+func keyframeTimes(_ p: KeyframedProperty, of clipID: UUID) throws -> [Time]                        // select all
+mutating func setKeyframeInterpolation(_ kind: KeyframeInterpolation, _ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws
+@discardableResult mutating func moveKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time], by: Time, valueBy: Double = 0) throws -> [Time]
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side: KeyframeHandleSide, toTime: Time, value: Double, breakHandles: Bool = false) throws   // drag in graph space
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side:, speed: Double /* per timeline second */, influence: Double, breakHandles: Bool = false) throws
+func copyKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws -> KeyframeClipboard   // times from the first, timeline time
+@discardableResult mutating func pasteKeyframes(_ board: KeyframeClipboard, into p: KeyframedProperty, of clipID: UUID, at time: Time) throws -> [Time]
+
+public struct KeyframeGraph {
+    var samples: [KeyframeGraphSample]    // time (timeline), value (as it plays, in range), speed (per TIMELINE second)
+    var keyframes: [KeyframeGraphKey]     // time, sourceTime, value, interpolation, mode, inHandle/outHandle: KeyframeGraphHandle?, roving
+    var valueBounds, speedBounds: ClosedRange<Double>   // for fitting the view (handles included in valueBounds)
+    var showsPathDistance: Bool           // Position X on a motion path: the distance along it (see below)
+}
+public struct KeyframeGraphHandle { var time: Time; var value: Double; var speed: Double; var influence: Double }   // its end in graph space
+```
+- Samples: `count` even ones over the range plus every keyframe in it and the moment just before a hold's jump, so
+  joining them with lines draws holds upright. Handles only for Bézier sides with a keyframe on that side (also for
+  old keyframes, from their easing: dragging one gives the list handles).
+- Moves put the offset on the frame grid; they must stay inside the clip and can't pass or land on a keyframe that
+  isn't moving (`outOfRange`; a drag just keeps its last good position). Values are clamped to the range.
+- A handle drag: influence = how far the point is into the stretch (0.001…1), speed = the slope to it; a point on the
+  wrong side counts as at the keyframe. Continuous/auto keyframes turn the other handle (auto becomes continuous)
+  unless `breakHandles`. Interpolations: Linear; Bezier (both sides Bézier, handles broken; a linear side starts on
+  the straight line); Continuous (one speed: the mean, or the auto one); Auto; Hold (outgoing); Ease In / Ease Out
+  (that side Bézier, speed 0, influence 1/3); Easy Ease (both, continuous).
+- Paste: keyframes landing outside the clip are left out, one at a keyframe's time replaces it; pasting into a
+  picture setting of a sound clip is `wrongTrackKind`; an empty board `nothingToPaste`. Speeds are kept as they are
+  (per source second), so a paste onto a clip at another speed keeps the handles' slope in the media's time.
+- Errors as elsewhere: `trackLocked`, `noSuchClip`, `noSuchEffect`, `noSuchMask`, `GraphicError`, `outOfRange`.
+
+**Spatial interpolation (motion path).** `ClipKeyframes.motionPath: MotionPathSettings?` (nil: Position X and Y
+animate on their own, as before). When set, Position X and Y keep keyframes at the same times (an edit of one adds
+or removes the other's; `syncMotionPath`) and the position follows a cubic Bézier through the points, curved by the
+tangents kept on the Position X keyframes (`SpatialTangents`: `interpolation` linear (corner) / bezier / continuous
+/ auto (along the line from the point before to the one after, scaled by the two stretches' lengths; none at the
+ends), `inX, inY, outX, outY` in position units from the point, `roving`). Lengths are measured as seen (x in frame
+widths × `aspect`, so in frame heights). Within a stretch the clip moves along the curve by distance, timed by
+Position X's keyframes: their handles' speeds are then frame heights per second along the path (After Effects'
+speed graph), so `graphSamples(.clip(.x))` shows the distance travelled (`showsPathDistance`) and timing edits on
+Position X or Y act on it; Position Y's graph shows the y values without handles. A clip never overshoots past a
+point along the path. Roving points (never the first or last) get their times from the distance, and the timing
+through a run of them is linear: all middle points roving = one even speed from the first keyframe to the last.
+Older versions see ordinary X and Y keyframes (they play straight lines with the path's easing). Attaching a clip
+to a tracked path (`attach(_:to:of:anchor:)`) and auto reframe turn the motion path off.
+
+```swift
+public struct PathPoint { var x, y: Double }
+public enum SpatialInterpolation: String, CaseIterable { case linear, bezier, continuousBezier, autoBezier; var title: String }
+public var followsMotionPath: Bool                 // on ClipKeyframes: on, with ≥ 2 points
+mutating func setMotionPath(_ on: Bool, of clipID: UUID) throws            // on: smooth through the points; off: X and Y take the path's easing
+mutating func setSpatialInterpolation(_ kind: SpatialInterpolation, of clipID: UUID, at times: [Time]) throws
+mutating func setMotionPathTangent(of clipID: UUID, at time: Time, side: KeyframeHandleSide, to handleEnd: PathPoint, breakTangents: Bool = false) throws
+mutating func moveMotionPathPoint(of clipID: UUID, at time: Time, to point: PathPoint) throws
+mutating func setMotionPathRoving(_ on: Bool, of clipID: UUID, at times: [Time]? = nil) throws   // nil: every middle point (constant speed)
+func motionPath(of clipID: UUID, count: Int = 200) -> MotionPathGraph?
+public struct MotionPathGraph { var points: [Point] /* time, position, inHandle, outHandle (ends), interpolation, roving */
+                                var curve: [PathPoint]; var frameDots: [PathPoint] /* one per frame */; var length: Double; var constantSpeed: Bool }
+```
+The path refuses clips on sound tracks (`wrongTrackKind`) and, but for `setMotionPath`, needs it on (`outOfRange`).
+
+EditorModel (each one undo step, false/nil when refused; wrap drags in `beginDrag()`/`endDrag(name)`):
+`keyframeGraph(_:of:range:count:)`, `allKeyframeTimes(_:of:)`, `setKeyframeInterpolation(_:_:of:at:)` ("Keyframe
+interpolation"), `moveKeyframes(_:of:at:by:valueBy:) -> [Time]?` ("Move keyframes"), both `setKeyframeHandle`
+("Keyframe handle"), `copyKeyframes(_:of:at:)` (kept in memory, `canPasteKeyframes`), `pasteKeyframes(into:of:at:)
+-> [Time]?` ("Paste keyframes"), `motionPath(of:)`, `setMotionPath`, `setSpatialInterpolation`,
+`setMotionPathTangent`, `moveMotionPathPoint`, `setMotionPathRoving` ("Motion path").
+
+Suggested UI (Premiere-like):
+- A graph panel under each keyframed row in the inspector (or a sheet on iPhone): value graph on top, speed graph
+  below, toggled like Premiere's twirl-down. Draw `samples` as a polyline; keyframes as diamonds (hold: a square
+  half, Bézier: an hourglass, auto: a circle, as Premiere); handles as lines from the keyframe to a dot. Fit the
+  view to `valueBounds`/`speedBounds` with a little margin; pinch to zoom time, two-finger drag to scroll.
+- Tap selects, Shift/second-finger tap adds, a marquee drag selects several, "Select All" = `allKeyframeTimes`.
+  Drag selected keyframes inside `beginDrag`/`endDrag("Move keyframes")` calling `moveKeyframes` with the offset
+  from the drag's start against the times at the start (keep the returned times as the new selection). Dragging
+  only up/down after a short hold changes values only (as Premiere's Shift).
+- Drag a handle dot: `setKeyframeHandle(..., toTime:value:)` with the finger's graph point; with the
+  Option/second-finger modifier pass `breakHandles: true`. A long press on a keyframe opens the interpolation menu
+  (`KeyframeInterpolation.allCases`, `title`, ticked by `interpolation`) for the whole selection, plus Copy / Paste
+  (paste at the playhead) and a "Keyframe Velocity…" sheet with speed and influence fields per side.
+- Motion path: while Position is selected, draw `motionPath(of:)` over the preview: the `curve`, `frameDots` (closer
+  dots = slower), points as squares with tangent handles. Drag a point = `moveMotionPathPoint`, a handle =
+  `setMotionPathTangent`; the point's menu: Spatial Interpolation (Linear / Bezier / Continuous / Auto) and "Rove
+  Across Time"; Position's menu: "Motion Path" on/off and "Constant Speed" (`setMotionPathRoving(true, at: nil)`).
+  When `showsPathDistance`, label the X graph "Position (speed along path)".
 
 ## Blend modes and masks (Core: Masks.swift)
 

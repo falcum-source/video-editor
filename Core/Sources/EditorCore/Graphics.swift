@@ -192,7 +192,7 @@ public struct GraphicShape: Identifiable, Hashable, Codable, Sendable {
         for key in GraphicParameter.allCases {
             guard var a = parameters[key.rawValue] else { continue }
             a.value = key.clamp(a.value)
-            a.keyframes = a.keyframes.map { Keyframe(time: $0.time, value: key.clamp($0.value), easing: $0.easing) }
+            a.keyframes = a.keyframes.map { k -> Keyframe in var k = k; k.value = key.clamp(k.value); return k }
                 .sorted { $0.time < $1.time }
             var unique: [Keyframe] = []
             for k in a.keyframes where unique.last?.time != k.time { unique.append(k) }

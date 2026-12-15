@@ -644,6 +644,8 @@ final class RandomEditTests: XCTestCase {
                     case 68...71: try BinEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // BinTests.swift
                     case let k where (76...79).contains(k):   // CaptionRulesTests.swift
                         try CaptionEdits.random(&p, kind: k, clip: clip, time: time, dice: &dice)
+                    case let k where (72...75).contains(k):   // KeyframeGraphTests.swift
+                        try KeyframeGraphEdits.random(&p, case: k, clip: clip, time: time, dice: &dice)
                     // Replace with clip, layouts and scene cuts (SceneToolTests.swift).
                     case 60: try SceneEdits.random(&p, case: 60, clip: clip, time: time, media: media, dice: &dice)
                     case 61: try SceneEdits.random(&p, case: 61, clip: clip, time: time, media: media, dice: &dice)
