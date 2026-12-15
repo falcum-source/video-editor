@@ -115,6 +115,10 @@ impl StudioApp {
             keys: Default::default(),
             importer: Default::default(),
         };
+        // The app didn't close properly last time: the start page offers the project that was open.
+        if !args.demo {
+            if let (Some(folder), Screen::Projects(p)) = (crate::autosave::take_crashed(), &mut app.screen) { p.offer_recovery(folder); }
+        }
         // Full preview frames are drawn on the window's own graphics device and shown from there.
         program::set_render_state(cc.wgpu_render_state.clone());
         // Decoded video stays on the graphics card, where the card renderer takes it without a copy.

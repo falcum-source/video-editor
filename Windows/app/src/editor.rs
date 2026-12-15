@@ -64,16 +64,21 @@ pub struct Editor {
     /// Inside a nested sequence, the timeline being edited: a view of the project whose `tracks` are that
     /// sequence's (`Project::focused`), made again after every change.
     view: Option<Project>,
+    /// When the next backup copy is due (crate::autosave, Preferences → General).
+    backups: crate::autosave::BackupClock,
 }
 
 impl Editor {
     pub fn new(folder: PathBuf, project: Project, audio: AudioPlayer, waker: Waker) -> Editor {
         let (imports_tx, imports_rx) = crossbeam_channel::unbounded();
         let saver = Saver::start(folder.clone(), waker.clone());
+        // Found at the next start if the app doesn't get to `close`: then the start page offers this project back.
+        crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
+            backups: Default::default(),
         }
     }
 
@@ -83,6 +88,7 @@ impl Editor {
         self.history.cancel_drag();
         if self.unsaved_since.is_some() { self.saver.save(&self.history.project().encode()); }
         self.saver.finish();
+        crate::autosave::mark_closed();
         self.audio
     }
 
@@ -465,6 +471,12 @@ impl Editor {
                 }
             }
         }
+        // A backup copy now and then (never in the middle of a drag, whose changes aren't one step yet).
+        if !self.history.is_dragging() && self.backups.take_due() {
+            let keep = crate::prefs::get().autosave_keep;
+            if let Err(e) = crate::autosave::write_backup(&self.folder, self.history.project(), keep) { self.show_message(e); }
+        }
+        if let Some(w) = self.backups.wait() { wake = Some(wake.map_or(w, |x| x.min(w))); }
         if let Some(m) = &self.message {
             let left = MESSAGE_TIME.saturating_sub(m.shown_at.elapsed());
             if left > Duration::ZERO { wake = Some(wake.map_or(left, |w| w.min(left))); }
@@ -539,6 +551,7 @@ impl Editor {
         if !self.sequence_path.is_empty() { self.refresh_view(); }
         if let Some(id) = self.selection { if self.project().clip(id).is_none() { self.selection = None; } }
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
+        self.backups.changed(crate::prefs::get().autosave_minutes);
         if self.playing {
             let mix = sound_clips(self.project(), &store::media_folder(&self.folder));
             if mix != self.sound_given {

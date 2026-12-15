@@ -11,7 +11,7 @@
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use editor_core::{EditError, EffectPreset, Id, MediaKind, PlaceMode, Project, Time, TrackKind};
+use editor_core::{EditError, EffectPreset, Id, MediaKind, PlaceMode, Time, TrackKind};
 use egui::{RichText, Ui};
 
 // MARK: The path bar
@@ -197,7 +197,7 @@ pub fn set_up_demo(editor: &mut Editor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::{Clip, MediaItem};
+    use editor_core::{Clip, MediaItem, Project};
 
     fn project_with_compound() -> (Project, Id, Id) {
         let mut p = Project::new("Test");
