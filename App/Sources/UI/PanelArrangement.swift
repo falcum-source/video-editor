@@ -12,7 +12,7 @@ enum PanelDock: String, Codable, CaseIterable {
     static let columns: [PanelDock] = [.left, .innerLeft, .centre, .innerRight, .right]
 }
 
-struct PanelArrangement: Codable {
+struct PanelArrangement: Codable, Equatable {
     private(set) var groups: [PanelDock: [EditorPane]] = [
         .left: [.project, .effects], .centre: [.program], .right: [.controls], .bottom: [.sequence]
     ]
