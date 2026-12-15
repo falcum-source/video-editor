@@ -400,7 +400,7 @@ struct EditorView: View {
             if browsePhotos {
                 PhotoBrowser(model: model)
             } else {
-                projectGrid
+                ProjectBinBrowser(model: model) { projectGrid }
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
