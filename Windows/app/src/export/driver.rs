@@ -262,6 +262,21 @@ pub(crate) fn draw_frame(project: &Project, timeline: &Timeline, folder: &Path, 
     canvas
 }
 
+/// Frames at `times` (in order, never going back) drawn one after another with one drawer, so videos are read on
+/// rather than opened again for each (stills and animated pictures). `each(i, frame)` returns false to stop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_frames(project: &Project, folder: &Path, width: u32, height: u32, frame: Time, times: &[Time],
+                          media: &mut dyn Media, each: &mut dyn FnMut(usize, &Image) -> Result<bool, String>) -> Result<(), String> {
+    let timeline = Timeline::new(project);
+    let mut drawer = Drawer::new(project, folder, width, height, frame);
+    let mut canvas = Image::new(width as usize, height as usize);
+    for (i, &t) in times.iter().enumerate() {
+        drawer.frame(&timeline, t, &mut canvas, media);
+        if !each(i, &canvas)? { break; }
+    }
+    Ok(())
+}
+
 // MARK: On the graphics card
 
 /// A layer made ready for the card: everything that needs `&mut` (decoding, opening, uploading) done, so the
@@ -639,7 +654,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::export::{Codec, Quality};
     use editor_core::{FrameRate, TimeRange, TrackKind, Transition, TransitionKind};
@@ -676,7 +691,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
+    pub(crate) struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
     impl Media for FakeMedia {
         fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }

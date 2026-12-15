@@ -19,6 +19,8 @@ pub mod audio_only;
 mod driver;
 pub mod encoders;
 mod frame_copy;
+mod gif;
+pub mod stills;
 pub mod options;
 mod p010;
 mod picture;
