@@ -18,6 +18,7 @@ struct EditorView: View {
 
     @State private var activeMask: UUID?
     @State private var tab = Tab.project
+    @State private var showVersions = false
     @State private var cut: TransitionCut?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
@@ -311,6 +312,12 @@ struct EditorView: View {
     private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
         Menu {
             Button("Projects", systemImage: "folder", action: showProjects)
+                .disabled(cannotLeaveProject || model.isDragging)
+            Button("Versions", systemImage: "clock.arrow.circlepath") {
+                model.player.pause()
+                showVersions = true
+            }
+                .disabled(model.isDragging)
                 .disabled(cannotLeaveProject)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
@@ -346,6 +353,9 @@ struct EditorView: View {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
         .accessibilityLabel("Layout")
+        .sheet(isPresented: $showVersions) {
+            ProjectVersions(model: model, keeper: model.versionKeeper)
+        }
     }
 
     private var preview: some View {
