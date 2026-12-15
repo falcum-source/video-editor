@@ -66,7 +66,7 @@ struct EditorEffects: View {
 
     @ViewBuilder
     private func clipControls(_ clip: Clip, item: MediaItem, track: Track) -> some View {
-        if item.kind != .image && item.kind != .title {
+        if item.kind != .image {
             Menu {
                 ForEach([0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 12, 16, 20], id: \.self) { speed in
                     Button("\(speed.formatted())×") { model.setSpeed(speed) }
@@ -76,6 +76,7 @@ struct EditorEffects: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(item.kind == .title)
             .accessibilityLabel("Clip speed")
             .accessibilityValue("\(clip.speed.formatted()) times")
         }
