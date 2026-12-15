@@ -12,7 +12,7 @@ mod editor_screen;
 mod demo_scene;
 mod dock;
 mod effects;
-mod export_dialog;
+pub(crate) mod export_dialog;
 mod history_panel;
 mod icons;
 mod inspector;
@@ -38,7 +38,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod clip_tools; mod relink; mod track_headers; mod proxies; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
