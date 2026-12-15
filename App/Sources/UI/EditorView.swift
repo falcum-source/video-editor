@@ -644,6 +644,7 @@ struct EditorView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add \(item.name) at playhead")
+                    .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
                     .disabled(!model.isOpen)
                 }
             }

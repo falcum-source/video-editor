@@ -94,7 +94,7 @@ final class TimelineClip: UIControl {
         images.removeAll()
         peaks = nil
         cutTime = clip.start
-        title = item.name
+        title = item.animation?.isAnimated == true ? "Animated · " + item.name : item.name
         audioOnly = track.kind == .audio
         words = item.kind == .title ? clip.title?.text : nil
         if let graphic = clip.graphic {
