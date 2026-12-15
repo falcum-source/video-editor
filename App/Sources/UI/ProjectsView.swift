@@ -6,6 +6,7 @@ struct ProjectsView: View {
     let open: (Project) -> Void
     @State private var projects: [Project] = []
     @State private var creating = false
+    @State private var importRequest: ProjectImportRequest?
     @State private var renaming: Project?
     @State private var deleting: Project?
     @State private var name = ""
@@ -34,6 +35,10 @@ struct ProjectsView: View {
             }
             .navigationTitle("Projects")
             .toolbar {
+                Button { importRequest = ProjectImportRequest() } label: {
+                    Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Import Project")
                 Button { creating = true } label: {
                     Label("New Project", systemImage: "plus").frame(minWidth: 44, minHeight: 44)
                 }
@@ -41,6 +46,12 @@ struct ProjectsView: View {
             }
         }
         .onReceive(model.store.$projects) { projects = $0 }
+        .sheet(item: $importRequest) { request in
+            ProjectImportView(model: model, resuming: request.project) { project in
+                importRequest = nil
+                open(project)
+            }
+        }
         .sheet(isPresented: $creating) {
             NewProjectView { name, settings in
                 let project = try model.store.create(name: name, settings: settings)
@@ -106,6 +117,11 @@ struct ProjectsView: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
                 Menu {
+                    if !project.unlinkedMedia.isEmpty {
+                        Button("Relink media", systemImage: "link") {
+                            importRequest = ProjectImportRequest(project: project)
+                        }
+                    }
                     Button("Rename", systemImage: "pencil") {
                         name = project.name
                         renaming = project
