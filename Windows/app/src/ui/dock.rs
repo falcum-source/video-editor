@@ -5,6 +5,9 @@
 //! brings the saved one back. All of it is kept in `%APPDATA%\Destinova Studio\workspaces.json`; a missing or
 //! damaged file just means the usual workspaces.
 //!
+//! A panel can also go into a real window of its own (right-click its tab), which can be moved to another screen;
+//! closing that window puts the panel back in the dock.
+//!
 //! The panels' own drawing stays where it was (editor_screen.rs draws each tab); this file only arranges them.
 
 use super::theme;
@@ -18,6 +21,7 @@ pub enum Panel {
     Project,
     Effects,
     Markers,
+    Source,
     Program,
     Timeline,
     EffectControls,
@@ -34,6 +38,7 @@ impl Panel {
             Panel::Project => "Project",
             Panel::Effects => "Effects",
             Panel::Markers => "Markers",
+            Panel::Source => "Source",
             Panel::Program => "Program",
             Panel::Timeline => "Timeline",
             Panel::EffectControls => "Effect Controls",
@@ -67,8 +72,10 @@ impl BuiltIn {
             // Controls and its neighbours at the right, the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [program, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers]);
-                s.split_right(program, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies]);
+                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers]);
+                let [program, _] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies]);
+                // As Premiere: the Source monitor left of the Program monitor.
+                s.split_left(program, 0.5, vec![Source]);
             }
             // As Premiere's Color workspace: the scopes beside a big program monitor, the Color panel the whole
             // height at the right.
@@ -100,11 +107,14 @@ pub struct Workspace {
     pub name: String,
     pub saved: DockState<Panel>,
     pub live: DockState<Panel>,
+    /// Panels in windows of their own (real Windows windows, which can go on another screen).
+    #[serde(default)]
+    pub windows: Vec<Panel>,
 }
 
 impl Workspace {
     fn new(name: &str, layout: DockState<Panel>) -> Workspace {
-        Workspace { name: name.to_string(), saved: layout.clone(), live: layout }
+        Workspace { name: name.to_string(), saved: layout.clone(), live: layout, windows: vec![] }
     }
 }
 
@@ -140,6 +150,7 @@ impl Workspaces {
     pub fn reset(&mut self) {
         let w = &mut self.list[self.current];
         w.live = w.saved.clone();
+        w.windows.clear();
     }
 
     /// Save as new workspace: the arrangement now, under a new name (an existing name is replaced). Gives false for
@@ -156,12 +167,28 @@ impl Workspaces {
     }
 
     /// Whether a panel shows (as a tab anywhere, floating windows included).
-    pub fn shows(&self, p: Panel) -> bool { self.live().find_tab(&p).is_some() }
+    pub fn shows(&self, p: Panel) -> bool { self.live().find_tab(&p).is_some() || self.windows().contains(&p) }
+
+    /// The panels in windows of their own.
+    pub fn windows(&self) -> &[Panel] { &self.list[self.current].windows }
+
+    /// Moves a panel out of the dock into a window of its own.
+    pub fn pop_out(&mut self, p: Panel) {
+        self.hide(p);
+        self.list[self.current].windows.push(p);
+    }
+
+    /// Its window was closed: the panel goes back into the dock where it belongs.
+    pub fn dock_back(&mut self, p: Panel) {
+        self.list[self.current].windows.retain(|w| *w != p);
+        self.focus(p);
+    }
 
     /// Shows a panel and brings its tab to the front: where it already is, else beside the panels it shares a
     /// place with in the saved arrangement (as Premiere puts a panel back where it belongs), else in a floating
     /// window.
     pub fn focus(&mut self, p: Panel) {
+        if self.windows().contains(&p) { return; }
         if !self.shows(p) {
             let neighbours: Vec<Panel> = self.list[self.current].saved.iter_all_tabs()
                 .find(|(_, t)| **t == p)
@@ -185,6 +212,7 @@ impl Workspaces {
 
     /// Takes a panel away (Window menu, Shift+number).
     pub fn hide(&mut self, p: Panel) {
+        self.list[self.current].windows.retain(|w| *w != p);
         let live = self.live_mut();
         if let Some((s, n, t)) = live.find_tab(&p) { live.remove_tab((s, n, t)); }
     }
@@ -197,6 +225,7 @@ impl Workspaces {
 
     /// Whether a panel shows and is the chosen tab of its place.
     pub fn in_front(&self, p: Panel) -> bool {
+        if self.windows().contains(&p) { return true; }
         let live = self.live();
         live.find_tab(&p).is_some_and(|(s, n, t)| live[s][n].get_leaf().is_some_and(|l| l.active == t))
     }
@@ -306,7 +335,7 @@ mod tests {
             assert_eq!(tabs.len(), unique.len(), "a panel shows twice in {}", b.name());
         }
         let editing = BuiltIn::Editing.layout();
-        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies] {
+        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::Source, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies] {
             assert!(editing.find_tab(&p).is_some(), "{p:?}");
         }
         assert!(BuiltIn::Color.layout().find_tab(&Panel::Scopes).is_some());
@@ -329,6 +358,14 @@ mod tests {
         w.focus(Panel::Scopes);
         assert!(w.in_front(Panel::Scopes));
         assert_eq!(w.live().surfaces_count(), 2);
+        // Out into a window of its own and back.
+        w.pop_out(Panel::Timeline);
+        assert!(w.shows(Panel::Timeline) && w.in_front(Panel::Timeline) && w.live().find_tab(&Panel::Timeline).is_none());
+        w.dock_back(Panel::Timeline);
+        assert!(w.windows().is_empty() && w.live().find_tab(&Panel::Timeline).is_some());
+        w.pop_out(Panel::Mixer);
+        w.reset();
+        assert!(w.windows().is_empty());
     }
 
     #[test]
