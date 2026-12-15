@@ -29,7 +29,7 @@ extension EditorModel {
     func deleteProxies() { mediaManager.deleteProxies() }
 
     /// Which file the preview reads for each media item: its proxy where one is ready and proxies are on.
-    var previewMedia: MediaResolver { mediaManager.previewResolver(proxyMode) }
+    var previewMedia: MediaResolver { mediaManager.previewResolver(proxyMode).rendering(renderCache.renderedUnits()) }
 
     // MARK: Media management
 
