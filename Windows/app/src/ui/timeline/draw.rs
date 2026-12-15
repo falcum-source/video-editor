@@ -96,7 +96,8 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         headers.rect_filled(head, 5, theme::SURFACE);
         headers.rect_stroke(head, 5, Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
         let stripe = Rect::from_min_max(head.min + egui::vec2(1.0, 4.0), egui::pos2(head.min.x + 3.0, head.max.y - 4.0));
-        headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if track.hidden || track.muted { 0.4 } else { 1.0 }));
+        let silent = track.hidden || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track));
+        headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if silent { 0.4 } else { 1.0 }));
 
         let range = geometry::visible_clips(&track.clips, s.view.start(), s.view.end());
         for clip in &track.clips[range] {
@@ -134,9 +135,11 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         project.settings.frame_rate.timecode(s.editor.playhead()), theme::timecode(12.5), theme::ACCENT);
 
     if let Some(t) = s.snap_line {
+        // Where a drag snapped: an amber line with a soft glow, and a small arrow on the ruler pointing at it.
         let x = s.view.x(t);
+        painter.with_clip_rect(a.lanes).line_segment([egui::pos2(x, a.ruler.max.y), egui::pos2(x, a.whole.max.y)], Stroke::new(5.0_f32, theme::AMBER.gamma_multiply(0.18)));
         painter.with_clip_rect(a.lanes.union(a.ruler)).line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)],
-            Stroke::new(1.0_f32, theme::AMBER));
+            Stroke::new(1.5_f32, theme::AMBER));
         // Two small triangles on the ruler mark the snap, as in Premiere.
         let y = a.ruler.max.y;
         painter.with_clip_rect(a.ruler).add(egui::Shape::convex_polygon(
@@ -179,7 +182,9 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     let kind = item.map(|i| i.kind).unwrap_or(MediaKind::Video);
     let shown_kind = if track.kind == TrackKind::Audio { MediaKind::Audio } else { kind };
     let mut base = clip_colour(shown_kind, audio);
-    let dim = (track.hidden && track.kind == TrackKind::Video) || track.muted || (clip.muted && track.kind == TrackKind::Audio);
+    // Hidden, muted, or not heard because another track is soloed.
+    let dim = (track.hidden && track.kind == TrackKind::Video) || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track))
+        || (clip.muted && track.kind == TrackKind::Audio);
     if dim { base = base.gamma_multiply(0.45); }
     // Lighter under the pointer.
     let hovered = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q) && s.areas.lanes.contains(q));

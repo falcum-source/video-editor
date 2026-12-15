@@ -46,16 +46,16 @@ impl Default for LibraryPanel {
 
 /// Every sound file under `root`, by folder then name.
 pub fn scan(root: &Path) -> Vec<Entry> {
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
         let Ok(read) = std::fs::read_dir(dir) else { return };
         for e in read.flatten() {
             let path = e.path();
-            if path.is_dir() { if depth < 6 { walk(&path, root, out, depth + 1); } }
+            if path.is_dir() { if depth < 6 { walk(&path, out, depth + 1); } }
             else if path.extension().and_then(|x| x.to_str()).is_some_and(|x| EXTENSIONS.contains(&x.to_lowercase().as_str())) { out.push(path); }
         }
     }
     let mut files = vec![];
-    walk(root, root, &mut files, 0);
+    walk(root, &mut files, 0);
     files.sort_by_key(|p| p.to_string_lossy().to_lowercase());
     files.into_iter().map(|path| {
         let rel = path.strip_prefix(root).unwrap_or(&path);

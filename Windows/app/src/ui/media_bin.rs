@@ -89,25 +89,33 @@ impl MediaBin {
         ui.horizontal(|ui| {
             let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, true, Some(theme::ACCENT));
             import = r.clicked();
-            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(format!("{}  Search", icons::SEARCH))
-                .desired_width(ui.available_width() - 2.0 * theme::CONTROL - 6.0).margin(egui::vec2(4.0, 2.0)));
+            // Room left for the two buttons after it, so the row never pushes the panel wider.
+            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
+                .desired_width((ui.available_width() - 2.0 * (theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x).max(theme::CONTROL) - 3.0 * ui.spacing().item_spacing.x - 6.0).max(60.0))
+                .margin(egui::vec2(8.0, 4.0)).background_color(Color32::from_rgb(17, 21, 30)));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search the media"));
             self.menu_button(ui, editor);
             let (icon, label) = if self.icons { (icons::LAYERS, "Show the media as a list") } else { (icons::GRID, "Show the media as icons") };
             if widgets::icon_button(ui, icon, label, true).clicked() { self.icons = !self.icons; }
         });
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         self.breadcrumb(ui, editor);
         let searching = !self.filter.trim().is_empty();
         let rows = self.rows(editor.project(), searching);
         // Column headings, as in a desktop file list.
-        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::click()).0;
+        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
         let p = ui.painter();
-        p.rect_filled(head, 0, theme::BG);
-        let small = egui::FontId::proportional(theme::SMALL_SIZE);
-        let arrow = |key: MediaSortKey| if self.sort.key == key { if self.sort.ascending { "  ▴" } else { "  ▾" } } else { "" };
-        p.text(egui::pos2(head.min.x + 24.0, head.center().y), egui::Align2::LEFT_CENTER, format!("Name{}", arrow(MediaSortKey::Name)), small.clone(), theme::TEXT_DIM);
-        p.text(egui::pos2(head.max.x - 6.0, head.center().y), egui::Align2::RIGHT_CENTER, format!("Length{}", arrow(MediaSortKey::Duration)), small, theme::TEXT_DIM);
+        p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+        // Spaced capitals; the column sorted by is in the accent with an arrow.
+        let heading = |text: &str, key: MediaSortKey| {
+            let on = self.sort.key == key;
+            let arrow = if !on { String::new() } else if self.sort.ascending { format!(" {}", icons::ARROW_UP) } else { format!(" {}", icons::ARROW_DOWN) };
+            p.layout_job(widgets::spaced(&format!("{}{arrow}", text.to_uppercase()), theme::bold(10.0), if on { theme::ACCENT } else { theme::TEXT_FAINT }, 0.8))
+        };
+        let name = heading("Name", MediaSortKey::Name);
+        let length = heading("Length", MediaSortKey::Duration);
+        p.galley(egui::pos2(head.min.x + 34.0, head.center().y - name.size().y / 2.0), name, theme::TEXT_FAINT);
+        p.galley(egui::pos2(head.max.x - 8.0 - length.size().x, head.center().y - length.size().y / 2.0), length, theme::TEXT_FAINT);
         let sort_menu = ui.interact(head, ui.id().with("bin-sort"), Sense::click());
         // A click on a heading sorts by it (again: the other way round); a right-click lists every way to sort.
         if sort_menu.clicked() {
@@ -117,14 +125,10 @@ impl MediaBin {
         sort_menu.clone().on_hover_text("Click Name or Length to sort by it; right-click for more");
         egui::Popup::context_menu(&sort_menu).show(|ui| self.sort_menu(ui));
         if rows.is_empty() {
-            ui.add_space(16.0);
-            ui.vertical_centered(|ui| {
-                let (a, b) = if searching { ("Nothing found", "Try other words, or search everywhere.") }
-                    else if self.bin.is_some() || self.smart.is_some() { ("This bin is empty", "Drag media here from the top of the list.") }
-                    else { ("No media yet", "Import files, or drop them on the window.") };
-                ui.label(RichText::new(a).color(theme::TEXT_DIM));
-                ui.label(RichText::new(b).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            });
+            let (icon, a, b) = if searching { (icons::SEARCH, "Nothing found", "Try other words, or search everywhere.") }
+                else if self.bin.is_some() || self.smart.is_some() { (icons::FOLDER, "This bin is empty", "Drag media here from the top of the list.") }
+                else { (icons::DOWNLOAD, "No media yet", "Import files, or drop them on the window.") };
+            widgets::empty_state(ui, icon, a, b);
             self.smart_window(ui.ctx(), editor);
             return import;
         }
@@ -135,7 +139,7 @@ impl MediaBin {
             for (n, row) in rows.iter().enumerate() {
                 match row {
                     Row::Up => {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
                         paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::LEFT, theme::TEXT_DIM, "Up one level", None, "", false);
                         let parent = self.bin.and_then(|b| editor.project().panel().bin(b).and_then(|b| b.parent));
                         if r.double_clicked() || r.clicked() { enter = Some((parent, None)); }
@@ -144,7 +148,7 @@ impl MediaBin {
                         }
                     }
                     Row::Bin(bin) => {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
                         let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
                         paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::FOLDER, theme::AMBER,
                             if renaming { "" } else { &bin.name }, bin.label, "", false);
@@ -158,7 +162,7 @@ impl MediaBin {
                         egui::Popup::context_menu(&r).show(|ui| self.bin_menu(ui, editor, bid, bin.name.clone(), false));
                     }
                     Row::Smart(bin) => {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
                         let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
                         paint_row(ui, rect, n, r.hovered(), false, icons::SEARCH, theme::ACCENT, if renaming { "" } else { &bin.name }, None, "smart", false);
                         if renaming { self.rename_field(ui, editor, rect); }
@@ -177,7 +181,7 @@ impl MediaBin {
                         let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
                         let selected = self.selected == Some(item.id);
                         let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
-                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::hover());
                             let hovered = ui.rect_contains_pointer(rect);
                             let icon = if item.is_subclip { icons::SCISSORS } else { kind_icon(item.kind) };
                             let name = if renaming { "" } else { item.name.as_str() };
@@ -509,18 +513,22 @@ impl MediaBin {
 #[allow(clippy::too_many_arguments)]
 fn paint_row(ui: &egui::Ui, rect: egui::Rect, n: usize, hovered: bool, drop_hot: bool, icon: &str, icon_colour: Color32, name: &str,
              label: Option<MediaLabel>, right: &str, selected: bool) {
+    let _ = n;
     let p = ui.painter();
-    if drop_hot { p.rect_filled(rect, 0, theme::ACCENT_DIM); }
-    else if selected { p.rect_filled(rect, 0, theme::ACCENT_DIM.gamma_multiply(0.7)); }
-    else if hovered { p.rect_filled(rect, 0, theme::HOVER); }
-    else if n % 2 == 1 { p.rect_filled(rect, 0, Color32::from_rgb(26, 30, 40)); }
-    if let Some(l) = label { p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), 0, label_colour(l)); }
-    p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE), icon_colour);
-    let len = p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::monospace(10.5), theme::TEXT_DIM);
+    let row = rect.shrink2(egui::vec2(0.0, 1.0));
+    if drop_hot { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM); }
+    else if selected { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM.gamma_multiply(0.8)); }
+    else if hovered { p.rect_filled(row, theme::RADIUS, theme::HOVER); }
+    if let Some(l) = label { p.rect_filled(egui::Rect::from_min_size(row.min + egui::vec2(0.0, 3.0), egui::vec2(3.0, row.height() - 6.0)), 1, label_colour(l)); }
+    // The kind's icon on a small tile of its colour.
+    let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 17.0, rect.center().y), egui::vec2(22.0, 22.0).min(rect.size() - egui::vec2(0.0, 2.0)));
+    p.rect_filled(tile, theme::RADIUS, icon_colour.gamma_multiply(0.18));
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE - 1.0), icon_colour);
+    let len = p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, theme::timecode(10.5), theme::TEXT_DIM);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 40.0).max(20.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 50.0).max(20.0));
     let galley = p.layout_job(job);
-    p.galley(egui::pos2(rect.min.x + 26.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+    p.galley(egui::pos2(rect.min.x + 34.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! The app's preferences (Edit → Preferences), kept on this PC in `%APPDATA%\Destinova Studio\preferences.json`,
 //! like Premiere's: how often a backup copy of the project is made and how many are kept, the preview's quality and
-//! renderer, the render cache's folder and size, the default transition and still-image lengths, snapping, and
-//! whether the app looks for updates by itself. (Proxies keep their own setting in proxies.json, which the
+//! renderer, the render cache's folder and size, the default transition and still-image lengths, snapping, the
+//! interface's size and high contrast, and whether the app looks for updates by itself. (Proxies keep their own setting in proxies.json, which the
 //! Preferences window also shows.)
 //!
 //! `get()` gives them anywhere in the app; a missing or damaged file gives the defaults. The build's screenshots
@@ -56,6 +56,10 @@ pub struct Prefs {
     pub check_updates: bool,
     /// The Library panel's folder of music and sound effects; None: `Documents\Destinova Studio\Library`.
     pub library_folder: Option<PathBuf>,
+    /// How big the whole interface is drawn: 1 is the usual size (0.9 … 1.5).
+    pub ui_scale: f64,
+    /// Brighter words and lines, and edges round every control, for reading more easily.
+    pub high_contrast: bool,
 }
 
 impl Default for Prefs {
@@ -63,7 +67,7 @@ impl Default for Prefs {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
-            still_seconds: 5.0, snap: true, check_updates: true, library_folder: None,
+            still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, library_folder: None,
         }
     }
 }
@@ -74,6 +78,7 @@ impl Prefs {
     pub const CACHE_GB: (f64, f64) = (1.0, 2000.0);
     pub const TRANSITION_SECONDS: (f64, f64) = (0.1, 10.0);
     pub const STILL_SECONDS: (f64, f64) = (0.5, 60.0);
+    pub const UI_SCALE: (f64, f64) = (0.9, 1.5);
 
     /// Every value within its range (a hand-edited file can hold anything).
     pub fn tidied(mut self) -> Prefs {
@@ -84,6 +89,7 @@ impl Prefs {
         self.cache_limit_gb = fit(self.cache_limit_gb, Self::CACHE_GB, d.cache_limit_gb);
         self.transition_seconds = fit(self.transition_seconds, Self::TRANSITION_SECONDS, d.transition_seconds);
         self.still_seconds = fit(self.still_seconds, Self::STILL_SECONDS, d.still_seconds);
+        self.ui_scale = fit(self.ui_scale, Self::UI_SCALE, d.ui_scale);
         if self.cache_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.cache_folder = None; }
         if self.library_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.library_folder = None; }
         self
@@ -131,6 +137,11 @@ pub fn use_defaults() {
     if let Ok(mut c) = CURRENT.write() { *c = Some(Prefs::default()); }
 }
 
+/// These for now, nothing written (the build's screenshot of the Appearance preferences).
+pub fn use_for_now(prefs: Prefs) {
+    if let Ok(mut c) = CURRENT.write() { *c = Some(prefs.tidied()); }
+}
+
 // MARK: What the rest of the app reads
 
 /// A new transition's length on the project's frames, at least a frame.
@@ -169,6 +180,16 @@ pub fn cache_limit() -> u64 { (get().cache_limit_gb * 1e9) as u64 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interface_size_stays_in_its_range() {
+        let p: Prefs = serde_json::from_str::<Prefs>(r#"{"uiScale": 9.0, "highContrast": true}"#).unwrap().tidied();
+        assert_eq!((p.ui_scale, p.high_contrast), (1.5, true));
+        let old: Prefs = serde_json::from_str::<Prefs>(r#"{"snap": false}"#).unwrap().tidied();
+        assert_eq!((old.ui_scale, old.high_contrast), (1.0, false), "older files get the usual look");
+        let nan = Prefs { ui_scale: f64::NAN, ..Prefs::default() }.tidied();
+        assert_eq!(nan.ui_scale, 1.0);
+    }
 
     #[test]
     fn a_damaged_or_old_file_gives_sensible_values() {

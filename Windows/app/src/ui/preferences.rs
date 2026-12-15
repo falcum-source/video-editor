@@ -15,6 +15,7 @@ use std::path::PathBuf;
 enum Page {
     #[default]
     General,
+    Appearance,
     Playback,
     Media,
     Timeline,
@@ -22,10 +23,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::General, Page::Playback, Page::Media, Page::Timeline, Page::Updates];
+    const ALL: [Page; 6] = [Page::General, Page::Appearance, Page::Playback, Page::Media, Page::Timeline, Page::Updates];
     fn title(self) -> &'static str {
         match self {
-            Page::General => "General", Page::Playback => "Playback", Page::Media => "Media", Page::Timeline => "Timeline",
+            Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Media => "Media", Page::Timeline => "Timeline",
             Page::Updates => "Updates",
         }
     }
@@ -62,6 +63,12 @@ impl PreferencesWindow {
             ..Default::default() };
     }
 
+    /// Opens on the Appearance page (the build's screenshot of it).
+    pub fn open_on_appearance(&mut self) {
+        self.open();
+        self.page = Page::Appearance;
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Outcome> {
         if !self.open { return None; }
         if let Some(rx) = &self.picked {
@@ -93,6 +100,7 @@ impl PreferencesWindow {
                     ui.add_space(6.0);
                     match self.page {
                         Page::General => self.general(ui),
+                        Page::Appearance => self.appearance(ui),
                         Page::Playback => self.playback(ui),
                         Page::Media => if self.media(ui, ctx) { outcome = Some(Outcome::CleanCache); },
                         Page::Timeline => self.timeline(ui),
@@ -148,6 +156,28 @@ impl PreferencesWindow {
             });
         });
         hint(ui, "The copies are in the project's folder, in Auto-Save. After a crash the start page offers the newest.");
+    }
+
+    fn appearance(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
+        egui::Grid::new("prefs appearance").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Interface size");
+            ui.horizontal(|ui| {
+                // In steps of 10 %, from 90 % to 150 %.
+                let mut percent = (d.ui_scale * 100.0).round() as i64;
+                let (low, high) = Prefs::UI_SCALE;
+                let slider = ui.add(egui::Slider::new(&mut percent, (low * 100.0) as i64..=(high * 100.0) as i64).step_by(10.0).suffix(" %"));
+                slider.widget_info(|| egui::WidgetInfo::slider(true, percent as f64, "Interface size"));
+                d.ui_scale = percent as f64 / 100.0;
+                if widgets::plain_button(ui, "100 %", "The usual size", d.ui_scale != 1.0).clicked() { d.ui_scale = 1.0; }
+            });
+            ui.end_row();
+            ui.label("Contrast");
+            ui.checkbox(&mut d.high_contrast, "High contrast: brighter words and lines, an edge round every control");
+            ui.end_row();
+        });
+        hint(ui, "Bigger sizes suit high-resolution screens and reading from further away. Both change when you press OK.");
+        hint(ui, "Every control can also be reached with the keyboard: Tab moves between them, Space or Enter presses one.");
     }
 
     fn playback(&mut self, ui: &mut egui::Ui) {
