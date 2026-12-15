@@ -141,33 +141,61 @@ extension EditorModel {
     /// Says who speaks a run of words in a file's transcript (indices into its `Transcript.words`; nil: not
     /// known), as Premiere's speaker labels: captions made from the transcript then take that speaker's look. Not
     /// an undo step. A new speaker index gets a name ("Speaker 2") to rename later.
-    func assignTranscriptSpeaker(mediaID: UUID, words: ClosedRange<Int>, speaker: Int?) {
-        labelSpeaker(mediaID: mediaID, indices: Array(words), speaker: speaker)
+    @discardableResult
+    func assignTranscriptSpeaker(mediaID: UUID, words: ClosedRange<Int>, speaker: Int?,
+                                 name: String? = nil) -> Bool {
+        guard let file = transcripts.transcript(mediaID), words.lowerBound >= 0,
+              words.upperBound < file.words.count else { return speakerSelectionChanged() }
+        return labelSpeaker([mediaID: Set(words)], speaker: speaker, name: name,
+                            naming: name == nil ? [] : [mediaID])
     }
 
-    /// The same for a run of the timeline's words (`timelineTranscript` indices): each word is labelled in its own
-    /// file's transcript.
-    func assignTimelineSpeaker(_ selection: ClosedRange<Int>, speaker: Int?) {
+    /// The same source word can appear in several timeline clips. Apply it only once,
+    /// together with any names required by the selected files.
+    @discardableResult
+    func assignTimelineSpeaker(_ selection: ClosedRange<Int>, speaker: Int?,
+                               name: String? = nil, naming: Set<UUID> = []) -> Bool {
         let words = timelineTranscript
-        guard selection.lowerBound >= 0, selection.upperBound < words.count else { return }
-        var byMedia: [UUID: [Int]] = [:]
-        for w in words[selection] { byMedia[w.mediaID, default: []].append(w.index) }
-        for (media, indices) in byMedia { labelSpeaker(mediaID: media, indices: indices, speaker: speaker) }
+        guard selection.lowerBound >= 0, selection.upperBound < words.count else { return speakerSelectionChanged() }
+        var byMedia: [UUID: Set<Int>] = [:]
+        for word in words[selection] { byMedia[word.mediaID, default: []].insert(word.index) }
+        return labelSpeaker(byMedia, speaker: speaker, name: name, naming: naming)
     }
 
-    private func labelSpeaker(mediaID: UUID, indices: [Int], speaker: Int?) {
-        guard var t = transcripts.transcript(mediaID), !indices.isEmpty,
-              indices.allSatisfy({ t.words.indices.contains($0) }) else { return }
-        if let speaker {
-            guard speaker >= 0, speaker < 64 else { return }
-            while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
+    private func speakerSelectionChanged() -> Bool {
+        message = "Check the selected words and speaker, then try again."
+        return false
+    }
+
+    private func labelSpeaker(_ byMedia: [UUID: Set<Int>], speaker: Int?,
+                              name: String?, naming: Set<UUID>) -> Bool {
+        if let speaker, !(0..<64).contains(speaker) { return speakerSelectionChanged() }
+        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !byMedia.isEmpty, naming.isSubset(of: byMedia.keys),
+              naming.isEmpty || (speaker != nil && !clean.isEmpty) else { return speakerSelectionChanged() }
+        var changes: [UUID: Transcript] = [:]
+        for (id, indices) in byMedia {
+            guard var file = transcripts.transcript(id), !indices.isEmpty,
+                  indices.allSatisfy({ file.words.indices.contains($0) }) else { return speakerSelectionChanged() }
+            if let speaker {
+                while file.speakers.count <= speaker { file.speakers.append("Speaker \(file.speakers.count + 1)") }
+                if naming.contains(id) { file.speakers[speaker] = clean }
+            }
+            for index in indices {
+                file.words[index].speaker = speaker
+                file.words[index].speakerCleared = speaker == nil ? true : nil
+            }
+            changes[id] = file
         }
-        for i in indices {
-            t.words[i].speaker = speaker
-            t.words[i].speakerCleared = speaker == nil ? true : nil
+        do {
+            // The batch checks every original before installing any replacement and
+            // publishes once. A stale recording must not leave the others relabelled.
+            try transcripts.saveDetected(changes)
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
         }
-        do { try transcripts.save(t) }
-        catch { message = error.localizedDescription }
     }
 
     /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.

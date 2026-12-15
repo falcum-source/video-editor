@@ -136,7 +136,9 @@ struct TranscriptPanel: View {
                 .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
             let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
-            Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
+            let extra = change.name != nil && !change.newIn.isEmpty
+                ? " The name also applies to other words with that speaker number in the selected recordings." : ""
+            Text("This changes the speaker for \(scope) everywhere the source audio is used." + extra + " It cannot be undone.")
         }
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
@@ -637,27 +639,22 @@ struct TranscriptPanel: View {
 
     private func applySpeaker(_ change: SpeakerChange) {
         guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
-        if let index = change.index, !change.newIn.isEmpty {
-            let name = change.name ?? replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return }
-            for id in change.newIn {
-                model.renameSpeaker(mediaID: id, speaker: index, to: name)
-                guard let names = model.transcript(of: id)?.speakers, names.indices.contains(index),
-                      names[index] == name else {
-                    error = "Couldn’t save the speaker name. Check the source transcripts."
-                    return
-                }
-            }
-        }
+        let name = change.asksForName ? replacement : change.name
+        let saved: Bool
         if let source {
-            model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index)
+            saved = model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index,
+                                                  name: change.newIn.contains(source) ? name : nil)
         } else {
-            model.assignTimelineSpeaker(change.run, speaker: change.index)
+            saved = model.assignTimelineSpeaker(change.run, speaker: change.index, name: name, naming: change.newIn)
         }
+        guard saved else {
+            showError()
+            return
+        }
+        error = nil
         if reviewingSpeakers && documentInput != input {
             resumeReview = (input, change.run)
         }
-        showError()
     }
 
     // The engine resolves word indices against the live timeline, even for an already open menu.
