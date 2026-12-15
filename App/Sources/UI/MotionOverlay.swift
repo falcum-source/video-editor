@@ -13,6 +13,10 @@ struct MotionPreviewLink: View {
         let range = clip.range
         VStack(spacing: 0) {
             link
+            if let item = model.project.mediaItem(clip.mediaID),
+               item.kind == .video || item.kind == .image || item.kind == .sequence {
+                PictureLayoutButton(model: model, clip: clip).id(clip.id)
+            }
             MotionPathTools(model: model, clip: clip)
         }
         .onReceive(player.clock.$time.map { !range.contains($0) }.removeDuplicates()) { value in
