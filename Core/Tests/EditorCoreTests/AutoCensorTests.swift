@@ -43,6 +43,31 @@ final class AutoCensorTests: XCTestCase {
         XCTAssertTrue(p.problems().isEmpty)
     }
 
+    func testCustomAndReverseAreSelfContainedAndAtomic() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        p.tracks[0].clips = [Clip(mediaID: video, start: .zero, duration: s(3))]
+        let files = [video: everySecond(video, ["Secret!", "secret"])]
+        let hits = p.censorHits(files, cleanup: rules)
+        XCTAssertEqual(hits.count, 2)
+        guard hits.count == 2 else { return }
+        let choices: [String: WordCensor.Sound] = [hits[0].id: .custom, hits[1].id: .reverse]
+        let before = p
+        XCTAssertThrowsError(try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1))
+        XCTAssertEqual(p, before)
+        let input: [Float] = [0, 0.25, 0.5, 0.75, 1]
+        let pcm = [hits[0].id: [0: WordCensor.encode(input, reverse: false)],
+                   hits[1].id: [0: WordCensor.encode(input, reverse: true)]]
+        try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1, replacements: pcm)
+        let copy = try ProjectFile.decode(ProjectFile.encode(p))
+        let edits = try XCTUnwrap(copy.tracks[0].clips[0].censors)
+        XCTAssertEqual(edits.count, 2)
+        for edit in edits {
+            let value = edit.gains(elapsed: 0.125, duration: 0.5, samples: edit.decoded())
+            XCTAssertEqual(value.original, 0)
+            XCTAssertEqual(value.tone, edit.sound == .reverse ? 0.75 : 0.25, accuracy: 0.0001)
+        }
+    }
+
     func testAtomicAndReversed() throws {
         var (p, video, _, _, _, _) = makeProject()
         var clip = Clip(mediaID: video, start: s(1), duration: s(4))

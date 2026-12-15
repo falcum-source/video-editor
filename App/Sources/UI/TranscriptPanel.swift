@@ -10,6 +10,7 @@ struct TranscriptPanel: View {
     @State private var language = Locale.current.identifier
     @State private var cleanup = false
     @State private var censor = false
+    @State private var changedCensoredAudio = false
     @State private var confirmReplacement = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
@@ -56,6 +57,10 @@ struct TranscriptPanel: View {
                     Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
                 } else {
                     options
+                    if changedCensoredAudio {
+                        Button("Transcript changed. Review censored audio") { censor = true }
+                            .frame(minHeight: 44)
+                    }
                     Divider()
                     if let document, documentInput == input {
                         if document.words.isEmpty {
@@ -124,6 +129,20 @@ struct TranscriptPanel: View {
         .interactiveDismissDisabled(progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
+        .onChange(of: store.all) { old, new in
+            let changed = Set(new.keys.filter { id in
+                guard let before = old[id]?.words, let after = new[id]?.words else { return false }
+                return before.count != after.count || !zip(before, after).allSatisfy {
+                    $0.text == $1.text && $0.range == $1.range
+                }
+            })
+            if model.project.tracks.contains(where: { track in
+                track.clips.contains { changed.contains($0.mediaID) && !($0.censors ?? []).isEmpty }
+            }) { changedCensoredAudio = true }
+        }
+        .onChange(of: censor) { _, shown in
+            if shown { changedCensoredAudio = false }
+        }
         .sheet(isPresented: $cleanup) {
             let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
             TranscriptCleanup(model: model, language: code)

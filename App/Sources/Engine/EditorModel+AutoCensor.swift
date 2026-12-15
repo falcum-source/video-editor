@@ -4,9 +4,45 @@ import Foundation
 extension EditorModel {
     @MainActor
     func autoCensor(_ choices: [String: WordCensor.Sound], cleanup: CaptionCleanup,
-                    pitch: Double, level: Double, blur: Bool) async -> Bool {
+                    pitch: Double, level: Double, blur: Bool, custom: [String: UUID]) async -> Bool {
         let files = transcripts.all
         let original = project
+        var pcm: [String: [Int: Data]] = [:]
+        if choices.values.contains(.custom) || choices.values.contains(.reverse) {
+            await open()
+            let library = self.library
+            let flag = AnalysisCancelFlag()
+            let read = Task.detached(priority: .userInitiated) { () -> [String: [Int: Data]]? in
+                var rendered: [String: [Int: Data]] = [:]
+                for hit in original.censorHits(files, cleanup: cleanup) {
+                    guard let sound = choices[hit.id], sound == .reverse || sound == .custom else { continue }
+                    guard let clip = original.clip(hit.clipID), let word = files[hit.mediaID]?.words[hit.index],
+                          let id = sound == .custom ? custom[hit.id] : hit.mediaID,
+                          let entry = library.entry(id), !flag.isCancelled else { return nil }
+                    // A long segment can exhaust the device when embedded in every project snapshot.
+                    let span = sound == .custom
+                        ? TimeRange(start: .zero, duration: min(entry.length, hit.range.duration))
+                        : TimeRange(start: max(word.start, clip.sourceRange.start), end: min(word.end, clip.sourceRange.end))
+                    guard !span.isEmpty, span.duration <= Time(seconds: 30) else { return nil }
+                    for stream in original.censorStreams(clip) {
+                        guard let track = entry.audio(stream: sound == .custom ? 0 : stream),
+                              let signal = AnalysisAudioReader.read(entry.asset, track: track, length: span.duration,
+                                                                    rate: WordCensor.rate, range: span,
+                                                                    cancel: flag, progress: { _ in }),
+                              !signal.isEmpty else { return nil }
+                        rendered[hit.id, default: [:]][stream] = WordCensor.encode(signal.samples,
+                                                                                   reverse: sound == .reverse && !clip.reversed)
+                    }
+                }
+                return rendered
+            }
+            guard let rendered = await withTaskCancellationHandler(operation: { await read.value },
+                                                                   onCancel: { flag.cancel() }) else {
+                if !Task.isCancelled { message = "Couldn’t read a replacement. Choose a playable sound or use Bleep." }
+                return false
+            }
+            pcm = rendered
+        }
         var masks: [(UUID, TimeRange, TrackedPath)] = []
         if blur {
             var processed: [UUID: Set<TimeRange>] = [:]
@@ -35,7 +71,7 @@ extension EditorModel {
         }
         guard !Task.isCancelled, original == project, files == transcripts.all else { return false }
         return proEdit("Auto censor") { p in
-            try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level)
+            try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level, replacements: pcm)
             for (id, span, path) in masks {
                 let added = try p.addRedactionMasks(for: [path], to: id, padding: 0.6)
                 guard let at = p.locate(id), let mask = added.first,

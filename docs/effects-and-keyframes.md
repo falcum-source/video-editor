@@ -3118,17 +3118,23 @@ or `model.makeSubclips(...)`.
 ## Auto censor
 
 Open **Transcript → Auto censor** or run `audio.autoCensor`. Transcribe first. Review the timeline or selected
-sound clip, audition hits, and choose Bleep, Mute or Skip per word. Enter additional words and exceptions separated
-by commas. The pitch in Hz and linear level apply to bleeps. Mask keeps the first letter. Hide replaces every
+sound clip, audition hits, and choose Bleep, Mute, Reverse, Project sound or Skip per word. Enter additional words and exceptions separated
+by commas. The pitch in Hz and linear level control bleeps. Level also controls sampled sounds. Mask keeps the first letter. Hide replaces every
 letter with a star. Only matching timed captions are updated.
 
 `Project.censorHits(_:cleanup:clipID:)` uses the project's transcript mapping and caption dictionaries. Multi-stream
-files use likely voice streams only, skipping uncertain layouts. `EditorModel.autoCensor(_:cleanup:pitch:level:blur:)`
+files use likely voice streams only, skipping uncertain layouts. `EditorModel.autoCensor(_:cleanup:pitch:level:blur:custom:)`
 commits the reviewed changes together. Each optional `Clip.censors` entry stores a source range in flicks, stream
-index, sound (bleep or mute), pitch and level. The audio tap fades over 3 ms at each edge before clip effects.
+index, sound (bleep, mute, reverse or custom), pitch and level. The audio tap fades over 3 ms at each edge before clip effects.
 Mouth blur requires one visible face and linked picture. Vision outer-lip landmarks drive standard tracked blur
 masks, gated by source time. An ambiguous face or missing path stops the edit. Review the result before sharing,
 especially after stream changes or when several microphones are recorded.
 
-The review refreshes when transcripts change. Applied edits are snapshots. Undo before reapplying a corrected
-transcript. Reverse and custom replacement sounds are pending.
+The review refreshes when transcripts change. A correction or retranscription prompts a new review in Transcript.
+Existing edits stay in place to avoid uncovering words without approval. Matching already-treated hits default to
+Skip. Changed timing can leave old edits overlapping new ones. Undo the earlier edit before replacing those.
+
+Reverse reads the original word on the chosen stream. Project sound takes the beginning of an imported audio
+item's first stream, up to the word duration. Both fit by resampling across the played interval. A replacement
+is limited to 30 seconds. The optional replacement field stores base64 mono signed little-endian PCM16 at 24 kHz
+in each WordCensor. It travels with the project. Reversed speech is recoverable. Use mute or bleep for privacy.
