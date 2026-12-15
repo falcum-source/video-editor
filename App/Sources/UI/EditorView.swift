@@ -282,6 +282,7 @@ struct EditorView: View {
                     }
                     .frame(height: 44)
                 }
+                ClipEditMenu(model: model)
                 if !docked {
                     Button {
                         compactBrowser = !showBrowser
@@ -297,7 +298,6 @@ struct EditorView: View {
                    !model.project.tracks[location.track].locked {
                     ClipLinkAction(model: model, clip: clip, compact: true)
                 }
-                ClipEditMenu(model: model)
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {
