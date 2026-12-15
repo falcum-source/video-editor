@@ -2,6 +2,7 @@ import EditorCore
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
+import os
 
 // Pasting and dropping media from other apps: a GIF or picture copied in Safari, Discord, Messages or Photos, a
 // video copied in Files or Photos, or any of them dragged in from Split View or Slide Over, straight into the project
