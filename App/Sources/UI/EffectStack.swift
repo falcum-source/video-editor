@@ -142,6 +142,7 @@ private struct EffectParameterSlider: View {
                 .accessibilityLabel(parameter.title)
                 .accessibilityValue(label)
                 .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
+            EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
         .onDisappear { edit(false) }
     }

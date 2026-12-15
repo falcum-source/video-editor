@@ -244,6 +244,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
                 view.frame = frame
                 view.isSelected = model.selection == clip.id
+                view.showKeyframes(clip, scale: scale, left: start)
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
                                           end: clip.sourceTime(at: min(clip.end, scale.time(end))))
