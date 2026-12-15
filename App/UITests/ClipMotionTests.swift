@@ -24,6 +24,7 @@ final class ClipMotionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(projectFrame.minX, app.windows.firstMatch.frame.minX + 5)
         XCTAssertLessThanOrEqual(projectFrame.maxX, app.windows.firstMatch.frame.maxX - 5)
         app.buttons["Effect Controls"].tap()
+        app.buttons["Motion settings"].tap()
         let scale = app.textFields["Scale value"]
         XCTAssertTrue(scale.waitForExistence(timeout: 4))
         scale.tap()
