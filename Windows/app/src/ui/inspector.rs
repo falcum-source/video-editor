@@ -11,6 +11,7 @@ use super::{icons, theme, widgets};
 use crate::editor::looks::{self, ClipProperty, Effect};
 use crate::editor::Editor;
 use editor_core::masks::BlendMode;
+use editor_core::{SlowMotionQuality, SpeedRampPreset};
 use editor_core::{Clip, FitMode, Id, MediaKind, Project, Time, TrackKind, Transition, TransitionKind};
 use egui::{RichText, Slider};
 use std::ops::RangeInclusive;
@@ -166,6 +167,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             speed_presets(ui, editor, clip.speed);
             param(ui, editor, "Speed", clip.speed * 100.0, Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0, 100.0,
                 |v| format!("{v:.0}%"), move |p, v| p.set_speed(id, v / 100.0).map(|_| ()), None);
+            if track.kind == TrackKind::Video { retime_ui(ui, editor, clip, item.kind == MediaKind::Video, track.locked); }
         });
     }
     if can_transition {
@@ -389,6 +391,36 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> egui::Resp
 }
 
 /// ¼× to 4×, as buttons sharing the row's width equally.
+/// Speed ramps, the slow-motion method and a freeze frame at the playhead: the rest of a video clip's timing.
+fn retime_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, is_video: bool, locked: bool) {
+    let id: Id = clip.id;
+    let playhead = editor.playhead();
+    ui.add_space(2.0);
+    ui.label(RichText::new("Speed ramp").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+    ui.horizontal_wrapped(|ui| {
+        for preset in SpeedRampPreset::ALL {
+            let b = ui.add_enabled(!locked && !clip.freeze, egui::Button::new(preset.title()).min_size(egui::vec2(0.0, theme::CONTROL)));
+            if b.clicked() { editor.edit("Speed ramp", |p| p.apply_speed_ramp_preset(preset, id, Some(playhead)).map(|_| ())); }
+        }
+        let b = ui.add_enabled(!locked && clip.speed_ramp.is_some(), egui::Button::new("Clear ramp").min_size(egui::vec2(0.0, theme::CONTROL)));
+        if b.clicked() { editor.edit("Clear speed ramp", |p| p.clear_speed_ramp(id).map(|_| ())); }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Slow motion").color(theme::TEXT_DIM));
+        let mut quality = clip.slow_motion_quality;
+        let combo = egui::ComboBox::from_id_salt(("slowmo", id)).selected_text(quality.title()).width(140.0).show_ui(ui, |ui| {
+            for q in SlowMotionQuality::ALL { ui.selectable_value(&mut quality, q, q.title()); }
+        });
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How slow motion fills in the frames between"));
+        if quality != clip.slow_motion_quality { editor.edit("Slow motion quality", |p| p.set_slow_motion_quality(id, quality)); }
+    });
+    let inside = playhead > clip.start && playhead < clip.end();
+    let can = is_video && !locked && !clip.freeze && inside;
+    let b = ui.add_enabled(can, egui::Button::new("Freeze frame (2 s)").min_size(egui::vec2(0.0, theme::CONTROL)));
+    let b = b.on_hover_text("Hold the picture at the playhead for two seconds");
+    if b.clicked() { editor.edit("Freeze frame", |p| p.freeze_frame(playhead, Time::seconds(2.0), Some(id)).map(|_| ())); }
+}
+
 fn speed_presets(ui: &mut egui::Ui, editor: &mut Editor, speed: f64) {
     ui.horizontal(|ui| {
         let gap = 4.0;
