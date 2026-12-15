@@ -36,6 +36,9 @@ final class EditorModel: ObservableObject {
     let captionProgress = CaptionProgress()
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
+    /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
+    @Published var scopes: ScopeImages? = nil
+    let scopeMonitor = ScopeMonitor()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
