@@ -23,16 +23,21 @@ import Foundation
 // Ramp keys use the keyframes' `Easing` (Keyframes.swift), read for speed:
 // - linear: a straight line to the next key's speed;
 // - hold: this key's speed until the next key, then a jump;
-// - easeInOut: gentle at both keys (smoothstep, an S-curve as a Bézier with flat handles).
-// The integral of each shape is closed-form, so the media time of any moment is exact.
+// - easeIn / easeOut: gentle at the first / the second key;
+// - easeInOut: gentle at both keys (smoothstep, an S-curve as a Bézier with flat handles);
+// - cubicBezier: the keyframes' custom curve.
+// The integral of each named shape is closed-form, so the media time of any moment is exact; a custom curve's is
+// summed finely.
 extension Easing {
     /// The shape between two ramp keys, 0…1 over the stretch, as a share of the change of speed.
     func rampShape(_ u: Double) -> Double {
         switch self {
         case .linear: return u
         case .hold: return 0
+        case .easeIn: return u * u
+        case .easeOut: return u * (2 - u)
         case .easeInOut: return u * u * (3 - 2 * u)
-        // When easeIn / easeOut / cubicBezier join `Easing`: u * u, u * (2 - u), and the Bézier's y at x = u.
+        case .cubicBezier: return progress(u)
         }
     }
 
@@ -41,8 +46,16 @@ extension Easing {
         switch self {
         case .linear: return u * u / 2
         case .hold: return 0
+        case .easeIn: return u * u * u / 3
+        case .easeOut: return u * u - u * u * u / 3
         case .easeInOut: return u * u * u - u * u * u * u / 2
-        // easeIn: u³ / 3; easeOut: u² − u³ / 3; cubicBezier: integrate rampShape numerically (Simpson, 64 steps).
+        case .cubicBezier:
+            // No closed form: Simpson's rule over 64 steps, far finer than a frame.
+            guard u > 0 else { return 0 }
+            let n = 64, h = u / Double(n)
+            var sum = rampShape(0) + rampShape(u)
+            for i in 1..<n { sum += rampShape(Double(i) * h) * (i % 2 == 0 ? 2 : 4) }
+            return sum * h / 3
         }
     }
 }

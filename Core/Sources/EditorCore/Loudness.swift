@@ -47,11 +47,11 @@ extension Clip {
             let next = timelineTime(atSource: keys[i + 1].time)
             switch k.easing {
             case .linear: break
-            case .easeInOut:
-                var t = at + step
-                while t < next { times.insert(t); t += step }
             case .hold:
                 times.insert(next - Time(flicks: max(1, step.flicks / 10)))
+            case .easeIn, .easeOut, .easeInOut, .cubicBezier:
+                var t = at + step
+                while t < next { times.insert(t); t += step }
             }
         }
         return times.filter { $0 >= first && $0 <= last }.sorted().map {

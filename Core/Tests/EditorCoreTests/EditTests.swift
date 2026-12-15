@@ -380,6 +380,15 @@ final class FileAndPlanTests: XCTestCase {
 /// Thousands of random edits: whatever is done, the project must stay sound (no overlaps, on the frame grid, inside
 /// the media) and undo must bring back exactly what was there.
 final class RandomEditTests: XCTestCase {
+    /// A named easing, or a custom curve whose handles may be far out of bounds or not numbers at all.
+    func randomEasing(_ dice: inout Dice) -> Easing {
+        if Bool.random(using: &dice) { return Easing.allCases.randomElement(using: &dice)! }
+        func handle() -> Double {
+            Int.random(in: 0..<8, using: &dice) == 0 ? .nan : Double.random(in: -3...3, using: &dice)
+        }
+        return .cubicBezier(x1: handle(), y1: handle(), x2: handle(), y2: handle())
+    }
+
     struct Dice: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -511,7 +520,7 @@ final class RandomEditTests: XCTestCase {
                         if let clip {
                             let property = ClipProperty.allCases.randomElement(using: &dice)!
                             try p.setKeyframe(property, of: clip.id, at: time, value: Double.random(in: -200...200, using: &dice),
-                                              easing: Easing.allCases.randomElement(using: &dice)!)
+                                              easing: randomEasing(&dice))
                         }
                     case 21:
                         if let clip {
@@ -540,8 +549,14 @@ final class RandomEditTests: XCTestCase {
                             switch Int.random(in: 0..<4, using: &dice) {
                             case 0: try p.setMaskParameter(parameter, of: mask.id, in: clip.id, to: value, at: time)
                             case 1: try p.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value,
-                                                          easing: Easing.allCases.randomElement(using: &dice)!)
-                            case 2: try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
+                                                          easing: randomEasing(&dice))
+                            case 2:
+                                if Bool.random(using: &dice) {
+                                    try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
+                                } else {
+                                    try p.setMaskKeyframeEasing(randomEasing(&dice), parameter: parameter, of: mask.id,
+                                                                in: clip.id, at: time)
+                                }
                             default:
                                 try p.updateMask(mask.id, in: clip.id) {
                                     $0.inverted.toggle()

@@ -5,7 +5,7 @@ titles, which have sourceStart 0 and speed 1, that is time since the clip's star
 changes never move keyframes relative to the picture.
 
 ```swift
-public enum Easing: String, Codable, CaseIterable, Sendable { case linear, hold, easeInOut }
+public enum Easing: Hashable, Codable, CaseIterable, Sendable { case linear, hold, easeIn, easeOut, easeInOut, cubicBezier(x1:y1:x2:y2:) } // allCases = the five named; progress(_:), controlPoints, curve(x1:y1:x2:y2:), isCustom, title
 public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
@@ -66,6 +66,7 @@ public mutating func setEffectParameter(_ key: String, of effectID: UUID, in cli
 public mutating func setKeyframing(_ on: Bool, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
 public enum ClipProperty: String, CaseIterable, Sendable { case opacity, volume, scale, x, y, rotation }
 public mutating func setKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
+public mutating func setKeyframeEasing(_ easing: Easing, property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func removeKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func clearKeyframes(_ property: ClipProperty, of clipID: UUID) throws
 ```
@@ -113,6 +114,7 @@ public mutating func updateMask(_ maskID: UUID, in clipID: UUID, _ change: (inou
 /// Like setEffectParameter: no keyframes → the value; with keyframes → the keyframe at `time`.
 public mutating func setMaskParameter(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, to value: Double, at time: Time?) throws
 public mutating func setMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
+public mutating func setMaskKeyframeEasing(_ easing: Easing, parameter: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
 public mutating func removeMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
 public mutating func clearMaskKeyframes(_ p: MaskParameter, of maskID: UUID, in clipID: UUID) throws
 ```

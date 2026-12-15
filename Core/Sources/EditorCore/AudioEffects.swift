@@ -193,7 +193,7 @@ extension Project {
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed)
         guard let i = animatable.keyframes.firstIndex(where: { abs(($0.time - t).flicks) < tolerance.flicks }) else { return }
-        animatable.keyframes[i].easing = easing
+        animatable.keyframes[i].easing = easing.normalized
         tracks[at.track].clips[at.clip].audioEffects[at.effect].parameters[key] = animatable
     }
 
