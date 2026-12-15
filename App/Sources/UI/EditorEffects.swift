@@ -44,6 +44,9 @@ struct EditorEffects: View {
                             .buttonStyle(.bordered)
                         }
                         if controls {
+                            if let title = clip.title {
+                                TitleStyleButton(model: model, clipID: clip.id, title: title)
+                            }
                             clipControls(clip, item: item, track: track)
                         } else if track.kind == .video {
                             Text("Colour presets").font(.headline)

@@ -279,6 +279,7 @@ struct EditorView: View {
                     }
                     .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
                 }
+                AutoCaptionButton(model: model, showsLabel: docked)
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {
