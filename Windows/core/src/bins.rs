@@ -917,14 +917,16 @@ impl Project {
     }
 
     /// A three-point edit (`source_edit`) of a panel item: a subclip gives the part of its media it covers (narrowed
-    /// by `marks`, in the media's time, when given); a media item its source marks.
+    /// by `marks`, in the media's time, when given); a media item the marks given, or else its saved source marks.
     #[allow(clippy::too_many_arguments)]
     pub fn source_edit_item(&mut self, id: Id, marks: Option<TimeRange>, mode: SourceEditMode, playhead: Time,
                             video_track: Option<Id>, audio_track: Option<Id>, fit_to_fill: bool) -> BinResult<Vec<Clip>> {
-        let Some(sub) = self.panel().subclip(id).cloned() else {
-            if self.media_item(id).is_none() { return Err(BinError::NoSuchItem); }
+        let sub = self.panel().subclip(id).cloned();
+        let media_id = sub.as_ref().map_or(id, |s| s.media_id);
+        if self.media_item(media_id).is_none() { return Err(BinError::NoSuchItem); }
+        if sub.is_none() && marks.is_none() {
             return Ok(self.source_edit(id, mode, playhead, video_track, audio_track, fit_to_fill)?);
-        };
+        }
         let mut range = self.source_range_of_item(id).ok_or(EditError::OutOfRange)?;
         if let Some(marks) = marks {
             let (start, end) = (range.start.max(marks.start), range.end().min(marks.end()));
@@ -932,11 +934,11 @@ impl Project {
             range = TimeRange::new(start, end - start);
         }
         Ok(self.transact(|p| {
-            // The media's own source marks stand in for the subclip's part while the edit is made.
+            // The range asked for stands in for the media's own source marks while the edit is made; they are kept.
             let kept = p.source_marks.clone();
-            p.source_marks.retain(|m| m.media_id != sub.media_id);
-            p.source_marks.push(SourceMarks { media_id: sub.media_id, in_point: Some(range.start), out_point: Some(range.end()) });
-            let placed = p.source_edit(sub.media_id, mode, playhead, video_track, audio_track, fit_to_fill)?;
+            p.source_marks.retain(|m| m.media_id != media_id);
+            p.source_marks.push(SourceMarks { media_id, in_point: Some(range.start), out_point: Some(range.end()) });
+            let placed = p.source_edit(media_id, mode, playhead, video_track, audio_track, fit_to_fill)?;
             p.source_marks = kept;
             Ok(placed)
         })?)
