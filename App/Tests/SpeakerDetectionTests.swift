@@ -3,6 +3,58 @@ import XCTest
 @testable import Editor
 
 final class SpeakerDetectionTests: XCTestCase {
+    private func sample(_ id: UUID, text: String = "Hello") -> Transcript {
+        Transcript(mediaID: id, locale: "en", words: [
+            TranscriptWord(text: text, start: .zero, duration: Time(seconds: 0.4))
+        ])
+    }
+
+    func testUnlabelledPassKeepsNewTimelineWordsWithoutOverwritingManualClears() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = TranscriptStore(folder: folder)
+        let old = UUID(), fresh = UUID(), outside = UUID()
+        var corrected = sample(old, text: "Corrected")
+        corrected.words[0].speakerCleared = true
+        try store.save(corrected)
+        let notice = try EditorModel.publishSpeakerDetection(
+            [old: sample(old), fresh: sample(fresh), outside: sample(outside)], hasSpeaker: false,
+            timelineMedia: [old, fresh], inputs: [old, fresh, outside], to: store)
+        XCTAssertTrue(notice?.contains("Transcript") == true)
+        XCTAssertEqual(store.all, [old: corrected, fresh: sample(fresh)])
+        XCTAssertEqual(TranscriptStore(folder: folder).all, store.all)
+    }
+
+    func testNoTimelineSpeechAndStaleUnlabelledPassWriteNothing() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = TranscriptStore(folder: folder)
+        let id = UUID(), other = UUID()
+        let notice = try EditorModel.publishSpeakerDetection(
+            [id: sample(id)], hasSpeaker: false, timelineMedia: [], inputs: [id], to: store)
+        XCTAssertTrue(notice?.contains("No speech") == true)
+        XCTAssertTrue(store.all.isEmpty)
+        let correction = sample(other, text: "New")
+        try TranscriptStore(folder: folder).save(correction)
+        XCTAssertThrowsError(try EditorModel.publishSpeakerDetection(
+            [id: sample(id)], hasSpeaker: false, timelineMedia: [id], inputs: [id, other], to: store))
+        XCTAssertTrue(store.all.isEmpty)
+        XCTAssertEqual(TranscriptStore(folder: folder).all, [other: correction])
+    }
+
+    func testReliableLabelsStillAllowCaptionGeneration() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = TranscriptStore(folder: folder)
+        let id = UUID()
+        var labelled = sample(id)
+        labelled.words[0].speaker = 0
+        labelled.speakers = ["Speaker 1"]
+        XCTAssertNil(try EditorModel.publishSpeakerDetection(
+            [id: labelled], hasSpeaker: true, timelineMedia: [id], inputs: [id], to: store))
+        XCTAssertEqual(TranscriptStore(folder: folder).all[id], labelled)
+    }
+
     func testBlankAndNumberedPaddingDoNotReserveVoices() {
         let id = UUID()
         var names = Array(repeating: " ", count: 64)

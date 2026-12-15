@@ -101,10 +101,10 @@ extension EditorModel {
                     }
                     if changed { changes[id] = file; hasSpeaker = true }
                 }
-                return hasSpeaker ? changes : nil
+                return (changes: changes, hasSpeaker: hasSpeaker)
             }
             progress.attach(grouping)
-            let changes = try await withTaskCancellationHandler {
+            let result = try await withTaskCancellationHandler {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
@@ -112,21 +112,37 @@ extension EditorModel {
                 message = "The timeline or transcript changed. Try detecting speakers again."
                 return false
             }
-            guard let changes else {
-                message = "Couldn’t distinguish voices reliably. Assign speakers in Transcript or use Timeline audio."
+            if let notice = try Self.publishSpeakerDetection(result.changes, hasSpeaker: result.hasSpeaker,
+                                                             timelineMedia: Set(ids),
+                                                             inputs: Set(original.keys).union(missing), to: transcripts) {
+                message = notice
                 return false
             }
-            // An unchanged file can anchor a returning voice or reserve a number. Another window
-            // may have corrected it while we listened. saveDetected checks the replacements.
-            let inputs = Set(original.keys).union(missing).subtracting(changes.keys)
-            try transcripts.checkCurrent(inputs)
-            try Task.checkCancellation()
-            if !changes.isEmpty { try transcripts.saveDetected(changes) }
             return true
         } catch {
             if !progress.isCancelled && !Task.isCancelled { message = error.localizedDescription }
             return false
         }
+    }
+
+    /// A complete recognition pass can be useful even when no speaker was identifiable.
+    /// Keep only newly heard timeline sources in that case. No labels means no automatic
+    /// caption creation, so the editor can review the words and label them manually first.
+    static func publishSpeakerDetection(_ changes: [UUID: Transcript], hasSpeaker: Bool,
+                                        timelineMedia: Set<UUID>, inputs: Set<UUID>,
+                                        to store: TranscriptStore) throws -> String? {
+        try Task.checkCancellation()
+        guard !timelineMedia.isEmpty else { return "No speech was found in the current timeline edit." }
+        let updates = hasSpeaker ? changes : changes.filter {
+            timelineMedia.contains($0.key) && store.all[$0.key] == nil && !$0.value.words.isEmpty
+        }
+        // Unchanged files may have anchored voices. Reject edits from another window
+        // before installing the batch. saveDetected checks the replacements themselves.
+        try store.checkCurrent(inputs.subtracting(updates.keys))
+        try Task.checkCancellation()
+        if !updates.isEmpty { try store.saveDetected(updates) }
+        guard !hasSpeaker else { return nil }
+        return "Couldn’t distinguish voices reliably. The words are saved. Assign speakers in Layout → Transcript → Speakers."
     }
 
     // An empty result must leave the source available for a later transcription attempt.
