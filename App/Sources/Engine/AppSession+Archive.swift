@@ -11,12 +11,18 @@ extension AppSession {
     @MainActor
     func exportArchive(_ id: UUID, options: ArchiveOptions = ArchiveOptions(),
                        progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveExport {
-        if let current, current.project.id == id { current.saveNow() }
-        guard let project = store.savedProject(id) else { throw ArchiveFailure.nothingToShare }
+        let project = try projectForArchive(id)
         let url = try ProjectArchiver.temporaryURL(for: project.name)
         return try await ProjectArchiver.export(project, from: store.folder(id), to: url, options: options) { value in
             Task { @MainActor in progress(value) }
         }
+    }
+
+    @MainActor
+    private func projectForArchive(_ id: UUID) throws -> Project {
+        if let current, current.project.id == id { current.saveNow() }
+        guard let project = store.savedProject(id) else { throw ArchiveFailure.nothingToShare }
+        return project
     }
 
     /// Opens a `.destinova` file as a new project (a new id, so opening the same file twice gives two projects),
@@ -60,13 +66,22 @@ extension AppSession {
     /// Whether the iCloud Drive folder can be used (the app has the capability and the user is signed in).
     func cloudArchivesAvailable() async -> Bool { await CloudArchives.folder() != nil }
 
-    /// Packs a project and puts the archive in the "Destinova Studio" folder of iCloud Drive. Gives its place there.
+    /// For callers that only need the location. A duplicate name leaves the existing archive intact.
     @MainActor
     func saveArchiveToCloud(_ id: UUID, options: ArchiveOptions = ArchiveOptions(),
                             progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> URL {
-        let made = try await exportArchive(id, options: options, progress: progress)
-        defer { try? FileManager.default.removeItem(at: made.url) }
-        return try await CloudArchives.save(made.url)
+        try await saveArchiveToCloudWithDetails(id, options: options, progress: progress).url
+    }
+
+    /// Includes the manifest and any warnings about missing or untrimmed media.
+    @MainActor
+    func saveArchiveToCloudWithDetails(_ id: UUID, options: ArchiveOptions = ArchiveOptions(),
+                                       progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveExport {
+        guard let folder = await CloudArchives.folder() else { throw CloudArchives.Failure.unavailable }
+        let project = try projectForArchive(id)
+        return try await CloudArchives.save(project, from: store.folder(id), in: folder, options: options) { value in
+            Task { @MainActor in progress(value) }
+        }
     }
 
     /// The archives in the iCloud Drive folder, newest first.

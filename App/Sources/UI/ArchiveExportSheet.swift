@@ -6,17 +6,19 @@ struct ArchiveExportSheet: View {
     let session: AppSession
     let project: ProjectSummary
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var mode = ArchiveMediaMode.all
     @State private var seconds = 1
     @State private var savingCopy = false
+    @State private var cloudAvailable = false
+    @State private var savedToCloud = false
     @State private var archive: ArchiveExport?
     @State private var omitted = 0
     @State private var issue: String?
     @State private var operation: UUID?
     @State private var percent = 0
 
-    // ProjectArchiver keeps just one temporary archive. Keep another window from
-    // starting an export while this one is running or its share link is visible.
+    // Sharing uses one temporary archive across windows. Direct saves stage their own file.
     private final class Slot {}
     @MainActor private static weak var active: Slot?
     @State private var slot = Slot()
@@ -59,6 +61,11 @@ struct ArchiveExportSheet: View {
         .interactiveDismissDisabled(operation != nil)
         .preferredColorScheme(.dark)
         .tint(Self.sky)
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !ProcessInfo.processInfo.arguments.contains("-demo") else { return }
+            let available = await session.cloudArchivesAvailable()
+            if !Task.isCancelled { cloudAvailable = available }
+        }
     }
 
     private var options: some View {
@@ -104,8 +111,13 @@ struct ArchiveExportSheet: View {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
-            Button { start() } label: {
+            Button { start(toCloud: false) } label: {
                 action("Prepare for sharing", symbol: "archivebox")
+            }
+            if cloudAvailable {
+                Button { start(toCloud: true) } label: {
+                    action("Save to iCloud Drive", symbol: "icloud.and.arrow.up")
+                }
             }
         }
     }
@@ -113,9 +125,10 @@ struct ArchiveExportSheet: View {
     private func ready(_ result: ArchiveExport) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(result.url.lastPathComponent, systemImage: "doc.zipper").foregroundStyle(Self.sky)
-            Text("Save this temporary archive in Files before closing. Choose iCloud Drive there if available.")
+            Text(savedToCloud
+                 ? "Saved in the iCloud Drive folder. Sync may still be in progress."
+                 : "Save this temporary archive in Files before closing. Choose iCloud Drive there if available.")
                 .foregroundStyle(.secondary)
-            // NEEDS ENGINE: a direct iCloud save must refuse overwrites atomically and return the export notes.
             Button { savingCopy = true } label: {
                 action("Save a copy", symbol: "folder")
             }
@@ -145,13 +158,15 @@ struct ArchiveExportSheet: View {
             .contentShape(Rectangle())
     }
 
-    @MainActor private func start() {
-        guard operation == nil else { return }
-        guard Self.active == nil else {
-            issue = "Finish sharing the archive in the other window first."
-            return
+    @MainActor private func start(toCloud: Bool) {
+        guard operation == nil, archive == nil else { return }
+        if !toCloud {
+            guard Self.active == nil else {
+                issue = "Finish sharing the archive in the other window first."
+                return
+            }
+            Self.active = slot
         }
-        Self.active = slot
         let id = UUID()
         operation = id
         issue = nil
@@ -164,12 +179,23 @@ struct ArchiveExportSheet: View {
         Task { @MainActor in
             defer {
                 operation = nil
-                if archive == nil { Self.active = nil }
+                if !toCloud, archive == nil { Self.active = nil }
             }
             do {
-                let result = try await session.exportArchive(project.id, options: options, progress: progress)
+                let result: ArchiveExport
+                if toCloud {
+                    result = try await session.saveArchiveToCloudWithDetails(project.id, options: options, progress: progress)
+                } else {
+                    result = try await session.exportArchive(project.id, options: options, progress: progress)
+                }
                 omitted = result.manifest.media.reduce(0) { $1.isIncluded ? $0 : $0 + 1 }
+                savedToCloud = toCloud
                 archive = result
+            } catch CloudArchives.Failure.alreadyExists {
+                issue = "An archive with this name already exists in iCloud Drive. Choose Prepare for sharing, then Save a copy to use another name."
+            } catch CloudArchives.Failure.unavailable {
+                cloudAvailable = false
+                issue = CloudArchives.Failure.unavailable.localizedDescription
             } catch is CancellationError {
                 issue = "Export cancelled. You can try again."
             } catch {
