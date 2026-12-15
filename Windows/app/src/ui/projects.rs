@@ -499,7 +499,7 @@ impl ProjectsScreen {
         let Some(d) = &mut self.settings else { return };
         let mut close = false;
         let mut save = false;
-        let modal = egui::Modal::new(egui::Id::new("project-settings")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("project-settings")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new("Project settings").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.label(RichText::new(&d.name).color(theme::TEXT_DIM));
@@ -580,7 +580,7 @@ impl ProjectsScreen {
 
     fn confirm_delete(&mut self, ctx: &egui::Context, store: &Store) {
         let Some(p) = self.deleting.clone() else { return };
-        let modal = egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("confirm-delete")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new(format!("Delete “{}”?", p.name)).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(4.0);
