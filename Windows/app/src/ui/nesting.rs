@@ -107,7 +107,8 @@ pub fn add_adjustment_layer(editor: &mut Editor) -> bool {
     let done = editor.edit("Add adjustment layer", |p| {
         let above_lowest = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).skip(1).filter(|t| !t.locked).last().map(|t| t.id);
         let track = match above_lowest { Some(t) => t, None => p.add_track(TrackKind::Video) };
-        p.insert_adjustment_layer(time, Project::STILL_DURATION, track, PlaceMode::NearestFree).map(|c| made = Some(c.id))
+        let length = crate::prefs::still_length(p.settings.frame_rate);
+        p.insert_adjustment_layer(time, length, track, PlaceMode::NearestFree).map(|c| made = Some(c.id))
     });
     if done { editor.selection = made; }
     done

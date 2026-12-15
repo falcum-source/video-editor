@@ -291,7 +291,8 @@ impl Editor {
     pub fn add_title(&mut self) {
         let at = self.playhead;
         let mut made = None;
-        if self.edit("Add title", |p| looks::add_title(p, at).map(|id| made = Some(id))) {
+        let placed = |p: &mut Project| looks::add_title(p, at).inspect(|&id| { fit_stills(p, &[id]); made = Some(id); });
+        if self.edit("Add title", placed) {
             self.selection = made;
         } else {
             self.show_message("Couldn't add a title here.");
@@ -332,7 +333,10 @@ impl Editor {
         let mut placed = None;
         let ok = self.edit("Add clip", |p| {
             p.match_first_video(&item);
-            p.insert(media, track, start, PlaceMode::NearestFree, true).map(|c| placed = Some(c.id))
+            let id = p.insert(media, track, start, PlaceMode::NearestFree, true)?.id;
+            fit_stills(p, &[id]);
+            placed = Some(id);
+            Ok(())
         });
         if ok { self.selection = placed; }
     }
@@ -368,7 +372,10 @@ impl Editor {
         let mut left_out = vec![];
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
+            let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             left_out = p.place_all(&items, playhead);
+            let new: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).filter(|id| !before.contains(id)).collect();
+            fit_stills(p, &new);
             Ok(())
         });
         if let Some(kind) = left_out.first().and_then(|id| self.project().media_item(*id)).map(|i| i.kind) {
@@ -765,6 +772,19 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see
 /// `media::sound_clips`).
+/// Gives pictures, titles and adjustment layers just placed the length the Preferences ask for (the core places
+/// them at `Project::STILL_DURATION`), as far as there is room: a longer one stops at the next clip.
+pub fn fit_stills(p: &mut Project, ids: &[Id]) {
+    let length = crate::prefs::still_length(p.settings.frame_rate);
+    for &id in ids {
+        let Some(clip) = p.clip(id).cloned() else { continue };
+        let still = p.media_item(clip.media_id).is_some_and(|m| m.has_no_length());
+        if !still || clip.duration == length { continue; }
+        // Can't fail half way: `trim_end` changes nothing when it can't be done.
+        let _ = p.trim_end(id, clip.start + length, false);
+    }
+}
+
 /// One undo step, made inside the open nested sequence when there is one: on a view whose tracks are that
 /// sequence's, written back with `absorb` (as the session's `perform` in core/src/session.rs).
 fn perform<T>(history: &mut History, open: Option<Id>, name: &str, change: impl FnOnce(&mut Project) -> Result<T, EditError>)
