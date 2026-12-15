@@ -1,20 +1,34 @@
-//! A clip's look, read from the JSON the project keeps it in (the Rust model leaves these as `serde_json::Value`s):
-//! colour correction and grade (Looks.swift, ColorGrade.swift), effects (Effects.swift), blend mode and masks
-//! (Masks.swift, Tracking.swift's mask modes) and a title's animation (TitleAnimation.swift). Every field that is
-//! missing, isn't a number or is out of range gets the iPad's default or is kept in range, so an odd file never
-//! stops an export.
+//! A clip's look, in the shapes the renderer draws from: colour correction and grade, effects, blend mode and
+//! masks, and a title's animation. Each is read through the core's types (editor_core: color.rs, effects.rs,
+//! masks.rs, title.rs), which read the JSON as Swift does and keep every value in range; a part that can't be read
+//! at all is drawn as if it weren't there, so an odd file never stops an export.
 
-use super::keyframes::{read_keys, Animatable, ClipKeys, Keyframe};
+use super::keyframes::{Animatable, ClipKeys, Keyframe};
+use editor_core::color as core_color;
 use editor_core::effects::{effect_parameters, EffectParameter};
+use editor_core::masks::{self as core_masks, MaskParameter};
 use editor_core::{Clip, Time};
 use serde_json::Value;
 
-fn num(v: &Value, key: &str, default: f64) -> f64 {
-    v.get(key).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(default)
+/// Reads a part of the look with the core's type. A hand-made or damaged one that the core can't read whole is read
+/// field by field over `base` (the core's defaults): a field that can't be read is taken as missing, so an odd file
+/// never stops an export.
+fn lenient<T: serde::de::DeserializeOwned>(base: Value, v: &Value) -> Option<T> {
+    if let Ok(t) = serde_json::from_value(v.clone()) { return Some(t); }
+    let mut out = base;
+    for (k, x) in v.as_object()? {
+        let mut trial = out.clone();
+        trial[k.as_str()] = x.clone();
+        if serde_json::from_value::<T>(trial.clone()).is_ok() { out = trial; }
+    }
+    serde_json::from_value(out).ok()
 }
-fn ranged(v: &Value, key: &str, low: f64, high: f64, default: f64) -> f64 { num(v, key, default).clamp(low, high) }
-fn flag(v: &Value, key: &str) -> bool { v.get(key).and_then(Value::as_bool).unwrap_or(false) }
-fn present(v: &Value, key: &str) -> Option<Value> { v.get(key).filter(|x| !x.is_null()).cloned() }
+
+/// A stand-in id for a part saved without one (the renderer never needs it).
+fn no_id() -> Value { Value::String("00000000-0000-0000-0000-000000000000".into()) }
+
+/// A core animatable value in the renderer's shape.
+fn animatable(a: &editor_core::Animatable) -> Animatable { Animatable { value: a.value, keys: a.keyframes.clone() } }
 
 // MARK: Colour
 
@@ -23,36 +37,10 @@ fn present(v: &Value, key: &str) -> Option<Value> { v.get(key).filter(|x| !x.is_
 pub struct Wheel { pub red: f64, pub green: f64, pub blue: f64, pub luma: f64 }
 
 impl Wheel {
-    fn read(v: Option<&Value>) -> Wheel {
-        let Some(v) = v else { return Wheel::default() };
-        let c = |k| ranged(v, k, -1.0, 1.0, 0.0);
-        Wheel { red: c("red"), green: c("green"), blue: c("blue"), luma: c("luma") }
-    }
+    fn from_core(w: &core_color::ColorWheel) -> Wheel { Wheel { red: w.red, green: w.green, blue: w.blue, luma: w.luma } }
     pub fn is_neutral(&self) -> bool { *self == Wheel::default() }
     /// The push of each channel, the luma included.
     pub fn offsets(&self) -> [f64; 3] { [self.red + self.luma, self.green + self.luma, self.blue + self.luma] }
-}
-
-/// Curve points, sorted by x with no x twice (the later wins), inside their ranges, at most 16.
-fn read_points(v: Option<&Value>, y_high: f64, hue: bool) -> Vec<(f64, f64)> {
-    let list = v.and_then(|c| c.get("points")).and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut kept: Vec<(f64, f64)> = list.iter().filter_map(|p| {
-        let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
-        if !x.is_finite() || !y.is_finite() { return None; }
-        let mut x = x.clamp(0.0, 1.0);
-        if hue && x >= 1.0 { x = 0.0; }
-        Some((x, y.clamp(0.0, y_high)))
-    }).collect();
-    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out: Vec<(f64, f64)> = vec![];
-    for p in kept {
-        match out.last_mut() {
-            Some(last) if last.0 == p.0 => *last = p,
-            _ => out.push(p),
-        }
-    }
-    out.truncate(16);
-    out
 }
 
 /// A tone curve: input 0…1 across, output up. No points, or only the two corners: unchanged.
@@ -81,11 +69,11 @@ pub struct Curves {
 }
 
 impl Curves {
-    fn read(v: Option<&Value>) -> Curves {
-        let Some(v) = v else { return Curves::default() };
-        let tone = |k| ToneCurve { points: read_points(v.get(k), 1.0, false) };
-        Curves { luma: tone("luma"), red: tone("red"), green: tone("green"), blue: tone("blue"),
-                 hue_vs_saturation: HueCurve { points: read_points(v.get("hueVsSaturation"), 2.0, true) } }
+    fn from_core(c: &core_color::ColorCurves) -> Curves {
+        let points = |p: &[core_color::CurvePoint]| p.iter().map(|p| (p.x, p.y)).collect();
+        let tone = |t: &core_color::ToneCurve| ToneCurve { points: points(&t.points) };
+        Curves { luma: tone(&c.luma), red: tone(&c.red), green: tone(&c.green), blue: tone(&c.blue),
+                 hue_vs_saturation: HueCurve { points: points(&c.hue_vs_saturation.points) } }
     }
     pub fn channels_identity(&self) -> bool { self.red.is_identity() && self.green.is_identity() && self.blue.is_identity() }
     pub fn is_identity(&self) -> bool {
@@ -121,28 +109,11 @@ impl Default for Secondary {
 }
 
 impl Secondary {
-    fn read(v: &Value) -> Secondary {
-        let d = Secondary::default();
-        let hue = num(v, "hue", d.hue);
-        let mut s = Secondary {
-            hue: hue - 360.0 * (hue / 360.0).floor(),
-            hue_range: ranged(v, "hueRange", 0.0, 180.0, d.hue_range),
-            hue_softness: ranged(v, "hueSoftness", 0.0, 180.0, d.hue_softness),
-            saturation_low: ranged(v, "saturationLow", 0.0, 1.0, d.saturation_low),
-            saturation_high: ranged(v, "saturationHigh", 0.0, 1.0, d.saturation_high),
-            saturation_softness: ranged(v, "saturationSoftness", 0.0, 1.0, d.saturation_softness),
-            luma_low: ranged(v, "lumaLow", 0.0, 1.0, d.luma_low),
-            luma_high: ranged(v, "lumaHigh", 0.0, 1.0, d.luma_high),
-            luma_softness: ranged(v, "lumaSoftness", 0.0, 1.0, d.luma_softness),
-            invert: flag(v, "invert"),
-            hue_shift: ranged(v, "hueShift", -180.0, 180.0, 0.0),
-            saturation: ranged(v, "saturation", 0.0, 2.0, 1.0),
-            brightness: ranged(v, "brightness", -1.0, 1.0, 0.0),
-            show_mask: flag(v, "showMask"),
-        };
-        if s.saturation_low > s.saturation_high { std::mem::swap(&mut s.saturation_low, &mut s.saturation_high); }
-        if s.luma_low > s.luma_high { std::mem::swap(&mut s.luma_low, &mut s.luma_high); }
-        s
+    fn from_core(c: &core_color::HslSecondary) -> Secondary {
+        Secondary { hue: c.hue, hue_range: c.hue_range, hue_softness: c.hue_softness, saturation_low: c.saturation_low,
+                    saturation_high: c.saturation_high, saturation_softness: c.saturation_softness, luma_low: c.luma_low,
+                    luma_high: c.luma_high, luma_softness: c.luma_softness, invert: c.invert, hue_shift: c.hue_shift,
+                    saturation: c.saturation, brightness: c.brightness, show_mask: c.show_mask }
     }
     /// Whether it changes the picture at all.
     pub fn is_identity(&self) -> bool {
@@ -158,22 +129,10 @@ pub struct LabStats { pub mean: [f64; 3], pub deviation: [f64; 3] }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorMatch { pub source: LabStats, pub target: LabStats, pub strength: f64, pub matches_lightness: bool }
 
-fn triple(v: Option<&Value>) -> Option<[f64; 3]> {
-    let a = v?.as_array()?;
-    if a.len() != 3 { return None; }
-    let n = |i: usize| a[i].as_f64().filter(|x| x.is_finite());
-    Some([n(0)?, n(1)?, n(2)?])
-}
-
 impl ColorMatch {
-    fn read(v: &Value) -> Option<ColorMatch> {
-        let stats = |s: &Value| Some(LabStats { mean: triple(s.get("mean"))?, deviation: triple(s.get("deviation"))? });
-        Some(ColorMatch {
-            source: stats(v.get("source")?)?,
-            target: stats(v.get("target")?)?,
-            strength: ranged(v, "strength", 0.0, 1.0, 1.0),
-            matches_lightness: v.get("matchesLightness").and_then(Value::as_bool).unwrap_or(true),
-        })
+    fn from_core(m: &core_color::ColorMatch) -> ColorMatch {
+        let stats = |s: &core_color::LabStats| LabStats { mean: s.mean, deviation: s.deviation };
+        ColorMatch { source: stats(&m.source), target: stats(&m.target), strength: m.strength, matches_lightness: m.matches_lightness }
     }
     /// A key that is the same for the same match (for the baked table's cache).
     pub fn cache_key(&self) -> String { format!("match:{self:?}") }
@@ -238,29 +197,19 @@ impl Default for ColorAdjustment {
 }
 
 impl ColorAdjustment {
+    /// A clip's colour as the core reads it (kept in range); one that can't be read changes nothing.
     pub fn read(v: &Value) -> ColorAdjustment {
-        let lut = v.get("lut").and_then(|l| {
-            let id = l.get("id")?.as_str()?.to_string();
-            Some(LutRef { id, intensity: ranged(l, "intensity", 0.0, 1.0, 1.0),
-                          intensity_keys: read_keys(l.get("intensityKeyframes")) })
-        });
-        let g = v.get("grade").cloned().unwrap_or(Value::Null);
-        let grade = Grade {
-            color_match: present(&g, "match").and_then(|m| ColorMatch::read(&m)),
-            curves: Curves::read(g.get("curves")),
-            lift: Wheel::read(g.get("lift")),
-            gamma: Wheel::read(g.get("gamma")),
-            gain: Wheel::read(g.get("gain")),
-            secondary: present(&g, "secondary").map(|s| Secondary::read(&s)),
-        };
+        let c = lenient::<core_color::ColorAdjustment>(serde_json::json!({}), v).unwrap_or_default().clamped();
+        let g = &c.grade;
         ColorAdjustment {
-            exposure: ranged(v, "exposure", -3.0, 3.0, 0.0),
-            contrast: ranged(v, "contrast", 0.0, 2.0, 1.0),
-            saturation: ranged(v, "saturation", 0.0, 2.0, 1.0),
-            temperature: ranged(v, "temperature", -1.0, 1.0, 0.0),
-            tint: ranged(v, "tint", -1.0, 1.0, 0.0),
-            lut,
-            grade,
+            exposure: c.exposure, contrast: c.contrast, saturation: c.saturation, temperature: c.temperature, tint: c.tint,
+            lut: c.lut.as_ref().map(|l| LutRef { id: l.id.clone(), intensity: l.intensity, intensity_keys: l.intensity_keyframes.clone() }),
+            grade: Grade {
+                color_match: g.color_match.as_ref().map(ColorMatch::from_core),
+                curves: Curves::from_core(&g.curves),
+                lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),
+                secondary: g.secondary.as_ref().map(Secondary::from_core),
+            },
         }
     }
     /// Only the basic correction (exposure … tint) is set.
@@ -313,11 +262,12 @@ impl Effect {
     /// None for an effect kind this app doesn't know (a newer iPad's): it is skipped, as the iPad skips
     /// `.unsupported`.
     pub fn read(v: &Value) -> Option<Effect> {
-        let kind = EffectKind::read(v.get("kind")?.as_str()?)?;
-        let saved = v.get("parameters");
+        let e: editor_core::Effect = lenient(serde_json::json!({"id": no_id(), "kind": v.get("kind")?}), v)?;
+        let kind = EffectKind::read(&e.kind)?;
+        // The core keeps every setting of the kind, a missing one at its default.
         let values = kind.parameters().iter()
-            .map(|p| Animatable::read(saved.and_then(|s| s.get(p.key)), p.default)).collect();
-        Some(Effect { kind, enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true), values })
+            .map(|p| e.parameters.get(p.key).map_or(Animatable::constant(p.default), animatable)).collect();
+        Some(Effect { kind, enabled: e.enabled, values })
     }
 
     /// A setting at a source time, inside its range; its default when unknown.
@@ -342,24 +292,14 @@ pub enum BlendMode {
 
 impl BlendMode {
     pub fn read(v: &Value) -> BlendMode {
-        match v.as_str().unwrap_or("normal") {
-            "multiply" => BlendMode::Multiply,
-            "screen" => BlendMode::Screen,
-            "overlay" => BlendMode::Overlay,
-            "softLight" => BlendMode::SoftLight,
-            "hardLight" => BlendMode::HardLight,
-            "darken" => BlendMode::Darken,
-            "lighten" => BlendMode::Lighten,
-            "colorDodge" => BlendMode::ColorDodge,
-            "colorBurn" => BlendMode::ColorBurn,
-            "difference" => BlendMode::Difference,
-            "exclusion" => BlendMode::Exclusion,
-            "add" => BlendMode::Add,
-            "hue" => BlendMode::Hue,
-            "saturation" => BlendMode::Saturation,
-            "color" => BlendMode::Color,
-            "luminosity" => BlendMode::Luminosity,
-            _ => BlendMode::Normal,
+        use core_masks::BlendMode as B;
+        match serde_json::from_value::<B>(v.clone()).unwrap_or_default() {
+            B::Normal => BlendMode::Normal, B::Multiply => BlendMode::Multiply, B::Screen => BlendMode::Screen,
+            B::Overlay => BlendMode::Overlay, B::SoftLight => BlendMode::SoftLight, B::HardLight => BlendMode::HardLight,
+            B::Darken => BlendMode::Darken, B::Lighten => BlendMode::Lighten, B::ColorDodge => BlendMode::ColorDodge,
+            B::ColorBurn => BlendMode::ColorBurn, B::Difference => BlendMode::Difference, B::Exclusion => BlendMode::Exclusion,
+            B::Add => BlendMode::Add, B::Hue => BlendMode::Hue, B::Saturation => BlendMode::Saturation,
+            B::Color => BlendMode::Color, B::Luminosity => BlendMode::Luminosity,
         }
     }
 }
@@ -371,13 +311,14 @@ pub enum MaskShape { Rectangle, Ellipse }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskMode { Cut, Blur, Pixelate }
 
-const fn p(key: &'static str, min: f64, max: f64, default: f64) -> EffectParameter { EffectParameter { key, min, max, default } }
+const fn p(m: MaskParameter) -> EffectParameter {
+    EffectParameter { key: m.key(), min: m.range().0, max: m.range().1, default: m.default_value() }
+}
 
-/// A mask's animatable numbers, in the order of `Mask::values`: key, range, default.
+/// A mask's animatable numbers, in the order of `Mask::values`: key, range, default (the core's `MaskParameter`).
 pub const MASK_PARAMETERS: [EffectParameter; 8] = [
-    p("centerX", -2.0, 2.0, 0.0), p("centerY", -2.0, 2.0, 0.0), p("width", 0.0, 4.0, 0.5), p("height", 0.0, 4.0, 0.5),
-    p("rotation", -36_000.0, 36_000.0, 0.0), p("feather", 0.0, 500.0, 20.0), p("roundness", 0.0, 1.0, 0.0),
-    p("opacity", 0.0, 1.0, 1.0),
+    p(MaskParameter::CenterX), p(MaskParameter::CenterY), p(MaskParameter::Width), p(MaskParameter::Height),
+    p(MaskParameter::Rotation), p(MaskParameter::Feather), p(MaskParameter::Roundness), p(MaskParameter::Opacity),
 ];
 
 /// A shape in the clip's own picture (it moves with the clip).
@@ -408,19 +349,18 @@ pub struct MaskAt {
 }
 
 impl Mask {
+    /// None for a mask that can't be read (it is drawn as if it weren't there).
     pub fn read(v: &Value) -> Option<Mask> {
-        let shape = match v.get("shape")?.as_str()? {
-            "ellipse" => MaskShape::Ellipse,
-            "rectangle" => MaskShape::Rectangle,
-            _ => return None,
+        let m: core_masks::Mask = lenient(serde_json::json!({"id": no_id(), "shape": v.get("shape")?}), v)?;
+        let shape = match m.shape { core_masks::MaskShape::Ellipse => MaskShape::Ellipse, core_masks::MaskShape::Rectangle => MaskShape::Rectangle };
+        let mode = match m.mode {
+            core_masks::MaskMode::Cut => MaskMode::Cut, core_masks::MaskMode::Blur => MaskMode::Blur,
+            core_masks::MaskMode::Pixelate => MaskMode::Pixelate,
         };
-        let mode = match v.get("mode").and_then(Value::as_str) {
-            Some("blur") => MaskMode::Blur,
-            Some("pixelate") => MaskMode::Pixelate,
-            _ => MaskMode::Cut,
-        };
-        let values = MASK_PARAMETERS.each_ref().map(|p| Animatable::read(v.get(p.key), p.default));
-        Some(Mask { shape, inverted: flag(v, "inverted"), mode, amount: ranged(v, "amount", 1.0, 200.0, 40.0), values })
+        let (low, high) = core_masks::Mask::AMOUNT_RANGE;
+        let amount = if m.amount.is_finite() { m.amount.clamp(low, high) } else { core_masks::Mask::DEFAULT_AMOUNT };
+        let values = MaskParameter::ALL.map(|p| animatable(m.get(p)));
+        Some(Mask { shape, inverted: m.inverted, mode, amount, values })
     }
 
     pub fn at(&self, t: Time) -> MaskAt {
@@ -458,30 +398,20 @@ impl Default for TitleAnimation {
 
 impl TitleAnimation {
     pub fn read(title: Option<&Value>) -> TitleAnimation {
-        let d = TitleAnimation::default();
-        let Some(a) = title.and_then(|t| t.get("animation")) else { return d };
-        let in_style = match a.get("inStyle").and_then(Value::as_str) {
-            Some("fade") => TitleIn::Fade,
-            Some("pop") => TitleIn::Pop,
-            Some("scaleUp") => TitleIn::ScaleUp,
-            Some("slideUp") => TitleIn::SlideUp,
-            Some("bounce") => TitleIn::Bounce,
-            Some("typewriter") => TitleIn::Typewriter,
-            Some("wordPop") => TitleIn::WordPop,
-            Some("karaoke") => TitleIn::Karaoke,
-            Some("punch") => TitleIn::Punch,
-            _ => TitleIn::None,
+        use editor_core::title::{TextAnimationStyle as In, TextOutStyle as Out};
+        let base = serde_json::to_value(editor_core::TitleAnimation::default()).unwrap_or_default();
+        let Some(a) = title.and_then(|t| t.get("animation"))
+            .and_then(|a| lenient::<editor_core::TitleAnimation>(base, a)) else { return TitleAnimation::default() };
+        let a = a.clamped();
+        let in_style = match a.in_style {
+            In::None => TitleIn::None, In::Fade => TitleIn::Fade, In::Pop => TitleIn::Pop, In::ScaleUp => TitleIn::ScaleUp,
+            In::SlideUp => TitleIn::SlideUp, In::Bounce => TitleIn::Bounce, In::Typewriter => TitleIn::Typewriter,
+            In::WordPop => TitleIn::WordPop, In::Karaoke => TitleIn::Karaoke, In::Punch => TitleIn::Punch,
         };
-        let out_style = match a.get("outStyle").and_then(Value::as_str) {
-            Some("fade") => TitleOut::Fade,
-            Some("pop") => TitleOut::Pop,
-            Some("slideDown") => TitleOut::SlideDown,
-            _ => TitleOut::None,
+        let out_style = match a.out_style {
+            Out::None => TitleOut::None, Out::Fade => TitleOut::Fade, Out::Pop => TitleOut::Pop, Out::SlideDown => TitleOut::SlideDown,
         };
-        let ten = Time::seconds(10.0);
-        let time = |k: &str, d: Time| a.get(k).and_then(Value::as_i64).map(Time).unwrap_or(d).clamped(Time::ZERO, ten);
-        TitleAnimation { in_style, out_style, in_duration: time("inDuration", d.in_duration),
-                         out_duration: time("outDuration", d.out_duration) }
+        TitleAnimation { in_style, out_style, in_duration: a.in_duration, out_duration: a.out_duration }
     }
 }
 

@@ -25,6 +25,7 @@ struct AutoCensorPanel: View {
     private struct Input: Equatable, Sendable {
         let project: Project
         let files: [UUID: Transcript]
+        let sourceStreams: [UUID: [Int]]
         let rules: CaptionCleanup
         let clipID: UUID?
     }
@@ -38,7 +39,8 @@ struct AutoCensorPanel: View {
             text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         }
         let rules = CaptionCleanup(profanity: filter, extraProfanity: list(extra), allowedWords: list(allowed))
-        return Input(project: model.project, files: store.all, rules: rules, clipID: selectedOnly ? selected : nil)
+        return Input(project: model.project, files: store.all, sourceStreams: store.confirmedMicrophones,
+                     rules: rules, clipID: selectedOnly ? selected : nil)
     }
 
     var body: some View {
@@ -61,7 +63,8 @@ struct AutoCensorPanel: View {
                         defer { applying = nil }
                         if await model.autoCensor(changes, cleanup: request.rules, pitch: pitch, level: level,
                                                   blur: blur, custom: custom, removing: removals,
-                                                  reviewed: request.project, reviewedFiles: request.files) {
+                                                  reviewed: request.project, reviewedFiles: request.files,
+                                                  sourceStreams: request.sourceStreams) {
                             dismiss()
                         } else if !Task.isCancelled {
                             error = model.message ?? "Couldn’t apply these changes."
@@ -93,7 +96,7 @@ struct AutoCensorPanel: View {
                         Text("Level \(Int(level * 100))%")
                         Slider(value: $level, in: 0...1).accessibilityLabel("Level")
                     }.frame(minHeight: 44)
-                    Text("Only transcribed audio is checked. Multi-track files use likely voice tracks and skip unknown layouts. Verify the result before sharing.")
+                    Text("Only transcribed audio is checked. Multi-track files use the microphones you chose for transcription. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
                     if choices.values.contains(.custom) || choices.values.contains(.reverse) {
                         Text("Short mono samples are saved in the project. A sound starts at its beginning and fits the word. Reversed speech can be recovered.")
@@ -131,8 +134,10 @@ struct AutoCensorPanel: View {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
             let (matches, previousEdits) = await Task.detached {
-                (request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID),
-                 request.project.previousCensors(request.files, cleanup: request.rules, clipID: request.clipID))
+                (request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID,
+                                            sourceStreams: request.sourceStreams),
+                 request.project.previousCensors(request.files, cleanup: request.rules, clipID: request.clipID,
+                                                  sourceStreams: request.sourceStreams))
             }.value
             guard !Task.isCancelled else { return }
             // Preserve explicit skips and mutes when the user adjusts word lists or caption settings.
@@ -142,7 +147,10 @@ struct AutoCensorPanel: View {
             var next: [String: WordCensor.Sound] = [:]
             for hit in matches {
                 // Keep past decisions unless the user deliberately chooses a replacement.
-                if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID {
+                if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID,
+                   let review, let before = review.project.clip(old.clipID), let after = request.project.clip(hit.clipID),
+                   review.project.censorStreams(before, sourceStreams: review.sourceStreams)
+                    == request.project.censorStreams(after, sourceStreams: request.sourceStreams) {
                     // Speaker names and IDs can change without altering a reviewed word.
                     next[hit.id] = choices[hit.id]
                 } else if !alreadyApplied(hit, in: request) {
@@ -184,7 +192,7 @@ struct AutoCensorPanel: View {
     private func alreadyApplied(_ hit: TimelineWord, in request: Input) -> Bool {
         guard let source = request.files[hit.mediaID]?.words[hit.index].range,
               let clip = request.project.clip(hit.clipID) else { return false }
-        return request.project.censorStreams(clip).allSatisfy { stream in
+        return request.project.censorStreams(clip, sourceStreams: request.sourceStreams).allSatisfy { stream in
             clip.censors?.contains(where: { $0.stream == stream && $0.source == source }) == true
         }
     }

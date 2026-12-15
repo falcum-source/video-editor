@@ -339,7 +339,10 @@ impl Editor {
     /// A media item of the project onto the timeline: on `track` at `time` if given and it fits there, else on the
     /// first free track of its kind at the playhead.
     pub fn place_media(&mut self, media: Id, track: Option<Id>, time: Option<Time>) {
-        let Some(item) = self.project().media_item(media).cloned() else { return };
+        // A subclip (Project panel) is placed with its own range; its item is the media it is part of.
+        let subclip = self.project().panel().subclip(media).is_some();
+        let item_id = self.project().panel().subclip(media).map_or(media, |s| s.media_id);
+        let Some(item) = self.project().media_item(item_id).cloned() else { return };
         let fits = |p: &Project, t: Id| p.track(t).is_some_and(|tr| Project::fits(&item, tr.kind) && !tr.locked);
         let track = match track.filter(|&t| fits(self.project(), t)) {
             Some(t) => t,
@@ -352,7 +355,14 @@ impl Editor {
         let mut placed = None;
         let ok = self.edit("Add clip", |p| {
             p.match_first_video(&item);
-            let id = p.insert(media, track, start, PlaceMode::NearestFree, true)?.id;
+            let id = if subclip {
+                p.insert_item(media, track, start, PlaceMode::NearestFree, true).map_err(|e| match e {
+                    editor_core::bins::BinError::Edit(x) => x,
+                    _ => EditError::NoSuchMedia,
+                })?.id
+            } else {
+                p.insert(media, track, start, PlaceMode::NearestFree, true)?.id
+            };
             fit_stills(p, &[id]);
             placed = Some(id);
             Ok(())

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const TRANSPORT_HEIGHT: f32 = 30.0;
+const TRANSPORT_HEIGHT: f32 = 44.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
@@ -185,12 +185,14 @@ impl Preview {
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
         let aspect = settings.width.max(1) as f32 / settings.height.max(1) as f32;
-        let room = screen.shrink(4.0);
+        let room = screen.shrink(12.0);
         let mut size = egui::vec2(room.width(), room.width() / aspect);
         if size.y > room.height() { size = egui::vec2(room.height() * aspect, room.height()); }
         let area = Rect::from_center_size(room.center(), size.max(egui::vec2(1.0, 1.0)));
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, 0, theme::MONITOR);
+        // The frame's edge, so a dark picture still shows where it ends.
+        painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, Color32::from_rgb(28, 33, 44)), egui::StrokeKind::Outside);
         painter.rect_filled(area, 0, Color32::BLACK);
         self.profile_step(editor);
         let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
@@ -202,6 +204,8 @@ impl Preview {
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
         if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
+        ui.painter().rect_filled(transport, 0, theme::SURFACE);
+        ui.painter().hline(transport.x_range(), transport.min.y + 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
         area
@@ -381,8 +385,16 @@ impl Preview {
             self.waiting = None;
             // Low in the frame, so a title over it stays readable.
             let at = egui::pos2(area.center().x, area.max.y - area.height() * 0.18);
-            painter.text(at - egui::vec2(0.0, 11.0), Align2::CENTER_CENTER, "Media missing", FontId::proportional(18.0), theme::TEXT);
-            painter.text(at + egui::vec2(0.0, 12.0), Align2::CENTER_CENTER, &item.file_name, FontId::proportional(13.0), theme::TEXT_DIM);
+            // A dark card with a warning icon, the words and the file's name.
+            let name = painter.layout_no_wrap(item.file_name.clone(), FontId::proportional(12.0), theme::TEXT_DIM);
+            let card = Rect::from_center_size(at, egui::vec2(name.size().x.max(150.0) + 64.0, 58.0));
+            painter.rect_filled(card, theme::PANEL_RADIUS, Color32::from_rgba_unmultiplied(18, 22, 30, 225));
+            painter.rect_stroke(card, theme::PANEL_RADIUS, egui::Stroke::new(1.0_f32, theme::AMBER.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+            let icon = egui::pos2(card.min.x + 26.0, card.center().y);
+            painter.circle_filled(icon, 14.0, Color32::from_rgb(66, 50, 22));
+            painter.text(icon, Align2::CENTER_CENTER, super::icons::ALERT, FontId::proportional(15.0), theme::AMBER);
+            painter.text(egui::pos2(card.min.x + 50.0, card.center().y - 9.0), Align2::LEFT_CENTER, "Media missing", theme::bold(14.0), theme::TEXT);
+            painter.galley(egui::pos2(card.min.x + 50.0, card.center().y + 2.0), name, theme::TEXT_DIM);
             return;
         }
         let source = clip.source_time(t);
@@ -550,14 +562,14 @@ struct TransportFit {
     frame_steps: bool,
 }
 
-const PLAY_SIZE: f32 = 26.0;
+const PLAY_SIZE: f32 = 32.0;
 const METER_WIDTH: f32 = 12.0;
 
 impl TransportFit {
     const ALL: [TransportFit; 5] = [
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: true, centred: true, frame_steps: true },
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: false, centred: true, frame_steps: true },
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 13.0, total: false, centred: false, frame_steps: true },
+        TransportFit { button: 28.0, gap: 4.0, timecode_size: 17.0, total: true, centred: true, frame_steps: true },
+        TransportFit { button: 26.0, gap: 2.0, timecode_size: 16.0, total: false, centred: true, frame_steps: true },
+        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: false, centred: false, frame_steps: true },
         TransportFit { button: 22.0, gap: 0.0, timecode_size: 12.0, total: false, centred: false, frame_steps: false },
         TransportFit { button: 20.0, gap: 0.0, timecode_size: 11.0, total: false, centred: false, frame_steps: false },
     ];
@@ -601,13 +613,13 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let (fit, x) = chosen;
 
     let row = |r: Rect, ui: &mut egui::Ui| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let mut left = row(rect.shrink2(egui::vec2(8.0, 0.0)), ui);
-    let tc = left.label(RichText::new(now).monospace().size(fit.timecode_size).color(theme::ACCENT))
+    let mut left = row(rect.shrink2(egui::vec2(10.0, 0.0)), ui);
+    let tc = left.label(RichText::new(now).font(theme::timecode(fit.timecode_size)).color(theme::ACCENT))
         .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
     tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", rate.timecode(editor.playhead()))));
     if fit.total {
         left.add_space(-left.spacing().item_spacing.x);
-        left.label(RichText::new(total).monospace().size(11.0).color(theme::TEXT_DIM)).on_hover_text("The length of the project");
+        left.label(RichText::new(total).font(theme::timecode(11.0)).color(theme::TEXT_FAINT)).on_hover_text("The length of the project");
     }
 
     let controls = Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2(fit.controls_width(), rect.height()));
@@ -623,7 +635,7 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     if transport_button(&mut c, icons::LAST, "Next marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
     if transport_button(&mut c, icons::SKIP_FORWARD, "Go to the end (End)", true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
@@ -634,8 +646,8 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
 }
 
 fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { theme::TEXT_DIM }))
-        .frame_when_inactive(false).min_size(egui::vec2(width, theme::CONTROL)));
+    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { theme::TEXT_FAINT }))
+        .frame_when_inactive(false).corner_radius(width / 2.0).min_size(egui::vec2(width, width.max(theme::CONTROL))));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     r.on_hover_text(label)
 }
@@ -644,14 +656,16 @@ fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, w
 fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     let label = if playing { "Pause (Space)" } else { "Play (Space)" };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
-    let fill = if r.hovered() { Color32::from_rgb(44, 66, 98) } else { Color32::from_rgb(33, 50, 74) };
+    // A light-blue disc with a dark symbol: the one button the eye should find first.
+    let fill = if r.is_pointer_button_down_on() { Color32::from_rgb(130, 184, 238) } else if r.hovered() { Color32::from_rgb(190, 226, 255) } else { theme::ACCENT_FILL };
     let p = ui.painter();
+    p.circle_filled(rect.center() + egui::vec2(0.0, 1.5), PLAY_SIZE / 2.0, Color32::from_black_alpha(90));
     p.circle_filled(rect.center(), PLAY_SIZE / 2.0, fill);
-    if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
+    if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 + 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
     // The play triangle looks centred a little right of the middle.
     let nudge = if playing { 0.0 } else { 1.5 };
-    p.text(rect.center() + egui::vec2(nudge * 0.6, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(13.0), theme::ACCENT);
+    p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
+        FontId::proportional(15.0), theme::BG);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }

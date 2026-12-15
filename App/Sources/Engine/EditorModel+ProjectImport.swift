@@ -19,8 +19,7 @@ extension EditorModel {
 
     /// Relinks every missing file whose name (`names`: media id to the original file's name) is found in a folder
     /// or the folders in it, ignoring case, with or without its extension. The folder's access (Files app) stays
-    /// open until all are done. Returns notes for the user: clips changed to fit a file, files that couldn't be
-    /// used, names several files matched. How many were linked is `names.count` minus what is still unlinked.
+    /// open until all are done. Report ambiguous matches and any files that need individual review.
     @MainActor
     func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String] {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -30,13 +29,20 @@ extension EditorModel {
             try FolderIndex(folder)
         }.value
         var notes: [String] = []
+        let missing = await missingMediaFiles()
+        let offline = Set(missing.map(\.id))
+        let byName = Dictionary(grouping: missing) { (names[$0.id] ?? $0.name).lowercased() }
         // In name order, so the notes come in an order the user can follow.
         for (id, name) in names.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
-            guard let item = project.mediaItem(id), item.fileName.isEmpty else { continue }
-            let matches = found.files(named: name)
+            guard !Task.isCancelled, !isGone else { throw CancellationError() }
+            guard let item = rootProject.mediaItem(id), offline.contains(id) else { continue }
+            // A moved project often still contains the original UUID-named copies.
+            let stored = item.fileName.isEmpty ? [] : found.files(named: item.fileName)
+            let matches = stored.isEmpty ? found.files(named: name) : stored
             guard let file = matches.first else { continue }
-            if matches.count > 1 {
-                notes.append("Several files are named \(name); used \(found.relativePath(file)).")
+            if matches.count > 1 || (stored.isEmpty && (byName[name.lowercased()]?.count ?? 0) > 1) {
+                notes.append("Several matches for \(name). Use Locate to choose the right file.")
+                continue
             }
             if let changes = await relink(mediaID: id, to: file) {
                 notes.append(contentsOf: changes)
@@ -84,7 +90,7 @@ private struct FolderIndex: Sendable {
     static let maxFiles = 50_000
 
     let root: URL
-    /// Lower-cased full name ("a001c003.mov") to the files with it, shallowest first.
+    /// Lower-cased full name ("a001c003.mov") to the files with it.
     private var byName: [String: [URL]] = [:]
     /// Lower-cased name without its extension ("a001c003").
     private var byStem: [String: [URL]] = [:]
@@ -108,13 +114,6 @@ private struct FolderIndex: Sendable {
             byName[name, default: []].append(file)
             byStem[(name as NSString).deletingPathExtension, default: []].append(file)
         }
-        // The enumerator goes folder by folder, not level by level: shallowest first, then by path.
-        let order: (URL, URL) -> Bool = { a, b in
-            let da = a.pathComponents.count, db = b.pathComponents.count
-            return da != db ? da < db : a.path.localizedStandardCompare(b.path) == .orderedAscending
-        }
-        byName = byName.mapValues { $0.sorted(by: order) }
-        byStem = byStem.mapValues { $0.sorted(by: order) }
     }
 
     /// The files that match a name: the same full name first; otherwise the same name without the extension
@@ -124,13 +123,7 @@ private struct FolderIndex: Sendable {
         guard !wanted.isEmpty else { return [] }
         if let exact = byName[wanted] { return exact }
         let stem = (wanted as NSString).deletingPathExtension
-        return byStem[stem] ?? byStem[wanted] ?? []
+        return byStem[wanted] ?? byStem[stem] ?? []
     }
 
-    /// The file's place under the chosen folder, for notes.
-    func relativePath(_ file: URL) -> String {
-        let base = root.standardizedFileURL.pathComponents, path = file.standardizedFileURL.pathComponents
-        guard path.starts(with: base) else { return file.lastPathComponent }
-        return path.dropFirst(base.count).joined(separator: "/")
-    }
 }

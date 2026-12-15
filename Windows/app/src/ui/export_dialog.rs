@@ -168,7 +168,7 @@ impl ExportDialog {
         let encoders = &self.encoders;
         let running = matches!(stage, Stage::Running { .. } | Stage::Saving(..));
         let modal = egui::Modal::new(egui::Id::new("export-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2))
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {
@@ -506,7 +506,7 @@ fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
 /// A group's name in the settings grid, across both columns.
 fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
-    ui.label(RichText::new(name).strong().color(theme::ACCENT));
+    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), theme::ACCENT, 1.2));
     ui.end_row();
 }
 

@@ -33,12 +33,35 @@ a clip's look as typed core rules. Releases publish to the Releases page and the
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
-1. Screens for beats/scenes/silence (core and app analysis are in: `analysis/{beats,scenes,silence,sound_sync}.rs`):
-   "Detect beats" adding markers, "Split at scene cuts", "Remove silences", "Sync by sound" for multicam.
-2. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
-3. Duplicate for a multi-selection; Recent projects' first-frame thumbnails.
-4. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
-   the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
+Take the first item nobody has claimed: write your branch after it in a commit of its own, push that commit to your
+branch at once, and tell the lead. Claimed items show their branch in brackets. Done items are struck out.
+1. Screens for beats/scenes/silence: "Detect beats" adding markers, "Split at scene cuts", "Remove silences",
+   "Sync by sound" for multicam (core and app analysis are in `analysis/`).
+2. On-preview transform handles (position, scale, rotation, anchor) and mask drawing on the Program monitor [win-curves].
+3. Keyframe graph editor with bezier handles (value and speed graphs, like Premiere) [win-looks-core + win-curves].
+4. Audio effects UI and a microphone picker [win-mixer-nesting-ui].
+5. Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink [win-analysis-ui].
+6. Still/GIF export, FCPXML/EDL export, chapters, burn-in [win-core-analysis].
+7. Command palette, Source as its own dock panel, real OS windows for floating panels [win-docking].
+8. Blend mode picker, speed ramp/freeze controls, marquee select, trim readout [win-parity].
+9. Bins, edit by transcript, graphics templates browser [win-screens].
+10. Every effect and transition on the card [win-gpu-render]; 4K playback, scrub latency, A/V sync [win-gpu-decode].
+11. Graphics templates, audio streams, censors, chapters, ActionList in Windows/core [win-core-edits].
+12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours [win-core-analysis].
+13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display.
+14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters.
+15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports.
+16. Proxies: make them in the background with progress, a toggle on the Program monitor, relink to originals.
+17. Captions: style presets, word-by-word highlight (karaoke), burn-in, SRT/VTT round trip.
+18. Colour: Lumetri-like sections (Basic, Creative, Curves, Wheels, HSL secondary, Vignette) with the scopes beside.
+19. Audio: loudness normalise to -14 LUFS on export, ducking music under speech, noise reduction.
+20. Undo history panel; autosave status in the status bar; crash-report window that shows the last log.
+21. Keyboard shortcut editor: search, conflicts warning, Premiere / Final Cut presets, import/export of a key map.
+22. Accessibility and scale: UI scale 90–150 % in Preferences, high-contrast option, every control keyboard-reachable.
+23. Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller.
+24. Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up.
+25. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel,
+    AMD), the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

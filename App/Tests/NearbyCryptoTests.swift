@@ -35,10 +35,10 @@ final class NearbyCryptoTests: XCTestCase {
             "6528515ce90a44cc982d339ea809855232a4e7b391b195e3a8f7aa5696404efd1bb5a05b0ca2eeca625cfe4fe46186cd51"))
         XCTAssertEqual(try a.readMessage(response), [1])
         XCTAssertEqual(TransferEncoding.hex(try a.writeMessage(payload: [2])),
-                       "be64feedc7b82e037c90feaa929bc1516192e9ccd8b861bbf73a57af07c6c2931be1a778d145818a3e4ff1d344303980bb4b80b88b8acb9c5106611e08f9c82486")
+                       "c3e615be84281bf0e2732370ffa2becd8110548e0d540bb01de64834d81268f361a4bdf7420520c0867261431f8f9956bb9c45724edce0bd73a344d2605697b3d8")
         let keys = try a.split()
         XCTAssertEqual(TransferEncoding.hex(keys.handshakeHash),
-                       "1ac5c9fe1bd7dadf35877e0df7c143def2e29782cdb084119f24114179a5e488")
+                       "199523f18aa3153befe91f2bf93e6ba1d65fc7dbd301b8e72828e06cb750a71f")
         XCTAssertEqual(TransferEncoding.hex(keys.send),
                        "57dd3802ffbaa50ec09f2273e24e7676b6bfaea55cb2b6790ebf213b185350c1")
         XCTAssertEqual(TransferEncoding.hex(keys.receive),

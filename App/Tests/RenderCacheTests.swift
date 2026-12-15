@@ -183,6 +183,22 @@ final class RenderCacheEngineTests: XCTestCase {
                        RenderSubstitution.mediaID)
     }
 
+    func testCacheRejectsRoughReverseFramesAndStaleRelinkedMedia() async throws {
+        let (project, library, _, _) = try await demo()
+        let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)
+        let clip = try XCTUnwrap(project.videoTracks.first?.clips.first)
+        XCTAssertTrue(RenderCacheController.sourcesReady(project, range: unit.range, library: library))
+        var reversed = project
+        _ = try reversed.setReversed(clip.id, true)
+        XCTAssertFalse(RenderCacheController.sourcesReady(reversed, range: unit.range, library: library))
+
+        var relinked = project
+        let index = try XCTUnwrap(project.media.firstIndex { $0.id == clip.mediaID })
+        let replacement = try XCTUnwrap(project.media.first { $0.kind == .video && $0.id != clip.mediaID })
+        relinked.media[index].fileName = replacement.fileName
+        XCTAssertFalse(RenderCacheController.sourcesReady(relinked, range: unit.range, library: library))
+    }
+
     // MARK: Rendering
 
     func testRenderingAUnitWritesItsFileAtTheCacheSize() async throws {
@@ -241,6 +257,16 @@ final class RenderCacheEngineTests: XCTestCase {
     }
 
     // MARK: Files
+
+    func testEvictionSkipsOtherProjectsActiveWriters() throws {
+        let a = RenderCacheStore(projectID: UUID(), root: root)
+        let b = RenderCacheStore(projectID: UUID(), root: root)
+        try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
+        let work = b.partialURL(for: "work-" + UUID().uuidString)
+        try Data(count: 4096).write(to: work)
+        a.evict(limit: 0, keep: [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: work.path))
+    }
 
     func testStoreKeepsFinishedFilesAndEvictsTheOldest() throws {
         let cacheRoot = root.appendingPathComponent("Render")
