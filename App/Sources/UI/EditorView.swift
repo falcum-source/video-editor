@@ -37,8 +37,9 @@ struct EditorView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = geometry.size
-            let horizontal = size.width > size.height
+            // Choose the device layout before reserving space for the fixed project bar.
+            let horizontal = geometry.size.width > geometry.size.height
+            let size = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - 44))
             let sideBySide = horizontal && size.width >= 565 && UIDevice.current.userInterfaceIdiom == .phone
             let docked = horizontal && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 720
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
@@ -51,7 +52,7 @@ struct EditorView: View {
             let standard = layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
                     if timeline {
-                        sequence(docked: docked, compact: sideBySide, horizontal: horizontal)
+                        sequence(docked: docked, compact: sideBySide)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Studio.panel)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
@@ -77,7 +78,7 @@ struct EditorView: View {
                                             mediaList
                                         } else {
                                             if !sideBySide {
-                                                panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                                panelHeader("Program", note: resolution, panel: .monitor)
                                             }
                                             preview
                                         }
@@ -121,6 +122,11 @@ struct EditorView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
                 }
             }
+            .padding(.top, 44)
+            .overlay(alignment: .top) {
+                projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
+                    .disabled(showVoiceOver)
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
@@ -128,6 +134,7 @@ struct EditorView: View {
                 MediaImportProgress(progress: model.pasteProgress.isRunning ? model.pasteProgress : model.galleryImport)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     .padding(8)
+                    .padding(.top, 44)
                     .allowsHitTesting(false)
             }
         }
@@ -196,14 +203,14 @@ struct EditorView: View {
                 mediaList
             case .program:
                 VStack(spacing: 0) {
-                    panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                    panelHeader("Program", note: resolution, panel: .monitor, arranged: true)
                         .modifier(PanelToolbar(scroll: true))
                         .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
             case .sequence:
-                sequence(docked: true, compact: false, horizontal: true)
+                sequence(docked: true, compact: false, arranged: true)
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
@@ -237,29 +244,44 @@ struct EditorView: View {
         return true
     }
 
-    private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "circle.grid.2x2.fill")
-                .foregroundStyle(.secondary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .modifier(PanelTabDrag(pane: panel == .monitor ? .program : .sequence, fallback: panel.rawValue))
-                .accessibilityLabel("Move \(title)")
-                .accessibilityHint("Drag onto another panel or use the Layout menu.")
-            if panel == .monitor {
-                Button(action: showProjects) {
-                    Image(systemName: "house").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Back to projects")
-                .disabled(cannotLeaveProject)
+    private func projectBar(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button(action: showProjects) {
+                Image(systemName: "house")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .frame(minHeight: 36)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Studio.sky).frame(height: 2)
-                }
+            .accessibilityLabel("Back to projects")
+            .disabled(cannotLeaveProject || model.isDragging)
+            Divider().frame(height: 18)
+            Text(model.project.name)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.leading, 5)
                 .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            AutoCaptionButton(model: model, showsLabel: docked)
+            Divider().frame(height: 18)
+            layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
+        }
+        .tint(Studio.sky)
+        .frame(height: 44)
+        .background(Studio.canvas)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func panelHeader(_ title: String, note: String, panel: Panel, arranged: Bool = false) -> some View {
+        let pane: EditorPane = panel == .monitor ? .program : .sequence
+        let movable = !arranged || arrangement.usesOriginalHeader(pane)
+        return HStack(spacing: 4) {
+            if movable {
+                WorkspaceTab(title: title, selected: true)
+                    .modifier(PanelTabDrag(pane: pane, fallback: panel.rawValue))
+                    .accessibilityLabel("Move \(title)")
+                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                    .accessibilityAddTraits(.isHeader)
+            }
             Spacer(minLength: 4)
             if panel == .monitor {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: note)
@@ -282,8 +304,11 @@ struct EditorView: View {
 
     private func inspector(width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Effect Controls").font(.caption.bold()).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 0) {
+                WorkspaceTab(title: "Effect Controls", selected: true)
+                    .modifier(PanelTabDrag(pane: .controls))
+                    .accessibilityHint("Drag to move this panel.")
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button {
                     dockEffects = false
@@ -293,9 +318,7 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
-            .modifier(PanelTabDrag(pane: .controls))
-            .padding(.leading, 12)
-            .overlay(alignment: .bottom) { Rectangle().fill(Studio.sky).frame(height: 2) }
+            .background(Studio.canvas)
             effectsPanel(controls: true, paired: true)
         }
         .background(Studio.panel)
@@ -324,7 +347,8 @@ struct EditorView: View {
     private func tabs(first: Tab, separate: Bool = false) -> some View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
         return GeometryReader { area in
-            let narrow = area.size.width < 225 && !separate
+            let movable = first == .project
+            let narrow = area.size.width < (movable ? 274 : 228) && !separate
             HStack(spacing: 0) {
                 ForEach(items, id: \.self) { item in
                     let paired = separate || (first == .timeline && splitEffects)
@@ -333,41 +357,27 @@ struct EditorView: View {
                     Button {
                         tab = item
                     } label: {
-                        Group {
-                            if narrow && item != .effects {
-                                Image(systemName: item == .controls ? "slider.horizontal.3" : "rectangle.stack")
-                            } else {
-                                Text(item.rawValue)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(active ? Color.white : Studio.muted)
-                        .padding(.horizontal, narrow ? 3 : 8)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(active ? Studio.card : Color.clear)
-                        .overlay(alignment: .bottom) {
-                            if active { Rectangle().fill(Studio.sky).frame(height: 2) }
-                        }
-                        .contentShape(Rectangle())
+                        let symbol = item == .controls ? "slider.horizontal.3" : "rectangle.stack"
+                        WorkspaceTab(title: item.rawValue, selected: active, movable: movable,
+                                     compactSymbol: narrow && item != .effects ? symbol : nil)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.rawValue)
+                    .accessibilityHint(movable ? "Drag to a divider to insert, a tab bar to group or a panel to swap." : "")
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .modifier(PanelTabDrag(pane: first == .project ? EditorPane(rawValue: item.rawValue) : nil))
                 }
             }
         }
         .frame(height: 44)
-        .overlay(alignment: .bottom) { Divider() }
+        .background(Studio.canvas)
     }
 
-    private func sequence(docked: Bool, compact: Bool, horizontal: Bool) -> some View {
+    private func sequence(docked: Bool, compact: Bool, arranged: Bool = false) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if docked {
-                    panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
+                    panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence, arranged: arranged)
                 } else {
                     tabs(first: .timeline)
                 }
@@ -381,12 +391,10 @@ struct EditorView: View {
                     }
                     .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
                 }
-                if docked { AutoCaptionButton(model: model, showsLabel: true) }
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id),
                    !model.project.tracks[location.track].locked {
                     ClipLinkAction(model: model, clip: clip, compact: true)
                 }
-                layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
             }
             .modifier(PanelToolbar(scroll: docked && !dockData.isEmpty))
             .padding(.trailing, docked && !dockData.isEmpty && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
@@ -397,7 +405,7 @@ struct EditorView: View {
                     effectsPanel(controls: tab == .controls)
                 }
             } else {
-                EditorTools(model: model, showsTitles: !compact, docked: docked, openVoiceOver: { showVoiceOver = true })
+                EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
@@ -513,34 +521,32 @@ struct EditorView: View {
     }
 
     private func mediaTab(photos: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            Text(photos ? "Gallery" : "Project media")
-                .font(.footnote.weight(.semibold))
-                .fixedSize()
+        let selected = browsePhotos == photos
+        return ViewThatFits(in: .horizontal) {
+            Text(photos ? "Gallery" : "Project media").fixedSize()
             Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
         }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(selected ? Color.white : Studio.muted)
+        .padding(.horizontal, 7)
+        .frame(height: 28)
+        .background(selected ? Studio.header : Color.clear, in: .rect(cornerRadius: 4))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private var browserContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Image(systemName: "circle.grid.2x2.fill")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .modifier(PanelTabDrag(pane: .project, fallback: Panel.browser.rawValue))
-                    .accessibilityLabel("Move media browser")
                 ForEach([true, false], id: \.self) { photos in
                     Button { browsePhotos = photos } label: {
                         mediaTab(photos: photos)
-                            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                            .background(browsePhotos == photos ? Studio.sky.opacity(0.18) : Color.clear)
-                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(photos ? "Gallery" : "Project media")
                     .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
                 }
+                Spacer(minLength: 0)
                 MediaPasteButton(model: model, identifier: "browser.paste")
             }
             Divider()
