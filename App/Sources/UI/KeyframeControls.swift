@@ -1,5 +1,33 @@
+import Combine
 import EditorCore
 import SwiftUI
+
+// Values change once per project frame. A diamond with no keys only needs
+// to refresh when the playhead enters or leaves the clip.
+struct AnimatedReadout<Content: View>: View {
+    let clock: PlayheadClock
+    let rate: FrameRate
+    let clip: Clip
+    let animated: Bool
+    var followEdges = false
+    @ViewBuilder let content: (Time) -> Content
+    @State private var displayed: Time?
+
+    var body: some View {
+        let start = clip.start, end = clip.end
+        let ticks = animated || followEdges ? clock.$time.eraseToAnyPublisher() : Empty<Time, Never>().eraseToAnyPublisher()
+        let frames = ticks.map { [rate, animated] time -> Time in
+            let now = rate.snap(time)
+            if now < start { return start - rate.frame }
+            if now > end { return end + rate.frame }
+            return animated ? now : start
+        }.removeDuplicates()
+        content(displayed ?? rate.snap(clock.time))
+            .onReceive(frames) { frame in
+                if displayed != frame { displayed = frame }
+            }
+    }
+}
 
 struct EffectKeyframes: View {
     let model: EditorModel
@@ -14,7 +42,7 @@ struct EffectKeyframes: View {
 
 struct ClipAdjustment: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let property: ClipProperty
     let name: String
@@ -24,17 +52,24 @@ struct ClipAdjustment: View {
 
     @FocusState private var focused: Bool
     @State private var draft = ""
+    @State private var focusedAt: Time?
 
     var body: some View {
         let track = KeyframeTrack.property(property)
-        let time = model.project.settings.frameRate.snap(player.time)
-        let value = track.value(in: clip, at: player.time)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: focused || !track.keys(in: clip).isEmpty) { frame in
+            controls(track, at: frame)
+        }
+    }
+
+    private func controls(_ track: KeyframeTrack, at time: Time) -> some View {
+        let value = track.value(in: clip, at: time)
         let disabled = !track.keys(in: clip).isEmpty && !(clip.start...clip.end).contains(time)
         let slider = Binding<Double>(get: { min(max(value, limits.lowerBound), limits.upperBound) }, set: { updated in
             focused = false
             ClipValues.apply([property: updated], to: clip.id, at: time, name: name, model: model)
         })
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if property == .volume {
                 LabeledContent(name, value: value.formatted(.percent.precision(.fractionLength(0))))
             } else {
@@ -47,7 +82,9 @@ struct ClipAdjustment: View {
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: name)
         }
         .onChange(of: clip.id) { _, _ in focused = false }
-        .onChange(of: time) { _, _ in focused = false }
+        .onChange(of: time) { _, _ in
+            if let focusedAt, focusedAt != model.project.settings.frameRate.snap(player.time) { focused = false }
+        }
     }
 
     private func numberField(_ value: Double, at time: Time) -> some View {
@@ -79,6 +116,7 @@ struct ClipAdjustment: View {
                 .onChange(of: focused) { _, active in
                     draft = ""
                     if active { model.player.pause() }
+                    focusedAt = active ? model.project.settings.frameRate.snap(player.time) : nil
                 }
                 .onSubmit { commit() }
             Text(percent ? "%" : "°")
@@ -95,17 +133,22 @@ struct ClipAdjustment: View {
 
 struct KeyframeControls: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let track: KeyframeTrack
     let name: String
 
     var body: some View {
-        let rate = model.project.settings.frameRate
-        let now = rate.snap(player.time)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: !track.keys(in: clip).isEmpty, followEdges: true) { now in
+            controls(at: now)
+        }
+    }
+
+    private func controls(at now: Time) -> some View {
         let keys = track.keys(in: clip)
         let (previous, current, next) = track.neighbours(in: clip, at: now, project: model.project)
-        ViewThatFits(in: .horizontal) {
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 navigation(previous, next, now: now, filled: current != nil)
                 if !keys.isEmpty { options(now, current: current) }
@@ -182,8 +225,11 @@ struct KeyframeControls: View {
         .accessibilityLabel("\(name) keyframe options")
     }
 
-    private func toggle(_ time: Time, filled: Bool) {
+    private func toggle(_ displayed: Time, filled: Bool) {
         model.player.pause()
+        // The unanimated diamond represents the whole clip. Read the actual frame on tap.
+        let time = track.keys(in: clip).isEmpty ? model.project.settings.frameRate.snap(player.time) : displayed
+        guard (clip.start...clip.end).contains(time) else { return }
         let value = track.value(in: clip, at: time)
         model.edit(filled ? "Remove keyframe" : "Add keyframe") {
             switch track {
