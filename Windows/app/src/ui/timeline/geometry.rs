@@ -1,15 +1,20 @@
 //! The timeline's arithmetic, kept apart from drawing so it can be tested: where a time is on screen and back,
 //! zooming around a point, the ruler's steps and labels, which rows the tracks take.
 
-use editor_core::{Clip, FrameRate, Project, Time, TrackKind};
+use editor_core::{Clip, FrameRate, Id, Project, Time, TrackKind};
 use std::ops::Range;
 
-pub const HEADER_WIDTH: f32 = 150.0;
-pub const RULER_HEIGHT: f32 = 42.0;
-pub const VIDEO_ROW: f32 = 58.0;
-pub const AUDIO_ROW: f32 = 54.0;
+pub const HEADER_WIDTH: f32 = 132.0;
+pub const RULER_HEIGHT: f32 = 30.0;
+pub const VIDEO_ROW: f32 = 48.0;
+pub const AUDIO_ROW: f32 = 40.0;
+/// How short and how tall a track can be dragged.
+pub const MIN_ROW: f32 = 24.0;
+pub const MAX_ROW: f32 = 220.0;
+/// How near (in pixels) to a track's bottom edge the pointer resizes the track.
+pub const ROW_EDGE_PIXELS: f32 = 3.0;
 /// Space between the video tracks and the audio tracks.
-pub const SECTION_GAP: f32 = 6.0;
+pub const SECTION_GAP: f32 = 4.0;
 /// Pixels per second, from a whole hour on a wide screen to single frames several pixels wide.
 pub const MIN_ZOOM: f64 = 0.5;
 pub const MAX_ZOOM: f64 = 4000.0;
@@ -103,22 +108,38 @@ pub struct Row {
     pub height: f32,
 }
 
+/// The rows at their usual heights: see `sized_rows`.
+#[cfg(test)]
+pub fn rows(project: &Project) -> (Vec<Row>, f32) { sized_rows(project, |_| None) }
+
 /// The rows: video tracks first with the top layer on top (the project lists them lowest first), then the audio
-/// tracks in order. Gives the rows and their total height.
-pub fn rows(project: &Project) -> (Vec<Row>, f32) {
+/// tracks in order, each as tall as `height` says (dragged by hand) or its kind's usual height. Gives the rows and
+/// their total height.
+pub fn sized_rows(project: &Project, height: impl Fn(Id) -> Option<f32>) -> (Vec<Row>, f32) {
     let mut out = vec![];
     let mut y = 0.0;
+    let h = |i: usize, usual: f32| height(project.tracks[i].id).map_or(usual, clamp_row);
     let videos: Vec<usize> = (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Video).collect();
     for &i in videos.iter().rev() {
-        out.push(Row { track: i, top: y, height: VIDEO_ROW });
-        y += VIDEO_ROW;
+        let height = h(i, VIDEO_ROW);
+        out.push(Row { track: i, top: y, height });
+        y += height;
     }
     y += SECTION_GAP;
     for i in (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Audio) {
-        out.push(Row { track: i, top: y, height: AUDIO_ROW });
-        y += AUDIO_ROW;
+        let height = h(i, AUDIO_ROW);
+        out.push(Row { track: i, top: y, height });
+        y += height;
     }
     (out, y)
+}
+
+/// A track height kept between the smallest and the tallest a track may be.
+pub fn clamp_row(h: f32) -> f32 { if h.is_finite() { h.clamp(MIN_ROW, MAX_ROW) } else { VIDEO_ROW } }
+
+/// The row whose bottom edge is at a height in the tracks area (within a few pixels), for resizing it.
+pub fn row_edge_at(rows: &[Row], y: f32) -> Option<Row> {
+    rows.iter().copied().find(|r| (r.top + r.height - y).abs() <= ROW_EDGE_PIXELS)
 }
 
 /// The row at a height in the tracks area, if any.
@@ -156,7 +177,6 @@ pub fn snap_move(start: Time, length: Time, points: &[Time], tolerance: Time) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::Id;
 
     fn secs(s: f64) -> Time { Time::seconds(s) }
 
@@ -228,6 +248,23 @@ mod tests {
         assert_eq!(height, 2.0 * VIDEO_ROW + SECTION_GAP + 2.0 * AUDIO_ROW);
         assert_eq!(row_at(&rows, VIDEO_ROW + 1.0).map(|r| r.track), Some(rows[1].track));
         assert_eq!(row_at(&rows, 2.0 * VIDEO_ROW + 1.0), None);
+    }
+
+    #[test]
+    fn tracks_can_be_resized() {
+        let mut p = Project::new("t");
+        p.add_track(TrackKind::Audio);
+        let v1 = p.tracks[0].id;
+        let (rows, total) = sized_rows(&p, |id| (id == v1).then_some(100.0));
+        assert_eq!(rows[0].height, 100.0);
+        assert_eq!(total, 100.0 + SECTION_GAP + 2.0 * AUDIO_ROW);
+        assert_eq!(row_edge_at(&rows, 101.0).map(|r| r.track), Some(rows[0].track));
+        assert_eq!(row_edge_at(&rows, 50.0), None);
+        // Too small or too tall stays within the limits.
+        let (rows, _) = sized_rows(&p, |_| Some(2.0));
+        assert!(rows.iter().all(|r| r.height == MIN_ROW));
+        assert_eq!(clamp_row(1000.0), MAX_ROW);
+        assert_eq!(clamp_row(f32::NAN), VIDEO_ROW);
     }
 
     #[test]

@@ -9,17 +9,26 @@
 mod dsp;
 pub mod keyframes;
 mod loudness;
+pub mod meter;
+pub mod repair;
 
 pub use keyframes::{Animatable, Easing, Keyframe};
-pub use loudness::{Loudness, VolumeCurve};
+pub use loudness::{timeline_time_at_source, Loudness, VolumeCurve};
+pub use meter::{LoudnessMeter, LoudnessReport, LoudnessTarget, TruePeakLimiter};
+pub use repair::NoiseProfile;
 
 use dsp::{Biquad, Coefficients, Compressor, Delay, NoiseGate, PitchShifter, Reverb, Shape};
+use repair::{DeEsser, DeHummer, SpectralDenoiser};
 use editor_core::{Clip, Time};
 use serde_json::Value;
 
 /// The kinds of effect on a clip's sound, as saved (`AudioEffectKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AudioEffectKind { Equalizer, HighPass, LowPass, Compressor, NoiseGate, Reverb, Delay, Pitch, VoiceEnhance }
+pub enum AudioEffectKind {
+    Equalizer, HighPass, LowPass, Compressor, NoiseGate, Reverb, Delay, Pitch, VoiceEnhance,
+    /// Noise reduction, de-esser and hum removal (repair.rs).
+    Denoise, DeEss, DeHum,
+}
 
 /// One setting of an effect: its key as saved, its range and its default.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,10 +37,10 @@ pub struct Parameter { pub key: &'static str, pub min: f64, pub max: f64, pub de
 const fn p(key: &'static str, min: f64, max: f64, default: f64) -> Parameter { Parameter { key, min, max, default } }
 
 impl AudioEffectKind {
-    pub const ALL: [AudioEffectKind; 9] = [
+    pub const ALL: [AudioEffectKind; 12] = [
         AudioEffectKind::Equalizer, AudioEffectKind::HighPass, AudioEffectKind::LowPass, AudioEffectKind::Compressor,
         AudioEffectKind::NoiseGate, AudioEffectKind::Reverb, AudioEffectKind::Delay, AudioEffectKind::Pitch,
-        AudioEffectKind::VoiceEnhance,
+        AudioEffectKind::VoiceEnhance, AudioEffectKind::Denoise, AudioEffectKind::DeEss, AudioEffectKind::DeHum,
     ];
 
     /// The name it is saved under.
@@ -46,6 +55,9 @@ impl AudioEffectKind {
             AudioEffectKind::Delay => "delay",
             AudioEffectKind::Pitch => "pitch",
             AudioEffectKind::VoiceEnhance => "voiceEnhance",
+            AudioEffectKind::Denoise => "denoise",
+            AudioEffectKind::DeEss => "deEss",
+            AudioEffectKind::DeHum => "deHum",
         }
     }
 
@@ -70,6 +82,12 @@ impl AudioEffectKind {
                                         p("mix", 0.0, 1.0, 0.3)],
             AudioEffectKind::Pitch => &[p("semitones", -12.0, 12.0, 0.0)],
             AudioEffectKind::VoiceEnhance => &[p("amount", 0.0, 1.0, 0.5)],
+            // How far the noise comes down: 0 nothing, 1 up to 30 dB.
+            AudioEffectKind::Denoise => &[p("amount", 0.0, 1.0, 0.6)],
+            AudioEffectKind::DeEss => &[p("frequency", 2000.0, 12000.0, 6000.0), p("threshold", -60.0, 0.0, -30.0),
+                                        p("range", 0.0, 24.0, 8.0)],
+            AudioEffectKind::DeHum => &[p("frequency", 45.0, 65.0, 50.0), p("harmonics", 1.0, 8.0, 4.0),
+                                        p("amount", 0.0, 1.0, 1.0)],
         }
     }
 }
@@ -81,12 +99,15 @@ pub struct AudioEffect {
     pub kind: AudioEffectKind,
     pub enabled: bool,
     pub settings: Vec<Animatable>,
+    /// For noise reduction: the noise learned from the clip; None: followed as it plays.
+    pub noise_profile: Option<NoiseProfile>,
 }
 
 impl AudioEffect {
     /// All settings at their defaults.
     pub fn new(kind: AudioEffectKind) -> AudioEffect {
-        AudioEffect { kind, enabled: true, settings: kind.parameters().iter().map(|p| Animatable::fixed(p.default)).collect() }
+        let settings = kind.parameters().iter().map(|p| Animatable::fixed(p.default)).collect();
+        AudioEffect { kind, enabled: true, settings, noise_profile: None }
     }
 
     /// As saved (`{"id", "kind", "enabled", "parameters": {key: {"value", "keyframes"}}}`). None for a kind this
@@ -99,7 +120,12 @@ impl AudioEffect {
             .iter()
             .map(|p| Animatable::from_json(saved.and_then(|s| s.get(p.key))).unwrap_or(Animatable::fixed(p.default)))
             .collect();
-        Some(AudioEffect { kind, enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true), settings })
+        Some(AudioEffect {
+            kind,
+            enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            settings,
+            noise_profile: NoiseProfile::from_json(v.get("noiseProfile")),
+        })
     }
 
     /// A clip's switched-on effects, in order.
@@ -130,11 +156,14 @@ enum Processor {
     Delay { delay: Delay, feedback: f64, mix: f64 },
     Pitch(PitchShifter),
     VoiceEnhance { high_pass: Biquad, mud: Biquad, presence: Biquad, air: Biquad, compressor: Compressor, last: f64 },
+    Denoise(Box<SpectralDenoiser>),
+    DeEss(DeEsser),
+    DeHum(DeHummer),
 }
 
 impl Processor {
-    fn new(kind: AudioEffectKind, rate: f64, ch: usize) -> Processor {
-        match kind {
+    fn new(effect: &AudioEffect, rate: f64, ch: usize) -> Processor {
+        match effect.kind {
             AudioEffectKind::Equalizer => Processor::Equalizer {
                 low: Biquad::new(ch), mid: Biquad::new(ch), high: Biquad::new(ch), last: [f64::NAN; 4],
             },
@@ -149,6 +178,13 @@ impl Processor {
                 high_pass: Biquad::new(ch), mud: Biquad::new(ch), presence: Biquad::new(ch), air: Biquad::new(ch),
                 compressor: Compressor::new(rate), last: f64::NAN,
             },
+            AudioEffectKind::Denoise => {
+                let mut d = SpectralDenoiser::new(rate, ch);
+                d.set_profile(effect.noise_profile.as_ref());
+                Processor::Denoise(Box::new(d))
+            }
+            AudioEffectKind::DeEss => Processor::DeEss(DeEsser::new(rate, ch)),
+            AudioEffectKind::DeHum => Processor::DeHum(DeHummer::new(rate, ch)),
         }
     }
 
@@ -193,6 +229,9 @@ impl Processor {
                 let makeup = -threshold * (1.0 - 1.0 / ratio) * 0.5;
                 compressor.set(threshold, ratio, 5.0, 120.0, makeup);
             }
+            Processor::Denoise(d) => d.amount = v[0],
+            Processor::DeEss(d) => d.set(v[0], v[1], v[2]),
+            Processor::DeHum(d) => d.set(v[0], v[1], v[2]),
         }
     }
 
@@ -217,6 +256,9 @@ impl Processor {
                 air.process(x, ch);
                 compressor.process(x, ch);
             }
+            Processor::Denoise(d) => d.process(x, ch),
+            Processor::DeEss(d) => d.process(x, ch),
+            Processor::DeHum(d) => d.process(x, ch),
         }
     }
 
@@ -232,6 +274,9 @@ impl Processor {
             Processor::VoiceEnhance { high_pass, mud, presence, air, compressor, .. } => {
                 high_pass.reset(); mud.reset(); presence.reset(); air.reset(); compressor.reset();
             }
+            Processor::Denoise(d) => d.reset(),
+            Processor::DeEss(d) => d.reset(),
+            Processor::DeHum(d) => d.reset(),
         }
     }
 }
@@ -252,7 +297,7 @@ pub struct EffectChain {
 impl EffectChain {
     pub fn new(effects: &[AudioEffect], rate: u32, channels: usize) -> EffectChain {
         let (rate, channels) = (rate.max(1) as f64, channels.max(1));
-        let units = effects.iter().filter(|e| e.enabled).map(|e| (e.clone(), Processor::new(e.kind, rate, channels))).collect();
+        let units = effects.iter().filter(|e| e.enabled).map(|e| (e.clone(), Processor::new(e, rate, channels))).collect();
         EffectChain { rate, channels, units, values: Vec::with_capacity(8) }
     }
 
@@ -262,7 +307,11 @@ impl EffectChain {
     /// going on). False, changing nothing, when the effects themselves differ: make a new chain then.
     pub fn retune(&mut self, effects: &[AudioEffect]) -> bool {
         let on: Vec<&AudioEffect> = effects.iter().filter(|e| e.enabled).collect();
-        if on.len() != self.units.len() || on.iter().zip(&self.units).any(|(e, (u, _))| e.kind != u.kind) { return false; }
+        if on.len() != self.units.len()
+            || on.iter().zip(&self.units).any(|(e, (u, _))| e.kind != u.kind || e.noise_profile != u.noise_profile)
+        {
+            return false;
+        }
         for (e, (u, _)) in on.into_iter().zip(self.units.iter_mut()) { *u = e.clone(); }
         true
     }
@@ -373,6 +422,8 @@ mod tests {
             ("delay", json!({"mix": {"value": 0.0}})),
             ("compressor", json!({"threshold": {"value": 0.0}, "ratio": {"value": 1.0}})),
             ("noiseGate", json!({"threshold": {"value": -90.0}})),
+            ("deHum", json!({"amount": {"value": 0.0}})),
+            ("deEss", json!({"range": {"value": 0.0}})),
         ] {
             let mut x = orig.clone();
             run(&effect(kind, params), &mut x);

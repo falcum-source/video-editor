@@ -11,6 +11,9 @@ use std::fmt;
 pub enum EditError {
     NoSuchClip, NoSuchTrack, NoSuchMedia, WrongTrackKind, TrackLocked, OutOfRange, LastTrack, NoSound,
     LinkedClipInTheWay, NotLinkable, NothingBefore,
+    /// Nesting (nesting.rs, multicam.rs): nothing to nest; not a compound (or multicam) clip; a sequence would hold
+    /// itself; a compound clip that isn't at normal speed can't be unnested; no such nested sequence.
+    NothingToNest, NotACompoundClip, WouldContainItself, NotSimple, NoSuchSequence,
     /// A trim tool (roll, slip, slide, ripple trim) can't go even one frame further that way (trim_tools.rs).
     NoRoom,
     /// A roll needs a clip that touches the next clip on its track.
@@ -33,6 +36,11 @@ impl fmt::Display for EditError {
             EditError::LinkedClipInTheWay => "A linked clip is in the way.",
             EditError::NotLinkable => "Only clips at the same place and length, on different tracks, can be linked.",
             EditError::NothingBefore => "A transition needs a clip right before this one.",
+            EditError::NothingToNest => "There is nothing to nest.",
+            EditError::NotACompoundClip => "That isn't a compound clip.",
+            EditError::WouldContainItself => "A sequence can't be put inside itself.",
+            EditError::NotSimple => "Set the compound clip back to normal speed first.",
+            EditError::NoSuchSequence => "That nested sequence is no longer there.",
             EditError::NoRoom => "There's no room to go further that way.",
             EditError::NoEditPoint => "A roll needs a clip that touches the next one.",
             EditError::NoMarks => "Set in and out marks on the timeline first.",
@@ -70,7 +78,7 @@ impl Project {
     /// freeze frame).
     pub(crate) fn source_length(&self, clip: &Clip) -> Option<Time> {
         let item = self.media_item(clip.media_id)?;
-        if item.kind == MediaKind::Image || item.kind == MediaKind::Title || clip.freeze { return None; }
+        if matches!(item.kind, MediaKind::Image | MediaKind::Title | MediaKind::Adjustment) || clip.freeze { return None; }
         Some(item.duration)
     }
 
@@ -88,14 +96,17 @@ impl Project {
     pub fn fits(item: &MediaItem, kind: TrackKind) -> bool {
         match kind {
             TrackKind::Video => item.kind != MediaKind::Audio,
-            TrackKind::Audio => item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio),
+            // Never a title; a nested sequence's sound like a video's.
+            TrackKind::Audio => item.kind == MediaKind::Audio
+                || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio),
         }
     }
 
     pub fn has_sound(&self, clip: &Clip) -> bool {
         if clip.freeze { return false; }   // a still is silent
         match self.media_item(clip.media_id) {
-            Some(item) => item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio),
+            Some(item) => item.kind == MediaKind::Audio
+                || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio),
             None => false,
         }
     }
@@ -298,7 +309,8 @@ impl Project {
         let t = self.track_index(track_id)?;
         if !Project::fits(&item, self.tracks[t].kind) { return Err(EditError::WrongTrackKind); }
         if self.tracks[t].locked { return Err(EditError::TrackLocked); }
-        let length = if item.kind == MediaKind::Image || item.kind == MediaKind::Title { Project::STILL_DURATION } else { item.duration };
+        self.check_placeable(&item)?;
+        let length = if item.has_no_length() { Project::STILL_DURATION } else { item.duration };
         let duration = self.frame().max(self.settings.frame_rate.floor(length));
         let mut clip = Clip::new(media_id, start, duration);
         clip.transform.fit = self.settings.default_fit;
@@ -307,7 +319,8 @@ impl Project {
                 .and_then(|c| c.title.clone())
                 .or_else(|| Some(crate::title::default_title(&item.name)));
         }
-        if !(link_sound && self.tracks[t].kind == TrackKind::Video && item.kind == MediaKind::Video && item.has_audio) {
+        let sounding = (item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio;
+        if !(link_sound && self.tracks[t].kind == TrackKind::Video && sounding) {
             return self.transact(|p| Ok(p.place_together(vec![(clip, t)], mode)?.remove(0)));
         }
         self.transact(|p| {
@@ -618,6 +631,7 @@ impl Project {
         if before.end() != clip.start { return Err(EditError::NothingBefore); }
         let rate = self.settings.frame_rate;
         transition.duration = rate.frame().max(rate.floor(transition.duration.min(before.duration).min(clip.duration)));
+        transition.easing = transition.easing.normalized();
         self.tracks[t].clips[c].transition_in = Some(transition);
         Ok(())
     }
@@ -790,7 +804,7 @@ impl Project {
                 if clip.fade_in < Time::ZERO || clip.fade_out < Time::ZERO || clip.fade_in + clip.fade_out > clip.duration {
                     out.push(format!("fades longer than the clip on {}", track.name))
                 }
-                let has_length = item.kind == MediaKind::Video || item.kind == MediaKind::Audio;
+                let has_length = item.has_length();
                 if has_length && clip.source_start + clip.source_duration() > item.duration + Time(128) {
                     out.push(format!("clip runs past its media on {}", track.name))
                 }
@@ -811,7 +825,9 @@ impl Project {
             }
         }
         if self.markers.windows(2).any(|w| w[0].time > w[1].time) { out.push("markers out of order".into()) }
+        out.extend(self.mixer_problems());
         if let (Some(i), Some(o)) = (self.in_point, self.out_point) { if o <= i { out.push("out mark at or before the in mark".into()) } }
+        out.extend(self.nested_problems());
         out
     }
 }

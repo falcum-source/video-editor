@@ -1,18 +1,67 @@
 //! The timeline: a ruler, track headers, and the clips drawn straight onto the screen (only what is visible, so
-//! hundreds of clips stay smooth). Click selects, dragging a clip moves it, dragging near an edge trims, dragging
-//! on the ruler scrubs. The wheel scrolls, Ctrl+wheel zooms around the mouse, Shift+wheel scrolls the tracks.
+//! hundreds of clips stay smooth). As in desktop editors:
+//! - Tools (V, C, B, N, Y, U): Selection moves clips and trims their edges (Alt on an end: ripple trim); Razor cuts
+//!   where clicked; Ripple trims an edge and moves everything after; Roll moves a cut between two clips; Slip plays
+//!   another part of the media in the same place; Slide moves a clip between its neighbours.
+//! - Mouse: the wheel scrolls the tracks, Shift+wheel scrolls through time, Ctrl+wheel zooms at the mouse, the
+//!   middle button pans; dragging a track's bottom edge resizes it; right-click opens the commands for the clip,
+//!   the track or the place clicked; a double-click on a clip selects it and asks for its Effect Controls.
 
 mod draw;
 pub mod geometry;
 mod thumbs;
 
 use super::media_bin::MediaDrag;
+use super::shortcuts::{self, Action};
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::FrameServer;
 use editor_core::{Id, MarkerColor, PlaceMode, Project, Time, TrackKind};
-use egui::{Pos2, Rect, Sense};
+use egui::{CursorIcon, Pos2, Rect, Sense};
 use geometry::{Part, Row, View};
+use std::collections::HashMap;
+
+/// The timeline's tools, as in Premiere Pro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Razor,
+    Ripple,
+    Roll,
+    Slip,
+    Slide,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 6] = [Tool::Select, Tool::Razor, Tool::Ripple, Tool::Roll, Tool::Slip, Tool::Slide];
+
+    pub fn action(self) -> Action {
+        match self {
+            Tool::Select => Action::ToolSelect, Tool::Razor => Action::ToolRazor, Tool::Ripple => Action::ToolRipple,
+            Tool::Roll => Action::ToolRoll, Tool::Slip => Action::ToolSlip, Tool::Slide => Action::ToolSlide,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tool::Select => icons::POINTER, Tool::Razor => icons::SCISSORS, Tool::Ripple => icons::RIPPLE_TOOL,
+            Tool::Roll => icons::ROLL, Tool::Slip => icons::SLIP, Tool::Slide => icons::SLIDE,
+        }
+    }
+
+    /// What the tool does, for its tooltip.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Select => "Move clips; drag an edge to trim (Alt: ripple)",
+            Tool::Razor => "Click a clip to cut it there",
+            Tool::Ripple => "Drag an edge: trim and move everything after",
+            Tool::Roll => "Drag a cut: one clip longer, its neighbour shorter",
+            Tool::Slip => "Drag a clip: another part of its media, same place",
+            Tool::Slide => "Drag a clip between its neighbours",
+        }
+    }
+}
 
 /// What a press on the timeline started.
 #[derive(Clone, Debug)]
@@ -20,15 +69,22 @@ enum Drag {
     Scrub,
     Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time> },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
+    /// The cut after `left` (Roll tool).
+    Roll { left: Id, points: Vec<Time> },
+    /// Slip or slide a clip by how far the pointer moved from `origin`.
+    Slip { clip: Id, origin: Time },
+    Slide { clip: Id, origin: Time },
     /// One of the selected clip's fade handles: the fade out when `out`, else the fade in.
     Fade { clip: Id, out: bool },
+    /// A track's bottom edge: its height when the drag began, and where.
+    Resize { track: Id, from: f32, y: f32 },
     /// Pressed where nothing can be dragged.
     Nothing,
 }
 
 /// What a right-click opened a menu for.
 #[derive(Clone, Copy, Debug)]
-enum MenuFor { Clip(Id), Marker(Id), Track(Id), Empty }
+enum MenuFor { Clip(Id, Time), Marker(Id), Track(Id), Empty }
 
 /// What is under the pointer.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +100,9 @@ pub struct Timeline {
     view: View,
     scroll_y: f32,
     drag: Option<Drag>,
+    pub tool: Tool,
+    /// Heights of the tracks resized by hand.
+    heights: HashMap<Id, f32>,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     menu: Option<MenuFor>,
@@ -56,13 +115,22 @@ pub struct Timeline {
     fitted: bool,
     /// The zoom that shows the whole project: 100%.
     fit_zoom: f64,
+    /// Where the timeline was drawn last, to tell where files dropped on the window landed.
+    last_areas: Option<Areas>,
+    last_rows: Vec<Row>,
+    /// Commands chosen in its menus (or a double-click) for the editor screen to carry out.
+    pub asks: Vec<Action>,
+    /// A clip was double-clicked: its Effect Controls should show.
+    pub wants_controls: bool,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, snap_line: None, menu: None, marker_name: String::new(),
-            thumbs: Default::default(), files: Default::default(), last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
+            menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
+            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, last_areas: None,
+            last_rows: vec![], asks: vec![], wants_controls: false,
         }
     }
 }
@@ -95,8 +163,17 @@ impl Timeline {
         self.view.zoom_around(factor as f64, x);
     }
 
+    /// Shows the whole sequence.
+    pub fn zoom_to_fit(&mut self, length: Time) { self.view.fit(length); }
+
     /// How far in the timeline is zoomed, 100 showing the whole project.
     pub fn zoom_percent(&self) -> f64 { self.view.zoom / self.fit_zoom.max(1e-9) * 100.0 }
+
+    /// Where on the timeline files dropped at `pos` go: the time there (on a frame), if `pos` is over the tracks.
+    pub fn drop_time(&self, pos: Pos2, project: &Project) -> Option<Time> {
+        let areas = self.last_areas?;
+        areas.lanes.contains(pos).then(|| project.settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO))
+    }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
         let whole = ui.available_rect_before_wrap();
@@ -111,10 +188,12 @@ impl Timeline {
             self.view.fit(editor.project().duration());
             self.fitted = true;
         }
-        let (rows, total) = geometry::rows(editor.project());
+        let heights = &self.heights;
+        let (rows, total) = geometry::sized_rows(editor.project(), |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
+        self.middle_pan(ui, &response, max_scroll);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         // While playing, and after a jump from the keyboard or the transport, the playhead is kept in sight.
         let jumped = editor.playhead() != self.last_playhead && self.drag.is_none();
@@ -126,7 +205,7 @@ impl Timeline {
         if response.secondary_clicked() {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             self.menu = Some(match self.hit(editor.project(), &rows, areas, pos) {
-                Hit::Clip { id, .. } => { editor.selection = Some(id); MenuFor::Clip(id) }
+                Hit::Clip { id, .. } => { editor.selection = Some(id); MenuFor::Clip(id, self.view.time(pos.x)) }
                 Hit::Ruler { marker: Some(id) } => {
                     self.marker_name = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
                     MenuFor::Marker(id)
@@ -143,12 +222,18 @@ impl Timeline {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
             snap_line: self.snap_line, frames,
         }, &mut self.thumbs, &mut self.files);
+        self.in_out(&painter, editor.project(), areas);
+        self.hover(ui, &response, editor, &rows, areas);
         self.headers(ui, editor, &rows, areas);
         let now = (self.view.left, self.view.zoom, self.scroll_y);
         self.thumbs.end_frame(ui.ctx(), now != self.last_view);
         self.last_view = now;
+        self.last_areas = Some(areas);
+        self.last_rows = rows;
     }
 
+    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms
+    /// around the mouse.
     fn wheel(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
         if !response.contains_pointer() { return; }
         let (delta, zoom, shift, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.pointer.hover_pos()));
@@ -159,10 +244,21 @@ impl Timeline {
         }
         if delta == egui::Vec2::ZERO { return; }
         if shift {
-            // Windows turns Shift+wheel into sideways scrolling; here it moves through the tracks.
-            self.scroll_y = (self.scroll_y - delta.x - delta.y).clamp(0.0, max_scroll);
+            // Windows turns Shift+wheel into sideways scrolling already; either way it moves through time.
+            self.view.scroll(-(delta.x + delta.y));
         } else {
-            self.view.scroll(-(delta.y + delta.x));
+            self.view.scroll(-delta.x);
+            self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll);
+        }
+    }
+
+    /// Dragging with the middle button pans both ways.
+    fn middle_pan(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
+        if response.dragged_by(egui::PointerButton::Middle) {
+            let d = response.drag_delta();
+            self.view.scroll(-d.x);
+            self.scroll_y = (self.scroll_y - d.y).clamp(0.0, max_scroll);
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
     }
 
@@ -190,41 +286,71 @@ impl Timeline {
         }
     }
 
+    /// The track whose bottom edge is under the pointer, in the headers or the lanes.
+    fn row_edge(&self, rows: &[Row], areas: Areas, pos: Pos2) -> Option<Row> {
+        if !areas.tracks.contains(pos) { return None; }
+        geometry::row_edge_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
+    }
+
+    /// A clip's rectangle on screen.
+    fn clip_rect(&self, project: &Project, rows: &[Row], areas: Areas, id: Id) -> Option<Rect> {
+        let (t, _) = project.locate(id)?;
+        let clip = project.clip(id)?;
+        let row = rows.iter().find(|r| r.track == t)?;
+        let top = areas.tracks.min.y + row.top - self.scroll_y;
+        Some(Rect::from_min_max(egui::pos2(self.view.x(clip.start), top + 3.0), egui::pos2(self.view.x(clip.end()), top + row.height - 3.0)))
+    }
+
     /// Presses, clicks and drags with the main button.
     fn pointer(&mut self, ui: &egui::Ui, response: &egui::Response, editor: &mut Editor, rows: &[Row], areas: Areas) {
         let rate = editor.project().settings.frame_rate;
-        if response.clicked() {
+        if response.double_clicked_by(egui::PointerButton::Primary) {
+            let pos = response.interact_pointer_pos().unwrap_or_default();
+            if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                editor.selection = Some(id);
+                self.wants_controls = true;
+            }
+        } else if response.clicked_by(egui::PointerButton::Primary) {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             match self.hit(editor.project(), rows, areas, pos) {
                 Hit::Ruler { marker: Some(id) } => {
                     if let Some(t) = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.time) { editor.seek(t); }
                 }
                 Hit::Ruler { marker: None } => editor.seek(rate.snap(self.view.time(pos.x)).max(Time::ZERO)),
+                Hit::Clip { id, .. } if self.tool == Tool::Razor => {
+                    let at = rate.snap(self.view.time(pos.x));
+                    editor.selection = Some(id);
+                    editor.edit("Split", |p| p.split(id, at));
+                }
                 Hit::Clip { id, .. } => editor.selection = Some(id),
                 Hit::Lane { .. } | Hit::Nothing => editor.selection = None,
                 Hit::Header { .. } => {}
             }
         }
-        if response.drag_started() {
+        if response.drag_started_by(egui::PointerButton::Primary) {
             let origin = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()).unwrap_or_default();
             let alt = ui.input(|i| i.modifiers.alt);
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        if matches!(self.drag, Some(Drag::Move { .. }) | Some(Drag::Trim { .. }) | Some(Drag::Fade { .. })) && !editor.is_dragging() {
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
         }
-        if let (Some(drag), true) = (self.drag.clone(), response.dragged()) {
+        if let (Some(drag), true) = (self.drag.clone(), response.dragged_by(egui::PointerButton::Primary)) {
             if let Some(pos) = response.interact_pointer_pos() {
-                self.edge_scroll(ui, pos, areas);
+                if !matches!(drag, Drag::Resize { .. }) { self.edge_scroll(ui, pos, areas); }
                 self.continue_drag(&drag, editor, rows, areas, pos);
             }
         }
-        if response.drag_stopped() {
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
             match self.drag.take() {
                 Some(Drag::Move { .. }) => editor.end_drag("Move"),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
+                Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
+                Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
+                Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
                 Some(Drag::Fade { .. }) => editor.end_drag("Fade"),
                 _ => {}
             }
@@ -233,12 +359,18 @@ impl Timeline {
     }
 
     fn start_drag(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, origin: Pos2, alt: bool) -> Drag {
+        if let Some(row) = self.row_edge(rows, areas, origin) {
+            let track = editor.project().tracks[row.track].id;
+            return Drag::Resize { track, from: row.height, y: origin.y };
+        }
         let project = editor.project();
         let mut extra: Vec<Time> = project.markers.iter().map(|m| m.time).collect();
         extra.push(editor.playhead());
-        if let Some((clip, out)) = self.fade_handle_at(project, editor.selection, rows, areas, origin) {
-            editor.begin_drag();
-            return Drag::Fade { clip, out };
+        if self.tool == Tool::Select {
+            if let Some((clip, out)) = self.fade_handle_at(project, editor.selection, rows, areas, origin) {
+                editor.begin_drag();
+                return Drag::Fade { clip, out };
+            }
         }
         match self.hit(project, rows, areas, origin) {
             Hit::Ruler { .. } => {
@@ -251,18 +383,34 @@ impl Timeline {
                 let track = project.tracks[t].clone();
                 let points = project.snap_points(Some(id), &extra);
                 editor.selection = Some(id);
+                if self.tool == Tool::Razor { return Drag::Nothing; }
                 if track.locked {
                     editor.show_message("The track is locked: unlock it to change its clips.");
                     return Drag::Nothing;
                 }
-                editor.begin_drag();
-                match part {
-                    Part::Body => Drag::Move {
-                        clip: id, grab: self.view.time(origin.x) - clip.start, length: clip.duration, kind: track.kind,
-                        home: track.id, points,
+                let at = self.view.time(origin.x);
+                let drag = match (self.tool, part) {
+                    (Tool::Slip, _) => Drag::Slip { clip: id, origin: at },
+                    (Tool::Slide, _) => Drag::Slide { clip: id, origin: at },
+                    (_, Part::Body) => Drag::Move {
+                        clip: id, grab: at - clip.start, length: clip.duration, kind: track.kind, home: track.id, points,
                     },
-                    _ => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
-                }
+                    (Tool::Roll, Part::End) => Drag::Roll { left: id, points },
+                    (Tool::Roll, Part::Start) => {
+                        // The cut before this clip: rolled from the clip that ends where this one starts.
+                        match track.clips.iter().find(|c| c.end() == clip.start) {
+                            Some(left) => Drag::Roll { left: left.id, points: project.snap_points(Some(left.id), &extra) },
+                            None => {
+                                editor.show_message("There's no clip just before this one to roll against.");
+                                return Drag::Nothing;
+                            }
+                        }
+                    }
+                    (Tool::Ripple, part) => Drag::Trim { clip: id, part, ripple: true, points },
+                    (_, part) => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
+                };
+                editor.begin_drag();
+                drag
             }
             _ => Drag::Nothing,
         }
@@ -272,6 +420,7 @@ impl Timeline {
         let rate = editor.project().settings.frame_rate;
         let tolerance = self.view.span(geometry::SNAP_PIXELS);
         let at = self.view.time(pos.x);
+        let snapped = |points: &[Time]| editor_core::Project::snap(at, points, tolerance);
         match drag {
             Drag::Scrub => editor.seek(rate.snap(at).max(Time::ZERO)),
             Drag::Move { clip, grab, length, kind, home, points } => {
@@ -290,15 +439,34 @@ impl Timeline {
                 }
             }
             Drag::Trim { clip, part, ripple, points } => {
-                let snapped = editor_core::Project::snap(at, points, tolerance);
-                self.snap_line = snapped;
-                let t = snapped.unwrap_or(at).max(Time::ZERO);
+                let s = snapped(points);
+                self.snap_line = s;
+                let t = s.unwrap_or(at).max(Time::ZERO);
                 let (clip, ripple) = (*clip, *ripple);
-                let _ = if *part == Part::Start {
-                    editor.drag_update(|p| p.trim_start(clip, t).map(|_| ()))
-                } else {
-                    editor.drag_update(|p| p.trim_end(clip, t, ripple).map(|_| ()))
+                let _ = match (*part, ripple) {
+                    (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
+                    (Part::Start, false) => editor.drag_update(|p| p.trim_start(clip, t).map(|_| ())),
+                    (_, true) => editor.drag_update(|p| p.ripple_trim_end(clip, t).map(|_| ())),
+                    (_, false) => editor.drag_update(|p| p.trim_end(clip, t, false).map(|_| ())),
                 };
+            }
+            Drag::Roll { left, points } => {
+                let s = snapped(points);
+                self.snap_line = s;
+                let t = rate.snap(s.unwrap_or(at).max(Time::ZERO));
+                let left = *left;
+                let _ = editor.drag_update(|p| p.roll(left, t).map(|_| ()));
+            }
+            Drag::Slip { clip, origin } => {
+                // The media is dragged under the clip: right shows earlier frames, as in Premiere.
+                let offset = rate.snap(*origin - at);
+                let clip = *clip;
+                let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
+            }
+            Drag::Slide { clip, origin } => {
+                let offset = rate.snap(at - *origin);
+                let clip = *clip;
+                let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -307,6 +475,9 @@ impl Timeline {
                 let fade = if out { c.end() - t } else { t - c.start };
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
+            }
+            Drag::Resize { track, from, y } => {
+                self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
             }
             Drag::Nothing => {}
         }
@@ -318,9 +489,7 @@ impl Timeline {
         let (t, _) = project.locate(id)?;
         if project.tracks[t].locked { return None; }
         let clip = project.clip(id)?;
-        let row = rows.iter().find(|r| r.track == t)?;
-        let top = areas.tracks.min.y + row.top - self.scroll_y;
-        let rect = Rect::from_min_max(egui::pos2(self.view.x(clip.start), top + 3.0), egui::pos2(self.view.x(clip.end()), top + row.height - 3.0));
+        let rect = self.clip_rect(project, rows, areas, id)?;
         if rect.width() < 40.0 || !areas.lanes.contains(pos) { return None; }
         let (a, b) = draw::fade_handle_centres(&self.view, clip, rect);
         let near = |c: Pos2| c.distance(pos) <= 10.0;
@@ -337,6 +506,59 @@ impl Timeline {
         }
     }
 
+    /// The pointer's shape for what a press would do there, and a faint outline on the clip under it.
+    fn hover(&self, ui: &egui::Ui, response: &egui::Response, editor: &Editor, rows: &[Row], areas: Areas) {
+        let dragging = self.drag.as_ref().filter(|_| response.dragged());
+        let cursor = match dragging {
+            Some(Drag::Move { .. }) => Some(CursorIcon::Grabbing),
+            Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
+            Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
+            Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
+            Some(_) => None,
+            None => {
+                let Some(pos) = response.hover_pos() else { return };
+                if self.row_edge(rows, areas, pos).is_some() {
+                    Some(CursorIcon::ResizeVertical)
+                } else {
+                    match self.hit(editor.project(), rows, areas, pos) {
+                        Hit::Clip { id, part } => {
+                            if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                                let p = ui.painter().with_clip_rect(areas.lanes);
+                                p.rect_stroke(rect, 4, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
+                            }
+                            let over_fade = self.tool == Tool::Select && self.fade_handle_at(editor.project(), editor.selection, rows, areas, pos).is_some();
+                            Some(match (self.tool, part) {
+                                _ if over_fade => CursorIcon::Grab,
+                                (Tool::Razor, _) => CursorIcon::Crosshair,
+                                (Tool::Slip | Tool::Slide, _) => CursorIcon::ResizeHorizontal,
+                                (_, Part::Start | Part::End) => CursorIcon::ResizeHorizontal,
+                                (_, Part::Body) => CursorIcon::Grab,
+                            })
+                        }
+                        Hit::Ruler { .. } => Some(CursorIcon::PointingHand),
+                        _ => None,
+                    }
+                }
+            }
+        };
+        if let Some(c) = cursor { ui.ctx().set_cursor_icon(c); }
+    }
+
+    /// The in and out marks: a light band over the marked part of the ruler, and the marked time faintly lit.
+    fn in_out(&self, painter: &egui::Painter, project: &Project, areas: Areas) {
+        let Some(range) = project.marked_range() else { return };
+        let (x0, x1) = (self.view.x(range.start), self.view.x(range.end()));
+        let ruler = painter.with_clip_rect(areas.ruler);
+        let band = Rect::from_min_max(egui::pos2(x0, areas.ruler.max.y - 5.0), egui::pos2(x1, areas.ruler.max.y));
+        ruler.rect_filled(band, 0, theme::ACCENT.gamma_multiply(0.6));
+        let lanes = painter.with_clip_rect(areas.lanes);
+        lanes.rect_filled(Rect::from_min_max(egui::pos2(x0, areas.lanes.min.y), egui::pos2(x1, areas.lanes.max.y)), 0, egui::Color32::from_white_alpha(8));
+        for (x, t) in [(x0, project.in_point), (x1, project.out_point)] {
+            if t.is_none() { continue; }
+            painter.with_clip_rect(areas.lanes.union(areas.ruler)).vline(x, areas.ruler.min.y..=areas.whole.max.y, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.7)));
+        }
+    }
+
     /// Media dragged from the bin and let go over a track.
     fn drop_target(&mut self, ui: &egui::Ui, response: &egui::Response, editor: &mut Editor, rows: &[Row], areas: Areas) {
         let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else { return };
@@ -344,7 +566,7 @@ impl Timeline {
             let x = pos.x;
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
         }
         if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
             if !areas.lanes.contains(pos) { return; }
@@ -356,21 +578,32 @@ impl Timeline {
     }
 
     fn menu_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
-        ui.set_min_width(190.0);
+        ui.set_min_width(200.0);
         let Some(menu) = self.menu else { ui.close(); return };
+        let item = |ui: &mut egui::Ui, action: Action, enabled: bool| widgets::menu_item(ui, action.title(), &shortcuts::text(action), enabled);
         match menu {
-            MenuFor::Clip(id) => {
+            MenuFor::Clip(id, at) => {
                 let Some(clip) = editor.project().clip(id).cloned() else { ui.close(); return };
-                if ui.button(format!("{}  Split at the playhead", icons::SCISSORS)).clicked() { editor.selection = Some(id); editor.split_at_playhead(); ui.close(); }
-                if ui.button(format!("{}  Duplicate", icons::COPY)).clicked() { editor.selection = Some(id); editor.duplicate_selection(); ui.close(); }
-                let detach = if clip.link_id.is_some() { Some(format!("{}  Unlink", icons::UNLINK)) } else if editor.project().plays_own_sound(&clip)
-                    && editor.project().locate(id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video) { Some(format!("{}  Detach audio", icons::WAVEFORM)) } else { None };
-                if let Some(label) = detach {
-                    if ui.button(label).clicked() { editor.selection = Some(id); editor.detach_or_unlink_selection(); ui.close(); }
-                }
+                let p = editor.project();
+                let locked = p.locate(id).is_some_and(|(t, _)| p.tracks[t].locked);
+                let on_video = p.locate(id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video);
+                let at = p.settings.frame_rate.snap(at);
+                let can_split = at > clip.start && at < clip.end() && !locked;
+                let detach = clip.link_id.is_none() && on_video && p.plays_own_sound(&clip) && !locked;
+                let can_transition = p.can_have_transition(id) && !locked;
+                editor.selection = Some(id);
+                if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
+                if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
-                if ui.button(format!("{}  Delete", icons::TRASH)).clicked() { editor.selection = Some(id); editor.delete_selection(false); ui.close(); }
-                if ui.button(format!("{}  Ripple delete", icons::RIPPLE)).clicked() { editor.selection = Some(id); editor.delete_selection(true); ui.close(); }
+                if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
+                if item(ui, Action::AddTransition, can_transition) { self.asks.push(Action::AddTransition); }
+                ui.separator();
+                if item(ui, Action::DetachAudio, detach) { self.asks.push(Action::DetachAudio); }
+                if item(ui, Action::Unlink, clip.link_id.is_some() && !locked) { self.asks.push(Action::Unlink); }
+                ui.separator();
+                if item(ui, Action::Delete, !locked) { self.asks.push(Action::Delete); }
+                if item(ui, Action::RippleDelete, !locked) { self.asks.push(Action::RippleDelete); }
             }
             MenuFor::Marker(id) => {
                 let Some(marker) = editor.project().markers.iter().find(|m| m.id == id).cloned() else { ui.close(); return };
@@ -386,27 +619,40 @@ impl Timeline {
                 ui.horizontal(|ui| {
                     for colour in MarkerColor::ALL {
                         let (fill, label) = draw::marker_colour(colour);
-                        let b = ui.add(egui::Button::new("").fill(fill).min_size(egui::vec2(24.0, 24.0))
+                        let b = ui.add(egui::Button::new("").fill(fill).min_size(egui::vec2(18.0, 18.0))
                             .stroke(if colour == marker.color { egui::Stroke::new(2.0_f32, egui::Color32::WHITE) } else { egui::Stroke::NONE }));
                         b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, colour == marker.color, label));
                         if b.on_hover_text(label).clicked() { editor.update_marker("Marker colour", id, |m| m.color = colour); }
                     }
                 });
                 ui.separator();
-                if ui.button(format!("{}  Delete marker", icons::TRASH)).clicked() { editor.remove_marker(id); ui.close(); }
+                if widgets::menu_item(ui, "Delete marker", "", true) { editor.remove_marker(id); }
             }
             MenuFor::Track(id) => {
                 let Some(track) = editor.project().track(id).cloned() else { ui.close(); return };
+                let video = track.kind == TrackKind::Video;
                 ui.label(egui::RichText::new(&track.name).strong());
-                if ui.button(format!("{}  Move up", icons::ARROW_UP)).clicked() { editor.move_track(id, if track.kind == TrackKind::Video { 1 } else { -1 }); ui.close(); }
-                if ui.button(format!("{}  Move down", icons::ARROW_DOWN)).clicked() { editor.move_track(id, if track.kind == TrackKind::Video { -1 } else { 1 }); ui.close(); }
+                if widgets::menu_item(ui, "Add track above", "", true) { add_track_beside(editor, id, true); }
+                if widgets::menu_item(ui, "Add track below", "", true) { add_track_beside(editor, id, false); }
                 ui.separator();
-                if ui.button(format!("{}  Delete track", icons::TRASH)).clicked() { editor.remove_track(id); ui.close(); }
+                if video {
+                    if widgets::menu_check(ui, "Hide track", "", track.hidden) { editor.change_track(id, |t| t.hidden = !t.hidden); }
+                } else if widgets::menu_check(ui, "Mute track", "", track.muted) { editor.change_track(id, |t| t.muted = !t.muted); }
+                if widgets::menu_check(ui, "Lock track", "", track.locked) { editor.change_track(id, |t| t.locked = !t.locked); }
+                ui.separator();
+                if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
+                if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
+                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
+                ui.separator();
+                let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
+                if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
             }
             MenuFor::Empty => {
-                if ui.button(format!("{}  Add marker at the playhead", icons::BOOKMARK_PLUS)).clicked() { editor.add_marker(); ui.close(); }
-                if ui.button(format!("{}  Add video track", icons::FILM)).clicked() { editor.add_track(TrackKind::Video); ui.close(); }
-                if ui.button(format!("{}  Add audio track", icons::WAVEFORM)).clicked() { editor.add_track(TrackKind::Audio); ui.close(); }
+                if item(ui, Action::AddMarker, true) { self.asks.push(Action::AddMarker); }
+                if item(ui, Action::AddVideoTrack, true) { self.asks.push(Action::AddVideoTrack); }
+                if item(ui, Action::AddAudioTrack, true) { self.asks.push(Action::AddAudioTrack); }
+                ui.separator();
+                if item(ui, Action::ZoomFit, true) { self.asks.push(Action::ZoomFit); }
             }
         }
     }
@@ -421,14 +667,17 @@ impl Timeline {
             if !rect.intersects(clip) { continue; }
             let track = editor.project().tracks[row.track].clone();
             let audio = draw::audio_index(editor.project(), row.track);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            // The buttons sit in the header's top part on tall tracks, centred on short ones.
+            let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(band.shrink2(egui::vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
+            child.spacing_mut().item_spacing.x = 4.0;
             let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            child.label(egui::RichText::new(icon).size(17.0).color(theme::TEXT_DIM));
+            child.label(egui::RichText::new(icon).size(theme::ICON_SIZE).color(theme::TEXT_DIM));
             badge(&mut child, &track.name, draw::badge_colour(track.kind, audio));
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let size = 26.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let size = 18.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
@@ -445,15 +694,44 @@ impl Timeline {
     }
 }
 
+/// A new track of the same kind as `beside`, just above or below it on screen.
+fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
+    editor.edit("Add track", |p| {
+        let kind = p.track(beside).ok_or(editor_core::EditError::NoSuchTrack)?.kind;
+        let same: Vec<Id> = p.tracks.iter().filter(|t| t.kind == kind).map(|t| t.id).collect();
+        let place = same.iter().position(|&t| t == beside).unwrap_or(0) as i64;
+        let id = p.add_track(kind);
+        // The new track is the last of its kind. Video tracks are listed lowest first and shown top layer first;
+        // audio tracks are shown in their order.
+        let last = same.len() as i64;
+        let wanted = match (kind, above) {
+            (TrackKind::Video, true) | (TrackKind::Audio, false) => place + 1,
+            _ => place,
+        };
+        p.move_track(id, wanted - last)
+    });
+}
+
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").
 fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) {
-    let font = egui::FontId::monospace(12.0);
+    let font = egui::FontId::monospace(11.0);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(44.0);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
-    let size = egui::vec2(galley.size().x + 12.0, 22.0);
+    let size = egui::vec2(galley.size().x + 10.0, 17.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 4, colour);
+    ui.painter().rect_filled(rect, 2, colour);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_its_own_key() {
+        let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
+        assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
+    }
 }

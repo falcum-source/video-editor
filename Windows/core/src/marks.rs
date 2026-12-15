@@ -154,7 +154,7 @@ impl Project {
     /// a title or no such media.
     pub fn source_range_of(&self, media_id: Id) -> Option<TimeRange> {
         let item = self.media_item(media_id)?;
-        if item.kind != MediaKind::Video && item.kind != MediaKind::Audio { return None; }
+        if !item.has_length() { return None; }
         let marks = self.source_marks_of(media_id);
         let start = marks.and_then(|m| m.in_point).unwrap_or(Time::ZERO).min(item.duration);
         let end = marks.and_then(|m| m.out_point).unwrap_or(item.duration).min(item.duration);
@@ -186,9 +186,10 @@ impl Project {
             if self.tracks[t].locked { return Err(EditError::TrackLocked); }
         }
         if v.is_none() && a.is_none() { return Err(EditError::NoSuchTrack); }
+        self.check_placeable(&item)?;
 
         // The part of the media, and the clip's length and speed.
-        let has_length = item.kind == MediaKind::Video || item.kind == MediaKind::Audio;
+        let has_length = item.has_length();
         let marks = self.source_marks_of(media_id).cloned();
         let timeline_marks = match (self.in_point, self.out_point) { (Some(i), Some(o)) if o > i => Some((i, o)), _ => None };
         let mut source_start = Time::ZERO;

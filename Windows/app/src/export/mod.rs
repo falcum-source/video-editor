@@ -17,7 +17,7 @@
 
 mod driver;
 mod picture;
-mod plan;
+pub(crate) mod plan;
 mod sound;
 mod title;
 

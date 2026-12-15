@@ -85,20 +85,49 @@ fn speed_keys(rng: &mut Rng) -> Value {
 
 /// What an edit points at, by position, so that each side can find its own ids.
 #[derive(Clone, Copy, Debug)]
-enum Target { Clip(usize), Track(usize), VideoTrack(usize), AudioTrack(usize), Media(usize), Marker(usize) }
+enum Target {
+    Clip(usize), Track(usize), VideoTrack(usize), AudioTrack(usize), Media(usize), Marker(usize), Sequence(usize),
+    /// Several clips (for `nest`) or media files (for `createMulticam`): the ones whose bit is set, by position.
+    Clips(u32), Medias(u32),
+    /// Compound clips, multicam clips and nested sequences' media items only, so that the edits made for them
+    /// meet them often enough.
+    Compound(usize), Multicam(usize), SequenceMedia(usize), MulticamMedia(usize),
+}
 
 fn resolve(project: &Project, target: Target) -> Value {
     let clips: Vec<&Clip> = project.tracks.iter().flat_map(|t| &t.clips).collect();
     let id = match target {
         Target::Clip(i) => clips.get(i % clips.len().max(1)).map(|c| c.id),
-        Target::Track(i) => Some(project.tracks[i % project.tracks.len()].id),
+        Target::Track(i) => project.tracks.get(i % project.tracks.len().max(1)).map(|t| t.id),
         Target::VideoTrack(i) | Target::AudioTrack(i) => {
             let kind = if matches!(target, Target::VideoTrack(_)) { TrackKind::Video } else { TrackKind::Audio };
             let of_kind: Vec<&Track> = project.tracks.iter().filter(|t| t.kind == kind).collect();
-            Some(of_kind[i % of_kind.len()].id)
+            // A nested sequence may have no track of a kind.
+            of_kind.get(i % of_kind.len().max(1)).map(|t| t.id)
         }
         Target::Media(i) => project.media.get(i % project.media.len().max(1)).map(|m| m.id),
         Target::Marker(i) => project.markers.get(i % project.markers.len().max(1)).map(|m| m.id),
+        Target::Compound(i) | Target::Multicam(i) => {
+            let multicam = matches!(target, Target::Multicam(_));
+            let wanted: Vec<&&Clip> = clips.iter()
+                .filter(|c| project.is_compound_clip(c))
+                .filter(|c| !multicam || project.nested_sequence(c.media_id).is_some_and(|s| s.multicam.is_some()))
+                .collect();
+            wanted.get(i % wanted.len().max(1)).map(|c| c.id)
+        }
+        Target::SequenceMedia(i) | Target::MulticamMedia(i) => {
+            let multicam = matches!(target, Target::MulticamMedia(_));
+            let items: Vec<&MediaItem> = project.media.iter().filter(|m| m.kind == MediaKind::Sequence)
+                .filter(|m| !multicam || project.nested_sequence(m.id).is_some_and(|s| s.multicam.is_some())).collect();
+            items.get(i % items.len().max(1)).map(|m| m.id)
+        }
+        Target::Sequence(i) => project.nested.get(i % project.nested.len().max(1)).map(|s| s.id),
+        Target::Clips(bits) => {
+            return json!(clips.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, c)| c.id).collect::<Vec<_>>());
+        }
+        Target::Medias(bits) => {
+            return json!(project.media.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, m)| m.id).collect::<Vec<_>>());
+        }
     };
     // A request for something that isn't there still goes to both sides: they must both refuse it.
     json!(id.unwrap_or_else(|| Id::parse("00000000-0000-0000-0000-000000000000").unwrap()))
@@ -120,7 +149,10 @@ fn canonical(value: &Value, ids: &mut HashMap<String, usize>) -> Value {
         // Swift's JSON on Linux writes fractions with 15 digits: compare to 12, which is far below anything visible.
         Value::Number(n) => {
             let f = n.as_f64().unwrap();
-            if f.fract() == 0.0 { json!(f) } else { json!(format!("{f:.12e}")) }
+            // A value that rounds to a whole number (Swift writes 3.9999999999999996 as 4) is that number.
+            let short = format!("{f:.12e}");
+            let rounded: f64 = short.parse().unwrap();
+            if f.fract() == 0.0 || rounded.fract() == 0.0 { json!(rounded) } else { json!(short) }
         }
         other => other.clone(),
     }
@@ -168,8 +200,16 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
         };
     }
-    match rng.below(40) {
-        0 | 1 => (json!({"op": "place", "time": rng.time(30)}), vec![("mediaID", Target::Media(rng.below(4)))]),
+    match rng.below(50) {
+        // Media past the first four are adjustment layers and nested sequences.
+        0 | 1 => {
+            let media = match rng.below(8) {
+                0 => Target::SequenceMedia(rng.below(4)),
+                1 => Target::MulticamMedia(rng.below(4)),
+                _ => Target::Media(rng.below(8)),
+            };
+            (json!({"op": "place", "time": rng.time(30)}), vec![("mediaID", media)])
+        }
         2 | 3 => (json!({"op": "move", "start": rng.time(30), "mode": modes[rng.below(3)]}),
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
         4 => (json!({"op": "trimStart", "time": rng.time(30)}), vec![("clipID", clip)]),
@@ -186,8 +226,18 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             let speed = [0.25, 0.5, 0.7, 1.0, 1.5, 2.0, 3.3, 25.0][rng.below(8)];
             (json!({"op": "setSpeed", "speed": speed}), vec![("clipID", clip)])
         }
-        13 => (json!({"op": "setTransition", "transition": if rng.chance(70) {
-                    json!({"kind": "crossDissolve", "duration": rng.time(3)}) } else { Value::Null }}), vec![("clipID", clip)]),
+        13 => {
+            let transition = if rng.chance(70) {
+                let kinds = ["crossDissolve", "dipToBlack", "wipeLeft", "zoomIn", "spin", "glitch", "flash", "lightLeak",
+                             "lumaFade", "whipPanLeft", "whipPanDown", "slideUp", "pushRight", "sparkle"];
+                let mut t = json!({"kind": rng.pick(&kinds), "duration": rng.time(3)});
+                // As a newer file writes it: the older kind in "kind", the real one in "style".
+                if rng.chance(15) { t["style"] = json!(rng.pick(&kinds)); }
+                if rng.chance(40) { t["easing"] = easing(rng); }
+                t
+            } else { Value::Null };
+            (json!({"op": "setTransition", "transition": transition}), vec![("clipID", clip)])
+        }
         14 => (json!({"op": "addTrack", "kind": if rng.chance(50) { "video" } else { "audio" }}), vec![]),
         15 => (json!({"op": "removeTrack"}), vec![("trackID", Target::Track(rng.below(8)))]),
         16 => (json!({"op": "moveTrack", "by": rng.below(3) as i64 - 1}), vec![("trackID", Target::Track(rng.below(8)))]),
@@ -263,6 +313,64 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if rng.chance(5) { request["mode"] = json!("sideways"); }
             (request, targets)
         }
+        // Adjustment layers, nested sequences and multicam.
+        38 => {
+            let mut request = json!({"op": "insertAdjustmentLayer", "time": rng.time(30), "mode": modes[rng.below(3)]});
+            if rng.chance(70) { request["duration"] = json!(rng.time(8)); }
+            (request, vec![("trackID", Target::Track(rng.below(8)))])
+        }
+        39 => {
+            let mut request = json!({"op": "nest"});
+            if rng.chance(30) { request["name"] = json!("Inner"); }
+            let bits = if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) & (rng.next() as u32) };
+            (request, vec![("clipIDs", Target::Clips(bits))])
+        }
+        40 => (json!({"op": "unnest"}), vec![("clipID", if rng.chance(70) { Target::Compound(rng.below(4)) } else { clip })]),
+        41 => {
+            let bits = if rng.chance(70) { 0b101 | (rng.next() as u32 & 0b11) } else { rng.next() as u32 & 0xff };
+            let count = (bits & 0xff).count_ones() as usize;
+            let mut request = json!({"op": "createMulticam"});
+            match rng.below(4) {
+                0 => {}
+                1 => request["sync"] = json!("start"),
+                2 | 3 => {
+                    request["sync"] = json!(if rng.chance(50) { "timecode" } else { "syncPoints" });
+                    let n = if rng.chance(90) { count } else { count + 1 };
+                    request["times"] = json!((0..n).map(|_| rng.time(5)).collect::<Vec<_>>());
+                }
+                _ => unreachable!(),
+            }
+            if rng.chance(5) { request["sync"] = json!("sound"); }
+            (request, vec![("mediaIDs", Target::Medias(bits))])
+        }
+        42 => (json!({"op": "switchAngle", "angle": rng.below(4) as i64 - i64::from(rng.chance(5)), "time": rng.time(30)}),
+               vec![("clipID", if rng.chance(85) { Target::Multicam(rng.below(4)) } else { clip })]),
+        43 => (json!({"op": "setMulticamAudio", "angle": rng.below(4), "followsVideo": rng.chance(40)}),
+               vec![("sequenceID", Target::Sequence(rng.below(4)))]),
+        44 => {
+            let ids = ["hitShake", "glitchHit", "velocityPunch", "flashHit", "beatPulse", "cinematicBars", "vhsTape",
+                       "fisheyeCam", "neonCutout", "noSuchPreset"];
+            let mut request = json!({"op": "applyEffectPreset", "effectPreset": rng.pick(&ids)});
+            if rng.chance(85) { request["time"] = json!(rng.time(30)); }
+            (request, vec![("clipID", clip)])
+        }
+        45 => if rng.chance(55) {
+            (json!({"op": "openSequence"}), vec![("sequenceID", Target::Sequence(rng.below(4)))])
+        } else {
+            (json!({"op": "closeSequence"}), vec![])
+        },
+        // The mixer.
+        46 => {
+            let track = vec![("trackID", Target::Track(rng.below(8)))];
+            match rng.below(5) {
+                0 => (json!({"op": "setTrackVolume", "volume": rng.unit() * 5.0 - 0.5}), track),
+                1 => (json!({"op": "setTrackPan", "pan": rng.unit() * 2.4 - 1.2}), track),
+                2 => (json!({"op": "setTrackMuted", "muted": rng.chance(50)}), track),
+                3 => (json!({"op": "setTrackSolo", "solo": rng.chance(60), "exclusive": rng.chance(30)}), track),
+                _ => (json!({"op": "setMasterVolume", "volume": rng.unit() * 5.0 - 0.5}), vec![]),
+            }
+        }
+        47 => (json!({"op": "changeClipGain", "decibels": rng.unit() * 40.0 - 20.0}), vec![("clipID", clip)]),
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             (json!({"op": "setClip", "name": "Adjust", "volume": rng.unit() * 5.0, "opacity": rng.unit() * 1.2,
@@ -285,7 +393,7 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             for k in ["volume", "opacity", "fadeIn", "fadeOut"] { c[k] = template[k].clone(); }
             c["transform"]["x"] = template["x"].clone();
             request = json!({"op": "setClip", "name": "Adjust", "clip": c});
-        } else if key == "trackIDs" {
+        } else if key == "trackIDs" && !matches!(target, Target::Clips(_) | Target::Medias(_)) {
             request[key] = json!([resolve(project, target)]);
         } else {
             request[key] = resolve(project, target);
@@ -313,11 +421,14 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
             swift_project = serde_json::from_value(answer["state"]["project"].clone()).unwrap();
         }
         let mut dragging = false;
+        // The nested sequence each side has open (their ids differ): targets are found on what edits work on.
+        let (mut rust_open, mut swift_open): (Option<Id>, Option<Id>) = (None, None);
+        let on = |p: &Project, open: Option<Id>| open.and_then(|id| p.focused(id)).unwrap_or_else(|| p.clone());
         let mut log = vec![];
         for step in 0..80 {
             let (template, targets) = random_request(&mut rng, dragging);
-            let rust_request = concrete(&template, &targets, rust.project());
-            let swift_request = concrete(&template, &targets, &swift_project);
+            let rust_request = concrete(&template, &targets, &on(rust.project(), rust_open));
+            let swift_request = concrete(&template, &targets, &on(&swift_project, swift_open));
             log.push(rust_request.to_string());
             let rust_answer: Value = serde_json::from_str(&rust.handle(&rust_request.to_string())).unwrap();
             let swift_answer = swift.send(&swift_request);
@@ -332,7 +443,11 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                     assert_eq!(rust_state[key], state[key], "{key} differs\n{}", context());
                 }
                 dragging = state["dragging"].as_bool().unwrap_or(false);
+                rust_open = serde_json::from_value(rust_state["open"].clone()).unwrap();
+                swift_open = serde_json::from_value(state["open"].clone()).unwrap();
             }
+            let place = |p: &Project, open: Option<Id>| open.map(|id| p.nested.iter().position(|s| s.id == id));
+            assert_eq!(place(rust.project(), rust_open), place(&swift_project, swift_open), "open sequence differs\n{}", context());
             let (a, b) = (comparable(rust.project()), comparable(&swift_project));
             if a != b {
                 let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap();
@@ -375,6 +490,30 @@ fn a_project_file_reads_and_writes_back_the_same() {
     ] {
         assert_eq!(swift.send(&request)["ok"], true, "{request}");
     }
+    // And the mixer, an adjustment layer with an effect preset, a nested sequence, a multicam clip on another angle
+    // and a newer transition with its own curve.
+    let mut ok = |request: Value| -> Value {
+        let answer = swift.send(&request);
+        assert_eq!(answer["ok"], true, "{request} {answer}");
+        answer
+    };
+    let audio_track = project.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+    ok(json!({"op": "setTrackVolume", "trackID": audio_track, "volume": 1.5}));
+    ok(json!({"op": "setTrackPan", "trackID": audio_track, "pan": -0.25}));
+    ok(json!({"op": "setTrackSolo", "trackID": audio_track, "solo": true}));
+    ok(json!({"op": "setMasterVolume", "volume": 0.8}));
+    let layer = ok(json!({"op": "insertAdjustmentLayer", "time": 20 * s, "trackID": project.tracks[0].id}))["clipID"].clone();
+    ok(json!({"op": "applyEffectPreset", "clipID": layer, "effectPreset": "glitchHit", "time": 20 * s}));
+    ok(json!({"op": "nest", "clipIDs": [layer], "name": "Layer"}));
+    let angles = json!([project.media[0].id, project.media[2].id]);
+    let multicam = ok(json!({"op": "createMulticam", "mediaIDs": angles, "sync": "timecode", "times": [0, s]}))["sequenceID"].clone();
+    let placed = ok(json!({"op": "place", "mediaID": multicam, "time": 40 * s}))["clipID"].clone();
+    ok(json!({"op": "switchAngle", "clipID": placed, "angle": 1, "time": 42 * s}));
+    ok(json!({"op": "setMulticamAudio", "sequenceID": multicam, "angle": 1, "followsVideo": false}));
+    let state = ok(json!({"op": "state"}));
+    let project: Project = serde_json::from_value(state["state"]["project"].clone()).unwrap();
+    let freeze = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.freeze).unwrap().id;
+    ok(json!({"op": "setTransition", "clipID": freeze, "transition": {"kind": "whipPanUp", "duration": s / 2, "easing": curve}}));
     let file = swift.send(&json!({"op": "save"}))["file"].as_str().unwrap().to_string();
     // Swift's file, read and written by Rust, then read by Swift again: the same project, nothing lost.
     let answer: Value = serde_json::from_str(&rust.handle(&json!({"op": "open", "file": file}).to_string())).unwrap();
@@ -383,6 +522,10 @@ fn a_project_file_reads_and_writes_back_the_same() {
     let clips: Vec<&Clip> = rust.project().tracks.iter().flat_map(|t| &t.clips).collect();
     assert!(rust.project().extra.is_empty() && clips.iter().all(|c| c.extra.is_empty()), "{:?}", rust.project().extra);
     assert!(clips.iter().any(|c| c.speed_ramp.is_some() && c.reversed) && clips.iter().any(|c| c.freeze));
+    let read = rust.project();
+    assert!(read.nested.len() == 2 && read.nested.iter().all(|n| n.tracks.iter().all(|t| t.extra.is_empty())));
+    assert!(clips.iter().any(|c| c.multicam_angle == Some(1)) && read.master_volume == 0.8);
+    assert!(clips.iter().any(|c| c.transition_in.is_some_and(|t| t.kind == TransitionKind::WhipPanUp)));
     let written = rust.project().encode();
     let reread = swift.send(&json!({"op": "open", "file": written}));
     assert_eq!(reread["ok"], true, "{reread}");

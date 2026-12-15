@@ -318,7 +318,7 @@ mod tests {
     fn transitions_open_the_incoming_clip_before_its_start() {
         let mut p = project(&["a.mp4", "b.mp4"]);
         p.tracks[0].clips[1].source_start = Time::seconds(2.0);
-        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: Time::seconds(0.4) });
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, Time::seconds(0.4)));
         let mut media = FakeMedia::default();
         let (result, _) = export(&p, &mut media, &Shared::default());
         assert_eq!(result, Ok(()));

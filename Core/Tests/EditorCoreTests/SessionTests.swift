@@ -30,6 +30,7 @@ final class SessionTests: XCTestCase {
     }
 
     var v1: UUID { session.project.videoTracks[0].id }
+    func undoName() throws -> String? { (try send(["op": "state"])["state"] as? [String: Any])?["undoName"] as? String }
     var firstClip: Clip { session.project.videoTracks[0].clips[0] }
 
     func testANewProjectHasOneTrackOfEachKind() throws {
@@ -252,5 +253,115 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.project.markers[0].name, "Chorus")
         try ok(["op": "removeMarker", "markerID": marker])
         XCTAssertTrue(session.project.markers.isEmpty)
+    }
+
+    func testNestOpenAndUnnest() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4), video(seconds: 3)], "time": 0])
+        let ids = session.project.videoTracks[0].clips.map(\.id.uuidString)
+        let nested = try ok(["op": "nest", "clipIDs": ids, "name": "Intro"])
+        let compound = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(nested["clipID"] as? String)))
+        let seq = try XCTUnwrap(session.project.nested.first)
+        XCTAssertEqual(seq.name, "Intro")
+        XCTAssertEqual(session.project.videoTracks[0].clips.map(\.id), [compound])
+        XCTAssertEqual(session.project.clip(compound)?.duration, Time(seconds: 7))
+        // Editing inside: the edits work on the sequence's tracks, the timeline stays as it is.
+        let opened = try ok(["op": "openSequence", "sequenceID": seq.id.uuidString])
+        XCTAssertEqual((opened["state"] as? [String: Any])?["open"] as? String, seq.id.uuidString)
+        let inner = session.project.nested[0].tracks[0].clips[0].id.uuidString
+        try ok(["op": "split", "clipID": inner, "time": 2 * second])
+        XCTAssertEqual(session.project.nested[0].tracks[0].clips.count, 3)
+        XCTAssertEqual(session.project.videoTracks[0].clips.map(\.id), [compound])
+        XCTAssertEqual(try send(["op": "nest", "clipIDs": [inner]])["ok"] as? Bool, true)
+        try ok(["op": "undo"])
+        try ok(["op": "closeSequence"])
+        try ok(["op": "unnest", "clipID": compound.uuidString])
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 3)
+        XCTAssertEqual(try send(["op": "unnest", "clipID": session.project.videoTracks[0].clips[0].id.uuidString])["error"] as? String,
+                       "That isn't a compound clip.")
+        // Undoing the nest takes the sequence away, and with it the open one.
+        try ok(["op": "openSequence", "sequenceID": seq.id.uuidString])
+        for _ in 0..<4 { try ok(["op": "undo"]) }
+        XCTAssertTrue(session.project.nested.isEmpty)
+        XCTAssertNil((try send(["op": "state"])["state"] as? [String: Any])?["open"] as? String)
+    }
+
+    func testAdjustmentLayerMulticamPresetsAndMixer() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 6), video(seconds: 5, sound: false)]])
+        let media = session.project.media.map(\.id.uuidString)
+        let layer = try ok(["op": "insertAdjustmentLayer", "time": second, "duration": 2 * second, "trackID": v1.uuidString])
+        let layerID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(layer["clipID"] as? String)))
+        XCTAssertTrue(session.project.isAdjustmentLayer(try XCTUnwrap(session.project.clip(layerID))))
+        try ok(["op": "applyEffectPreset", "clipID": layerID.uuidString, "effectPreset": "hitShake", "time": second])
+        let shake = try XCTUnwrap(session.project.clip(layerID)?.effects.first)
+        XCTAssertEqual(shake.kind, .cameraShake)
+        XCTAssertEqual(shake.parameters["amount"]?.keyframes.count, 2)
+        XCTAssertEqual(try send(["op": "applyEffectPreset", "clipID": layerID.uuidString, "effectPreset": "nope"])["ok"] as? Bool, false)
+        XCTAssertEqual(try undoName(), "Hit shake")
+
+        let made = try ok(["op": "createMulticam", "mediaIDs": media, "sync": "syncPoints", "times": [second, 0]])
+        let seq = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(made["sequenceID"] as? String)))
+        let info = try XCTUnwrap(session.project.nestedSequence(seq)?.multicam)
+        XCTAssertEqual(info.angles.count, 2)
+        XCTAssertNil(info.angles[1].audioTrackID)
+        XCTAssertEqual(session.project.nestedSequence(seq)?.tracks[1].clips[0].start, Time(seconds: 1))
+        let placed = try ok(["op": "place", "mediaID": seq.uuidString, "time": 4 * second])
+        let clip = try XCTUnwrap(placed["clipID"] as? String)
+        let switched = try ok(["op": "switchAngle", "clipID": clip, "angle": 1, "time": 6 * second])
+        let shown = try XCTUnwrap(session.project.clip(UUID(uuidString: try XCTUnwrap(switched["clipID"] as? String))!))
+        XCTAssertEqual(shown.multicamAngle, 1)
+        XCTAssertEqual(shown.start, Time(seconds: 6))
+        XCTAssertEqual(try send(["op": "switchAngle", "clipID": clip, "angle": 5, "time": 0])["ok"] as? Bool, false)
+        try ok(["op": "setMulticamAudio", "sequenceID": seq.uuidString, "angle": 1, "followsVideo": true])
+        XCTAssertEqual(session.project.nestedSequence(seq)?.multicam?.audioFollowsVideo, true)
+
+        let a1 = session.project.audioTracks[0].id.uuidString
+        try ok(["op": "setTrackVolume", "trackID": a1, "volume": 9])
+        XCTAssertEqual(session.project.audioTracks[0].volume, 4)
+        try ok(["op": "setTrackPan", "trackID": a1, "pan": -0.5])
+        try ok(["op": "setTrackSolo", "trackID": a1, "solo": true, "exclusive": true])
+        XCTAssertEqual(try undoName(), "Solo track")
+        try ok(["op": "setTrackMuted", "trackID": a1, "muted": true])
+        XCTAssertFalse(session.project.isAudible(session.project.audioTracks[0]))
+        try ok(["op": "setMasterVolume", "volume": 0.5])
+        XCTAssertEqual(session.project.masterVolume, 0.5)
+        let sound = session.project.audioTracks[0].clips[0].id.uuidString
+        try ok(["op": "changeClipGain", "clipID": sound, "decibels": 20])
+        XCTAssertEqual(session.project.audioTracks[0].clips[0].volume, 4)   // as far up as it goes
+    }
+
+    // MARK: Importing another editor's timeline
+
+    func testImportProjectFromAFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let edl = folder.appendingPathComponent("cut.edl")
+        try Data("""
+        TITLE: Session Cut
+        001  AX       V     C        00:00:00:00 00:00:01:00 01:00:00:00 01:00:01:00
+        * FROM CLIP NAME: a.mov
+        002  AX       AA/V  C        00:00:05:00 00:00:06:00 01:00:01:00 01:00:02:00
+        * FROM CLIP NAME: b.mov
+        """.utf8).write(to: edl)
+        let answer = try ok(["op": "importProject", "path": edl.path, "frameRate": ["numerator": 25, "denominator": 1]])
+        XCTAssertEqual(session.project.name, "Session Cut")
+        XCTAssertEqual(session.project.settings.frameRate, .fps25)
+        XCTAssertEqual(session.project.videoTracks[0].clips.map(\.start), [.zero, Time(flicks: second)])
+        XCTAssertTrue(session.project.media.allSatisfy { $0.fileName.isEmpty })
+        let warnings = try XCTUnwrap(answer["warnings"] as? [String])
+        XCTAssertFalse(warnings.contains { $0.contains("frame rate") }, "the rate was given")
+        let imported = try XCTUnwrap(answer["imported"] as? [[String: Any]])
+        XCTAssertEqual(imported.compactMap { $0["originalFileName"] as? String }, ["a.mov", "b.mov"])
+        XCTAssertEqual(imported.first?["sourceTimesAreTimecode"] as? Bool, true)
+        let state = try XCTUnwrap(answer["state"] as? [String: Any])
+        XCTAssertEqual(state["canUndo"] as? Bool, false, "a new project, as when one is opened")
+
+        let text = folder.appendingPathComponent("notes.txt")
+        try Data("nothing here".utf8).write(to: text)
+        XCTAssertEqual(try send(["op": "importProject", "path": text.path])["ok"] as? Bool, false)
+        XCTAssertEqual(try send(["op": "importProject", "path": folder.appendingPathComponent("gone.edl").path])["ok"] as? Bool, false)
+        XCTAssertEqual(session.project.name, "Session Cut", "a refused import changes nothing")
     }
 }

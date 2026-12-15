@@ -5,6 +5,7 @@
 //! stops an export.
 
 use super::keyframes::{read_keys, Animatable, ClipKeys, Keyframe};
+use editor_core::effects::{effect_parameters, EffectParameter};
 use editor_core::{Clip, Time};
 use serde_json::Value;
 
@@ -269,44 +270,34 @@ impl ColorAdjustment {
 
 // MARK: Effects
 
+/// Every effect kind this app draws (Effects.swift and GamingEffects.swift). Their settings, ranges and defaults
+/// are the core's (`editor_core::effects::EFFECT_KINDS`), so the two can't drift apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EffectKind { MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, ChromaKey, FilmGrain, Pixelate }
+pub enum EffectKind {
+    MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, ChromaKey, FilmGrain, Pixelate,
+    CameraShake, RgbSplit, Glitch, ZoomPunch, Flash, Vhs, RadialBlur, Mirror, Kaleidoscope, OutlineGlow,
+    LensDistortion, Posterize, Invert, Letterbox, RemoveBackground,
+}
 
-/// One setting of an effect: its key, range and default (EffectKind.parameters).
-pub struct Parameter { pub key: &'static str, pub low: f64, pub high: f64, pub default: f64 }
-
-const fn p(key: &'static str, low: f64, high: f64, default: f64) -> Parameter { Parameter { key, low, high, default } }
+const KINDS: [(&str, EffectKind); 24] = [
+    ("motionBlur", EffectKind::MotionBlur), ("gaussianBlur", EffectKind::GaussianBlur),
+    ("directionalBlur", EffectKind::DirectionalBlur), ("sharpen", EffectKind::Sharpen),
+    ("vignette", EffectKind::Vignette), ("glow", EffectKind::Glow), ("chromaKey", EffectKind::ChromaKey),
+    ("filmGrain", EffectKind::FilmGrain), ("pixelate", EffectKind::Pixelate),
+    ("cameraShake", EffectKind::CameraShake), ("rgbSplit", EffectKind::RgbSplit), ("glitch", EffectKind::Glitch),
+    ("zoomPunch", EffectKind::ZoomPunch), ("flash", EffectKind::Flash), ("vhs", EffectKind::Vhs),
+    ("radialBlur", EffectKind::RadialBlur), ("mirror", EffectKind::Mirror), ("kaleidoscope", EffectKind::Kaleidoscope),
+    ("outlineGlow", EffectKind::OutlineGlow), ("lensDistortion", EffectKind::LensDistortion),
+    ("posterize", EffectKind::Posterize), ("invert", EffectKind::Invert), ("letterbox", EffectKind::Letterbox),
+    ("removeBackground", EffectKind::RemoveBackground),
+];
 
 impl EffectKind {
-    fn read(name: &str) -> Option<EffectKind> {
-        Some(match name {
-            "motionBlur" => EffectKind::MotionBlur,
-            "gaussianBlur" => EffectKind::GaussianBlur,
-            "directionalBlur" => EffectKind::DirectionalBlur,
-            "sharpen" => EffectKind::Sharpen,
-            "vignette" => EffectKind::Vignette,
-            "glow" => EffectKind::Glow,
-            "chromaKey" => EffectKind::ChromaKey,
-            "filmGrain" => EffectKind::FilmGrain,
-            "pixelate" => EffectKind::Pixelate,
-            _ => return None,
-        })
-    }
+    fn read(name: &str) -> Option<EffectKind> { KINDS.iter().find(|k| k.0 == name).map(|k| k.1) }
 
-    pub fn parameters(self) -> &'static [Parameter] {
-        match self {
-            EffectKind::MotionBlur => &[p("shutterAngle", 0.0, 720.0, 180.0), p("quality", 1.0, 3.0, 2.0)],
-            EffectKind::GaussianBlur => &[p("radius", 0.0, 100.0, 10.0)],
-            EffectKind::DirectionalBlur => &[p("radius", 0.0, 200.0, 20.0), p("angle", 0.0, 360.0, 0.0)],
-            EffectKind::Sharpen => &[p("amount", 0.0, 2.0, 0.4)],
-            EffectKind::Vignette => &[p("intensity", 0.0, 2.0, 0.8), p("radius", 0.0, 2.0, 1.0)],
-            EffectKind::Glow => &[p("intensity", 0.0, 2.0, 0.6), p("radius", 0.0, 100.0, 20.0)],
-            EffectKind::ChromaKey => &[p("hue", 0.0, 360.0, 120.0), p("tolerance", 0.0, 1.0, 0.25),
-                                       p("softness", 0.0, 1.0, 0.1), p("spill", 0.0, 1.0, 0.5)],
-            EffectKind::FilmGrain => &[p("amount", 0.0, 1.0, 0.3), p("size", 0.5, 4.0, 1.0)],
-            EffectKind::Pixelate => &[p("size", 1.0, 200.0, 20.0)],
-        }
-    }
+    pub fn raw(self) -> &'static str { KINDS.iter().find(|k| k.1 == self).map(|k| k.0).unwrap_or("") }
+
+    pub fn parameters(self) -> &'static [EffectParameter] { effect_parameters(self.raw()).unwrap_or(&[]) }
 }
 
 /// An effect on a clip's picture; a clip's effects run in order.
@@ -319,7 +310,8 @@ pub struct Effect {
 }
 
 impl Effect {
-    /// None for an effect kind this app doesn't know (a newer iPad's): it is skipped.
+    /// None for an effect kind this app doesn't know (a newer iPad's): it is skipped, as the iPad skips
+    /// `.unsupported`.
     pub fn read(v: &Value) -> Option<Effect> {
         let kind = EffectKind::read(v.get("kind")?.as_str()?)?;
         let saved = v.get("parameters");
@@ -333,7 +325,7 @@ impl Effect {
         let params = self.kind.parameters();
         let Some(i) = params.iter().position(|p| p.key == key) else { return 0.0 };
         let p = &params[i];
-        self.values[i].at(t, (p.low, p.high), p.default)
+        self.values[i].at(t, (p.min, p.max), p.default)
     }
 }
 
@@ -379,8 +371,10 @@ pub enum MaskShape { Rectangle, Ellipse }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskMode { Cut, Blur, Pixelate }
 
+const fn p(key: &'static str, min: f64, max: f64, default: f64) -> EffectParameter { EffectParameter { key, min, max, default } }
+
 /// A mask's animatable numbers, in the order of `Mask::values`: key, range, default.
-pub const MASK_PARAMETERS: [Parameter; 8] = [
+pub const MASK_PARAMETERS: [EffectParameter; 8] = [
     p("centerX", -2.0, 2.0, 0.0), p("centerY", -2.0, 2.0, 0.0), p("width", 0.0, 4.0, 0.5), p("height", 0.0, 4.0, 0.5),
     p("rotation", -36_000.0, 36_000.0, 0.0), p("feather", 0.0, 500.0, 20.0), p("roundness", 0.0, 1.0, 0.0),
     p("opacity", 0.0, 1.0, 1.0),
@@ -432,7 +426,7 @@ impl Mask {
     pub fn at(&self, t: Time) -> MaskAt {
         let v = |i: usize| {
             let p = &MASK_PARAMETERS[i];
-            self.values[i].at(t, (p.low, p.high), p.default)
+            self.values[i].at(t, (p.min, p.max), p.default)
         };
         MaskAt { shape: self.shape, inverted: self.inverted, center_x: v(0), center_y: v(1), width: v(2), height: v(3),
                  rotation: v(4), feather: v(5), roundness: v(6), opacity: v(7) }

@@ -3,12 +3,17 @@
 //! `DestinovaStudio.exe [--demo] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
-//! `--export-dialog` opens the demo's Export window, for the build's screenshot of it.
+//! `--export-dialog` opens the demo's Export window, for the build's screenshot of it; `--click X,Y` and
+//! `--right-click X,Y` press the mouse there (one press every few frames, in order) before the screenshot, to show
+//! a menu open.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod analysis;
 mod editor;
 mod export;
 mod media;
+mod render;
+mod scopes;
 mod store;
 mod ui;
 
@@ -23,11 +28,16 @@ pub struct Args {
     pub export_dialog: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (f32, f32),
+    pub clicks: Vec<DemoClick>,
 }
+
+/// A press of the mouse made by `--click` or `--right-click`, at a point of the window, on a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DemoClick { pub x: f32, pub y: f32, pub right: bool, pub frame: u32 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) };
+        let mut out = Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -37,6 +47,13 @@ impl Args {
                 "--size" => {
                     let v = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
                     out.size = parse_size(&v).ok_or_else(|| format!("Not a size: {v} (use e.g. 1600x900)"))?;
+                }
+                "--click" | "--right-click" => {
+                    let v = args.next().ok_or("--click needs X,Y")?;
+                    let (x, y) = v.split_once(',').and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+                        .ok_or_else(|| format!("Not a point: {v} (use e.g. 120,40)"))?;
+                    let frame = 4 + 4 * out.clicks.len() as u32;
+                    out.clicks.push(DemoClick { x, y, right: arg == "--right-click", frame });
                 }
                 // Windows passes a file opened with the app (a double-clicked project) here; not used yet.
                 _ => {}
@@ -69,7 +86,8 @@ fn main() {
             .with_title("Destinova Studio")
             .with_app_id("DestinovaStudio")
             .with_inner_size([args.size.0, args.size.1])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([960.0, 600.0])
+            .with_drag_and_drop(true),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: graphics_setup(),
         // The window's place and size are remembered by Windows itself; nothing of egui's is kept between runs.
@@ -147,7 +165,10 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse("").unwrap();
-        assert_eq!(a, Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) });
+        assert_eq!(a, Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] });
+        let a = parse("--demo --click 10,20 --right-click 30.5,40").unwrap();
+        assert_eq!(a.clicks, vec![DemoClick { x: 10.0, y: 20.0, right: false, frame: 4 }, DemoClick { x: 30.5, y: 40.0, right: true, frame: 8 }]);
+        assert!(parse("--click 10").is_err());
         assert!(parse("--demo --export-dialog").unwrap().export_dialog);
         let a = parse("--demo --screenshot shot.png --size 1280x720").unwrap();
         assert!(a.demo);

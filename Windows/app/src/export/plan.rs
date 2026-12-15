@@ -3,7 +3,7 @@
 //! of frames and sound samples. The rules are the iPad app's (RenderPlan.swift, Looks.swift, Loudness.swift,
 //! Compositor.swift): the same project exports the same on both.
 
-use editor_core::{Clip, ClipTransform, FitMode, FrameRate, MediaKind, Project, Time, TimeRange, TrackKind, TransitionKind};
+use editor_core::{Clip, ClipTransform, Easing, FitMode, FrameRate, MediaKind, Project, Time, TimeRange, TrackKind, TransitionKind};
 
 /// The sound written to the file: 48 kHz stereo.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -39,6 +39,8 @@ pub fn sample_to_100ns(s: i64) -> i64 { div_round(s as i128 * 10_000_000, SAMPLE
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayedTransition {
     pub kind: TransitionKind,
+    /// How the change speeds up and slows down.
+    pub easing: Easing,
     /// Indexes of the two clips in their track.
     pub outgoing: usize,
     pub incoming: usize,
@@ -61,7 +63,7 @@ pub fn played_transitions(project: &Project, track: usize) -> Vec<PlayedTransiti
         while d > Time::ZERO && rate.floor(Time(d.0 / 2)) > free { d -= frame; }
         if d < frame { continue; }
         let start = clips[i].start - rate.floor(Time(d.0 / 2));
-        out.push(PlayedTransition { kind: transition.kind, outgoing: i - 1, incoming: i, window: TimeRange::new(start, d) });
+        out.push(PlayedTransition { kind: transition.kind, easing: transition.easing, outgoing: i - 1, incoming: i, window: TimeRange::new(start, d) });
     }
     out
 }
@@ -75,6 +77,7 @@ pub struct LayerTransition {
     pub kind: TransitionKind,
     pub role: Role,
     pub window: TimeRange,
+    pub easing: Easing,
 }
 
 impl LayerTransition {
@@ -82,6 +85,9 @@ impl LayerTransition {
         if self.window.duration <= Time::ZERO { return 1.0; }
         ((t - self.window.start).0 as f64 / self.window.duration.0 as f64).clamp(0.0, 1.0)
     }
+
+    /// `progress` through the transition's easing, 0…1: what is drawn by (`easedProgress`).
+    pub fn eased_progress(&self, t: Time) -> f64 { TransitionKind::ease(self.progress(t), self.easing) }
 }
 
 /// How a transition changes one of its two layers at a time (Compositor.swift).
@@ -95,14 +101,16 @@ pub struct TransitionLook {
     pub dip: Option<(f32, f32)>,
     /// A wipe shows the incoming clip only between these two fractions of the frame's width.
     pub wipe: Option<(f64, f64)>,
+    /// One of the newer kinds, drawn on the placed picture (render/transitions.rs): its eased progress.
+    pub moving: Option<f64>,
 }
 
 impl TransitionLook {
-    pub const NONE: TransitionLook = TransitionLook { shown: true, strength: 1.0, dip: None, wipe: None };
+    pub const NONE: TransitionLook = TransitionLook { shown: true, strength: 1.0, dip: None, wipe: None, moving: None };
 }
 
 pub fn transition_look(tr: &LayerTransition, t: Time) -> TransitionLook {
-    let p = tr.progress(t);
+    let p = tr.eased_progress(t);
     let incoming = tr.role == Role::Incoming;
     let mut look = TransitionLook::NONE;
     match tr.kind {
@@ -115,6 +123,7 @@ pub fn transition_look(tr: &LayerTransition, t: Time) -> TransitionLook {
         }
         TransitionKind::WipeLeft => if incoming { look.wipe = Some((1.0 - p, 1.0)) },
         TransitionKind::WipeRight => if incoming { look.wipe = Some((0.0, p)) },
+        _ => look.moving = Some(p),
     }
     look
 }
@@ -160,7 +169,7 @@ impl Timeline {
             let i = played.partition_point(|p| p.window.end() <= t);
             if let Some(p) = played.get(i).filter(|p| p.window.start <= t) {
                 for (clip, role) in [(p.outgoing, Role::Outgoing), (p.incoming, Role::Incoming)] {
-                    out.push(Layer { track, clip, transition: Some(LayerTransition { kind: p.kind, role, window: p.window }) });
+                    out.push(Layer { track, clip, transition: Some(LayerTransition { kind: p.kind, role, window: p.window, easing: p.easing }) });
                 }
                 continue;
             }
@@ -174,9 +183,9 @@ impl Timeline {
     }
 }
 
-/// How much of a clip shows at a time: its opacity, faded in and out (`FrameLayer.strength`).
+/// How much of a clip shows at a time: its (keyframed) opacity, faded in and out (`FrameLayer.strength`).
 pub fn strength(clip: &Clip, t: Time) -> f64 {
-    let mut a = clip.opacity.clamp(0.0, 1.0);
+    let mut a = crate::render::keyframes::opacity_at(clip, t);
     if clip.fade_in > Time::ZERO && t < clip.start + clip.fade_in {
         a *= ((t - clip.start).0 as f64 / clip.fade_in.0 as f64).clamp(0.0, 1.0);
     }
@@ -356,26 +365,26 @@ mod tests {
     #[test]
     fn transition_windows_are_centred_and_on_frames() {
         let mut p = project_with(&[(0.0, 4.0), (4.0, 4.0), (8.0, 1.0)]);
-        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: s(1.0) });
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
         let played = played_transitions(&p, 0);
         assert_eq!(played.len(), 1);
         assert_eq!(played[0].window, TimeRange::new(s(3.5), s(1.0)));
         assert_eq!((played[0].outgoing, played[0].incoming), (0, 1));
         // Kept within the shorter clip, and never before the transition before it.
-        p.tracks[0].clips[2].transition_in = Some(Transition { kind: TransitionKind::WipeLeft, duration: s(3.0) });
+        p.tracks[0].clips[2].transition_in = Some(Transition::new(TransitionKind::WipeLeft, s(3.0)));
         let played = played_transitions(&p, 0);
         assert_eq!(played[1].window, TimeRange::new(s(7.5), s(1.0)));
         // Clips that don't touch have none.
         let mut p = project_with(&[(0.0, 4.0), (5.0, 4.0)]);
-        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: s(1.0) });
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
         assert!(played_transitions(&p, 0).is_empty());
     }
 
     #[test]
     fn transition_never_reaches_back_into_the_one_before() {
         let mut p = project_with(&[(0.0, 4.0), (4.0, 1.0), (5.0, 4.0)]);
-        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: s(1.0) });
-        p.tracks[0].clips[2].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: s(1.0) });
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
+        p.tracks[0].clips[2].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
         let played = played_transitions(&p, 0);
         assert_eq!(played.len(), 2);
         assert!(played[1].window.start >= played[0].window.end());
@@ -389,7 +398,7 @@ mod tests {
     #[test]
     fn layers_follow_clips_and_transitions() {
         let mut p = project_with(&[(0.0, 4.0), (4.0, 4.0)]);
-        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: s(1.0) });
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
         let v2 = p.add_track(TrackKind::Video);
         let v2 = p.tracks.iter().position(|t| t.id == v2).unwrap();
         let id = p.media[0].id;
@@ -416,7 +425,7 @@ mod tests {
     #[test]
     fn transition_looks() {
         let w = TimeRange::new(s(1.0), s(1.0));
-        let tr = |kind, role| LayerTransition { kind, role, window: w };
+        let tr = |kind, role| LayerTransition { kind, role, window: w, easing: Easing::Linear };
         let d = transition_look(&tr(TransitionKind::CrossDissolve, Role::Incoming), s(1.25));
         assert!((d.strength - 0.25).abs() < 1e-9 && d.shown);
         assert_eq!(transition_look(&tr(TransitionKind::CrossDissolve, Role::Outgoing), s(1.25)).strength, 1.0);
@@ -429,6 +438,15 @@ mod tests {
         assert_eq!(transition_look(&tr(TransitionKind::WipeLeft, Role::Incoming), s(1.25)).wipe, Some((0.75, 1.0)));
         assert_eq!(transition_look(&tr(TransitionKind::WipeRight, Role::Incoming), s(1.25)).wipe, Some((0.0, 0.25)));
         assert_eq!(transition_look(&tr(TransitionKind::WipeRight, Role::Outgoing), s(1.25)).wipe, None);
+        // The newer kinds are drawn on the placed picture, by their eased progress.
+        let spin = transition_look(&tr(TransitionKind::Spin, Role::Incoming), s(1.25));
+        assert_eq!((spin.moving, spin.shown, spin.strength), (Some(0.25), true, 1.0));
+        let eased = LayerTransition { easing: Easing::EaseIn, ..tr(TransitionKind::ZoomIn, Role::Outgoing) };
+        assert!(transition_look(&eased, s(1.25)).moving.unwrap() < 0.25);
+        assert_eq!(transition_look(&eased, s(3.0)).moving, Some(1.0));
+        // Hold is a cut in the middle.
+        let hold = LayerTransition { easing: Easing::Hold, ..tr(TransitionKind::CrossDissolve, Role::Incoming) };
+        assert_eq!((transition_look(&hold, s(1.4)).strength, transition_look(&hold, s(1.6)).strength), (0.0, 1.0));
     }
 
     #[test]
@@ -442,6 +460,11 @@ mod tests {
         assert!((strength(&c, s(2.5)) - 0.5).abs() < 1e-9);
         assert!((strength(&c, s(4.0)) - 0.25).abs() < 1e-9);
         assert_eq!(strength(&c, s(1.0)), 0.0);
+        // Keyframed opacity (in the media's own time) wins over the still value.
+        let mut c = Clip::new(Default::default(), s(1.0), s(4.0));
+        c.keyframes = serde_json::json!({"opacity": [{"time": 0, "value": 0.0}, {"time": s(2.0).0, "value": 1.0}]});
+        assert!((strength(&c, s(2.0)) - 0.5).abs() < 1e-9);
+        assert_eq!(strength(&c, s(4.0)), 1.0);
     }
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool { (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 }

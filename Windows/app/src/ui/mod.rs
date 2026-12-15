@@ -1,14 +1,18 @@
 //! Everything on screen. `StudioApp` is the window: the projects screen or the editor, and the screenshot mode the
 //! build uses.
 
+mod color;
 mod editor_screen;
 mod effects;
 mod export_dialog;
 mod icons;
 mod inspector;
+mod layout;
 mod media_bin;
+mod menu;
 mod preview;
 mod projects;
+mod shortcuts;
 mod theme;
 mod timeline;
 mod widgets;
@@ -33,6 +37,8 @@ enum Screen {
 pub enum Go {
     Stay,
     Open(PathBuf),
+    /// A new, empty project, opened at once.
+    NewProject,
     BackToProjects,
 }
 
@@ -44,6 +50,10 @@ pub struct StudioApp {
     audio: Option<AudioPlayer>,
     waker: Waker,
     shot: Option<Screenshot>,
+    /// `--click` and `--right-click`: presses made for the build's screenshots (a menu shown open), and how many
+    /// frames have been drawn.
+    clicks: Vec<crate::DemoClick>,
+    drawn: u32,
     exit_code: Arc<AtomicI32>,
 }
 
@@ -72,6 +82,8 @@ impl StudioApp {
             audio: Some(AudioPlayer::new()),
             waker,
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
+            clicks: args.clicks.clone(),
+            drawn: 0,
             exit_code,
         };
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
@@ -109,6 +121,14 @@ impl StudioApp {
         self.screen = Screen::Editor(Box::new(EditorScreen::new(editor)));
     }
 
+    fn new_project(&mut self) {
+        let names: Vec<String> = self.store.list().into_iter().map(|p| p.name).collect();
+        match self.store.create(&projects::next_name(&names)) {
+            Ok((folder, project)) => self.open_project(folder, Some(project)),
+            Err(e) => if let Screen::Projects(p) = &mut self.screen { p.show_error(e) },
+        }
+    }
+
     fn close_project(&mut self) {
         let old = std::mem::replace(&mut self.screen, Screen::Projects(ProjectsScreen::empty()));
         if let Screen::Editor(e) = old { self.audio = Some(e.close()); }
@@ -141,7 +161,8 @@ impl StudioApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if shot.frames >= SCREENSHOT_AFTER_FRAMES && !shot.asked {
+        let after = self.clicks.iter().map(|c| c.frame + 6).max().unwrap_or(0).max(SCREENSHOT_AFTER_FRAMES);
+        if shot.frames >= after && !shot.asked {
             shot.asked = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
@@ -160,7 +181,21 @@ impl eframe::App for StudioApp {
         match go {
             Go::Stay => {}
             Go::Open(folder) => self.open_project(folder, None),
+            Go::NewProject => self.new_project(),
             Go::BackToProjects => self.close_project(),
+        }
+        self.drawn += 1;
+    }
+
+    /// The presses of `--click` / `--right-click`, each a press and a release on its frame.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        for c in self.clicks.iter().filter(|c| c.frame == self.drawn) {
+            let pos = egui::pos2(c.x, c.y);
+            let button = if c.right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                raw.events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+            }
         }
     }
 

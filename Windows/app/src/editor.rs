@@ -97,6 +97,15 @@ impl Editor {
         self.message = Some(Message { text: text.into(), shown_at: Instant::now() });
     }
 
+    /// File → Save: writes what isn't saved yet now rather than after the usual short wait (not during a drag,
+    /// whose changes are written when it ends). Gives false when there was nothing to write.
+    pub fn save_now(&mut self) -> bool {
+        if self.unsaved_since.is_none() || self.history.is_dragging() { return false; }
+        self.saver.save(&self.history.project().encode());
+        self.unsaved_since = None;
+        true
+    }
+
     // MARK: Edits
 
     /// One edit as one undo step, named for the Undo button. False, with the reason shown, if it isn't possible.
@@ -1104,28 +1113,9 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
         height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio, extra: Default::default() })
 }
 
-/// What the sound player plays: every clip on an audio track and every video clip that plays its own sound,
-/// leaving out muted clips and muted tracks, in timeline order.
-pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
-    let mut out = vec![];
-    for track in project.tracks.iter().filter(|t| !t.muted) {
-        for clip in track.clips.iter().filter(|c| !c.muted && c.volume > 0.0) {
-            let own = match track.kind {
-                TrackKind::Audio => project.has_sound(clip),
-                TrackKind::Video => project.plays_own_sound(clip),
-            };
-            if !own { continue; }
-            let Some(item) = project.media_item(clip.media_id) else { continue };
-            out.push(SoundClip {
-                path: media_folder.join(&item.file_name), start: clip.start, duration: clip.duration,
-                source_start: clip.source_start, speed: clip.speed, volume: clip.volume, fade_in: clip.fade_in,
-                fade_out: clip.fade_out,
-            });
-        }
-    }
-    out.sort_by_key(|c| c.start);
-    out
-}
+/// What the sound player plays: every heard clip with its loudness, track mix and effects (see
+/// `media::sound_clips`).
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { media::sound_clips(project, media_folder) }
 
 // MARK: Saving in the background
 
