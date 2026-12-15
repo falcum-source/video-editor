@@ -35,7 +35,9 @@ extension EditorModel {
 
     /// The preview picture, with no controls. Size and place it like any view.
     @MainActor
-    var editorPreview: some View { PreviewSurface(player: player.player) }
+    var editorPreview: some View {
+        PreviewSurface(player: player.player) { [weak engine = player] size in engine?.setViewPixelSize(size) }
+    }
 
     /// Whether the timeline is playing. Observe `model.player` (an ObservableObject) to be told when it changes,
     /// together with `model.player.time`, the playhead.

@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreGraphics
 import EditorCore
 
 /// Plays the timeline. Used from the main thread.
@@ -10,6 +11,13 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var time: Time = .zero
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var duration: Time = .zero
+    /// How smoothly it played over about the last second; refreshed once a second while playing.
+    @Published private(set) var stats = PlaybackStats()
+    /// How large the preview draws its frames. Only the player's copy of the timeline is drawn smaller; export
+    /// uses the builder's, at the project's size. Changing it redraws the frame on screen.
+    var previewQuality: PreviewQuality {
+        didSet { if previewQuality != oldValue { applyPreviewSize() } }
+    }
 
     /// One frame of the loaded timeline.
     private var frame: Time = FrameRate.fps30.frame
@@ -19,6 +27,12 @@ final class PlayerEngine: ObservableObject {
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
     private var loadedLayout: [Int64] = []
+    /// The loaded timeline's drawing as built, at the project's size; the player gets a copy at the preview size.
+    private var fullComposition: AVVideoComposition?
+    /// The preview picture's size on the screen in pixels (`setViewPixelSize`), for `PreviewQuality.auto`.
+    private var viewPixelSize: CGSize?
+    private var pendingViewSize: DispatchWorkItem?
+    private var lastStats: TimeInterval = 0
 
     // The chased seek: one seek in flight, and the newest target that came in meanwhile.
     private var seekInFlight = false
@@ -29,9 +43,12 @@ final class PlayerEngine: ObservableObject {
     /// the end again straight away.
     private var playWhenSeekLands = false
 
-    init() {
+    init(previewQuality: PreviewQuality = .saved) {
+        self.previewQuality = previewQuality
         player = AVPlayer()
         player.actionAtItemEnd = .pause
+        // The media is on the device: waiting to buffer more would only delay the start; the compositor draws on
+        // demand anyway.
         player.automaticallyWaitsToMinimizeStalling = false
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
@@ -43,6 +60,7 @@ final class PlayerEngine: ObservableObject {
             // time it is leaving.
             guard self.isPlaying, !self.seekInFlight, now.isNumeric else { return }
             self.setTime(Time(now).clamped(.zero, self.duration))
+            self.refreshStats()
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
@@ -85,6 +103,7 @@ final class PlayerEngine: ObservableObject {
 
         guard let built = built else {
             loadedLayout = []
+            fullComposition = nil
             player.pause()
             player.replaceCurrentItem(with: nil)
             setPlaying(false)
@@ -95,9 +114,14 @@ final class PlayerEngine: ObservableObject {
 
         // A copy: the builder's composition must not change under a player that is showing it.
         let item = AVPlayerItem(asset: built.composition.copy() as? AVAsset ?? built.composition)
-        item.videoComposition = built.videoComposition
+        fullComposition = built.videoComposition
+        item.videoComposition = previewComposition(built.videoComposition)
         item.audioMix = built.audioMix
         item.audioTimePitchAlgorithm = .spectral
+        // Decoding stays about a second ahead: enough to play smoothly from local files, little enough that a
+        // seek or a new timeline doesn't throw away much decoding work (0, the default, lets the player choose,
+        // which is tuned for streaming).
+        item.preferredForwardBufferDuration = 1
 
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
@@ -126,7 +150,8 @@ final class PlayerEngine: ObservableObject {
     func update(_ built: BuiltTimeline) -> Bool {
         guard let item = player.currentItem, built.duration == duration,
               !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
-        item.videoComposition = built.videoComposition
+        fullComposition = built.videoComposition
+        item.videoComposition = previewComposition(built.videoComposition)
         item.audioMix = built.audioMix
         let oneFrame = Time(built.videoComposition.frameDuration)
         if oneFrame > .zero { frame = oneFrame }
@@ -217,6 +242,64 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    // MARK: Preview size
+
+    /// The preview picture's view is this many pixels (points × screen scale). Only `.auto` uses it; a new size
+    /// is applied a moment after the view stops changing (a turn of the device animates through many sizes).
+    func setViewPixelSize(_ size: CGSize) {
+        guard size.width >= 1, size.height >= 1, size != viewPixelSize else { return }
+        viewPixelSize = size
+        pendingViewSize?.cancel()
+        guard previewQuality == .auto else { return }
+        let work = DispatchWorkItem { [weak self] in self?.applyPreviewSize() }
+        pendingViewSize = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    /// The size the preview draws a timeline of this size at, by the quality and the view.
+    func previewRenderSize(for projectSize: CGSize) -> CGSize {
+        previewQuality.renderSize(project: projectSize, viewPixels: viewPixelSize)
+    }
+
+    /// The drawing the player gets: the built one, or a copy of it drawn smaller. The compositor works in the
+    /// size it is given (placement, effect sizes, titles and masks are all fractions of the frame), so a smaller
+    /// copy draws the same picture with fewer pixels.
+    private func previewComposition(_ full: AVVideoComposition) -> AVVideoComposition {
+        let size = previewRenderSize(for: full.renderSize)
+        guard size != full.renderSize, let copy = full.mutableCopy() as? AVMutableVideoComposition else { return full }
+        copy.renderSize = size
+        return copy
+    }
+
+    /// Gives the player its drawing at the size the quality asks for now, and redraws the frame if paused.
+    private func applyPreviewSize() {
+        pendingViewSize?.cancel()
+        pendingViewSize = nil
+        guard let item = player.currentItem, let full = fullComposition else { return }
+        let size = previewRenderSize(for: full.renderSize)
+        guard item.videoComposition?.renderSize != size else { return }
+        item.videoComposition = previewComposition(full)
+        if !isPlaying { seek(to: time) }
+    }
+
+    // MARK: Stats
+
+    /// The compositor the player item draws with (a new timeline or preview size can bring a new one).
+    private var compositorStats: RenderStats? {
+        (player.currentItem?.customVideoCompositor as? Compositor)?.stats
+    }
+
+    /// Called about 60 times a second while playing; publishes at most once a second.
+    private func refreshStats() {
+        guard let counter = compositorStats else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        counter.setPlaying(true, now: now)
+        guard now - lastStats >= 1 else { return }
+        lastStats = now
+        let new = counter.take(now: now)
+        if new != stats { stats = new }
+    }
+
     // Publishing a value that didn't change would still redraw every view that watches the player.
     private func setTime(_ new: Time) {
         if time != new { time = new }
@@ -224,5 +307,11 @@ final class PlayerEngine: ObservableObject {
 
     private func setPlaying(_ new: Bool) {
         if isPlaying != new { isPlaying = new }
+        if new {
+            // The first second's numbers start now, not at the last refresh.
+            lastStats = ProcessInfo.processInfo.systemUptime
+        } else {
+            compositorStats?.setPlaying(false)
+        }
     }
 }
