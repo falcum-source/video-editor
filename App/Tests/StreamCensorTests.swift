@@ -38,6 +38,32 @@ final class StreamCensorTests: XCTestCase {
     }
 
     @MainActor
+    func testRelinkCannotSilenceNestedMicOrLoseItsMergedCensor() async throws {
+        let (original, picture, _) = try fixture()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = EditorModel(project: original, store: ProjectStore(root: root))
+        defer { model.close(); try? FileManager.default.removeItem(at: root) }
+        var mono = try XCTUnwrap(original.mediaItem(picture.mediaID))
+        mono.fileName = "mono.mov"
+        mono.audioStreams = nil
+        XCTAssertEqual(mono.audioStreamCount, 1)
+        XCTAssertTrue(model.mergeAudioStreams(clipID: picture.id))
+        for var project in [original, model.project] {
+            _ = try project.nest(clipIDs: [picture.id], name: "Interview")
+            do {
+                _ = try await EditorModel.relinkProposal(project, mediaID: picture.mediaID, file: mono, start: nil)
+                XCTFail("Relink must preserve the selected or censored microphone track")
+            } catch RelinkError.missingTrack(let index) {
+                XCTAssertEqual(index, 1)
+            }
+            var stereo = mono
+            stereo.audioStreams = original.mediaItem(picture.mediaID)?.audioStreams
+            let (proposal, _) = try await EditorModel.relinkProposal(project, mediaID: picture.mediaID, file: stereo, start: nil)
+            XCTAssertTrue(proposal.problems().isEmpty)
+        }
+    }
+
+    @MainActor
     func testMicReplacementFollowsPlaybackAndUndo() throws {
         let (original, picture, edit) = try fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

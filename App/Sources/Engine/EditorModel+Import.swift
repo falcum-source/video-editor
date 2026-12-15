@@ -2,6 +2,8 @@ import AVFoundation
 import EditorCore
 import Foundation
 
+enum RelinkError: Error { case missingTrack(Int) }
+
 // Projects brought in from other editors (Core/Sources/EditorCore/Import): their media starts unlinked.
 extension EditorModel {
     /// Attaches a file to an imported project's media item: copies it in, then points every clip that uses the item
@@ -38,6 +40,9 @@ extension EditorModel {
         var notes: [String]
         do {
             (proposal, notes) = try await Self.relinkProposal(before, mediaID: mediaID, file: copied, start: start)
+        } catch RelinkError.missingTrack(let index) {
+            message = "Choose a file with audio track \(min(index, Int.max - 1) + 1). The timeline still uses it."
+            return nil
         } catch {
             message = "\(url.lastPathComponent) can't be used for \(wanted.name)."
             return nil
@@ -57,7 +62,7 @@ extension EditorModel {
         let prepared: MediaLibrary.Loaded?
         if copied.kind == .video || copied.kind == .audio {
             let source = await library.prepare(copied)
-            guard (copied.kind != .video || source.video != nil), source.streams.count == copied.audioStreamCount else {
+            guard source.canPlay(copied), source.streams.count == copied.audioStreamCount else {
                 message = "Couldn’t open the tracks in \(url.lastPathComponent)."
                 return nil
             }
@@ -119,6 +124,21 @@ extension EditorModel {
             let changes = try view.relink(mediaID, to: file, timecodeStart: start)
             notes += changes.map { sequence.name + " — " + $0 }
             proposal.absorb(view)
+        }
+        // An imported source may have no stream metadata. A merged strip may also
+        // carry a censor for a specific track even though it plays all tracks.
+        let count = file.audioStreamCount
+        for tracks in [proposal.tracks] + proposal.nested.map(\.tracks) {
+            for track in tracks {
+                for clip in track.clips where clip.mediaID == mediaID {
+                    if let index = clip.audioStream, index > 0, index >= count {
+                        throw RelinkError.missingTrack(index)
+                    }
+                    if let edit = clip.censors?.first(where: { $0.stream >= count }) {
+                        throw RelinkError.missingTrack(edit.stream)
+                    }
+                }
+            }
         }
         guard proposal.problems().isEmpty else { throw EditError.outOfRange }
         return (proposal, notes)

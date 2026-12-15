@@ -83,6 +83,7 @@ final class MediaManager: ObservableObject {
                 // History publishes before projectChanged rebuilds playback. Switch the sources
                 // now, leaving published status changes and disk reads until after the edit.
                 for item in media where names[item.id] != item.fileName {
+                    if self?.running?.id == item.id { self?.running?.flag.cancel() }
                     self?.library.selectSource(item)
                     self?.library.reversed.forget(item.id)
                     self?.proxies[item.id] = nil
@@ -126,7 +127,7 @@ final class MediaManager: ObservableObject {
             for item in fresh where library.entry(item.id) == nil {
                 let entry = await library.prepare(item)
                 // A rapid Undo/Redo can overtake an older request.
-                guard model?.rootProject.mediaItem(item.id)?.fileName == item.fileName else { continue }
+                guard entry.canPlay(item), model?.rootProject.mediaItem(item.id)?.fileName == item.fileName else { continue }
                 library.install(entry, for: item.id)
                 reopened = true
             }
@@ -136,6 +137,15 @@ final class MediaManager: ObservableObject {
         }
     }
 
+    /// A UUID survives relink and Undo. The deferred media list alone can still
+    /// describe the previous file while a completion runs on the main queue.
+    private func isCurrent(_ item: MediaItem) -> Bool {
+        guard media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }),
+              library.entry(item.id)?.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return false }
+        if let model { return model.rootProject.mediaItem(item.id)?.fileName == item.fileName }
+        return true
+    }
+
     /// Finds each video's finished proxy, or queues one where a partial one was left or the mode wants it; checks
     /// frame timing.
     private func consider(_ items: [MediaItem]) {
@@ -143,15 +153,15 @@ final class MediaManager: ObservableObject {
         let partials = Set(cacheFiles().filter(ProxyCacheKey.isPartial).compactMap(ProxyCacheKey.mediaID(of:)))
         for item in items where item.kind == .video {
             Task { @MainActor in
-                guard let entry = library.entry(item.id), let track = entry.video,
+                guard isCurrent(item), let entry = library.entry(item.id), let track = entry.video,
                       let traits = await ProxyMaker.traits(of: track) else { return }
-                guard media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
+                guard isCurrent(item) else { return }
                 self.traits[item.id] = traits
                 checkTiming(item)
                 guard generation == cacheGeneration else { return }
                 if await openFinished(item) { return }
                 guard generation == cacheGeneration, !status(item.id).isBusy,
-                      media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
+                      isCurrent(item) else { return }
                 if partials.contains(item.id) {
                     removeCacheFiles(of: item.id, partialOnly: true)
                     if mode.usesProxies { enqueue(item.id) }
@@ -228,7 +238,10 @@ final class MediaManager: ObservableObject {
     }
 
     private func enqueue(_ id: UUID) {
-        guard !queue.contains(id), running?.id != id else { return }
+        // A canceled writer still owns its scratch file until finish(). Let a
+        // new request for the same ID wait behind it.
+        guard !queue.contains(id) else { return }
+        if let running, running.id == id, !running.flag.isCancelled { return }
         queue.append(id)
         proxyStatuses[id] = .queued
         pump()
@@ -250,7 +263,8 @@ final class MediaManager: ObservableObject {
     private func pump() {
         guard running == nil, !queue.isEmpty else { return }
         let id = queue.removeFirst()
-        guard let item = media.first(where: { $0.id == id }), let entry = library.entry(id), let track = entry.video else {
+        guard let item = media.first(where: { $0.id == id }), isCurrent(item),
+              let entry = library.entry(id), let track = entry.video else {
             proxyStatuses[id] = .failed
             pump()
             return
@@ -268,6 +282,10 @@ final class MediaManager: ObservableObject {
                 finish(id, flag, nil, cancelled: flag.isCancelled)
                 return
             }
+            guard !flag.isCancelled, isCurrent(item) else {
+                finish(id, flag, nil, cancelled: true)
+                return
+            }
             if self.traits[id] == nil { self.traits[id] = traits }
             let hdrColor = ProxyMaker.hdrColorProperties(format: formats.first, transfer: traits.transfer)
             let partialURL = cacheFolder.appendingPathComponent(ProxyCacheKey.partialName(finalURL.lastPathComponent))
@@ -283,7 +301,7 @@ final class MediaManager: ObservableObject {
                             guard p - lastShown.value >= 0.01 || p >= 1 else { return }
                             lastShown.value = p
                             DispatchQueue.main.async { [weak self] in
-                                guard let self, self.running?.id == id, !flag.isCancelled else { return }
+                                guard let self, self.running?.flag === flag, !flag.isCancelled else { return }
                                 self.proxyStatuses[id] = .making(progress: p)
                             }
                         }
@@ -293,6 +311,13 @@ final class MediaManager: ObservableObject {
                     }
                 }
             }
+            // Cancellation can land after encoding succeeds but before this task
+            // resumes. Leave every finished proxy alone in that case.
+            guard !flag.isCancelled, isCurrent(item) else {
+                try? FileManager.default.removeItem(at: partialURL)
+                finish(id, flag, nil, cancelled: true)
+                return
+            }
             switch result {
             case .success:
                 try? FileManager.default.removeItem(at: finalURL)
@@ -301,7 +326,8 @@ final class MediaManager: ObservableObject {
                     try? FileManager.default.removeItem(at: cacheFolder.appendingPathComponent(name))
                 }
                 if !flag.isCancelled, (try? FileManager.default.moveItem(at: partialURL, to: finalURL)) != nil {
-                    finish(id, flag, await openProxy(finalURL, for: id), cancelled: false)
+                    let opened = await openProxy(finalURL, for: id)
+                    finish(id, flag, opened, cancelled: !isCurrent(item))
                 } else {
                     try? FileManager.default.removeItem(at: partialURL)
                     finish(id, flag, nil, cancelled: flag.isCancelled)
@@ -315,7 +341,8 @@ final class MediaManager: ObservableObject {
     }
 
     private func finish(_ id: UUID, _ flag: JobFlag, _ proxy: MediaLibrary.Loaded?, cancelled: Bool) {
-        if running?.id == id, running?.flag === flag { running = nil }
+        guard running?.id == id, running?.flag === flag else { return }
+        running = nil
         // Still part of the project (not forgotten meanwhile)?
         if !cancelled, !flag.isCancelled, media.contains(where: { $0.id == id }) {
             if let proxy {
@@ -325,7 +352,7 @@ final class MediaManager: ObservableObject {
             } else {
                 proxyStatuses[id] = .failed
             }
-        } else if proxyStatuses[id]?.isBusy == true {
+        } else if !queue.contains(id), proxyStatuses[id]?.isBusy == true {
             proxyStatuses[id] = nil
         }
         pump()
@@ -339,7 +366,7 @@ final class MediaManager: ObservableObject {
         let generation = cacheGeneration
         let opened = await openProxy(url, for: item.id)
         guard generation == cacheGeneration, !status(item.id).isBusy,
-              media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return false }
+              isCurrent(item) else { return false }
         guard let proxy = opened else {
             // Unreadable: made again when wanted.
             try? FileManager.default.removeItem(at: url)
@@ -408,7 +435,7 @@ final class MediaManager: ObservableObject {
             guard let times = MediaOptimizer.frameTimes(asset: entry.asset, track: track, limit: MediaOptimizer.sampledFrames),
                   let report = FrameTiming.analyze(times), report.isVariable else { return }
             DispatchQueue.main.async {
-                guard let self, self.media.contains(where: { $0.id == id }) else { return }
+                guard let self, self.isCurrent(item) else { return }
                 self.variableFrameRate[id] = report.suggestedRate
             }
         }
