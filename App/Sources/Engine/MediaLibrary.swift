@@ -148,9 +148,13 @@ final class MediaLibrary {
         if !audioTracks.isEmpty { item.audioStreams = await MediaLibrary.audioStreams(of: audioTracks) }
         if let video {
             let (size, transform, rate) = try await video.load(.naturalSize, .preferredTransform, .nominalFrameRate)
-            let upright = size.applying(transform)
-            item.width = Int(abs(upright.width).rounded()); item.height = Int(abs(upright.height).rounded())
-            if rate > 0 { item.frameRate = MediaLibrary.frameRate(rate) }
+            guard let upright = ImportGeometry.upright(width: size.width, height: size.height, a: transform.a,
+                                                        b: transform.b, c: transform.c, d: transform.d) else {
+                throw ImportFailure.noPictureOrSound
+            }
+            item.width = upright.width
+            item.height = upright.height
+            if rate.isFinite, rate > 0, Double(rate) < Double(Int64.max) / 1000 { item.frameRate = MediaLibrary.frameRate(rate) }
             // HDR or not (HLG, PQ, Dolby Vision), for the project's colour suggestion and tone mapping (HDR.swift).
             item.color = await MediaLibrary.colorInfo(of: video)
         }
