@@ -154,6 +154,7 @@ extension Project {
         guard playsOwnSound(tracks[at.track].clips[at.clip]) else { throw EditError.noSound }
         if let e = tracks[at.track].clips[at.clip].audioEffects.firstIndex(where: { $0.kind == .enhanceVoice }) {
             var effect = tracks[at.track].clips[at.clip].audioEffects[e]
+            effect.enabled = true
             effect.parameters["strength"] = Animatable(value: p.clamp(strength))
             if let mic { effect.voiceMic = mic }
             tracks[at.track].clips[at.clip].audioEffects[e] = effect
@@ -511,7 +512,7 @@ public final class VoiceEnhancer {
                 let x = pointers[c][i]
                 let line = dryLine + c * delay
                 dry[c * step + i] = line[at]
-                line[at] = x
+                line[at] = x.isFinite ? x : 0
                 if !x.isFinite { pointers[c][i] = 0 }
             }
             at = at + 1 == delay ? 0 : at + 1

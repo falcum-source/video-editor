@@ -55,6 +55,58 @@ private struct MeasuredTimeline: @unchecked Sendable {
 }
 
 extension EditorModel {
+    @discardableResult
+    func enhanceVoice(clipID: UUID, strength: Double = VoiceEnhancer.defaultStrength) -> Bool {
+        guard let sound = soundClip(of: clipID) else {
+            message = "Select a clip with sound."
+            return false
+        }
+        return proEdit("Enhance voice") { _ = try $0.enhanceVoice(sound.id, strength: strength) }
+    }
+
+    func setVoiceMic(_ mic: VoiceMic, of effectID: UUID, in clipID: UUID) {
+        guard let sound = soundClip(of: clipID) else { return }
+        _ = proEdit("Microphone") { try $0.setVoiceMic(mic, of: effectID, in: sound.id) }
+    }
+
+    /// Measure privately, including the clip's compressor, so every pass can be undone together.
+    @MainActor
+    func makeVoiceLevel(target: Double = VoiceLevel.defaultTarget) async -> Bool {
+        let progress = loudnessProgress
+        let ids = project.voiceClips(for: selectedIDs)
+        guard !ids.isEmpty, target.isFinite, progress.begin() else { return false }
+        defer { progress.end(nil) }
+        await open()
+        let original = project
+        var trial = original
+        var gains = [UUID: Double]()
+        for (index, id) in ids.enumerated() {
+            for pass in 0..<VoiceLevel.passes {
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                let base = Double(index * VoiceLevel.passes + pass)
+                let total = Double(ids.count * VoiceLevel.passes)
+                guard let report = await measureIsolated(.clip(id), from: trial, progress: {
+                    progress.report((base + $0) / total)
+                }) else { return false }
+                guard let correction = VoiceLevel.correction(report, target: target) else { break }
+                guard let applied = try? trial.changeClipGain(id, by: correction) else {
+                    message = "Unlock the voice track before setting its level."
+                    return false
+                }
+                guard abs(applied) > 0.001 else { break }
+                gains[id, default: 0] += applied
+            }
+        }
+        guard !gains.isEmpty, !progress.isCancelled, !Task.isCancelled else { return false }
+        guard !isGone, !isDragging, project == original else {
+            message = "The timeline changed during measurement. Try again."
+            return false
+        }
+        return proEdit("Make voice level") { p in
+            for (id, gain) in gains { _ = try p.changeClipGain(id, by: gain) }
+        }
+    }
+
     // MARK: Loudness
 
     /// Measures integrated loudness, loudness range, true peak and the loudest momentary and short-term loudness
@@ -154,9 +206,9 @@ extension EditorModel {
     /// Measures a scope on a project of its own (the other clips or tracks left out); nil when cancelled or it
     /// couldn't be read (with `message`).
     @MainActor
-    private func measureIsolated(_ scope: LoudnessScope, progress: @escaping (Double) -> Void) async -> LoudnessReport? {
+    private func measureIsolated(_ scope: LoudnessScope, from source: Project? = nil, progress: @escaping (Double) -> Void) async -> LoudnessReport? {
         await open()
-        guard let found = loudnessProject(scope) else { return .silent }
+        guard let found = loudnessProject(scope, from: source) else { return .silent }
         let (isolated, range) = found
         guard let made = CompositionBuilder.build(isolated, library: library, filler: nil) else { return .silent }
         let timeline = MeasuredTimeline(built: made)
@@ -177,8 +229,8 @@ extension EditorModel {
     }
 
     /// The project as the scope sounds alone, and the stretch to measure.
-    private func loudnessProject(_ scope: LoudnessScope) -> (Project, TimeRange)? {
-        var p = project
+    private func loudnessProject(_ scope: LoudnessScope, from source: Project? = nil) -> (Project, TimeRange)? {
+        var p = source ?? project
         switch scope {
         case .mix:
             guard p.duration > .zero else { return nil }
@@ -267,7 +319,7 @@ extension EditorModel {
         }
         return await editAfterDrag("Learn noise") { p in
             let id: UUID
-            if let existing = p.clip(sound.id)?.audioEffects.first(where: { $0.kind == .denoise }) {
+            if let existing = p.clip(sound.id)?.audioEffects.first(where: { $0.kind == .denoise || $0.kind == .enhanceVoice }) {
                 id = existing.id
             } else {
                 id = try p.addAudioEffect(.denoise, to: sound.id).id

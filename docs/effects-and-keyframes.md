@@ -341,6 +341,20 @@ Parameters (key: range, default, unit):
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
 
+### Enhance voice
+
+Use `model.enhanceVoice(clipID:strength:)` on a picture with linked audio or a sound clip. The default strength
+is 0.7. Reapplying enables the existing effect and replaces its strength automation with the requested value.
+`model.setVoiceMic(_:of:in:)` changes the microphone without touching automation. The effect uses
+`AudioEffectKind.enhanceVoice`, separate from the older `.voiceEnhance` preset. It stores a `voiceMic` of
+`general`, `headset`, `deskMic`, `laptop` or `phone`. The spectral stage delays the sound by one analysis frame
+(1024 samples at 48 kHz), even with strength set to zero. Bypass the effect to remove the delay.
+
+Actions `audio.enhanceVoice` (strength 0–1) and `audio.makeVoiceLevel` (−30 to −10 LUFS, default −16) work on
+the selected clip and selected sound clips respectively. Levelling measures each clip with its effects up to
+three times, compensating for compression. It uses clip gain, so the existing +12 dB limit still applies.
+Cancelling or changing the project while measuring discards all pending gain changes.
+
 ### Sound moods (Core: SoundMoods.swift, MoodDSP.swift; engine: Audio/AudioMoods.swift)
 One-tap effects that make a sound seem to come from somewhere or someone else. Each is a designed chain of DSP, not
 one filter, turned by ONE `amount` (0 untouched, 1 the full mood). Keyframe `amount` to fade a mood in and out (muffled

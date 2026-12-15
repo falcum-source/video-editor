@@ -134,6 +134,11 @@ class VoiceEnhanceTests: XCTestCase {
 
     // MARK: The sound
 
+    func testDryPathRejectsNonFiniteInput() {
+        let output = enhancer(0).processWhole([.nan, .infinity, -.infinity, 0.125])
+        XCTAssertEqual(output, [0, 0, 0, 0.125])
+    }
+
     func testStrengthZeroIsTheSoundItselfDelayedBitForBit() {
         let input = add(add(voice(seconds: 1, sibilance: true), hum(seconds: 1)), noise(seconds: 1, amplitude: 0.01))
         let e = enhancer(0, channels: 2)
@@ -361,7 +366,9 @@ class VoiceEnhanceTests: XCTestCase {
         XCTAssertEqual(e.value("strength", at: .zero), 0.4, accuracy: 1e-12)
         // Again: the same effect, with keyframes replaced by the one value and the mic changed.
         try p.setAudioEffectKeyframing(true, parameter: "strength", of: e.id, in: clip.id, at: Time(seconds: 1))
+        try p.setAudioEffectEnabled(e.id, in: clip.id, false)
         let again = try p.enhanceVoice(clip.id, strength: 2, mic: .headset)
+        XCTAssertTrue(again.enabled)
         XCTAssertEqual(again.id, e.id)
         XCTAssertEqual(p.clip(clip.id)!.audioEffects.count, 1)
         XCTAssertEqual(again.parameters["strength"], Animatable(value: 1))

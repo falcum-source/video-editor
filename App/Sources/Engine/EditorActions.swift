@@ -438,7 +438,7 @@ extension EditorAction {
             }
         case "text.captionsFromTranscript":
             return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
-                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: max(1, m.captionSpeakerNames.count)))
+                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: 64))
             }
         case "text.captionMode":
             return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
@@ -458,6 +458,15 @@ extension EditorAction {
             }
 
         // Audio
+        case "audio.enhanceVoice":
+            return now({ m, _ in m.selection.flatMap { m.soundClip(of: $0) } != nil }) { m, a in
+                guard let id = m.selection else { return false }
+                return m.enhanceVoice(clipID: id, strength: a?.number ?? VoiceEnhancer.defaultStrength)
+            }
+        case "audio.makeVoiceLevel":
+            return later({ m, _ in
+                !m.loudnessProgress.isMeasuring && !m.project.voiceClips(for: m.selectedIDs).isEmpty
+            }) { m, a in await m.makeVoiceLevel(target: a?.number ?? VoiceLevel.defaultTarget) }
         case "audio.normalizeClip":
             return later({ m, _ in m.selection.flatMap { m.soundClip(of: $0) } != nil }) { m, a in
                 guard let clip = m.selection else { return false }
