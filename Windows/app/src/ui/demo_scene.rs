@@ -2,7 +2,7 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
+//! "multicam" (a multicam clip in the multi-camera view), "bins" (bins, labels and a rating in the Project panel), "workspace-color" and "workspace-audio" (those
 //! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
@@ -109,6 +109,25 @@ pub fn apply(editor: &mut Editor) -> Scene {
             super::multi_select::select(editor, ids.into_iter().step_by(2).collect());
         }
         "mixer" => scene.mixer = true,
+        "bins" => {
+            // Two bins (one inside the other), a sound moved into one, labels and a rating on what stays at the top.
+            let ids: Vec<(Id, MediaKind)> = editor.project().media.iter().map(|m| (m.id, m.kind)).collect();
+            editor.edit("Demo", |p| {
+                let err = |_| editor_core::EditError::NoSuchMedia;
+                let shots = p.add_bin("Shots", None).map_err(err)?;
+                p.add_bin("B-roll", Some(shots)).map_err(err)?;
+                let music = p.add_bin("Music", None).map_err(err)?;
+                for (id, kind) in &ids {
+                    if *kind == MediaKind::Audio { p.move_to_bin(&[*id], Some(music)).map_err(err)?; }
+                }
+                if let Some((first, _)) = ids.first() {
+                    p.set_label(Some(editor_core::bins::MediaLabel::Mango), &[*first]).map_err(err)?;
+                    p.set_rating(4, &[*first]).map_err(err)?;
+                }
+                if let Some((second, _)) = ids.get(1) { p.set_label(Some(editor_core::bins::MediaLabel::Caribbean), &[*second]).map_err(err)?; }
+                Ok(())
+            });
+        }
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
         "markers" => {}

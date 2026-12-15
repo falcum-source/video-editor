@@ -16,6 +16,8 @@ pub struct MediaBin {
     files: widgets::FileCheck,
     /// Double-clicked: to open in the Source monitor (the editor screen takes it).
     pub opened: Option<Id>,
+    /// The bin shown and its folders (bins_ui.rs).
+    pub bins: super::bins_ui::BinsView,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -56,11 +58,16 @@ impl MediaBin {
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search the media"));
         });
         ui.add_space(2.0);
+        self.bins.path_bar(ui, editor);
         let rate = editor.project().settings.frame_rate;
+        // The bin's own media; a search looks in every bin, as Premiere's does.
+        let current = self.bins.current;
         let items: Vec<_> = editor.project().media.iter()
             .filter(|m| m.kind != MediaKind::Title)
-            .filter(|m| self.filter.is_empty() || m.name.to_lowercase().contains(&self.filter.to_lowercase()))
+            .filter(|m| if self.filter.is_empty() { editor.project().bin_of(m.id) == current } else { m.name.to_lowercase().contains(&self.filter.to_lowercase()) })
             .cloned().collect();
+        let panel = editor.project().panel();
+        let has_bins = !editor.project().bin_contents(current, Default::default()).bins.is_empty();
         // Column headings, as in a desktop file list.
         let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover()).0;
         let p = ui.painter();
@@ -68,7 +75,7 @@ impl MediaBin {
         let small = egui::FontId::proportional(theme::SMALL_SIZE);
         p.text(egui::pos2(head.min.x + 24.0, head.center().y), egui::Align2::LEFT_CENTER, "Name", small.clone(), theme::TEXT_DIM);
         p.text(egui::pos2(head.max.x - 6.0, head.center().y), egui::Align2::RIGHT_CENTER, "Length", small, theme::TEXT_DIM);
-        if items.is_empty() {
+        if items.is_empty() && !has_bins && current.is_none() {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No media yet").color(theme::TEXT_DIM));
@@ -78,7 +85,9 @@ impl MediaBin {
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if self.filter.is_empty() { self.bins.bin_rows(ui, editor); }
             for (n, item) in items.iter().enumerate() {
+                let label = panel.entry(item.id).and_then(|e| e.label);
                 let id = egui::Id::new(("bin-item", item.id));
                 let missing = !self.files.exists(&editor.media_path(item));
                 let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
@@ -86,6 +95,10 @@ impl MediaBin {
                     let hovered = ui.rect_contains_pointer(rect);
                     let p = ui.painter();
                     if hovered { p.rect_filled(rect, 0, theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, 0, egui::Color32::from_rgb(26, 30, 40)); }
+                    // Its colour label, a strip at the left edge.
+                    if let Some(l) = label {
+                        p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), 0, super::bins_ui::label_colour(l));
+                    }
                     p.text(egui::pos2(rect.min.x + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, kind_icon(item.kind),
                         egui::FontId::proportional(theme::ICON_SIZE), kind_colour(item.kind));
                     let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
@@ -107,7 +120,8 @@ impl MediaBin {
                 let tip = if missing { format!("{} · missing: the file isn't in the project's media folder", item.file_name) } else {
                     format!("{} · {}\nDouble-click to open it in the Source monitor, or drag it onto the timeline", kind_name(item.kind), item.file_name)
                 };
-                r.on_hover_text(tip);
+                let r = r.on_hover_text(tip);
+                r.context_menu(|ui| self.bins.item_menu(ui, editor, item.id));
             }
         });
         import
