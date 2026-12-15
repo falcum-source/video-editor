@@ -32,10 +32,14 @@ impl ProjectsScreen {
         egui::TopBottomPanel::top("projects-top")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(20, 12)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_height(theme::TOUCH);
                     ui.label(RichText::new("Destinova Studio").size(22.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::tool_button(ui, "＋", "New project", "New project", true).clicked() {
+                        let new = ui.add(egui::Button::new(RichText::new("+  New project").color(egui::Color32::WHITE))
+                            .fill(theme::ACCENT_DIM).min_size(egui::vec2(theme::TOUCH * 3.0, theme::TOUCH)));
+                        new.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New project"));
+                        if new.clicked() {
                             match store.create(&next_name(&self.projects)) {
                                 Ok((folder, _)) => go = Go::Open(folder),
                                 Err(e) => self.error = Some(e),
@@ -100,7 +104,7 @@ impl ProjectsScreen {
                         ui.label(RichText::new(&p.name).size(15.0).strong());
                         let detail = match &p.problem {
                             Some(problem) => RichText::new(problem).color(theme::DANGER),
-                            None => RichText::new(format!("Changed {}", store::describe_time(p.modified, now))).color(theme::TEXT_DIM),
+                            None => RichText::new(format!("Last changed: {}", store::describe_time(p.modified, now))).color(theme::TEXT_DIM),
                         };
                         ui.label(detail.size(12.0));
                     });

@@ -113,8 +113,10 @@ impl Preview {
         let path = editor.media_path(item);
         if !self.files.exists(&path) {
             self.waiting = None;
-            painter.text(area.center() - egui::vec2(0.0, 10.0), Align2::CENTER_CENTER, "Media missing", FontId::proportional(18.0), theme::TEXT);
-            painter.text(area.center() + egui::vec2(0.0, 14.0), Align2::CENTER_CENTER, &item.file_name, FontId::proportional(13.0), theme::TEXT_DIM);
+            // Low in the frame, so a title over it stays readable.
+            let at = egui::pos2(area.center().x, area.max.y - area.height() * 0.18);
+            painter.text(at - egui::vec2(0.0, 11.0), Align2::CENTER_CENTER, "Media missing", FontId::proportional(18.0), theme::TEXT);
+            painter.text(at + egui::vec2(0.0, 12.0), Align2::CENTER_CENTER, &item.file_name, FontId::proportional(13.0), theme::TEXT_DIM);
             return;
         }
         let source = clip.source_time(t);
@@ -172,10 +174,11 @@ fn draw_title(painter: &egui::Painter, area: Rect, clip: &Clip, alpha: f32) {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), fg, area.width() * 0.9);
     job.halign = align;
     let galley = painter.layout_job(job);
-    let anchor = Align2([align, egui::Align::Center]);
-    let rect = anchor.anchor_size(pos, galley.size());
-    if bg.a() > 0 { painter.rect_filled(rect.expand(size * 0.25), size * 0.15, bg); }
-    painter.with_clip_rect(area).galley(rect.min, galley, fg);
+    // Aligned text is laid out around x = 0 (left of it, centred on it or right of it), so the galley goes at the
+    // anchor's x either way; only the height is centred here.
+    let origin = egui::pos2(pos.x, pos.y - galley.size().y / 2.0);
+    if bg.a() > 0 { painter.rect_filled(galley.rect.translate(origin.to_vec2()).expand(size * 0.25), size * 0.15, bg); }
+    painter.with_clip_rect(area).galley(origin, galley, fg);
 }
 
 fn transport_ui(ui: &mut egui::Ui, editor: &mut Editor) {

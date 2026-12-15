@@ -133,7 +133,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
     ui.horizontal_wrapped(|ui| {
         let unlocked = !track.locked;
         if widgets::tool_button(ui, "✂", "Split", "Split at the playhead", unlocked).clicked() { editor.split_at_playhead(); }
-        if widgets::tool_button(ui, "⧉", "Duplicate", "Duplicate the clip", unlocked).clicked() { editor.duplicate_selection(); }
+        if widgets::tool_button(ui, "⎘", "Duplicate", "Duplicate the clip", unlocked).clicked() { editor.duplicate_selection(); }
         if clip.link_id.is_some() {
             if widgets::tool_button(ui, "⛓", "Unlink", "Unlink picture and sound", unlocked).clicked() { editor.detach_or_unlink_selection(); }
         } else if track.kind == TrackKind::Video && item.kind == MediaKind::Video && item.has_audio && !clip.muted
@@ -141,7 +141,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
             editor.detach_or_unlink_selection();
         }
         if widgets::tool_button(ui, "🗑", "Delete", "Delete the clip", unlocked).clicked() { editor.delete_selection(false); }
-        if widgets::tool_button(ui, "⇤", "Ripple delete", "Delete the clip and close the gap", unlocked).clicked() { editor.delete_selection(true); }
+        if widgets::tool_button(ui, "⬅", "Ripple delete", "Delete the clip and close the gap", unlocked).clicked() { editor.delete_selection(true); }
     });
 }
 

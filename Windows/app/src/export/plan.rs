@@ -9,8 +9,6 @@ use editor_core::{Clip, ClipTransform, FitMode, FrameRate, MediaKind, Project, T
 pub const SAMPLE_RATE: u32 = 48_000;
 /// One sample at 48 kHz is exactly this many flicks.
 pub const FLICKS_PER_SAMPLE: i64 = Time::PER_SECOND / SAMPLE_RATE as i64;
-/// Media Foundation counts time in 100 ns steps; one is exactly this many flicks.
-pub const FLICKS_PER_100NS: i64 = Time::PER_SECOND / 10_000_000;
 
 // MARK: Times
 
@@ -22,16 +20,18 @@ pub fn frame_count(duration: Time, rate: FrameRate) -> i64 {
 
 pub fn frame_time(n: i64, rate: FrameRate) -> Time { Time(n * rate.frame().0) }
 
-/// A time in Media Foundation's 100 ns steps, rounded to the nearest.
-pub fn to_100ns(t: Time) -> i64 { (t.0 as f64 / FLICKS_PER_100NS as f64).round() as i64 }
+/// A time in Media Foundation's 100 ns steps (70.56 flicks each), rounded to the nearest.
+pub fn to_100ns(t: Time) -> i64 { div_round(t.0 as i128 * 10_000_000, Time::PER_SECOND as i128) }
 
-pub fn from_100ns(v: i64) -> Time { Time(v.saturating_mul(FLICKS_PER_100NS)) }
+pub fn from_100ns(v: i64) -> Time { Time(div_round(v as i128 * Time::PER_SECOND as i128, 10_000_000)) }
+
+fn div_round(n: i128, d: i128) -> i64 { (n + d / 2).div_euclid(d) as i64 }
 
 /// The 48 kHz sample a time falls in. Floored, so the sound of one frame ends exactly where the next one's starts.
 pub fn sample_index(t: Time) -> i64 { t.0.div_euclid(FLICKS_PER_SAMPLE) }
 
 /// Where a 48 kHz sample starts, in 100 ns steps.
-pub fn sample_to_100ns(s: i64) -> i64 { ((s as i128 * 10_000_000 + SAMPLE_RATE as i128 / 2) / SAMPLE_RATE as i128) as i64 }
+pub fn sample_to_100ns(s: i64) -> i64 { div_round(s as i128 * 10_000_000, SAMPLE_RATE as i128) }
 
 // MARK: Transitions
 
@@ -343,6 +343,7 @@ mod tests {
         assert_eq!(to_100ns(s(1.0)), 10_000_000);
         assert_eq!(to_100ns(frame_time(1, r)), 333_667);
         assert_eq!(from_100ns(10_000_000), s(1.0));
+        assert_eq!(from_100ns(-25), Time(-1764));
         assert_eq!(sample_index(s(1.0)), 48_000);
         assert_eq!(sample_index(Time(FLICKS_PER_SAMPLE - 1)), 0);
         assert_eq!(sample_to_100ns(48_000), 10_000_000);

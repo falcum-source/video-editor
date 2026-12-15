@@ -49,6 +49,7 @@ pub struct Timeline {
     thumbs: thumbs::Thumbs,
     files: widgets::FileCheck,
     last_view: (f64, f64, f32),
+    last_playhead: Time,
     /// The zoom is fitted to the project the first time it's shown.
     fitted: bool,
 }
@@ -57,7 +58,7 @@ impl Default for Timeline {
     fn default() -> Self {
         Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, snap_line: None, menu: None, marker_name: String::new(),
-            thumbs: Default::default(), files: Default::default(), last_view: (0.0, 0.0, 0.0), fitted: false,
+            thumbs: Default::default(), files: Default::default(), last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false,
         }
     }
 }
@@ -105,7 +106,10 @@ impl Timeline {
 
         self.wheel(ui, &response, max_scroll);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-        if editor.is_playing() && self.drag.is_none() { self.view.follow(editor.playhead()); }
+        // While playing, and after a jump from the keyboard or the transport, the playhead is kept in sight.
+        let jumped = editor.playhead() != self.last_playhead && self.drag.is_none();
+        if (editor.is_playing() || jumped) && self.drag.is_none() { self.view.follow(editor.playhead()); }
+        self.last_playhead = editor.playhead();
 
         self.pointer(ui, &response, editor, &rows, areas);
         self.drop_target(ui, &response, editor, &rows, areas);
@@ -227,15 +231,15 @@ impl Timeline {
                 Drag::Scrub
             }
             Hit::Clip { id, part } => {
-                editor.selection = Some(id);
                 let Some(clip) = project.clip(id).cloned() else { return Drag::Nothing };
                 let Some((t, _)) = project.locate(id) else { return Drag::Nothing };
-                let track = &project.tracks[t];
+                let track = project.tracks[t].clone();
+                let points = project.snap_points(Some(id), &extra);
+                editor.selection = Some(id);
                 if track.locked {
                     editor.show_message("The track is locked: unlock it to change its clips.");
                     return Drag::Nothing;
                 }
-                let points = project.snap_points(Some(id), &extra);
                 editor.begin_drag();
                 match part {
                     Part::Body => Drag::Move {
@@ -301,7 +305,7 @@ impl Timeline {
         if response.dnd_hover_payload::<MediaDrag>().is_some() && areas.lanes.contains(pos) {
             let x = pos.x;
             ui.painter().with_clip_rect(areas.lanes).line_segment(
-                [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0, theme::ACCENT));
+                [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
         }
         if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
@@ -320,7 +324,7 @@ impl Timeline {
             MenuFor::Clip(id) => {
                 let Some(clip) = editor.project().clip(id).cloned() else { ui.close(); return };
                 if ui.button("✂  Split at the playhead").clicked() { editor.selection = Some(id); editor.split_at_playhead(); ui.close(); }
-                if ui.button("⧉  Duplicate").clicked() { editor.selection = Some(id); editor.duplicate_selection(); ui.close(); }
+                if ui.button("⎘  Duplicate").clicked() { editor.selection = Some(id); editor.duplicate_selection(); ui.close(); }
                 let detach = if clip.link_id.is_some() { Some("⛓  Unlink") } else if editor.project().plays_own_sound(&clip)
                     && editor.project().locate(id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video) { Some("🔈  Detach audio") } else { None };
                 if let Some(label) = detach {
@@ -328,7 +332,7 @@ impl Timeline {
                 }
                 ui.separator();
                 if ui.button("🗑  Delete").clicked() { editor.selection = Some(id); editor.delete_selection(false); ui.close(); }
-                if ui.button("⇤  Ripple delete").clicked() { editor.selection = Some(id); editor.delete_selection(true); ui.close(); }
+                if ui.button("⬅  Ripple delete").clicked() { editor.selection = Some(id); editor.delete_selection(true); ui.close(); }
             }
             MenuFor::Marker(id) => {
                 let Some(marker) = editor.project().markers.iter().find(|m| m.id == id).cloned() else { ui.close(); return };
@@ -345,7 +349,7 @@ impl Timeline {
                     for colour in MarkerColor::ALL {
                         let (fill, label) = draw::marker_colour(colour);
                         let b = ui.add(egui::Button::new("").fill(fill).min_size(egui::vec2(24.0, 24.0))
-                            .stroke(if colour == marker.color { egui::Stroke::new(2.0, egui::Color32::WHITE) } else { egui::Stroke::NONE }));
+                            .stroke(if colour == marker.color { egui::Stroke::new(2.0_f32, egui::Color32::WHITE) } else { egui::Stroke::NONE }));
                         b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, colour == marker.color, label));
                         if b.on_hover_text(label).clicked() { editor.update_marker("Marker colour", id, |m| m.color = colour); }
                     }
@@ -363,8 +367,8 @@ impl Timeline {
             }
             MenuFor::Empty => {
                 if ui.button("⚑  Add marker at the playhead").clicked() { editor.add_marker(); ui.close(); }
-                if ui.button("＋  Add video track").clicked() { editor.add_track(TrackKind::Video); ui.close(); }
-                if ui.button("＋  Add audio track").clicked() { editor.add_track(TrackKind::Audio); ui.close(); }
+                if ui.button("+  Add video track").clicked() { editor.add_track(TrackKind::Video); ui.close(); }
+                if ui.button("+  Add audio track").clicked() { editor.add_track(TrackKind::Audio); ui.close(); }
             }
         }
     }

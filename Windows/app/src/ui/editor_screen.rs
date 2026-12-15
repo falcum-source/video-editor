@@ -36,7 +36,7 @@ impl EditorScreen {
         let name = editor.project().name.clone();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), name, picked: None,
+            inspector: Inspector, name, picked: None,
         }
     }
 
@@ -63,8 +63,8 @@ impl EditorScreen {
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() { self.editor.import(dropped); }
-        if !ctx.egui_wants_keyboard_input() { self.keys(ctx); }
-        if self.editor.project().name != self.name && !ctx.egui_wants_keyboard_input() {
+        if !ctx.wants_keyboard_input() { self.keys(ctx); }
+        if self.editor.project().name != self.name && !ctx.wants_keyboard_input() {
             self.name = self.editor.project().name.clone();
         }
 
@@ -138,8 +138,8 @@ impl EditorScreen {
                     self.editor.add_marker();
                 }
                 ui.separator();
-                if widgets::tool_button(ui, "＋", "Video track", "Add a video track", true).clicked() { self.editor.add_track(TrackKind::Video); }
-                if widgets::tool_button(ui, "＋", "Audio track", "Add an audio track", true).clicked() { self.editor.add_track(TrackKind::Audio); }
+                if widgets::tool_button(ui, "+", "Video track", "Add a video track", true).clicked() { self.editor.add_track(TrackKind::Video); }
+                if widgets::tool_button(ui, "+", "Audio track", "Add an audio track", true).clicked() { self.editor.add_track(TrackKind::Audio); }
             });
         });
         back
@@ -189,7 +189,8 @@ impl EditorScreen {
             let shift = Modifiers::SHIFT;
             let cmd = Modifiers::COMMAND;
             let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-            if i.consume_key(none, Key::Escape) { e.cancel_drag(); }
+            // Escape gives up a drag; otherwise it is left for menus and dialogs to close themselves.
+            if e.is_dragging() && i.consume_key(none, Key::Escape) { e.cancel_drag(); }
             if i.consume_key(cmd_shift, Key::Z) || i.consume_key(cmd, Key::Y) { e.redo(); }
             if i.consume_key(cmd, Key::Z) { e.undo(); }
             if i.consume_key(cmd, Key::K) { e.split_at_playhead(); }
@@ -225,6 +226,6 @@ fn drop_hint(ctx: &egui::Context) {
     let rect = ctx.content_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint")));
     painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(170));
-    painter.rect_stroke(rect.shrink(12.0), 12, egui::Stroke::new(3.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect.shrink(12.0), 12, egui::Stroke::new(3.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to import into the project", egui::FontId::proportional(26.0), egui::Color32::WHITE);
 }

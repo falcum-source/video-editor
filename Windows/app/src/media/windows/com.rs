@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Once, OnceLock};
-use windows::core::{Interface, GUID, HRESULT, PCWSTR};
+use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -67,8 +67,6 @@ pub fn file_name(path: &Path) -> String {
 }
 
 pub fn code(e: &windows::core::Error) -> u32 { e.code().0 as u32 }
-
-pub fn is(e: &windows::core::Error, hr: HRESULT) -> bool { e.code() == hr }
 
 /// A PROPVARIANT that is cleared when dropped (some kinds own memory).
 pub struct Variant(pub PROPVARIANT);

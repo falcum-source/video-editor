@@ -615,6 +615,28 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_import_says_so_and_adds_nothing() {
+        // Off Windows the media engine reads nothing, which is the same as a file it can't read.
+        let mut e = temp_editor(Project::new("t"));
+        let file = std::env::temp_dir().join(format!("destinova-not-media-{}.txt", Id::new()));
+        std::fs::write(&file, b"not a video").unwrap();
+        e.import(vec![file.clone(), PathBuf::from("/no/such/file.mp4")]);
+        assert_eq!(e.importing(), 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while e.importing() > 0 && Instant::now() < deadline {
+            e.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !cfg!(windows) {
+            assert!(e.message().is_some_and(|m| m.text.starts_with("Couldn't open")));
+            assert!(e.project().media.is_empty());
+            assert!(!e.can_undo());
+        }
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&e.folder);
+    }
+
+    #[test]
     fn steps_whole_frames() {
         let mut p = Project::new("t");
         let a = item(MediaKind::Video, 4, false);

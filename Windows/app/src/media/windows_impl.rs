@@ -1,31 +1,22 @@
-//! Windows media engine: TO BE WRITTEN (media agent). Until then the same stand-ins as on other machines.
+//! The Windows media engine: Media Foundation reads and decodes files (video on the graphics chip when it can),
+//! WIC decodes pictures, WASAPI plays the sound. The parts live in media/windows/; the arithmetic they share,
+//! which is tested on every machine, in media/maths.rs.
 
-use super::{Frame, Probe, SoundClip};
-use editor_core::Time;
-use std::path::Path;
-use std::sync::Arc;
-use std::time::Instant;
+#[path = "windows/com.rs"]
+mod com;
+#[path = "windows/frames.rs"]
+mod frames;
+#[path = "windows/picture.rs"]
+mod picture;
+#[path = "windows/probe.rs"]
+mod probe;
+#[path = "windows/sound.rs"]
+mod sound;
+#[path = "windows/sound_file.rs"]
+mod sound_file;
+#[path = "windows/video.rs"]
+mod video;
 
-pub fn probe(path: &Path) -> Result<Probe, String> {
-    Err(format!("Reading {} needs Windows.", path.display()))
-}
-
-pub struct FrameServer;
-impl FrameServer {
-    pub fn new() -> Self { FrameServer }
-    pub fn frame(&self, _: &Path, _: Time, _: bool, _: u32) -> Option<Arc<Frame>> { None }
-    pub fn thumbnail(&self, _: &Path, _: Time, _: u32) -> Option<Arc<Frame>> { None }
-    pub fn take_news(&self) -> bool { false }
-}
-
-pub struct AudioPlayer { started: Option<(Instant, Time)> }
-impl AudioPlayer {
-    pub fn new() -> Self { AudioPlayer { started: None } }
-    pub fn play(&mut self, _: Vec<SoundClip>, from: Time) { self.started = Some((Instant::now(), from)) }
-    pub fn update(&mut self, _: Vec<SoundClip>) {}
-    pub fn stop(&mut self) { self.started = None }
-    pub fn position(&self) -> Option<Time> {
-        self.started.map(|(at, from)| from + Time::seconds(at.elapsed().as_secs_f64()))
-    }
-    pub fn levels(&self) -> (f32, f32) { (0.0, 0.0) }
-}
+pub use frames::FrameServer;
+pub use probe::probe;
+pub use sound::AudioPlayer;

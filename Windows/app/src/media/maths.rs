@@ -13,13 +13,30 @@ use std::sync::Arc;
 // Time and packed numbers
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Media Foundation counts time in 100-nanosecond units; one of those is exactly this many flicks.
-pub const FLICKS_PER_HNS: i64 = 70_560;
+/// Media Foundation counts time in 100-nanosecond units ("hns"): 10 000 000 a second against our 705 600 000
+/// flicks, so one hns is 70.56 flicks, or 1764/25.
+const HNS_TO_FLICKS: (i128, i128) = (1764, 25);
 
 /// Our time in Media Foundation's units, rounded down (seeking a little early is safe, a little late is not).
-pub fn hns_from_time(t: Time) -> i64 { t.0.div_euclid(FLICKS_PER_HNS) }
+pub fn hns_from_time(t: Time) -> i64 {
+    (t.0 as i128 * HNS_TO_FLICKS.1).div_euclid(HNS_TO_FLICKS.0) as i64
+}
 
-pub fn time_from_hns(hns: i64) -> Time { Time(hns.saturating_mul(FLICKS_PER_HNS)) }
+/// A sample's time put back on its file's frame grid. Media Foundation's 100 ns stamps are a few flicks off the
+/// exact frame times (a 30000/1001 frame starts 24 flicks late), which would make asking for frame k show frame
+/// k-1. Times clearly off the grid (variable frame rate) are left alone.
+pub fn snap_to_frames(t: Time, frame: Time) -> Time {
+    if frame.0 <= 0 { return t; }
+    let k = (t.0 as f64 / frame.0 as f64).round() as i64;
+    let snapped = Time(k * frame.0);
+    if (snapped.0 - t.0).abs() <= frame.0 / 8 { snapped } else { t }
+}
+
+/// Media Foundation's time in flicks, to the nearest flick.
+pub fn time_from_hns(hns: i64) -> Time {
+    let f = (hns as i128 * HNS_TO_FLICKS.0 * 2 + HNS_TO_FLICKS.1).div_euclid(HNS_TO_FLICKS.1 * 2);
+    Time(f.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+}
 
 /// Media Foundation stores pairs (width and height, frame-rate numerator and denominator) in one 64-bit number,
 /// the first in the high half.
@@ -53,10 +70,10 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 /// Even numbers, because video scalers refuse odd sizes for most formats.
 pub fn fit_width(w: u32, h: u32, max_width: u32) -> (u32, u32) {
     if w == 0 || h == 0 { return (0, 0); }
-    let max = max_width.max(2);
-    if w <= max { return (w, h); }
+    if w <= max_width.max(2) { return (w, h); }
+    let max = (max_width & !1).max(2);
     let nh = ((h as u64 * max as u64 + w as u64 / 2) / w as u64) as u32;
-    ((max & !1).max(2), ((nh + 1) & !1).max(2))
+    (max, ((nh + 1) & !1).max(2))
 }
 
 /// The size a picture is seen at once turned by `rotation` degrees.
@@ -125,8 +142,8 @@ pub fn bgra_to_rgba(src: &[u8], first_row: usize, pitch: isize, crop: Crop, opaq
         if start < 0 { return None; }
         let start = start as usize;
         let srow = src.get(start..start + w * 4)?;
-        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
-            let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        for (d, s) in drow.as_chunks_mut::<4>().0.iter_mut().zip(srow.as_chunks::<4>().0) {
+            let v = u32::from_le_bytes(*s);
             // Swap the first and third bytes (blue and red), keep green and alpha.
             let swapped = (v & 0xFF00_FF00) | ((v >> 16) & 0xFF) | ((v & 0xFF) << 16) | alpha;
             d.copy_from_slice(&swapped.to_le_bytes());
@@ -136,7 +153,7 @@ pub fn bgra_to_rgba(src: &[u8], first_row: usize, pitch: isize, crop: Crop, opaq
 }
 
 fn pixels(rgba: &[u8]) -> Vec<u32> {
-    rgba.chunks_exact(4).map(|p| u32::from_ne_bytes([p[0], p[1], p[2], p[3]])).collect()
+    rgba.as_chunks::<4>().0.iter().map(|p| u32::from_ne_bytes(*p)).collect()
 }
 
 fn bytes(px: Vec<u32>) -> Vec<u8> { px.into_iter().flat_map(u32::to_ne_bytes).collect() }
@@ -229,7 +246,7 @@ pub fn scale_rgba(rgba: &[u8], w: u32, h: u32, dw: u32, dh: u32) -> Vec<u8> {
         for sy in y0..y1 {
             let row = &rgba[sy * w * 4..(sy + 1) * w * 4];
             for (s, &(x0, x1)) in sums.iter_mut().zip(&cols) {
-                for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
+                for p in row[x0 * 4..x1 * 4].as_chunks::<4>().0 {
                     s[0] += p[0] as u32;
                     s[1] += p[1] as u32;
                     s[2] += p[2] as u32;
@@ -273,6 +290,7 @@ impl FrameCache {
         FrameCache { files: HashMap::new(), bytes: 0, budget: budget_bytes, clock: 0 }
     }
 
+    #[cfg(test)]
     pub fn bytes(&self) -> usize { self.bytes }
 
     pub fn insert(&mut self, path: &Path, size_key: u32, frame: Arc<Frame>, duration: Time) {
@@ -716,8 +734,18 @@ mod tests {
     fn time_units() {
         assert_eq!(hns_from_time(Time(Time::PER_SECOND)), 10_000_000);
         assert_eq!(time_from_hns(10_000_000), Time(Time::PER_SECOND));
-        assert_eq!(hns_from_time(Time(70_559)), 0);
+        assert_eq!(hns_from_time(Time(70)), 0);
+        assert_eq!(hns_from_time(Time(71)), 1);
         assert_eq!(hns_from_time(Time(-1)), -1);
+        assert_eq!(time_from_hns(1), Time(71));
+        assert_eq!(time_from_hns(25), Time(1764));
+        // A 30000/1001 frame's stamp comes back to the frame.
+        assert_eq!(time_from_hns(333_667), Time(23_543_544));
+        assert_eq!(time_from_hns(i64::MAX).0, i64::MAX);
+        let ntsc = FrameRate::NTSC30.frame();
+        assert_eq!(snap_to_frames(time_from_hns(333_667), ntsc), ntsc);
+        assert_eq!(snap_to_frames(Time(ntsc.0 / 2), ntsc), Time(ntsc.0 / 2));
+        assert_eq!(snap_to_frames(Time(5), Time::ZERO), Time(5));
         assert_eq!(unpack_pair(pack_pair(1920, 1080)), (1920, 1080));
         assert_eq!(pack_pair(1920, 1080), (1920u64 << 32) | 1080);
     }

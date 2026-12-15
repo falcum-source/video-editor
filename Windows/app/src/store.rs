@@ -32,6 +32,7 @@ impl Store {
         Store { root: documents.join("Destinova Studio").join("Projects") }
     }
 
+    #[cfg(test)]
     pub fn at(root: PathBuf) -> Store { Store { root } }
 
     /// Every project, the most recently changed first. Folders without a project file are left out.
@@ -52,7 +53,7 @@ impl Store {
                 Some(ProjectSummary { folder, name, modified, problem })
             })
             .collect();
-        out.sort_by(|a, b| b.modified.cmp(&a.modified));
+        out.sort_by_key(|p| std::cmp::Reverse(p.modified));
         out
     }
 
@@ -142,6 +143,8 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
     p.add_marker(secs(8.0), "Music starts", MarkerColor::Yellow);
     p.add_marker(secs(14.0), "Ending", MarkerColor::Green);
     let root = std::env::temp_dir().join("Destinova Studio Demo");
+    // Only the newest demo is kept: earlier runs' are thrown away.
+    let _ = std::fs::remove_dir_all(&root);
     let folder = root.join(p.id.to_string());
     std::fs::create_dir_all(media_folder(&folder)).map_err(|e| friendly("Couldn't make the demo's folder", &e))?;
     save(&folder, &p)?;
@@ -174,18 +177,23 @@ pub fn friendly(what: &str, e: &std::io::Error) -> String {
     format!("{what}: {why}.")
 }
 
-/// "Today 14:05", "Yesterday 09:30" or "3 Mar 2026", in the computer's clock as UTC offsets aren't known without
-/// another crate; close enough for a project list.
+/// "Just now", "5 minutes ago", "3 hours ago", "2 days ago", or the date for anything older. Told as time
+/// passed, which needs no knowledge of the computer's time zone.
 pub fn describe_time(t: SystemTime, now: SystemTime) -> String {
-    let secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let (s, n) = (secs(t), secs(now));
-    let (day, today) = (s.div_euclid(86_400), n.div_euclid(86_400));
-    let clock = format!("{:02}:{:02}", s.rem_euclid(86_400) / 3600, s.rem_euclid(3600) / 60);
-    if day == today { return format!("Today {clock}"); }
-    if day == today - 1 { return format!("Yesterday {clock}"); }
-    let (y, m, d) = civil_from_days(day);
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+    let ago = now.duration_since(t).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let plural = |n: i64, word: &str| format!("{n} {word}{} ago", if n == 1 { "" } else { "s" });
+    match ago {
+        ..60 => "Just now".into(),
+        60..3600 => plural(ago / 60, "minute"),
+        3600..86_400 => plural(ago / 3600, "hour"),
+        86_400..604_800 => plural(ago / 86_400, "day"),
+        _ => {
+            let days = t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0).div_euclid(86_400);
+            let (y, m, d) = civil_from_days(days);
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+        }
+    }
 }
 
 /// Year, month, day of a count of days since 1 January 1970 (Howard Hinnant's method).
@@ -273,10 +281,13 @@ mod tests {
 
     #[test]
     fn times_in_words() {
-        let day = |d: u64, h: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(d * 86_400 + h * 3600);
-        assert_eq!(describe_time(day(20_000, 14), day(20_000, 20)), "Today 14:00");
-        assert_eq!(describe_time(day(19_999, 9), day(20_000, 20)), "Yesterday 09:00");
-        assert_eq!(describe_time(SystemTime::UNIX_EPOCH, day(20_000, 0)), "1 Jan 1970");
+        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let now = at(2_000_000_000);
+        assert_eq!(describe_time(at(2_000_000_000 - 10), now), "Just now");
+        assert_eq!(describe_time(at(2_000_000_000 - 60), now), "1 minute ago");
+        assert_eq!(describe_time(at(2_000_000_000 - 7200), now), "2 hours ago");
+        assert_eq!(describe_time(at(2_000_000_000 - 3 * 86_400), now), "3 days ago");
+        assert_eq!(describe_time(SystemTime::UNIX_EPOCH, now), "1 Jan 1970");
         assert_eq!(civil_from_days(20_437), (2025, 12, 15));
     }
 }

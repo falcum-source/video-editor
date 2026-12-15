@@ -21,8 +21,8 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Respo
 /// A small on/off button (track headers): lit when on.
 pub fn toggle(ui: &mut Ui, icon: &str, label: &str, on: bool, size: f32) -> Response {
     let text = RichText::new(icon).size(13.0).color(if on { egui::Color32::WHITE } else { theme::TEXT_DIM });
-    let mut button = Button::new(text).min_size(egui::vec2(size, size));
-    if on { button = button.fill(theme::ACCENT_DIM); }
+    let button = Button::new(text).min_size(egui::vec2(size, size))
+        .fill(if on { theme::ACCENT_DIM } else { egui::Color32::from_rgb(44, 44, 51) });
     let r = ui.add(button);
     r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, label));
     r.on_hover_text(label)
@@ -60,20 +60,4 @@ impl FileCheck {
 pub fn rate_text(rate: editor_core::FrameRate) -> String {
     let fps = rate.per_second();
     if (fps - fps.round()).abs() < 0.001 { format!("{fps:.0} fps") } else { format!("{fps:.2} fps") }
-}
-
-/// Seconds as "4.5 s" or "1:02.5".
-pub fn seconds_text(seconds: f64) -> String {
-    if seconds < 60.0 { return format!("{seconds:.1} s"); }
-    let m = (seconds / 60.0).floor();
-    format!("{}:{:04.1}", m as i64, seconds - m * 60.0)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn seconds_in_words() {
-        assert_eq!(super::seconds_text(4.5), "4.5 s");
-        assert_eq!(super::seconds_text(62.5), "1:02.5");
-    }
 }
