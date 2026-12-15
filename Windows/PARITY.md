@@ -248,3 +248,11 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | Action catalogue shared by app (ids, titles, categories, symbols) | partial: ported in core, unused by app | core `key_shortcuts.rs` (stale); app `ui/shortcuts.rs` has separate 87-variant enum | M (retarget `shortcuts.rs` to catalogue ids, keep Premiere keys as defaults) | 3 |
 | Clip edit menu / right-click commands (ClipEditMenu) | partial: right-click menu exists, fewer commands | `ui/timeline/mod.rs::menu_ui` (~line 700: transition, group/ungroup (win-screens, merged), nest, copy/paste) ; no attributes, layout, speed ramp entries | S | 3 |
 | Dark-only, accessibility labels | dark theme present; widgets carry widget_info labels | ui/theme.rs | - | 2 |
+
+## Closed since this list was written (branch claude/win-parity)
+- Effects panel offers 23 effects (all but Remove background).
+- Blend mode picker in Effect Controls > Opacity.
+- Speed ramp presets, Clear ramp, slow-motion quality and Freeze frame (2 s) in Effect Controls > Speed.
+- Readout by the pointer (edge timecode and signed delta) while trimming, rolling or slipping.
+- Lift (;), Extract (') and Mark clip (X) in the Sequence menu and keymap. Insert / Overwrite still need a source monitor.
+- Marquee select was already in main (box drag on empty lane); the table above was wrong on that row.
