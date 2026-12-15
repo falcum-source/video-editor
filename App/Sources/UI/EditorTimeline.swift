@@ -36,6 +36,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     var openCut: ((UUID) -> Void)?
     var duckingTrack: Binding<Track?>?
     private var cuts: [UUID: UIButton] = [:]
+    private var cutWindow: TimelineCutWindow?
     private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
     private let headers = UIView()
@@ -54,6 +55,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var visible: [UUID: TimelineClip] = [:]
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
+    private var handleClip: Clip?
     var extendingSelection = false
     private var explicitSelection = Set<UUID>()
     private var activeGroups = Set<UUID>()
@@ -217,6 +219,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         // The primary clip can stay the same while other clips enter or leave the selection.
         if refreshed || selection != model.selection || explicitSelection != model.selectedClipIDs {
             selection = model.selection
+            // A scroll tick must not look up the same clip across the whole project.
+            handleClip = model.selectedClip
             explicitSelection = model.selectedClipIDs
             selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
             if !refreshed {
@@ -422,6 +426,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func recycle(_ ids: Set<UUID>) {
         clipWindow = nil
+        cutWindow = nil
         for id in ids {
             guard let view = visible.removeValue(forKey: id) else { continue }
             cuts.removeValue(forKey: id)?.removeFromSuperview()
@@ -447,7 +452,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         for index in window.rows {
             let row = rows[index]
             let y = CGFloat(index) * rowHeight
-            for clip in scale.visible(row.clips, in: window.span) {
+            for clipIndex in scale.visible(row.clips, in: window.span).indices {
+                let clip = row.clips[clipIndex]
                 guard let item = media[clip.mediaID] else { continue }
                 stale.remove(clip.id)
                 let start = max(window.span.lowerBound, scale.x(clip.start))
@@ -459,7 +465,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if view.superview == nil {
                     visible[clip.id] = view
                     scroll.insertSubview(view, belowSubview: ghost)
-                    if model.canHaveTransition(clip.id) {
+                    if row.acceptsIncomingTransition(at: clipIndex) {
                         let button = cutButton(clip, name: item.name, audio: row.kind == .audio)
                         cuts[clip.id] = button
                         scroll.addSubview(button)
@@ -507,20 +513,26 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func positionCuts() {
+        guard !cuts.isEmpty else { return }
+        let bounds = scroll.bounds
+        let enabled = tool == .select && zoomStart == nil
+        let incoming = fadeIn.isHidden ? nil : scroll.convert(fadeIn.frame, from: self)
+        let outgoing = fadeOut.isHidden ? nil : scroll.convert(fadeOut.frame, from: self)
+        if cutWindow?.covers(bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled) == true { return }
+        var window = TimelineCutWindow(bounds: bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled)
         for (id, button) in cuts {
             guard let view = visible[id] else { continue }
             // A long clip's cached view may start many screens after its actual cut.
-            let x = scroll.bounds.width / 2 + scale.x(view.cutTime)
+            let x = bounds.width / 2 + scale.x(view.cutTime)
             var rect = CGRect(x: x - 22, y: view.frame.minY, width: 44, height: 44)
-            for grip in [fadeIn, fadeOut] where !grip.isHidden {
-                let gripRect = scroll.convert(grip.frame, from: self)
-                if rect.intersects(gripRect) {
-                    rect.origin.x = grip === fadeIn ? gripRect.minX - 44 : gripRect.maxX
-                }
-            }
-            button.frame = rect
-            button.isHidden = tool != .select || zoomStart != nil || !scroll.bounds.intersects(rect)
+            if let incoming, rect.intersects(incoming) { rect.origin.x = incoming.minX - 44 }
+            if let outgoing, rect.intersects(outgoing) { rect.origin.x = outgoing.maxX }
+            if button.frame != rect { button.frame = rect }
+            let hidden = !enabled || !bounds.intersects(rect)
+            if button.isHidden != hidden { button.isHidden = hidden }
+            if enabled { window.include(rect) }
         }
+        cutWindow = window
     }
 
     private func positionHandles() {
@@ -531,8 +543,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         fadeIn.isHidden = true
         fadeOut.isHidden = true
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
-              let selection, visible[selection] != nil,
-              let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
+              let clip = handleClip, clip.id == model?.selection,
+              let view = visible[clip.id], view.isEnabled else { return }
         guard !copyOnDrag else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
