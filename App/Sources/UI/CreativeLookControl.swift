@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 
@@ -70,15 +71,26 @@ struct CreativeLookControl: View {
 
 private struct LookIntensity: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let look: LUTReference
     @State private var dragging = false
+    @State private var displayedFrame: Time?
 
     var body: some View {
-        let time = model.project.settings.frameRate.snap(player.time)
+        let rate = model.project.settings.frameRate
+        let time = displayedFrame ?? rate.snap(player.time)
         let amount = look.intensity(at: clip.sourceTime(at: time))
         let reading = amount.formatted(.percent.precision(.fractionLength(0)))
+        let animated = !look.intensityKeyframes.isEmpty
+        // An unanimated control needs only the clip boundaries for keyframe availability.
+        let start = clip.start, end = clip.end
+        let frames = player.clock.$time.map { stamp -> Time in
+            let frame = rate.snap(stamp)
+            if frame < start { return start - rate.frame }
+            if frame > end { return end + rate.frame }
+            return animated ? frame : start
+        }.removeDuplicates()
         let outside = !(clip.start...clip.end).contains(time)
         VStack(spacing: 0) {
             LabeledContent("Intensity", value: reading).font(.footnote.monospacedDigit())
@@ -95,7 +107,7 @@ private struct LookIntensity: View {
                 }
             }
             .frame(minHeight: 44)
-            .disabled(outside && !look.intensityKeyframes.isEmpty)
+            .disabled(outside && animated)
             .accessibilityLabel("Look intensity")
             .accessibilityValue(reading)
             KeyframeControls(model: model, player: player, clip: clip, track: .lookIntensity, name: "Look intensity")
@@ -108,6 +120,9 @@ private struct LookIntensity: View {
             }
         }
         .tint(LookPalette.accent)
+        .onReceive(frames) { frame in
+            if displayedFrame != frame { displayedFrame = frame }
+        }
         .onDisappear { finish() }
     }
 
