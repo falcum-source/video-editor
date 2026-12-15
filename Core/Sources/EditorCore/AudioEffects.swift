@@ -116,7 +116,8 @@ extension Project {
     public mutating func addAudioEffect(_ kind: AudioEffectKind, to clipID: UUID) throws -> AudioEffect {
         let at = try located(clipID)
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
-        guard hasSound(tracks[at.track].clips[at.clip]) else { throw EditError.noSound }
+        // A picture whose sound is a linked clip: the effect goes on that sound clip, not here.
+        guard playsOwnSound(tracks[at.track].clips[at.clip]) else { throw EditError.noSound }
         let effect = AudioEffect(kind: kind)
         tracks[at.track].clips[at.clip].audioEffects.append(effect)
         return effect
