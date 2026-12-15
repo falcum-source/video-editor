@@ -6,8 +6,7 @@
 //! clip playing there (its media's waveform peaks) times the clip's volume; the loudest track counts. Waveform peaks
 //! are 8-bit, so −42 dBFS is the quietest level told apart from digital silence. The core has no waveforms (the app
 //! reads them), so the level functions take `peak`: the loudest sample (0…1) of a media file in a stretch of its own
-//! time, None when the file has no waveform (it counts as silent). The clip's volume is its plain `volume`: volume
-//! keyframes are not evaluated by this core yet.
+//! time, None when the file has no waveform (it counts as silent). The clip's volume follows its keyframes.
 
 use crate::beats::range_between;
 use crate::edits::{EditError, EditResult};
@@ -138,7 +137,7 @@ impl Project {
             let Some(clip) = track.clips.get(c) else { continue };
             if clip.start > time || clip.muted || !self.plays_own_sound(clip) { continue; }
             let Some(p) = peak(clip.media_id, TimeRange::new(clip.source_time(time), step.scaled(clip.speed))) else { continue };
-            let v = p as f64 * clip.volume.max(0.0);
+            let v = p as f64 * clip.value_of(crate::keyframes::ClipProperty::Volume, time).max(0.0);
             *level = if v > 0.0 { 20.0 * v.log10() } else { f64::NEG_INFINITY };
         }
         Ok(out)
