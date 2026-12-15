@@ -11,6 +11,10 @@ struct FrameLayer {
         case track(CMPersistentTrackID, orientation: CGImagePropertyOrientation)
         case still(URL)
         case title(TitleContent)
+        /// An adjustment layer: its picture is everything drawn under it (Compositor+Nesting.swift).
+        case adjustment
+        /// A compound clip: its content's layers, drawn together first (Compositor+Nesting.swift).
+        case nested([FrameLayer])
     }
     var source: Source
     /// The clip as it is on the timeline: where it is, its settings and their keyframes, its colour and effects.
@@ -53,9 +57,8 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.timeRange = timeRange
         self.layers = layers
         self.frame = frame
-        var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
-        ids += layers.compactMap { $0.blend?.track }
-        ids = Array(Set(ids)).sorted()
+        // Nested layers' tracks too.
+        var ids = Array(Set(layers.flatMap(\.trackIDs))).sorted()
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
         if ids.isEmpty, filler != kCMPersistentTrackID_Invalid { ids = [filler] }
         // Without the filler: nil ("every track"), never track 0, which no composition has.
@@ -197,14 +200,22 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private func compose(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest, size: CGSize,
                          at time: Time, asked: Int) -> CIImage? {
         let frame = CGRect(origin: .zero, size: size)
-        var image = CIImage(color: .black).cropped(to: frame)
+        let image = CIImage(color: .black).cropped(to: frame)
         // One plain clip: only sized to the frame, and over black only where it doesn't cover it.
         if let layer = Compositor.plainLayer(instruction, at: time) {
             guard let picture = self.picture(for: layer, request: request, fitting: size, at: time) else { return image }
             let placed = Compositor.place(picture, in: size, layer.clip.transform(at: time), original: layer.original)
             return placed.extent.contains(frame) ? placed : placed.composited(over: image)
         }
-        for layer in instruction.layers {
+        return draw(instruction.layers, over: image, instruction: instruction, request: request, size: size, at: time,
+                    asked: asked)
+    }
+
+    /// Layers drawn over an image, lowest first. nil when a cancel came in meanwhile.
+    private func draw(_ layers: [FrameLayer], over base: CIImage, instruction: FrameInstruction,
+              request: AVAsynchronousVideoCompositionRequest, size: CGSize, at time: Time, asked: Int) -> CIImage? {
+        var image = base
+        for layer in layers {
             // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
             if self.cancelCount != asked { return nil }
             let clip = layer.clip
@@ -226,7 +237,22 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     if t.role == .incoming { wipe = CGRect(x: 0, y: 0, width: size.width * p, height: size.height) }
                 }
             }
-            guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size, at: time) else { continue }
+            guard strength > 0.001 else { continue }
+            let found: CIImage?
+            switch layer.source {
+            case .adjustment:
+                // What is drawn so far is its picture.
+                found = image
+            case .nested(let inner):
+                // The content drawn on its own, over nothing; the compound clip's settings then apply to it.
+                let clear = CIImage(color: .clear).cropped(to: CGRect(origin: .zero, size: size))
+                guard let drawn = draw(inner, over: clear, instruction: instruction, request: request, size: size,
+                                       at: time, asked: asked) else { return nil }
+                found = drawn
+            default:
+                found = self.picture(for: layer, request: request, fitting: size, at: time)
+            }
+            guard var picture = found else { continue }
             // Effects and their keyframes run on the media's own time.
             let sourceTime = clip.sourceTime(at: time)
             if clip.effects.contains(where: \.enabled) {
@@ -331,6 +357,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
                                        wordClockOffset: layer.clip.sourceStart)
             return TitleRenderer.shared.image(content, size: size, state: state)
+        case .adjustment, .nested:
+            return nil   // drawn by `draw` from the layers under it or inside it
         }
     }
 

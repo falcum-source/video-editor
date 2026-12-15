@@ -687,3 +687,64 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
 - **Match**: "Match to…" (pick a clip), strength, remove.
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).
+
+## Adjustment layers, nesting and multicam (Core: Adjustment.swift, Nesting.swift, NestedRender.swift, Multicam.swift; engine: EditorModel+Nesting.swift, Compositor+Nesting.swift, CompositionBuilder.swift)
+
+Every `EditorModel` call below is one undo step.
+
+### Adjustment layers
+- Media kind `MediaKind.adjustment` (no file, no length, like a title). Core: `Project.insertAdjustmentLayer(at:duration:track:mode:)`,
+  `Project.isAdjustmentLayer(_ clip)`, `MediaItem.hasFile` / `hasNoLength`. Render plan: `RenderSegment.Layer.isAdjustment`.
+- Model: `model.addAdjustmentLayer()` (at the playhead, 5 s, on the highest unlocked video track above V1, selected),
+  `model.isAdjustmentLayer(clipID)`.
+- Its effects, colour (look, grade), masks, transform, opacity, fades and blend mode apply to everything drawn under
+  it during its range (the lower tracks; inside a compound clip, only that clip's content). It is moved, trimmed,
+  split, copied and faded like any clip, and uses the same inspectors as a video clip (no speed, no sound).
+- Suggested UI: an "Adjustment layer" tool next to "Add title"; on the timeline a plain bar (no thumbnails) in its own
+  colour with its name; Effect Controls and Colour as for a video clip.
+
+### Nested sequences (compound clips)
+- Model: `Project.nested: [NestedSequence]` (`id`, `name`, `tracks`, `multicam`), saved with the project (older files
+  have none). A compound clip is a clip of a `MediaKind.sequence` media item whose id is the nested sequence's id; its
+  length is the sequence's (`refreshNestedMedia()` keeps it at least as long as every use). It is moved, trimmed, cut,
+  sped up and linked like a video; one with sound has a linked sound clip on an audio track, like a video.
+- Core: `nest(clipIDs:name:) -> UUID` (the compound clip; linked clips come along, timing kept),
+  `unnest(_ clipID) -> [UUID]` (the content it shows goes back, with new ids; the sequence stays in the media list;
+  throws `NestError.notSimple` for a compound at another speed or with a ramp/reverse/freeze),
+  `nestedSequence(_:)`, `sequenceTracks(_:)`, `isCompoundClip(_:)`, `sequence(_:contains:)`,
+  `focused(on:) -> Project?` / `absorb(_:)` (edit inside), `expandedTracks(of:on:among:)`, `flattenedForPlayback()`.
+  Errors: `NestError` (`nothingToNest`, `notACompoundClip`, `wouldContainItself`, `notSimple`, `noSuchSequence`).
+- A sequence never holds itself: placing it (or one that holds it) inside it throws `NestError.wouldContainItself`;
+  `problems()` also checks every nested sequence's own tracks ("in <name>: …"), cycles, and media items.
+- Model: `model.nestSelection(_ clipIDs: [UUID] = [], name:)` (default: the selected clip and its linked clips;
+  selects the compound clip), `model.unnest()` (the selected compound clip), `model.isCompoundClip(clipID)`.
+- Editing inside: `model.openSequence(id)` (a nested sequence's id, or a compound clip's on the open timeline),
+  `model.closeSequence()`, `model.timelinePath` (open sequences, outermost first; empty on the main timeline),
+  `model.timelineNames` (["Main", …] for a path bar). While one is open, `model.project` is that sequence (its
+  `tracks`), the player plays it, and every existing call edits it unchanged. `model.rootProject` is the whole
+  project (saved, exported). Markers and in/out marks are the project's, shared by every timeline.
+- Rendering: the compound clip's content is drawn on its own (its tracks' layers in `RenderSegment.Layer.nested`),
+  then the compound clip's effects, colour, masks, transform, opacity and blend apply to it as a whole. Its speed
+  applies to its content (a ramp counts as its average speed; reverse and freeze frames are not applied inside).
+  Its volume multiplies its content's (volume keyframes and audio effects on the compound clip don't reach it).
+- Suggested UI: "Nest" in the clip menu (and for a multi-selection, passing its ids), "Unnest" on a compound clip;
+  a compound clip drawn as a clip with a stacked-layers badge and its name; double-tap opens it
+  (`openSequence(clip.id)`); a path bar over the timeline from `timelineNames`, tapping a part closes back to it
+  (`closeSequence()` until there). Nested sequences show in the media list like other media (`place(mediaID)`).
+
+### Multicam
+- Core: `createMulticam(media:sync:name:) -> UUID` (a nested sequence with `multicam: MulticamInfo`: each video on a
+  track "Angle n" with its sound linked on an audio track; a sound file is an angle with sound only),
+  `MulticamSync` (`.start`, `.timecode([Time])`, `.syncPoints([Time])` (a clap or marker in each file),
+  `.audio([Waveform])`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
+  `offset(of:against:maxLag:)` (loudness cross-correlation, coarse then 1/100 s), `switchAngle(_:to:at:) -> UUID`,
+  `setMulticamAudio(_:angle:followsVideo:)`. `Clip.multicamAngle` (nil: the first angle); `MulticamInfo.angles`
+  (`name`, `videoTrackID`, `audioTrackID`), `audioAngle`, `audioFollowsVideo`.
+- A multicam sequence is placed like any (`model.place(sequenceID)`). Switching an angle cuts the clip at that time
+  and the part after shows the new angle, so cuts are ordinary cuts (roll, trim and undo work).
+- Model: `model.createMulticam(_ mediaIDs, sync:name:) -> UUID?`, `await model.createMulticamSyncedBySound(_:name:)`,
+  `model.multicamClipAtPlayhead`, `model.multicamAngles(of: clipID) -> [String]`, `model.switchAngle(_ angle, at:)`
+  (default at the playhead: tap while playing, as in Premiere), `model.setMulticamAudio(of:angle:followsVideo:)`.
+- Suggested UI: "Create multicam" in the media list's multi-select (sync choice: sound / timecode / start);
+  a multicam view with one tile per angle above the timeline (tiles from thumbnails of each angle's media), tapping a
+  tile (or keys 1–9 on iPad keyboards) calls `switchAngle(i)` while playing; angle names on the clip pieces.

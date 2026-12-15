@@ -40,7 +40,7 @@ extension EditorModel {
             // The media must be open, or the file would come out black and silent.
             await self.open()
             await self.waitForReversedMedia()
-            let project = self.project
+            let project = self.rootProject   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
                 throw Failure.nothingToExport
@@ -66,7 +66,7 @@ extension EditorModel {
             guard let self else { throw CancellationError() }
             await self.open()
             await self.waitForReversedMedia()
-            let project = self.project
+            let project = self.rootProject   // the whole project, also while a nested sequence is open
             let range = try settings.resolvedRange(for: project)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
                 throw Failure.nothingToExport
