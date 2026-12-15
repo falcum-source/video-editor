@@ -283,6 +283,10 @@ struct EditorView: View {
                     .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
                 }
                 AutoCaptionButton(model: model, showsLabel: docked)
+                if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+                   !model.project.tracks[location.track].locked {
+                    ClipLinkAction(model: model, clip: clip, compact: true)
+                }
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {

@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class TimelineClip: UIControl {
+    private var linked = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
@@ -95,12 +96,14 @@ final class TimelineClip: UIControl {
         cutTime = clip.start
         title = item.name
         audioOnly = track.kind == .audio
-        hasSound = item.hasAudio
         words = item.kind == .title ? clip.title?.text : nil
         if words != nil { title = "Title" }
+        hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
+        linked = clip.linkID != nil
+        accessibilityValue = linked ? "Linked" : nil
         isEnabled = !track.locked
         backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
         if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
@@ -163,7 +166,12 @@ final class TimelineClip: UIControl {
                                      attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                                                   .foregroundColor: UIColor.white], context: nil)
         }
-        (title as NSString).draw(in: CGRect(x: 5, y: 1, width: max(0, bounds.width - 10), height: 17),
+        let textStart: CGFloat = linked ? 23 : 5
+        if linked {
+            UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+        }
+        (title as NSString).draw(in: CGRect(x: textStart, y: 1, width: max(0, bounds.width - textStart - 5), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
                                                   .foregroundColor: UIColor.white])
     }
