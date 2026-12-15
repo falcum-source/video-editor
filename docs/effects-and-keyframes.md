@@ -1041,6 +1041,9 @@ model.setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool   // the keyframe 
 ```
 Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
 keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
+Drawing: each look's cube (64³ at most, about 4 MB) and each colour match's are made once and kept (`LUTLibrary`
+by look id, 64 MB in all; `CubeCache` by the match's value), each with one CIColorCube filter set up with it
+(`ColorCube`), used under a lock from every compositor thread, so no frame rebuilds or hands over the table.
 
 ### Grade
 ```swift
