@@ -53,12 +53,41 @@ final class MediaLibrary {
     func open(_ items: [MediaItem]) async {
         for item in items where (item.kind == .video || item.kind == .audio)
             && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
-            let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            let video = try? await asset.loadTracks(withMediaType: .video).first
-            let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-            let entry = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
-            lock.withLock { loaded[item.id] = entry }
+            let entry = await prepare(item)
+            install(entry, for: item.id)
         }
+    }
+
+    /// Probe a replacement without changing the source used by the player or export.
+    func prepare(_ item: MediaItem) async -> Loaded {
+        let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let video = try? await asset.loadTracks(withMediaType: .video).first
+        let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        return await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
+    }
+
+    /// Keep a bounded set of recent sources so Undo and Redo can switch tracks before the
+    /// player rebuilds. Older entries are reopened by MediaManager on demand.
+    private var recent: [Loaded] = []
+
+    func install(_ entry: Loaded?, for id: UUID) {
+        lock.withLock {
+            if let previous = loaded[id], previous.asset.url != entry?.asset.url {
+                recent.append(previous)
+                if recent.count > 16 { recent.removeFirst() }
+            }
+            loaded[id] = entry
+        }
+    }
+
+    func selectSource(_ item: MediaItem) {
+        let target = url(item).standardizedFileURL
+        guard entry(item.id)?.asset.url.standardizedFileURL != target else { return }
+        let cached: Loaded? = lock.withLock {
+            guard let index = recent.lastIndex(where: { $0.asset.url.standardizedFileURL == target }) else { return nil }
+            return recent.remove(at: index)
+        }
+        install(cached, for: item.id)
     }
 
     /// Reads what the timeline builder needs from an opened file.

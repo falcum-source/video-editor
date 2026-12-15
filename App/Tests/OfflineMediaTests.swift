@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import XCTest
 @testable import Editor
@@ -80,5 +81,50 @@ final class OfflineMediaTests: XCTestCase {
         model.undo()
         XCTAssertEqual(model.rootProject, project)
         model.close()
+    }
+
+    @MainActor
+    func testFailedAudioRelinkKeepsTracksAndUndoRestoresOriginalImmediately() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Audio", settings: .init(width: 1280, height: 720, frameRate: .fps30))
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = root.appendingPathComponent("Original.m4a")
+        let replacement = root.appendingPathComponent("Replacement.m4a")
+        try SampleMedia.makeTone(at: source, seconds: 1)
+        try SampleMedia.makeTone(at: replacement, seconds: 2, frequency: 880)
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        let track = try XCTUnwrap(project.audioTracks.first?.id)
+        _ = try project.insert(media: item.id, inTrack: track, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.library.open([item])
+        let original = try XCTUnwrap(model.library.entry(item.id))
+        XCTAssertNotNil(original.audio)
+        model.library.reversed.set(.init(video: nil, audio: original.audio, assets: [original.asset]), for: item.id)
+
+        // Force analysis invalidation to fail after the replacement tracks have loaded.
+        let blocker = model.analysisFolder.appendingPathComponent(HighlightLibrary.fileName(item.id))
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        let refused = await model.relink(mediaID: item.id, to: replacement)
+        XCTAssertNil(refused)
+        XCTAssertEqual(model.rootProject, project)
+        XCTAssertTrue(model.library.entry(item.id)?.asset === original.asset)
+        XCTAssertNotNil(model.library.reversed.entry(item.id))
+
+        try FileManager.default.removeItem(at: blocker)
+        let changes = await model.relink(mediaID: item.id, to: replacement)
+        XCTAssertNotNil(changes)
+        let updated = try XCTUnwrap(model.library.entry(item.id))
+        XCTAssertNotEqual(updated.asset.url, original.asset.url)
+        XCTAssertNotNil(updated.audio)
+        XCTAssertNil(model.library.reversed.entry(item.id))
+        model.undo()
+        XCTAssertTrue(model.library.entry(item.id)?.asset === original.asset)
+        model.redo()
+        XCTAssertTrue(model.library.entry(item.id)?.asset === updated.asset)
     }
 }

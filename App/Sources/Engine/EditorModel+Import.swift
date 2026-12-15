@@ -54,10 +54,18 @@ extension EditorModel {
             guard await confirmChanges(notes) else { return nil }
             snapshotBefore("Relink media")
         }
-        var opened = copied
-        opened.id = mediaID
-        await library.open([opened])
-        guard !isGone, !Task.isCancelled, rootProject == before, transcripts.transcript(mediaID) == transcript else {
+        let prepared: MediaLibrary.Loaded?
+        if copied.kind == .video || copied.kind == .audio {
+            let source = await library.prepare(copied)
+            guard (copied.kind != .video || source.video != nil), source.streams.count == copied.audioStreamCount else {
+                message = "Couldn’t open the tracks in \(url.lastPathComponent)."
+                return nil
+            }
+            prepared = source
+        } else {
+            prepared = nil
+        }
+        guard !isDragging, !isGone, !Task.isCancelled, rootProject == before, transcripts.transcript(mediaID) == transcript else {
             message = "The project changed. Choose the file again."
             return nil
         }
@@ -67,7 +75,14 @@ extension EditorModel {
             message = "Couldn’t update the saved analysis for \(wanted.name). Reopen the project and try again."
             return nil
         }
+        // No suspension between publishing the tracks and the history change that rebuilds playback.
+        let previous = library.entry(mediaID)
+        library.install(prepared, for: mediaID)
         kept = editProject("Relink \(wanted.name)") { $0 = proposal }
+        if !kept {
+            library.install(previous, for: mediaID)
+            return nil
+        }
         return notes
     }
 

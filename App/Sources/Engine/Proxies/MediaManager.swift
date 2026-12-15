@@ -75,11 +75,19 @@ final class MediaManager: ObservableObject {
     func attach(to model: EditorModel) {
         self.model = model
         media = model.project.media
+        var names: [UUID: String] = [:]
         subscription = model.$history
             .map(\.project.media)
             .removeDuplicates()
             .sink { [weak self] media in
-                // `$history` tells before the model has its new value: acted on right after.
+                // History publishes before projectChanged rebuilds playback. Switch the sources
+                // now, leaving published status changes and disk reads until after the edit.
+                for item in media where names[item.id] != item.fileName {
+                    self?.library.selectSource(item)
+                    self?.library.reversed.forget(item.id)
+                    self?.proxies[item.id] = nil
+                }
+                names = Dictionary(media.map { ($0.id, $0.fileName) }, uniquingKeysWith: { a, _ in a })
                 DispatchQueue.main.async { self?.mediaChanged(media) }
             }
     }
@@ -104,27 +112,27 @@ final class MediaManager: ObservableObject {
         let now = Set(new.map(\.id))
         for id in old.keys where !now.contains(id) { forget(id) }
         var fresh: [MediaItem] = []
-        var fileChanged = false
-        for item in new where item.kind == .video {
+        for item in new {
             if let before = old[item.id] {
-                // Another file for the same item (optimised, or that undone): its proxy is another one.
-                if before.fileName != item.fileName {
-                    forget(item.id)
-                    fresh.append(item)
-                    fileChanged = true
-                }
-            } else {
-                fresh.append(item)
+                guard before.fileName != item.fileName else { continue }
+                forget(item.id)
             }
+            guard item.kind == .video || item.kind == .audio, !item.fileName.isEmpty else { continue }
+            fresh.append(item)
         }
-        if fileChanged {
-            Task { @MainActor in
-                await library.open(new)
-                consider(fresh)
-                reloadPreview()
+        guard !fresh.isEmpty else { return }
+        Task { @MainActor in
+            var reopened = false
+            for item in fresh where library.entry(item.id) == nil {
+                let entry = await library.prepare(item)
+                // A rapid Undo/Redo can overtake an older request.
+                guard model?.rootProject.mediaItem(item.id)?.fileName == item.fileName else { continue }
+                library.install(entry, for: item.id)
+                reopened = true
             }
-        } else if !fresh.isEmpty {
-            Task { @MainActor in consider(fresh) }
+            let videos = fresh.filter { $0.kind == .video && self.model?.rootProject.mediaItem($0.id)?.fileName == $0.fileName }
+            if !videos.isEmpty { consider(videos) }
+            if reopened { reloadPreview() }
         }
     }
 
