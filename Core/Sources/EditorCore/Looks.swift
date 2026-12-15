@@ -26,14 +26,45 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
     public var temperature: Double = 0
     /// −1 (greener)…1 (more magenta).
     public var tint: Double = 0
+    /// A creative look (a `.cube` table or a built-in look), applied after the basic correction; nil for none.
+    public var lut: LUTReference? = nil
+    /// Lumetri-style grading after the look: curves, colour wheels, HSL secondary (ColorGrade.swift).
+    public var grade: ColorGrade = .identity
 
     public init(exposure: Double = 0, contrast: Double = 1, saturation: Double = 1, temperature: Double = 0,
-                tint: Double = 0) {
+                tint: Double = 0, lut: LUTReference? = nil, grade: ColorGrade = .identity) {
         self.exposure = exposure; self.contrast = contrast; self.saturation = saturation
-        self.temperature = temperature; self.tint = tint
+        self.temperature = temperature; self.tint = tint; self.lut = lut; self.grade = grade
     }
     public static let identity = ColorAdjustment()
     public var isIdentity: Bool { self == .identity }
+    /// Only the basic correction (exposure … tint) is set.
+    public var isBasicOnly: Bool { lut == nil && grade.isIdentity }
+
+    // Files saved before looks and grading have neither; files saved with them leave out what isn't set.
+    private enum CodingKeys: String, CodingKey { case exposure, contrast, saturation, temperature, tint, lut, grade }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 1
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 1
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        lut = try c.decodeIfPresent(LUTReference.self, forKey: .lut)
+        grade = try c.decodeIfPresent(ColorGrade.self, forKey: .grade) ?? .identity
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(exposure, forKey: .exposure)
+        try c.encode(contrast, forKey: .contrast)
+        try c.encode(saturation, forKey: .saturation)
+        try c.encode(temperature, forKey: .temperature)
+        try c.encode(tint, forKey: .tint)
+        try c.encodeIfPresent(lut, forKey: .lut)
+        if grade != .identity { try c.encode(grade, forKey: .grade) }
+    }
 
     func clamped() -> ColorAdjustment {
         func c(_ v: Double, _ low: Double, _ high: Double, _ normal: Double) -> Double {
@@ -41,7 +72,7 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
         }
         return ColorAdjustment(exposure: c(exposure, -3, 3, 0), contrast: c(contrast, 0, 2, 1),
                                saturation: c(saturation, 0, 2, 1), temperature: c(temperature, -1, 1, 0),
-                               tint: c(tint, -1, 1, 0))
+                               tint: c(tint, -1, 1, 0), lut: lut?.clamped(), grade: grade.clamped())
     }
 }
 
