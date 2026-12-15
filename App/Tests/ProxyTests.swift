@@ -144,7 +144,9 @@ final class ProxyEngineTests: XCTestCase {
 
         let model = await MainActor.run { EditorModel(project: project, store: store) }
         await model.open()
+        let measured = await model.measureStorage()
         await MainActor.run {
+            XCTAssertEqual(measured.media, model.storageUsed.media)
             XCTAssertEqual(model.mediaUsage[item.id], [])
             XCTAssertGreaterThan(model.storageUsed.media, 0)
             XCTAssertEqual(model.storageUsed.proxies, 0)
@@ -163,6 +165,20 @@ final class ProxyEngineTests: XCTestCase {
         await again.open()
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.url(item).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: library.url(saved.media[0]).path))
+    }
+
+    func testProjectBytesExcludeOtherProjectsAndIncludePartials() throws {
+        let own = UUID()
+        let ownName = ProxyCacheKey.fileName(mediaID: own, fileName: "scene.mov", byteCount: 111)
+        let otherName = ProxyCacheKey.fileName(mediaID: UUID(), fileName: "other.mov", byteCount: 123)
+        let finished = root.appendingPathComponent(ownName)
+        let partial = root.appendingPathComponent(ProxyCacheKey.partialName(ownName))
+        for url in [finished, partial, root.appendingPathComponent(otherName)] {
+            try Data(repeating: 3, count: 8192).write(to: url)
+        }
+        let bytes = MediaManager.proxyBytes(in: root, ids: [own])
+        XCTAssertGreaterThan(bytes, 0)
+        XCTAssertEqual(bytes, MediaManager.size(of: finished) + MediaManager.size(of: partial))
     }
 
     func testCacheKeepsProxiesOutOfTheProjectFolder() {

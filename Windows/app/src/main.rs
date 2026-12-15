@@ -1,6 +1,7 @@
 //! Destinova Studio for Windows.
 //!
 //! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
+//! `DestinovaStudio.exe --benchmark [project folder]` times the graphics card against the processor (src/benchmark.rs).
 //! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
@@ -11,7 +12,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod archive;
 mod autosave;
+mod benchmark;
 mod editor;
 mod export;
 mod import_project;
@@ -84,6 +87,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 
 fn main() {
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
+    if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

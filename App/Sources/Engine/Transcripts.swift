@@ -33,6 +33,69 @@ final class TranscriptStore: ObservableObject {
         all[transcript.mediaID] = transcript
     }
 
+    private struct StaleTranscript: LocalizedError {
+        var errorDescription: String? {
+            "A saved transcript changed or couldn’t be read. Reopen the project before detecting speakers again."
+        }
+    }
+
+    // Each editor window has its own store. Only back up and replace the version this window analysed.
+    private func checkedOriginal(_ id: UUID) throws -> Data? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file(id))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && all[id] == nil {
+            return nil
+        } catch { throw StaleTranscript() }
+        guard let expected = all[id], Transcript.decode(data) == expected else { throw StaleTranscript() }
+        return data
+    }
+
+    /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
+    func saveDetected(_ changes: [UUID: Transcript]) throws {
+        guard !changes.isEmpty else { return }
+        let fm = FileManager.default
+        // Project archives skip hidden folders, including backups retained after a failed rollback.
+        let staging = folder.appendingPathComponent(".speakers-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        var retainBackup = false
+        defer { if !retainBackup { try? fm.removeItem(at: staging) } }
+        for (id, value) in changes {
+            let destination = file(id)
+            if let original = try checkedOriginal(id) {
+                try original.write(to: staging.appendingPathComponent(destination.lastPathComponent))
+            }
+            try value.encoded().write(to: staging.appendingPathComponent(id.uuidString))
+        }
+        var installed: [UUID] = []
+        do {
+            for id in changes.keys {
+                let destination = file(id)
+                let replacement = staging.appendingPathComponent(id.uuidString)
+                if all[id] != nil {
+                    _ = try fm.replaceItemAt(destination, withItemAt: replacement)
+                } else {
+                    try fm.moveItem(at: replacement, to: destination)
+                }
+                installed.append(id)
+            }
+        } catch {
+            for id in installed {
+                let destination = file(id)
+                let backup = staging.appendingPathComponent(destination.lastPathComponent)
+                do {
+                    if fm.fileExists(atPath: backup.path) {
+                        _ = try fm.replaceItemAt(destination, withItemAt: backup)
+                    } else {
+                        try fm.removeItem(at: destination)
+                    }
+                } catch { retainBackup = true }
+            }
+            throw error
+        }
+        all.merge(changes) { _, detected in detected }
+    }
+
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         all[mediaID] = nil
@@ -44,7 +107,7 @@ final class TranscriptStore: ObservableObject {
 /// (music, other voices) is heard, and its volume and effects don't matter. `streams`: which of the file's sound
 /// tracks (AudioStreams.swift: a game recording's microphone, `MediaItem.likelyVoiceStreams`); nil, all of them.
 enum MediaTranscriber {
-    static func transcribe(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil,
+    static func transcribe(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil, onDeviceOnly: Bool = false,
                            progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
         let all = entry.streams
         let chosen = streams.map { $0.filter(all.indices.contains).map { all[$0] } } ?? all
@@ -68,6 +131,6 @@ enum MediaTranscriber {
         let range = CMTimeRange(start: .zero, end: end)
         let built = BuiltTimeline(composition: composition, videoComposition: AVMutableVideoComposition(),
                                   audioMix: AVMutableAudioMix(), duration: Time(range.end))
-        return try await TimelineTranscriber.transcribe(built, locale: locale, progress: progress)
+        return try await TimelineTranscriber.transcribe(built, locale: locale, onDeviceOnly: onDeviceOnly, progress: progress)
     }
 }

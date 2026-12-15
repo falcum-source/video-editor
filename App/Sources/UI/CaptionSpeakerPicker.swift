@@ -1,30 +1,9 @@
 import EditorCore
 import SwiftUI
 
-// NEEDS ENGINE: replace this UI placeholder with on-device speaker detection on EditorModel.
-// The recogniser currently returns timing only. Never infer speakers from gaps in speech.
-extension EditorModel {
-    var supportsSpeakerDetection: Bool { false }
-
-    @MainActor
-    func detectTimelineSpeakers(locale: Locale) async -> Bool { false }
-}
-
 struct CaptionSpeakerPicker: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
-
-    // Shorter transcripts can contain placeholder names inserted before a named speaker.
-    private var speakerNames: [Int: String] {
-        var names = model.captionSpeakerNames
-        for transcript in model.transcripts.all.values {
-            for (id, name) in transcript.speakers.prefix(64).enumerated()
-            where names[id] == "Speaker \(id + 1)" && !name.isEmpty {
-                names[id] = name
-            }
-        }
-        return names
-    }
 
     private var locked: Bool {
         guard let location = model.project.locate(clip.id) else { return true }
@@ -32,7 +11,7 @@ struct CaptionSpeakerPicker: View {
     }
 
     var body: some View {
-        let names = speakerNames
+        let names = model.captionSpeakerNames
         let words = clip.title?.words ?? []
         let assigned = Set(words.map(\.speaker))
         let current = assigned.count == 1 ? words.first?.speaker : nil

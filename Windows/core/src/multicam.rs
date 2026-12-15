@@ -17,6 +17,8 @@ pub enum MulticamSync {
     Timecode(Vec<Time>),
     /// The same moment (a clap, a marker) in each file, in the file's own time.
     SyncPoints(Vec<Time>),
+    /// Where each file starts in the first file's time, as audio sync finds it from the sound itself.
+    Offsets(Vec<Time>),
 }
 
 impl MulticamInfo {
@@ -51,7 +53,7 @@ impl Project {
         }
         let mut starts: Vec<Time> = match sync {
             MulticamSync::Start => ids.iter().map(|_| Time::ZERO).collect(),
-            MulticamSync::Timecode(t) => {
+            MulticamSync::Timecode(t) | MulticamSync::Offsets(t) => {
                 let first = t.iter().min().copied().unwrap_or(Time::ZERO);
                 t.iter().map(|&x| x - first).collect()
             }

@@ -77,8 +77,9 @@ final class PlayerEngine: ObservableObject {
     /// While playing: moves the playhead once per frame of the screen (up to 120 Hz on ProMotion), in step with
     /// the display, so the timeline scrolling under it doesn't judder. The 60 Hz time observer is the fallback.
     private var displayLink: CADisplayLink?
+    private var lastDisplayTick: CFTimeInterval?
     private var endObserver: NSObjectProtocol?
-    private var rateObservation: NSKeyValueObservation?
+    private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
     private var loadedLayout: [Int64] = []
@@ -89,7 +90,7 @@ final class PlayerEngine: ObservableObject {
     private var pendingViewSize: DispatchWorkItem?
     /// A new preview size waits for playing to stop: swapping the drawing while playing makes the picture jump.
     private var previewSizeWaits = false
-    private var lastStats: TimeInterval = 0
+    private let meter = PlaybackMeter()
     /// When observers were last told of the playhead, and whether a late telling is on its way.
     private var lastAnnounced: TimeInterval = 0
     private var announcing = false
@@ -99,12 +100,10 @@ final class PlayerEngine: ObservableObject {
     private var pendingSeek: CMTime?
     /// The pending seek came from `scrub`: it may land near its target rather than on it.
     private var pendingIsScrub = false
-    /// The last seek that landed was a near one: once nothing else waits, the exact frame is asked for.
-    private var landedNear: CMTime?
     /// How far a scrub's in-between seek may land from its target, either way: room to show a frame the decoder
     /// can reach quickly (near a key frame) instead of decoding up to the exact one.
     static let scrubTolerance = CMTime(value: 1, timescale: 4)
-    /// Goes up with every new timeline, so a seek that belonged to the one before is ignored when it reports back.
+    /// Changing timelines or replaying invalidates completions already on the main queue.
     private var seekGeneration = 0
     /// Playing from the end starts only once the jump back to the start has landed, or the player would stop at
     /// the end again straight away.
@@ -114,16 +113,18 @@ final class PlayerEngine: ObservableObject {
         self.previewQuality = previewQuality
         player = AVPlayer()
         player.actionAtItemEnd = .pause
-        // The media is on the device: waiting to buffer more would only delay the start; the compositor draws on
-        // demand anyway.
-        player.automaticallyWaitsToMinimizeStalling = false
+        // Let AVPlayer preserve playback intent through starvation. With automatic waiting disabled
+        // an empty buffer can become a pause, requiring another tap to continue.
+        player.automaticallyWaitsToMinimizeStalling = true
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60),
-                                                      queue: DispatchQueue.main) { [weak self] now in
-            guard let self = self, self.displayLink == nil else { return }
-            self.follow(now)
+                                                      queue: DispatchQueue.main) { [weak self] _ in
+            guard let self, self.isPlaying,
+                  Self.needsPeriodicTick(lastDisplay: self.lastDisplayTick, now: CACurrentMediaTime()) else { return }
+            // A callback queued before a seek can arrive after it completes. Read the current item now.
+            self.follow(self.player.currentTime())
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
@@ -131,19 +132,14 @@ final class PlayerEngine: ObservableObject {
             guard let self = self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else {
                 return
             }
-            self.playWhenSeekLands = false
-            self.setPlaying(false)
-            self.setTime(self.duration)
+            self.finishPlayback(item)
         }
 
         // The player stopping by itself (a phone call, another app taking the sound).
-        rateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                // The rate as it is now, not as it was when this was sent: a new timeline loaded while playing
-                // may stop the player for a moment.
-                guard self.isPlaying, !self.playWhenSeekLands, self.reverseStepper == nil, self.player.rate == 0 else { return }
-                self.setPlaying(false)
+                self.reconcilePause()
             }
         }
     }
@@ -152,26 +148,21 @@ final class PlayerEngine: ObservableObject {
         displayLink?.invalidate()
         if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        rateObservation?.invalidate()
+        statusObservation?.invalidate()
     }
 
     /// Shows a newly built timeline and keeps the playhead where it was (at the new end if the timeline got
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
     func load(_ built: BuiltTimeline?) {
         let wasPlaying = isPlaying
-        // Seeks of the timeline before this one no longer count.
-        seekGeneration += 1
-        seekInFlight = false
-        pendingSeek = nil
-        pendingIsScrub = false
-        landedNear = nil
-        playWhenSeekLands = false
+        discardSeeks()
+        player.pause()
 
         guard let built = built else {
             loadedLayout = []
             fullComposition = nil
-            player.pause()
             player.replaceCurrentItem(with: nil)
+            drawingSize = nil
             setPlaying(false)
             duration = .zero
             setTime(.zero)
@@ -184,27 +175,21 @@ final class PlayerEngine: ObservableObject {
         item.videoComposition = previewComposition(built.videoComposition)
         item.audioMix = built.audioMix
         item.audioTimePitchAlgorithm = .spectral
-        // Decoding stays about a second ahead: enough to play smoothly from local files, little enough that a
-        // seek or a new timeline doesn't throw away much decoding work (0, the default, lets the player choose,
-        // which is tuned for streaming).
-        item.preferredForwardBufferDuration = 1
+        // A short read-ahead for local edits limits discarded work when the user jumps or replays.
+        item.preferredForwardBufferDuration = 0.5
 
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
         duration = built.duration
         loadedLayout = PlayerEngine.layout(of: built.composition)
         player.replaceCurrentItem(with: item)
+        drawingSize = item.videoComposition?.renderSize
+        meter.stop()
 
         let kept = time.clamped(.zero, duration)
+        if wasPlaying && kept >= duration { setPlaying(false) }
+        playWhenSeekLands = isPlaying && reverseStepper == nil
         seek(to: kept)
-        if wasPlaying {
-            if kept < duration {
-                resumeAtShuttleRate()
-            } else {
-                player.pause()
-                setPlaying(false)
-            }
-        }
     }
 
     /// Shows a rebuilt timeline that plays the same pieces of the same files at the same times as the loaded one
@@ -218,6 +203,8 @@ final class PlayerEngine: ObservableObject {
               !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
         fullComposition = built.videoComposition
         item.videoComposition = previewComposition(built.videoComposition)
+        drawingSize = item.videoComposition?.renderSize
+        meter.invalidate()
         item.audioMix = built.audioMix
         let oneFrame = Time(built.videoComposition.frameDuration)
         if oneFrame > .zero { frame = oneFrame }
@@ -246,19 +233,69 @@ final class PlayerEngine: ObservableObject {
         return out
     }
 
-    /// From the start when the playhead is at the end.
+    // Buffering is transient. Only a genuine pause should tear down the display link
+    // and release queued preview rebuilds. Check the latest status after a seek, too.
+    private func reconcilePause() {
+        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0,
+              player.timeControlStatus == .paused, let item = player.currentItem else { return }
+        if !finishPlayback(item) { setPlaying(false) }
+    }
+
+    private func discardSeeks() {
+        seekGeneration += 1
+        if seekInFlight { player.currentItem?.cancelPendingSeeks() }
+        seekInFlight = false
+        pendingSeek = nil
+        pendingIsScrub = false
+        playWhenSeekLands = false
+    }
+
+    /// Keep the logical out point at duration while AVPlayer displays the final drawable frame.
+    /// A delayed end notification from before a restart must never stop the new run.
+    @discardableResult
+    private func finishPlayback(_ item: AVPlayerItem) -> Bool {
+        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0 else { return false }
+        let now = item.currentTime()
+        guard now.isNumeric else { return false }
+        if shuttleRate < 0 {
+            guard Time(now) <= .zero else { return false }
+            setTime(.zero)
+            setPlaying(false)
+            return true
+        }
+        let end = item.duration.isNumeric ? min(duration, Time(item.duration)) : duration
+        guard end > .zero, Time(now) >= end else { return false }
+        setTime(duration)
+        setPlaying(false)
+        // Applying a deferred preview resize may already have requested this frame.
+        if !seekInFlight { seek(to: duration) }
+        return true
+    }
+
+    /// Restart immediately, even when the decoder is still finding the last frame.
+    private func startForward() {
+        setPlaying(true)
+        if time >= duration {
+            discardSeeks()
+            playWhenSeekLands = true
+            seek(to: .zero)
+        } else if let latest = pendingSeek {
+            // Play during a fast scrub. Skip decoding the obsolete intermediate picture.
+            discardSeeks()
+            playWhenSeekLands = true
+            chase(latest)
+        } else if seekInFlight {
+            playWhenSeekLands = true
+        } else {
+            resumeAtShuttleRate()
+        }
+    }
+
     func play() {
         guard player.currentItem != nil, duration > .zero else { return }
         stopReverseStepper()
-        shuttleRate = 1
-        if time >= duration {
-            setPlaying(true)
-            playWhenSeekLands = true
-            seek(to: .zero)
-        } else {
-            setPlaying(true)
-            if !playWhenSeekLands { player.play() }
-        }
+        if shuttleRate != 1 { shuttleRate = 1 }
+        startForward()
     }
 
     func pause() {
@@ -290,9 +327,16 @@ final class PlayerEngine: ObservableObject {
         let target = time.clamped(.zero, duration)
         setTime(target)
         guard player.currentItem != nil else { return }
-        // Asked for its very end, the player shows nothing: the last frame starts one frame earlier.
-        let lastFrame = max(.zero, duration - frame)
-        chase(min(target, lastFrame).cm, scrubbing: scrubbing)
+        if target == duration && isPlaying && shuttleRate > 0 {
+            pause()
+        }
+        let last = Self.lastFrameStart(duration: duration, frame: frame)
+        chase(min(target, last).cm, scrubbing: scrubbing && target < last)
+    }
+
+    static func lastFrameStart(duration: Time, frame: Time) -> Time {
+        guard duration > .zero, frame > .zero else { return .zero }
+        return Time(flicks: (duration.flicks - 1) / frame.flicks * frame.flicks)
     }
 
     /// Frames forward (positive) or back.
@@ -301,7 +345,7 @@ final class PlayerEngine: ObservableObject {
         seek(to: from + Time(flicks: Int64(frames) * frameRate.frame.flicks))
     }
 
-    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false) {
+    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false, retry: Bool = true) {
         if seekInFlight {
             pendingSeek = target
             pendingIsScrub = scrubbing
@@ -310,24 +354,32 @@ final class PlayerEngine: ObservableObject {
         seekInFlight = true
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
-        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+        // Never allow a tolerant scrub to land in the empty interval at duration.
+        let remaining = Self.lastFrameStart(duration: duration, frame: frame) - Time(target)
+        let after = min(tolerance, max(.zero, remaining).cm)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: after) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, generation == self.seekGeneration else { return }
                 self.seekInFlight = false
-                self.landedNear = near ? target : nil
                 if let next = self.pendingSeek {
                     // A scrub that had to wait: the finger is moving faster than exact frames come.
                     let scrubbing = self.pendingIsScrub
                     self.pendingSeek = nil
                     self.pendingIsScrub = false
-                    self.chase(next, scrubbing: scrubbing, near: scrubbing)
-                } else if let exact = self.landedNear, !self.isPlaying {
-                    // The scrub stopped on a near frame: now the exact one (playing on from there needs none).
-                    self.landedNear = nil
-                    self.chase(exact)
+                    self.chase(next, near: scrubbing && !self.playWhenSeekLands)
+                } else if !finished {
+                    if retry, self.player.currentItem?.status != .failed {
+                        self.chase(target, retry: false)
+                    } else {
+                        self.pause()
+                    }
+                } else if near && (!self.isPlaying || self.playWhenSeekLands) {
+                    self.chase(target)
                 } else if self.playWhenSeekLands {
                     self.playWhenSeekLands = false
                     if self.isPlaying { self.resumeAtShuttleRate() }
+                } else {
+                    self.reconcilePause()
                 }
             }
         }
@@ -351,13 +403,7 @@ final class PlayerEngine: ObservableObject {
         if rate > 0 {
             // Faster than 2× only where the item says it can.
             shuttleRate = rate > 2 && !item.canPlayFastForward ? 2 : rate
-            setPlaying(true)
-            if time >= duration {
-                playWhenSeekLands = true
-                seek(to: .zero)
-            } else if !playWhenSeekLands {
-                resumeAtShuttleRate()
-            }
+            startForward()
             return
         }
         guard time > .zero else {
@@ -368,7 +414,8 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
         if rate >= -1 ? item.canPlayReverse : item.canPlayFastReverse {
             setPlaying(true)
-            player.rate = Float(rate)
+            if seekInFlight { playWhenSeekLands = true }
+            else { resumeAtShuttleRate() }
         } else {
             // The stepper is set first: the player's rate going to 0 must not count as stopping.
             reverseCarry = 0
@@ -455,6 +502,8 @@ final class PlayerEngine: ObservableObject {
         }
         previewSizeWaits = false
         item.videoComposition = previewComposition(full)
+        drawingSize = item.videoComposition?.renderSize
+        meter.invalidate()
         if !isPlaying { seek(to: time) }
     }
 
@@ -466,6 +515,9 @@ final class PlayerEngine: ObservableObject {
         return abs(a.width / b.width - 1) < sizeSlack && abs(a.height / b.height - 1) < sizeSlack
     }
 
+    /// Read the active drawing size, which can differ from the requested size until playback stops.
+    @Unannounced private(set) var drawingSize: CGSize? = nil
+
     // MARK: Stats
 
     /// The compositor the player item draws with (a new timeline or preview size can bring a new one).
@@ -475,12 +527,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Called about 60 times a second while playing; publishes at most once a second.
     private func refreshStats() {
-        guard let counter = compositorStats else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        counter.setPlaying(true, now: now)
-        guard now - lastStats >= 1 else { return }
-        lastStats = now
-        var new = counter.take(now: now)
+        guard var new = meter.sample(at: ProcessInfo.processInfo.systemUptime, from: compositorStats) else { return }
         let frameSeconds = Double(frame.flicks) / Double(Time.perSecond)
         if frameSeconds > 0 { new.targetFramesPerSecond = abs(shuttleRate) / frameSeconds }
         if new != stats { stats = new }
@@ -523,10 +570,17 @@ final class PlayerEngine: ObservableObject {
         refreshStats()
     }
 
+    /// Allow two missing ticks even at the display link's minimum 30 Hz before taking over.
+    static func needsPeriodicTick(lastDisplay: CFTimeInterval?, now: CFTimeInterval) -> Bool {
+        guard let lastDisplay else { return true }
+        return now - lastDisplay >= 2.0 / 30
+    }
+
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: DisplayLinkTarget { [weak self] in
             guard let self else { return }
+            self.lastDisplayTick = CACurrentMediaTime()
             self.follow(self.player.currentTime())
         }, selector: #selector(DisplayLinkTarget.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
@@ -537,17 +591,15 @@ final class PlayerEngine: ObservableObject {
     private func stopDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        lastDisplayTick = nil
     }
 
     private func setPlaying(_ new: Bool) {
         if !new { stopReverseStepper() }
         if new { startDisplayLink() } else { stopDisplayLink() }
         if isPlaying != new { isPlaying = new }
-        if new {
-            // The first second's numbers start now, not at the last refresh.
-            lastStats = ProcessInfo.processInfo.systemUptime
-        } else {
-            compositorStats?.setPlaying(false)
+        if !new {
+            meter.stop()
             if previewSizeWaits { applyPreviewSize(force: true) }
         }
     }

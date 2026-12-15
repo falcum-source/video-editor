@@ -22,7 +22,8 @@ struct WorkspaceTab: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .font(.caption.weight(selected ? .semibold : .medium))
+        // Selection changes colour only. A heavier label would shift its neighbours.
+        .font(.caption.weight(.semibold))
         .foregroundStyle(selected ? Color.white : Studio.muted)
         .padding(.horizontal, compactSymbol == nil ? 8 : 4)
         .frame(minWidth: 44, minHeight: 44)

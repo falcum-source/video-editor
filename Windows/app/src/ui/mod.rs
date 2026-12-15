@@ -16,12 +16,12 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-mod detect; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+mod detect; mod markers_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
 mod preferences;
 mod preview;
 mod program;
-mod render_cache_ui;
+pub(crate) mod render_cache_ui;
 mod project_import;
 mod projects;
 mod shortcuts;
@@ -170,7 +170,10 @@ impl StudioApp {
 
     fn close_project(&mut self) {
         let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
-        if let Screen::Editor(e) = old { self.audio = Some(e.close()); }
+        if let Screen::Editor(e) = old {
+            e.save_thumbnail();
+            self.audio = Some(e.close());
+        }
         self.screen = Screen::Projects(Box::new(ProjectsScreen::new(&self.store)));
     }
 

@@ -610,12 +610,14 @@ extension Project {
     }
 
     /// A three-point edit (`sourceEdit(media:)`) of a panel item: a subclip gives the part of its media it covers
-    /// (narrowed by `marks`, in the media's time, when given); a media item its source marks.
+    /// (narrowed by `marks`, in the media's time, when given); a media item uses explicit marks when given, otherwise its saved marks.
     @discardableResult
     public mutating func sourceEdit(item id: UUID, marks: TimeRange? = nil, mode: SourceEditMode, at playhead: Time,
                                     videoTrack: UUID?, audioTrack: UUID?, fitToFill: Bool = false) throws -> [Clip] {
-        guard let sub = panel.subclip(id) else {
-            guard mediaItem(id) != nil else { throw BinError.noSuchItem }
+        let sub = panel.subclip(id)
+        let mediaID = sub?.mediaID ?? id
+        guard mediaItem(mediaID) != nil else { throw BinError.noSuchItem }
+        if sub == nil && marks == nil {
             return try sourceEdit(media: id, mode: mode, at: playhead, videoTrack: videoTrack, audioTrack: audioTrack,
                                   fitToFill: fitToFill)
         }
@@ -626,11 +628,11 @@ extension Project {
             range = TimeRange(start: start, end: end)
         }
         return try transact { p in
-            // The media's own source marks stand in for the subclip's part while the edit is made.
+            // Temporarily use the requested range without replacing saved marks.
             let kept = p.sourceMarks
-            p.sourceMarks.removeAll { $0.mediaID == sub.mediaID }
-            p.sourceMarks.append(SourceMarks(mediaID: sub.mediaID, inPoint: range.start, outPoint: range.end))
-            let placed = try p.sourceEdit(media: sub.mediaID, mode: mode, at: playhead, videoTrack: videoTrack,
+            p.sourceMarks.removeAll { $0.mediaID == mediaID }
+            p.sourceMarks.append(SourceMarks(mediaID: mediaID, inPoint: range.start, outPoint: range.end))
+            let placed = try p.sourceEdit(media: mediaID, mode: mode, at: playhead, videoTrack: videoTrack,
                                           audioTrack: audioTrack, fitToFill: fitToFill)
             p.sourceMarks = kept
             return placed

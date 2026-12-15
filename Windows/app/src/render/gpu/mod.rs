@@ -15,6 +15,7 @@
 // Until the export and the preview call it, only the tests reach most of this.
 #![allow(dead_code)]
 
+pub(crate) mod bench;
 mod engine;
 mod layer;
 #[cfg(test)]
@@ -364,6 +365,8 @@ impl GpuRenderer {
             return upload_linear(&mut self.engine, &img);
         }
         let e = &mut self.engine;
+        // An HDR file's picture is read as what it is first (render/hdr.rs).
+        let t = match &look.hdr { Some(h) => layer::hdr(e, t, h), None => t };
         let t = layer::effects(e, t, &look.effects, l.pixel_scale, l.source_time);
         let t = layer::colour(e, t, &look.color, l.source_time, l.luts);
         layer::masks(e, t, &look.masks, l.pixel_scale, l.source_time)

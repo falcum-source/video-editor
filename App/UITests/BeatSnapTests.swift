@@ -42,5 +42,15 @@ final class BeatSnapTests: XCTestCase {
         add(shot)
         toggle.tap()
         XCTAssertEqual(toggle.value as? String, "0")
+        let tools = app.buttons["beats.tools"]
+        if !tools.isHittable { inspector.swipeUp(velocity: .slow) }
+        tools.tap()
+        let tempo = app.sliders["Preferred tempo"]
+        XCTAssertTrue(tempo.waitForExistence(timeout: 5))
+        tempo.adjust(toNormalizedSliderPosition: 0.5)
+        let settings = XCTAttachment(screenshot: app.screenshot())
+        settings.name = "Beat cut settings"
+        settings.lifetime = .keepAlways
+        add(settings)
     }
 }

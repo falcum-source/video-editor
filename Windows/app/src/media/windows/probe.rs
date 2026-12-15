@@ -3,6 +3,7 @@
 use super::{com, picture, video::VideoDecoder};
 use crate::media::maths;
 use crate::media::Probe;
+use editor_core::hdr::MediaColorInfo;
 use editor_core::{MediaKind, Time};
 use std::path::Path;
 use windows::Win32::Media::MediaFoundation::*;
@@ -24,7 +25,7 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
 
 fn picture_probe(path: &Path) -> windows::core::Result<Probe> {
     let (width, height) = picture::size(path)?;
-    Ok(Probe { kind: MediaKind::Image, duration: Time::ZERO, width: width as i64, height: height as i64, frame_rate: None, has_audio: false })
+    Ok(Probe { kind: MediaKind::Image, duration: Time::ZERO, width: width as i64, height: height as i64, frame_rate: None, has_audio: false, color: None })
 }
 
 fn media_probe(path: &Path) -> windows::core::Result<Probe> {
@@ -41,7 +42,7 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
         let has_audio = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0).is_ok();
         let Ok(video) = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) else {
             if has_audio {
-                return Ok(Probe { kind: MediaKind::Audio, duration, width: 0, height: 0, frame_rate: None, has_audio });
+                return Ok(Probe { kind: MediaKind::Audio, duration, width: 0, height: 0, frame_rate: None, has_audio, color: None });
             }
             return Err(MF_E_UNSUPPORTED_BYTESTREAM_TYPE.into());
         };
@@ -52,6 +53,7 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
             .ok()
             .map(maths::unpack_pair)
             .and_then(|(n, d)| maths::frame_rate_from_ratio(n, d));
+        let color = Some(colour_of(&video));
         drop(reader);
         // Make sure this computer can actually decode the pictures (HEVC and AV1 need extensions), so the owner
         // hears about it now rather than seeing a black clip.
@@ -59,6 +61,24 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
             VideoDecoder::open(path, 64, false)?;
         }
         let (width, height) = maths::upright_size(w, h, rotation);
-        Ok(Probe { kind: MediaKind::Video, duration, width: width as i64, height: height as i64, frame_rate, has_audio })
+        Ok(Probe { kind: MediaKind::Video, duration, width: width as i64, height: height as i64, frame_rate, has_audio, color })
     }
+}
+
+/// A video stream's colour from its type's tags (transfer function, primaries; 10 bits from a P010-like subtype or
+/// the codec's 10-bit profile), in the words `MediaColorInfo::detect` reads.
+unsafe fn colour_of(video: &IMFMediaType) -> MediaColorInfo {
+    let transfer = video.GetUINT32(&MF_MT_TRANSFER_FUNCTION).ok().map(|t| {
+        let t = MFVideoTransferFunction(t as i32);
+        if t == MFVideoTransFunc_2084 { "SMPTE_ST_2084_PQ" } else if t == MFVideoTransFunc_HLG { "ITU_R_2100_HLG" } else { "" }
+    });
+    let primaries = video.GetUINT32(&MF_MT_VIDEO_PRIMARIES).ok().map(|p| {
+        let p = MFVideoPrimaries(p as i32);
+        if p == MFVideoPrimaries_BT2020 { "ITU_R_2020" } else if p == MFVideoPrimaries_DCI_P3 { "P3_D65" } else { "" }
+    });
+    let subtype = video.GetGUID(&MF_MT_SUBTYPE).unwrap_or_default();
+    let profile = video.GetUINT32(&MF_MT_VIDEO_PROFILE).unwrap_or(0);
+    let ten = subtype == MFVideoFormat_P010 || subtype == MFVideoFormat_P016
+        || (subtype == MFVideoFormat_HEVC && profile == eAVEncH265VProfile_Main_420_10.0 as u32);
+    MediaColorInfo::detect(transfer, primaries, false, ten.then_some(10))
 }

@@ -333,7 +333,8 @@ extension EditorModel {
     static let noiseReadLimit = Time(seconds: 120)
 
     /// A stretch of a file's sound as 48 kHz mono floats.
-    static func readMono(asset: AVAsset, track: AVAssetTrack, range: TimeRange) throws -> [Float] {
+    static func readMono(asset: AVAsset, track: AVAssetTrack, range: TimeRange,
+                         alignToSource: Bool = false) throws -> [Float] {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range.cm
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -349,11 +350,23 @@ extension EditorModel {
         guard reader.canAdd(output) else { throw LoudnessAnalyzer.Failure.reading(nil) }
         reader.add(output)
         guard reader.startReading() else { throw LoudnessAnalyzer.Failure.reading(reader.error) }
-        var all: [Float] = []
-        all.reserveCapacity(Int(range.duration.seconds * LoudnessAnalyzer.sampleRate) + 1)
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        let frames = Int((range.duration.seconds * LoudnessAnalyzer.sampleRate).rounded(.up))
+        var all = [Float](repeating: 0, count: alignToSource ? frames : 0)
+        if !alignToSource { all.reserveCapacity(frames) }
         var block: [Float] = []
         while let buffer = output.copyNextSampleBuffer() {
-            if SampleBufferPCM.floats(buffer, into: &block) { all += block }
+            if alignToSource { BackgroundWork.shared.waitWhilePaused() }
+            try Task.checkCancellation()
+            guard SampleBufferPCM.floats(buffer, into: &block) else { continue }
+            if alignToSource {
+                let stamp = CMSampleBufferGetPresentationTimeStamp(buffer)
+                guard stamp.isNumeric else { continue }
+                let offset = (Time(stamp) - range.start).seconds * LoudnessAnalyzer.sampleRate
+                SpeakerReadWindow.place(block, at: Int(offset.rounded()), into: &all)
+            } else {
+                all += block
+            }
         }
         if reader.status == .failed { throw LoudnessAnalyzer.Failure.reading(reader.error) }
         return all

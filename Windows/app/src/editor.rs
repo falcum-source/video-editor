@@ -221,9 +221,22 @@ impl Editor {
         }
     }
 
+    /// Deletes the selected clip with the clips linked and grouped with it.
     pub fn delete_selection(&mut self, ripple: bool) {
         let Some(id) = self.selection else { return };
-        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove(id, ripple));
+        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove_clips(&[id], ripple));
+    }
+
+    /// Makes the selected clips one group: they move, trim at the outer edges, copy and delete together.
+    pub fn group_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Group", |p| p.group(&ids));
+    }
+
+    /// Takes apart the groups the selected clips are in.
+    pub fn ungroup_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Ungroup", |p| p.ungroup(&ids));
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -577,11 +590,15 @@ pub mod looks {
 
     type EditResult<T> = Result<T, EditError>;
 
-    /// The effects the effects panel offers, in its order (the first nine kinds; `editor_core::effects::EFFECTS`
-    /// has them all).
-    pub static EFFECT_KINDS: [EffectKind; 9] = {
+    /// The effects the effects panel offers, in its order: every kind of `editor_core::effects::EFFECTS` but the last,
+    /// Remove background, which needs a segmentation model the Windows app doesn't have yet.
+    pub const EFFECT_COUNT: usize = editor_core::effects::EFFECTS.len() - 1;
+    pub static EFFECT_KINDS: [EffectKind; EFFECT_COUNT] = {
         let k = editor_core::effects::EFFECTS;
-        [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]]
+        let mut out = [k[0]; EFFECT_COUNT];
+        let mut i = 0;
+        while i < EFFECT_COUNT { out[i] = k[i]; i += 1; }
+        out
     };
 
     // MARK: Keyframes and animated values
@@ -659,27 +676,22 @@ pub mod looks {
         project.remove_effect_keyframe(key, effect_id, clip_id, time)
     }
 
-    /// Every keyframe of a clip: its settings', its effects' and its masks' (for the marks drawn on it).
-    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
-        let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip_keys(clip, p)).collect();
-        for effect in effects(clip).into_iter().flatten() {
-            keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
-        }
-        // Masks keep each number as an animatable value of its own.
-        for mask in &clip.masks {
-            let Some(fields) = mask.as_object() else { continue };
-            for v in fields.values() {
-                if let Some(list) = v.get("keyframes").and_then(|k| serde_json::from_value::<Vec<Keyframe>>(k.clone()).ok()) {
-                    keys.extend(list);
-                }
-            }
-        }
-        keys
-    }
-
     /// Every timeline time a clip has a keyframe at (its settings, effects, masks and look), in order.
     #[cfg(test)]
     pub fn keyframe_times(clip: &Clip) -> Vec<Time> { clip.keyframe_times() }
+
+    /// Every keyframe of a clip: its settings', its effects', its masks' and its look's (for the marks drawn on it).
+    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
+        let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip.keys_of(p)).collect();
+        for effect in clip.effect_list().into_iter().flatten() {
+            keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
+        }
+        for mask in clip.mask_list().into_iter().flatten() {
+            for p in editor_core::MaskParameter::ALL { keys.extend(mask.get(p).keyframes.iter().copied()); }
+        }
+        if let Some(lut) = clip.color_adjustment().lut { keys.extend(lut.intensity_keyframes); }
+        keys
+    }
 
     // MARK: Titles
 
@@ -778,9 +790,7 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
         store::friendly(&format!("Couldn't copy {shown}"), &e)
     })?;
     let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shown);
-    Ok(MediaItem {
-        id: Id::new(), name, kind: probe.kind, file_name, duration: probe.duration, width: probe.width,
-        height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio, extra: Default::default() })
+    Ok(probe.media_item(name, file_name))
 }
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see
