@@ -253,10 +253,12 @@ impl SourceMonitor {
 
         // Title strip.
         let title = Rect::from_min_size(rect.min, egui::vec2(rect.width(), widgets::HEADER_HEIGHT));
-        painter.rect_filled(title, 0, theme::BG);
+        painter.rect_filled(title, 0, theme::SURFACE);
         painter.hline(title.x_range(), title.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        let mut head = ui.new_child(egui::UiBuilder::new().max_rect(title.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        head.label(RichText::new(format!("Source: {}", item.name)).size(theme::TEXT_SIZE).color(if self.focused { Color32::WHITE } else { theme::TEXT_DIM }));
+        let mut head = ui.new_child(egui::UiBuilder::new().max_rect(title.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        head.spacing_mut().item_spacing.x = 6.0;
+        head.label(RichText::new("SOURCE").font(theme::bold(10.5)).color(if self.focused { theme::ACCENT } else { theme::TEXT_FAINT }));
+        head.label(RichText::new(&item.name).font(theme::bold(theme::TEXT_SIZE)).color(if self.focused { Color32::WHITE } else { theme::TEXT_DIM }));
         head.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button(ui, icons::CLOSE, "Close the Source monitor", true).clicked() { self.close(); }
         });
@@ -264,12 +266,12 @@ impl SourceMonitor {
         if self.focused { painter.rect_stroke(rect.shrink(0.5), 0, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside); }
 
         // Picture.
-        let bar_h = 14.0;
-        let transport_h = 30.0;
+        let bar_h = 18.0;
+        let transport_h = 38.0;
         let screen = Rect::from_min_max(egui::pos2(rect.min.x, title.max.y), egui::pos2(rect.max.x, rect.max.y - transport_h - bar_h));
         let s = editor.project().settings;
         let (w, h) = if item.width > 0 && item.height > 0 { (item.width as f32, item.height as f32) } else { (s.width.max(1) as f32, s.height.max(1) as f32) };
-        let room = screen.shrink(6.0);
+        let room = screen.shrink(10.0);
         let scale = (room.width() / w).min(room.height() / h).max(0.01);
         let area = Rect::from_center_size(room.center(), egui::vec2(w * scale, h * scale));
         match item.kind {
@@ -288,6 +290,7 @@ impl SourceMonitor {
                 } else if self.shown.is_none() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
+                painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, Color32::from_rgb(28, 33, 44)), egui::StrokeKind::Outside);
                 painter.rect_filled(area, 0, Color32::BLACK);
                 match (&self.texture, &self.shown) {
                     (Some(tex), Some(_)) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
@@ -295,8 +298,12 @@ impl SourceMonitor {
                 }
             }
             _ => {
-                painter.text(screen.center() - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, icons::WAVEFORM, egui::FontId::proportional(36.0), theme::TEXT_DIM);
-                painter.text(screen.center() + egui::vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, &item.name, egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                // Sound only: its icon in a soft circle, and its name.
+                let c = screen.center() - egui::vec2(0.0, 12.0);
+                painter.circle_filled(c, 30.0, theme::SURFACE);
+                painter.circle_stroke(c, 30.0, egui::Stroke::new(1.0_f32, theme::LINE));
+                painter.text(c, egui::Align2::CENTER_CENTER, icons::WAVEFORM, egui::FontId::proportional(26.0), Color32::from_rgb(110, 220, 180));
+                painter.text(screen.center() + egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, &item.name, theme::bold(13.0), theme::TEXT_DIM);
             }
         }
         // Dragging the picture takes the picture and the sound.
@@ -309,16 +316,23 @@ impl SourceMonitor {
 
         // Marks and playhead strip.
         let length = self.length(editor.project());
-        let bar = Rect::from_min_size(egui::pos2(rect.min.x + 8.0, screen.max.y), egui::vec2(rect.width() - 16.0, bar_h));
+        let bar = Rect::from_min_size(egui::pos2(rect.min.x + 10.0, screen.max.y), egui::vec2(rect.width() - 20.0, bar_h));
         let x_of = |t: Time| if length > Time::ZERO { bar.min.x + bar.width() * (t.0 as f64 / length.0 as f64) as f32 } else { bar.min.x };
-        painter.rect_filled(bar.shrink2(egui::vec2(0.0, 4.0)), 2, theme::RAISED);
+        let rail = Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 6.0));
+        painter.rect_filled(rail, 3, theme::RAISED);
         if let Some(range) = editor.project().source_range_of(media).filter(|_| editor.project().source_marks_of(media).is_some()) {
-            let marked = Rect::from_x_y_ranges(x_of(range.start)..=x_of(range.end()), bar.shrink2(egui::vec2(0.0, 4.0)).y_range());
-            painter.rect_filled(marked, 2, theme::ACCENT.gamma_multiply(0.45));
+            // The marked part in the accent, with a bracket at each end.
+            let marked = Rect::from_x_y_ranges(x_of(range.start)..=x_of(range.end()), rail.y_range());
+            painter.rect_filled(marked, 3, theme::ACCENT.gamma_multiply(0.5));
+            let stroke = egui::Stroke::new(2.0_f32, theme::ACCENT);
+            for (x, dir) in [(marked.min.x, 1.0), (marked.max.x, -1.0)] {
+                painter.line(vec![egui::pos2(x + 3.0 * dir, bar.min.y + 2.0), egui::pos2(x, bar.min.y + 2.0), egui::pos2(x, bar.max.y - 2.0), egui::pos2(x + 3.0 * dir, bar.max.y - 2.0)], stroke);
+            }
         }
         if length > Time::ZERO {
             let x = x_of(now);
             painter.vline(x, bar.y_range(), egui::Stroke::new(2.0_f32, theme::PLAYHEAD));
+            painter.circle(egui::pos2(x, rail.center().y), 5.0, theme::PLAYHEAD, egui::Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
         }
         let scrub = ui.interact(bar, ui.id().with("source-scrub"), Sense::click_and_drag());
         scrub.widget_info(|| egui::WidgetInfo::slider(true, now.as_seconds(), "Source position"));
@@ -329,21 +343,26 @@ impl SourceMonitor {
         }
 
         // Transport: timecode, the buttons, the drag handles.
-        let row = Rect::from_min_max(egui::pos2(rect.min.x + 6.0, bar.max.y), egui::pos2(rect.max.x - 6.0, rect.max.y));
+        let strip = Rect::from_min_max(egui::pos2(rect.min.x, bar.max.y), rect.max);
+        painter.rect_filled(strip, 0, theme::SURFACE);
+        painter.hline(strip.x_range(), strip.min.y + 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+        let row = Rect::from_min_max(egui::pos2(rect.min.x + 10.0, bar.max.y), egui::pos2(rect.max.x - 8.0, rect.max.y));
         let mut t = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
         t.spacing_mut().item_spacing.x = 2.0;
-        t.label(RichText::new(rate.timecode(now)).monospace().size(12.5).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
+        t.label(RichText::new(rate.timecode(now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
         t.add_space(6.0);
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };
+        widgets::tool_divider(&mut t);
         button(&mut t, "{", "Mark in (I)", "in");
         button(&mut t, "}", "Mark out (O)", "out");
+        widgets::tool_divider(&mut t);
         button(&mut t, icons::FIRST, "Go to the start", "start");
         button(&mut t, icons::LEFT, "Back one frame", "back");
         button(&mut t, if self.playing.is_some() { icons::PAUSE } else { icons::PLAY }, "Play / stop (Space)", "play");
         button(&mut t, icons::RIGHT, "Forward one frame", "fwd");
         button(&mut t, icons::LAST, "Go to the end", "end");
-        t.add_space(6.0);
+        widgets::tool_divider(&mut t);
         button(&mut t, icons::RIPPLE, "Insert (,): at the playhead, pushing what follows later", "insert");
         button(&mut t, icons::DOWN, "Overwrite (.): at the playhead, over what is there", "overwrite");
         button(&mut t, icons::FIT, "Fit to fill: overwrite the timeline's in to out, the speed changed so the marked part fills it", "fit");
@@ -351,7 +370,7 @@ impl SourceMonitor {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
             if has_video && has_audio { drag_handle(ui, icons::FILM, "Drag only the picture onto the timeline", SourceDrag { media, video: true, audio: false }); }
             if let Some(r) = editor.project().source_range_of(media) {
-                ui.label(RichText::new(rate.timecode(r.duration)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
+                ui.label(RichText::new(rate.timecode(r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
             }
         });
         let p = editor.project().clone();

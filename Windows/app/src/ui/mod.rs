@@ -3,6 +3,8 @@
 
 mod archive_dialog;
 mod clipboard;
+mod exchange_dialog;
+mod stills_dialog;
 mod command_palette;
 mod color;
 mod curve_editor;
@@ -11,6 +13,7 @@ mod demo_scene;
 mod dock;
 mod effects;
 mod export_dialog;
+mod history_panel;
 mod icons;
 mod inspector;
 mod keyframes;
@@ -19,7 +22,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-mod detect; mod markers_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+mod detect; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
 mod preferences;
 mod preview;
@@ -34,7 +37,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod proxies; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod clip_tools; mod relink; mod track_headers; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -66,6 +69,8 @@ pub enum Go {
 }
 
 pub struct StudioApp {
+    /// The interface's size and high contrast as last applied (theme::set_look), from the preferences.
+    look: Option<(f32, bool)>,
     store: Store,
     screen: Screen,
     frames: FrameServer,
@@ -105,6 +110,7 @@ impl StudioApp {
         // The build's screenshots show the default keys, whatever this machine has.
         if args.screenshot.is_none() { shortcuts::load_saved(); }
         let mut app = StudioApp {
+            look: None,
             screen: Screen::Projects(Box::new(ProjectsScreen::new(&store))),
             store,
             frames: FrameServer::new(),
@@ -230,6 +236,12 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         timeline::note_whole_frame(frame.info().cpu_usage);
+        let prefs = crate::prefs::get();
+        let look = (prefs.ui_scale as f32, prefs.high_contrast);
+        if self.look != Some(look) {
+            theme::set_look(ctx, look.0, look.1);
+            self.look = Some(look);
+        }
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);

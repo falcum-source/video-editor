@@ -14,7 +14,7 @@ use std::sync::{OnceLock, RwLock};
 pub enum Action {
     // File
     NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-    ArchiveProject, Versions, OpenArchive,
+    ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
@@ -33,22 +33,24 @@ pub enum Action {
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Window
     ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-    ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+    ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
     WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
-    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
     InsertSource, OverwriteSource,
+    // Clip tools with a window, and groups (clip_tools.rs); media whose file is missing (relink.rs)
+    PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 111] = {
+    pub const ALL: [Action; 125] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         ArchiveProject, Versions, OpenArchive,
+         ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
@@ -60,11 +62,12 @@ impl Action {
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-         ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+         ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
          WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About,
-         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
-         InsertSource, OverwriteSource]
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
+         InsertSource, OverwriteSource,
+         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -74,6 +77,8 @@ impl Action {
             NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
+            ExportFrame => "Export frame…", ExportGif => "Export GIF…",
+            ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
             RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
@@ -85,7 +90,7 @@ impl Action {
             RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
-            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
+            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", ToggleHistoryPanel => "History", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
             WorkspaceEditing => "Editing", WorkspaceColor => "Color", WorkspaceAudio => "Audio", WorkspaceEffects => "Effects",
             SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
@@ -103,8 +108,10 @@ impl Action {
             Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
-            ShowCaptions => "Captions", ShowProxies => "Proxies",
+            ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source",
+            PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
+            RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
         }
     }
 
@@ -113,7 +120,7 @@ impl Action {
         use Action::*;
         match self {
             NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
-            | Versions | OpenArchive => "File",
+            | Versions | OpenArchive | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
@@ -126,13 +133,16 @@ impl Action {
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             TogglePlaybackStats | FullScreen => "View",
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
-            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | CommandPalette | MaximizePanel
+            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
             Shortcuts | CheckUpdates | About => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
-            ShowCaptions | ShowProxies => "Window",
+            ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => "Window",
             InsertSource | OverwriteSource => "Clip",
+            PipLayout | Group | Ungroup | ReplaceClip => "Clip",
+            PasteAttributes | RemoveAttributes => "Edit",
+            RelinkMedia => "File",
         }
     }
 
@@ -230,6 +240,9 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Cut, CTRL, Key::X),
     k(Action::Copy, CTRL, Key::C),
     k(Action::Paste, CTRL, Key::V),
+    k(Action::PasteAttributes, CTRL_ALT, Key::V),
+    k(Action::Group, CTRL, Key::G),
+    k(Action::Ungroup, CTRL_SHIFT, Key::G),
     k(Action::Delete, NONE, Key::Delete),
     k(Action::Delete, NONE, Key::Backspace),
     k(Action::RippleDelete, SHIFT, Key::Delete),

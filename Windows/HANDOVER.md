@@ -33,35 +33,26 @@ a clip's look as typed core rules. Releases publish to the Releases page and the
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
-Take the first item nobody has claimed: write your branch after it in a commit of its own, push that commit to your
-branch at once, and tell the lead. Claimed items show their branch in brackets. Done items are struck out.
-1. Screens for beats/scenes/silence: "Detect beats" adding markers, "Split at scene cuts", "Remove silences",
-   "Sync by sound" for multicam (core and app analysis are in `analysis/`).
-2. On-preview transform handles (position, scale, rotation, anchor) and mask drawing on the Program monitor [win-curves].
-3. Keyframe graph editor with bezier handles (value and speed graphs, like Premiere) [win-looks-core + win-curves].
-4. Audio effects UI and a microphone picker [win-mixer-nesting-ui].
-5. Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink [win-analysis-ui].
-6. Still/GIF export, FCPXML/EDL export, chapters, burn-in [win-core-analysis].
-7. Command palette, Source as its own dock panel, real OS windows for floating panels [win-docking].
-8. Blend mode picker, speed ramp/freeze controls, marquee select, trim readout [win-parity].
-9. Bins, edit by transcript, graphics templates browser [win-screens].
-10. Every effect and transition on the card [win-gpu-render]; 4K playback, scrub latency, A/V sync [win-gpu-decode].
-11. Graphics templates, audio streams, censors, chapters, ActionList in Windows/core [win-core-edits].
-12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours.
-13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display.
-14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters.
-15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports.
-16. Proxies: make them in the background with progress, a toggle on the Program monitor, relink to originals.
-17. Captions: style presets, word-by-word highlight (karaoke), burn-in, SRT/VTT round trip.
-18. Colour: Lumetri-like sections (Basic, Creative, Curves, Wheels, HSL secondary, Vignette) with the scopes beside.
-19. Audio: loudness normalise to -14 LUFS on export, ducking music under speech, noise reduction.
-20. Undo history panel; autosave status in the status bar; crash-report window that shows the last log.
-21. Keyboard shortcut editor: search, conflicts warning, Premiere / Final Cut presets, import/export of a key map.
-22. Accessibility and scale: UI scale 90–150 % in Preferences, high-contrast option, every control keyboard-reachable.
-23. ~~Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller.~~ Measured by windows-e2e on every run (summary table): a GitHub Windows runner starts to a drawn, saved picture in 0.8 s (projects page), 1.0 s (demo) and 1.3 s (500 clips, 12 tracks), at 78, 93 and 117 MB working set (about 480–510 MB private). Nothing to shrink yet; the step fails above 90 s or 2.5 GB. Real hardware and long editing sessions are still the owner's to check (item 25).
-24. ~~Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up.~~ Done: the installer registers `.destinova` for the user (HKCU) and the app unpacks and opens a `.destinova` file it is started with; windows-e2e installs, opens an archive through the registered command and uninstalls, checking the keys come and go. (A project *folder* has no association, only archives.)
-25. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel,
-    AMD), the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
+The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
+piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
+Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
+(win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
+- win-parity: multicam polish and LUT browser done; timeline speed with 1000 clips (measure, cull, cache), then auto-reframe for 9:16 presets.
+- win-screens: 17 and shape keyframes done; a music and sound-effects Library panel, then saved effect presets.
+- win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
+- win-docking: 21 shortcut editor; keys in separate windows.
+- win-core-analysis: 19 loudness, ducking, noise reduction.
+- win-design: a consistency pass over every window (no new features).
+- win-gpu-decode: scrub latency under 100 ms on the CI machine (warm decoders, smaller decode while scrubbing); then 23.
+- win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
+- win-e2e: start-up and memory measuring checks; self-test checks for the export queue and transcript edits.
+- win-mixer-nesting-ui: audio effects UI, microphone picker, record-arm per track (voice-over target).
+- win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
+- Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
+- Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
+  and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.
+
+Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

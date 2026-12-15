@@ -7,10 +7,12 @@ use super::model::{self, BuiltInLook, ColorAdjustment, LutReference};
 use super::{commit, dragging, hint, icons, percent, theme};
 use crate::editor::looks;
 use crate::editor::{Editor, Waker};
+use crate::render::lut::CubeLut;
 use crossbeam_channel::Receiver;
 use editor_core::{Clip, Easing, Id};
 use egui::{Color32, Pos2, Rect, RichText};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -153,6 +155,22 @@ pub fn import(from: &Path, folder: &Path) -> Result<Imported, String> {
     Ok(item)
 }
 
+/// Imports every `.cube` file directly in `dir`, in name order. Gives what came in and the names left out (unreadable
+/// or not a look).
+pub fn import_folder(dir: &Path, target: &Path) -> (Vec<Imported>, Vec<String>) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+    files.retain(|f| f.is_file() && f.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")));
+    files.sort();
+    let (mut added, mut skipped) = (vec![], vec![]);
+    for f in files {
+        match import(&f, target) {
+            Ok(item) => added.push(item),
+            Err(_) => skipped.push(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        }
+    }
+    (added, skipped)
+}
+
 /// Removes an imported look from the project (the caller checks first that no clip uses it).
 pub fn remove(folder: &Path, id: &str) -> Result<(), String> {
     let _ = std::fs::remove_file(file(folder, id));
@@ -176,6 +194,10 @@ pub struct LutBrowser {
     imported: Vec<Imported>,
     /// An import going on: its result comes back from a thread.
     importing: Option<Receiver<Option<Result<Imported, String>>>>,
+    /// A whole folder being imported: what came in, and how many files were left out.
+    importing_folder: Option<Receiver<Option<(Vec<Imported>, Vec<String>)>>>,
+    /// The imported looks' tables, to show each on the sample landscape (None: unreadable).
+    tables: HashMap<String, Option<Arc<CubeLut>>>,
     problem: Option<String>,
 }
 
@@ -229,12 +251,25 @@ impl LutBrowser {
                 }
             }
         }
+        if let Some(rx) = &self.importing_folder {
+            if let Ok(result) = rx.try_recv() {
+                self.importing_folder = None;
+                if let Some((added, skipped)) = result {
+                    self.imported = list(&folder(&editor.folder));
+                    self.problem = Some(match (added.len(), skipped.len()) {
+                        (0, 0) => "There are no .cube files in that folder.".to_string(),
+                        (n, 0) => format!("Imported {n} look{}.", if n == 1 { "" } else { "s" }),
+                        (n, m) => format!("Imported {n}, left out {m}: {}", skipped.join(", ")),
+                    });
+                }
+            }
+        }
         if !self.open { return; }
         let mut open = true;
         let current = editor.selected_clip().and_then(|c| ColorAdjustment::of(c).lut);
         egui::Window::new("Looks (LUTs)").id(egui::Id::new("lut-browser")).open(&mut open).collapsible(false).resizable(true)
             .default_size([460.0, 520.0]).show(ctx, |ui| {
-                let busy = self.importing.is_some();
+                let busy = self.importing.is_some() || self.importing_folder.is_some();
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         let none = ui.add(egui::Button::new(format!("{}  None", if current.is_none() { icons::CHECK } else { " " })));
@@ -242,6 +277,8 @@ impl LutBrowser {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let r = ui.button(format!("{}  Import .cube…", icons::DOWNLOAD));
                             if r.clicked() { self.pick(ctx, editor); }
+                            let r = ui.button(format!("{}  Import folder…", icons::FOLDER)).on_hover_text("Import every .cube file in a folder");
+                            if r.clicked() { self.pick_folder(ctx, editor); }
                         });
                     });
                 });
@@ -251,29 +288,35 @@ impl LutBrowser {
                     super::widgets::section(ui, "Built-in looks");
                     let width = ui.available_width();
                     let columns = ((width / 140.0).floor() as usize).clamp(1, 4);
-                    let tile = (width - 8.0 * (columns as f32 - 1.0)) / columns as f32;
+                    let tile_width = (width - 8.0 * (columns as f32 - 1.0)) / columns as f32;
                     egui::Grid::new("builtin-looks").spacing([8.0, 8.0]).show(ui, |ui| {
                         for (i, look) in BuiltInLook::ALL.iter().enumerate() {
                             let chosen = current.as_ref().is_some_and(|c| c.built_in_look() == Some(*look));
-                            if look_tile(ui, *look, chosen, tile).clicked() { self.apply(editor, Some(LutReference::built_in(*look))); }
+                            if look_tile(ui, *look, chosen, tile_width).clicked() { self.apply(editor, Some(LutReference::built_in(*look))); }
                             if (i + 1) % columns == 0 { ui.end_row(); }
                         }
                     });
                     super::widgets::section(ui, "Project looks");
                     if self.imported.is_empty() { hint(ui, "Import a .cube file to use it on clips in this project."); }
-                    for item in self.imported.clone() {
-                        ui.horizontal(|ui| {
+                    let items = self.imported.clone();
+                    egui::Grid::new("project-looks").spacing([8.0, 8.0]).show(ui, |ui| {
+                        for (i, item) in items.iter().enumerate() {
                             let chosen = current.as_ref().is_some_and(|c| c.id.eq_ignore_ascii_case(&item.id));
+                            let table = self.table(editor, &item.id);
+                            let r = tile(ui, &item.name, |c| match &table {
+                                Some(t) => t.apply([c[0] as f32, c[1] as f32, c[2] as f32]).map(f64::from),
+                                None => c,
+                            }, chosen, tile_width);
                             let detail = if item.size > 0 { if item.is_3d { format!("3D · {}³", item.size) } else { format!("1D · {}", item.size) } } else { String::new() };
-                            let r = ui.add(egui::Button::new(format!("{}  {}   {detail}", if chosen { icons::CHECK } else { " " }, item.name))
-                                .min_size(egui::vec2(ui.available_width() - 40.0, 28.0)));
-                            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, &item.name));
-                            if r.clicked() { self.apply(editor, Some(item.reference())); }
-                            let delete = ui.add(egui::Button::new(icons::TRASH).frame_when_inactive(false).min_size(egui::vec2(28.0, 28.0)));
-                            delete.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Delete {}", item.name)));
-                            if delete.on_hover_text("Delete from this project (the original file stays where it is)").clicked() { self.delete(editor, &item); }
-                        });
-                    }
+                            if r.clone().on_hover_text(format!("{} {detail}\nClick to use it on the selected clip; right-click to delete it from this project", item.name)).clicked() {
+                                self.apply(editor, Some(item.reference()));
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button(format!("{}  Delete from this project", icons::TRASH)).clicked() { self.delete(editor, item); ui.close(); }
+                            });
+                            if (i + 1) % columns == 0 { ui.end_row(); }
+                        }
+                    });
                 });
             });
         if !open { self.open = false; }
@@ -300,6 +343,30 @@ impl LutBrowser {
         }
         self.problem = None;
         if editor.playhead() < clip.start || editor.playhead() >= clip.end() { editor.seek(clip.start); }
+    }
+
+    /// An imported look's table, read once (None when the file can't be read).
+    fn table(&mut self, editor: &Editor, id: &str) -> Option<Arc<CubeLut>> {
+        let dir = folder(&editor.folder);
+        self.tables.entry(id.to_string()).or_insert_with(|| {
+            let text = std::fs::read_to_string(file(&dir, id)).ok()?;
+            CubeLut::parse(&text).ok().map(Arc::new)
+        }).clone()
+    }
+
+    /// Windows' folder dialog on a thread of its own, then every .cube file in the folder is imported there.
+    fn pick_folder(&mut self, ctx: &egui::Context, editor: &Editor) {
+        if self.importing.is_some() || self.importing_folder.is_some() { return; }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let waker: Waker = Arc::new(move || ctx.request_repaint());
+        let target = folder(&editor.folder);
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new().set_title("Import the looks in a folder").pick_folder().map(|dir| import_folder(&dir, &target));
+            let _ = tx.send(result);
+            waker();
+        });
+        self.importing_folder = Some(rx);
     }
 
     fn delete(&mut self, editor: &mut Editor, item: &Imported) {
@@ -426,23 +493,28 @@ fn diamond_button(ui: &mut egui::Ui, filled: bool, label: &str, enabled: bool) -
 
 /// A built-in look shown on a small sample landscape (the same one for every look, so they are easy to compare).
 fn look_tile(ui: &mut egui::Ui, look: BuiltInLook, chosen: bool, width: f32) -> egui::Response {
+    tile(ui, look.title(), |c| look.transform(c), chosen, width)
+}
+
+/// A look's name under the sample landscape drawn through `transform`.
+fn tile(ui: &mut egui::Ui, title: &str, transform: impl Fn([f64; 3]) -> [f64; 3], chosen: bool, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, width * 0.55 + 24.0), egui::Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, 5, if r.hovered() { theme::HOVER } else { theme::RAISED });
     let picture = Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(width - 10.0, width * 0.55 - 6.0));
-    sample(p, picture, look);
-    let words = if chosen { format!("{}  {}", icons::CHECK, look.title()) } else { look.title().to_string() };
+    sample(p, picture, &transform);
+    let words = if chosen { format!("{}  {title}", icons::CHECK) } else { title.to_string() };
     p.text(Pos2::new(rect.left() + 7.0, rect.bottom() - 11.0), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(12.5),
         if chosen { theme::ACCENT } else { theme::TEXT });
     if chosen { p.rect_stroke(rect, 5, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, look.title()));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, title));
     r
 }
 
 /// The sample landscape of the iPad's look browser: a sky, a sun, a ridge and water, each colour through the look.
-fn sample(p: &egui::Painter, rect: Rect, look: BuiltInLook) {
+fn sample(p: &egui::Painter, rect: Rect, transform: &impl Fn([f64; 3]) -> [f64; 3]) {
     let colour = |c: [f64; 3]| {
-        let o = look.transform(c).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let o = transform(c).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
         Color32::from_rgb(o[0], o[1], o[2])
     };
     let (w, h) = (rect.width(), rect.height());
@@ -482,6 +554,24 @@ mod tests {
         assert!(read_cube("LUT_1D_SIZE 2\n0 0\n").unwrap_err().contains("3 numbers"));
         assert!(read_cube("LUT_1D_SIZE 2\nDOMAIN_MIN 1 1 1\n0 0 0\n1 1 1\n").unwrap_err().contains("DOMAIN_MIN"));
         assert!(read_cube("LUT_1D_SIZE 2\n0 0 0\n1 1 x\n").unwrap_err().contains("isn't a number"));
+    }
+
+    #[test]
+    fn a_folder_of_cube_files_is_imported_in_name_order_and_bad_ones_are_named() {
+        let root = std::env::temp_dir().join(format!("color-luts-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let packs = root.join("Pack");
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::write(packs.join("b look.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
+        std::fs::write(packs.join("a look.CUBE"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
+        std::fs::write(packs.join("broken.cube"), "nonsense").unwrap();
+        std::fs::write(packs.join("notes.txt"), "not a look").unwrap();
+        let looks = folder(&root.join("Project"));
+        let (added, skipped) = import_folder(&packs, &looks);
+        assert_eq!(added.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a look", "b look"]);
+        assert_eq!(skipped, vec!["broken.cube".to_string()]);
+        assert_eq!(list(&looks).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -121,36 +121,9 @@ pub fn tool_divider(ui: &mut Ui) {
 }
 
 /// The frame of a panel: a rounded navy card with a hairline edge, floating on the window's background with a
-/// small gap (`outer`) around it. Panels whose contents reach their edges call `round_off` after drawing, so the
-/// corners stay round.
+/// small gap (`outer`) around it.
 pub fn panel_frame(outer: egui::Margin) -> egui::Frame {
     egui::Frame::new().fill(theme::PANEL).corner_radius(theme::PANEL_RADIUS).outer_margin(outer)
-}
-
-/// Rounds the corners of a panel whose contents were drawn up to its edges (`rect`, the panel's card), and draws its
-/// hairline edge over them: the window's background is painted back into the corners outside the curve.
-pub fn round_off(ctx: &egui::Context, rect: egui::Rect) {
-    let p = ctx.layer_painter(egui::LayerId::background());
-    let r = theme::PANEL_RADIUS as f32;
-    let mut mesh = egui::Mesh::default();
-    // Each corner: a fan from the square corner through points along the curve.
-    for (corner, centre, start) in [
-        (rect.left_top(), rect.left_top() + egui::vec2(r, r), std::f32::consts::PI),
-        (rect.right_top(), rect.right_top() + egui::vec2(-r, r), 1.5 * std::f32::consts::PI),
-        (rect.right_bottom(), rect.right_bottom() + egui::vec2(-r, -r), 0.0),
-        (rect.left_bottom(), rect.left_bottom() + egui::vec2(r, -r), 0.5 * std::f32::consts::PI),
-    ] {
-        let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(corner, theme::BG);
-        let steps = 8;
-        for i in 0..=steps {
-            let a = start + (i as f32 / steps as f32) * std::f32::consts::FRAC_PI_2;
-            mesh.colored_vertex(centre + r * egui::vec2(a.cos(), a.sin()), theme::BG);
-        }
-        for i in 0..steps { mesh.add_triangle(base, base + 1 + i, base + 2 + i); }
-    }
-    p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(rect, theme::PANEL_RADIUS, egui::Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
 }
 
 /// A rounded rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
@@ -194,6 +167,13 @@ pub fn slider(ui: &mut Ui, enabled: bool, value: &mut f64, range: std::ops::Rang
             egui::Stroke::new(2.0_f32, if enabled { theme::ACCENT_MID } else { theme::LINE_STRONG }));
     }
     r
+}
+
+/// The frame of a dialog (a modal window): the panel's navy, a generous margin, round corners and the theme's soft
+/// shadow.
+pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.style()).fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG))
+        .inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2)
 }
 
 /// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.

@@ -125,12 +125,16 @@ pub struct EncodeOptions {
     /// Use the graphics chip's encoder (NVENC, Quick Sync, AMF) when there is one. Off: Windows' own encoder, slower
     /// but the same on every PC.
     pub hardware: bool,
+    /// The timeline's timecode burned into the picture (review copies).
+    pub burn_timecode: bool,
+    /// Caption tracks drawn into the picture; off hides them (as the iPad's `includeCaptions`).
+    pub captions: bool,
 }
 
 impl Default for EncodeOptions {
     fn default() -> Self {
         EncodeOptions { container: Container::Mp4, bitrate: VideoBitrate::Auto, keyframe_seconds: 2.0, ten_bit: false,
-                        colour: ColourTags::REC709, sound: VideoSound::Auto, hardware: true }
+                        colour: ColourTags::REC709, sound: VideoSound::Auto, hardware: true, burn_timecode: false, captions: true }
     }
 }
 

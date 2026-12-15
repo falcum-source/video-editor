@@ -106,6 +106,11 @@ impl Editor {
     pub fn undo_name(&self) -> Option<&str> { self.history.undo_name() }
     pub fn redo_name(&self) -> Option<&str> { self.history.redo_name() }
     pub fn can_undo(&self) -> bool { self.history.can_undo() }
+    /// The History panel's list: the steps done (oldest first) and those redo would put back (next first).
+    pub fn undo_names(&self) -> Vec<&str> { self.history.undo_names() }
+    pub fn redo_names(&self) -> Vec<&str> { self.history.redo_names() }
+    /// Whether every change is written to the project file (it is written moments after each change).
+    pub fn is_saved(&self) -> bool { self.unsaved_since.is_none() }
     pub fn can_redo(&self) -> bool { self.history.can_redo() }
     /// The sound meters (dBFS per channel, loudness, each track): silent while stopped.
     pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
@@ -133,7 +138,9 @@ impl Editor {
         self.message.as_ref().filter(|m| m.shown_at.elapsed() < MESSAGE_TIME)
     }
     pub fn show_message(&mut self, text: impl Into<String>) {
-        self.message = Some(Message { text: text.into(), shown_at: Instant::now() });
+        let text = text.into();
+        crate::applog::line(&format!("Said: {text}"));
+        self.message = Some(Message { text, shown_at: Instant::now() });
     }
 
     /// File → Save: writes what isn't saved yet now rather than after the usual short wait (not during a drag,
@@ -321,9 +328,9 @@ impl Editor {
     /// A finished voice-over onto the timeline where recording began, as the iPad's: a new sound item named
     /// "Voice-over N", on the first unlocked audio track that is free there (a new one when none is), one undo
     /// step. If it can't be placed its file is deleted. Gives whether it was placed.
-    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
+    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> bool {
         let open = self.open_sequence();
-        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start));
+        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start, armed));
         match placed {
             Ok(_) => { self.changed(); true }
             Err(_) => {
@@ -700,6 +707,9 @@ pub mod looks {
             for p in editor_core::MaskParameter::ALL { keys.extend(mask.get(p).keyframes.iter().copied()); }
         }
         if let Some(lut) = clip.color_adjustment().lut { keys.extend(lut.intensity_keyframes); }
+        if let Some(g) = &clip.graphic {
+            for shape in &g.shapes { keys.extend(shape.parameters.values().flat_map(|a| a.keyframes.iter().copied())); }
+        }
         keys
     }
 
@@ -764,7 +774,8 @@ pub mod looks {
 }
 
 /// The voice-over's media item and clip, in one change of the project (see `Editor::place_voice_over`). Gives the clip.
-fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time) -> Result<Id, EditError> {
+/// `armed`: the track armed on its header, used when it is free there.
+fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> Result<Id, EditError> {
     let prefix = "Voice-over ";
     let highest = project.media.iter().filter_map(|m| m.name.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
     let item = MediaItem {
@@ -775,8 +786,8 @@ fn place_voice_over(project: &mut Project, recording: &media::recording::Recordi
     let rate = project.settings.frame_rate;
     let start = start.max(Time::ZERO);
     let range = editor_core::TimeRange::new(start, rate.frame().max(rate.floor(recording.duration)));
-    let free = project.tracks.iter()
-        .find(|t| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range)))
+    let is_free = |t: &editor_core::Track| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range));
+    let free = armed.and_then(|a| project.track(a)).filter(|t| is_free(t)).or_else(|| project.tracks.iter().find(|t| is_free(t)))
         .map(|t| t.id);
     let track = match free { Some(t) => t, None => project.add_track(TrackKind::Audio) };
     // The track is free there, so nothing is cut: it lands exactly where it was recorded.
@@ -962,7 +973,7 @@ mod tests {
 
         // A1 has music there: a new audio track, the clip exactly where recording began, a frame-floored length.
         let first = recording(2.51);
-        assert!(e.place_voice_over(&first, Time::seconds(1.0)));
+        assert!(e.place_voice_over(&first, Time::seconds(1.0), None));
         assert_eq!(tracks(&e), before + 1);
         let clip = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == first.id).unwrap().clone();
         assert_eq!(clip.start, Time::seconds(1.0));
@@ -972,12 +983,19 @@ mod tests {
 
         // After the music ends A1 is free: the next one goes there, named one more than the highest.
         let second = recording(1.0);
-        assert!(e.place_voice_over(&second, Time::seconds(12.0)));
+        assert!(e.place_voice_over(&second, Time::seconds(12.0), None));
         assert_eq!(tracks(&e), before + 1);
         let on_a1 = e.project().track(a1).unwrap().clips.iter().any(|c| c.media_id == second.id);
         assert!(on_a1);
         assert_eq!(e.project().media_item(second.id).unwrap().name, "Voice-over 2");
         assert!(e.project().problems().is_empty());
+
+        // A track armed on its header takes it when it is free there.
+        let armed = e.project().tracks.iter().rfind(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let third = recording(1.0);
+        assert!(e.place_voice_over(&third, Time::seconds(20.0), Some(armed)));
+        assert!(e.project().track(armed).unwrap().clips.iter().any(|c| c.media_id == third.id));
+        e.undo();
 
         // One undo step takes away both the clip and its media item.
         e.undo();
