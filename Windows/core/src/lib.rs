@@ -3,9 +3,12 @@
 //! effect preset on a clip; most settings of effects, masks, keyframes, colour, titles' look and stabilising are kept
 //! as read (the iPad edits them).
 
+pub mod audio_sync;
+pub mod beats;
 pub mod easing;
 pub mod edits;
 pub mod effects;
+pub mod fft;
 pub mod history;
 pub mod import;
 pub mod marks;
@@ -15,7 +18,9 @@ pub mod multicam;
 pub mod nesting;
 pub mod placing;
 pub mod remap;
+pub mod scenes;
 pub mod session;
+pub mod silence;
 pub mod time;
 pub mod title;
 pub mod transitions;

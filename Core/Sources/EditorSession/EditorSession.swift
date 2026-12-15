@@ -125,6 +125,8 @@ public final class EditorSession {
         var decibels: Double?
         /// A built-in effect preset's id, for `applyEffectPreset`.
         var effectPreset: String?
+        /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
+        var analysis: AnalysisRequest?
     }
 
     struct State: Encodable {
@@ -152,6 +154,8 @@ public final class EditorSession {
         /// For `importProject`: what was changed or left out, and the files the project still needs.
         var warnings: [String]?
         var imported: [ImportedFile]?
+        /// What `analyze` found.
+        var analysis: AnalysisAnswer?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -441,6 +445,9 @@ public final class EditorSession {
             // Asked many times a second while something is dragged: the answer is only the time.
             let points = view.snapPoints(ignoring: r.clipID, extra: r.extra ?? [])
             out.time = Project.snap(try need(r.time), to: points, tolerance: try need(r.tolerance))
+            changes = false
+        case "analyze":
+            out.analysis = try analysis(try need(r.analysis))
             changes = false
         case "problems":
             // For checks: what the core finds wrong with the project, in `error`; ok when nothing.
