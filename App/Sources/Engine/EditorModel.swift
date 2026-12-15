@@ -366,7 +366,9 @@ final class EditorModel: ObservableObject {
         // The media must be open, or the file would come out black and silent.
         await open()
         // The whole project, also while a nested sequence is open.
-        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler) else {
+        // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
+        let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
+        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler, color: color) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.

@@ -787,7 +787,7 @@ Sizes: the named ones keep the project's shape and fit in their box turned the p
 project is 1080 × 1920; of a square one 1080 × 1080). Always even, 16…8192. A `.custom` size with both sides set
 can change the shape: every clip is laid out again in the new frame by its fit mode. H.264 goes up to 4096 × 2304.
 Auto bitrate = width × height × fps × bits per pixel (H.264 0.1, HEVC 0.06) × quality (0.5, 0.75, 1, 1.5).
-The model has no in and out marks yet: `.range` is ready for them. The picture is SDR (Rec. 709) only.
+The model has no in and out marks yet: `.range` is ready for them. The picture is SDR, or HDR with HEVC or ProRes (`ExportSettings.dynamicRange`, see "HDR").
 
 Model (all on the main thread):
 ```swift
@@ -980,6 +980,70 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
 - **Match**: "Match to…" (pick a clip), strength, remove.
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).
+
+## HDR (Core: HDR.swift, ExportSettings.swift; engine: Color/HDRRenderer.swift, Color/HDRKernels.metal, Compositor.swift, EditorModel+HDR.swift)
+iPhones record HDR (HLG, as Dolby Vision 8.4). A project is SDR (Rec. 709) or HDR (BT.2020, HLG or PQ). It starts
+SDR; when the first video on its timeline is HDR the engine suggests HDR (as the first video sets the frame rate).
+In an SDR project (or an SDR export) HDR clips are brought down to SDR; in an HDR project SDR clips, titles and
+graphics sit at reference white (203 nits, BT.2408) and HDR highlights go above it.
+```swift
+// Core
+enum TransferFunction { case sdr, hlg, pq }
+struct MediaColorInfo { transfer, primaries (.rec709/.p3/.rec2020), dolbyVision: Bool, bitDepth: Int?; isHDR; title }
+MediaItem.color: MediaColorInfo?    // read at import (videos); nil for older projects (taken as SDR); MediaItem.isHDR
+enum ProjectDynamicRange { case sdr, hlg, pq; title; isHDR }
+ProjectSettings.dynamicRange (default .sdr), .dynamicRangeChosen   // written to the file only when set
+Project.suggestedDynamicRange: ProjectDynamicRange?   // HDR to offer; nil once picked, or when the first video is SDR
+Project.setDynamicRange(_:)                            // also marks it picked
+enum HDRToneMapping { case automatic, natural, highlights, clip; title; curve(_:); map(_:) }
+Clip.toneMapping: HDRToneMapping?   // nil = .automatic; Project.setToneMapping(_:for:) (refused on locked tracks)
+enum ColorPipeline { case sdr, sdrToneMapped, hdr(TransferFunction) }; Project.colorPipeline(output:)
+enum ExportDynamicRange { case project, sdr, hlg, pq }; ExportSettings.dynamicRange (default .project)
+ExportCodec.supportsHDR   // HEVC and ProRes; H.264 is always SDR
+ResolvedExport.dynamicRange; ExportSettingsError.hdrNeedsCodec(codec)
+HDRMath   // PQ / HLG reference maths the kernels follow (1.0 = 203 nits, HLG on a 1000-nit display)
+
+// EditorModel
+model.dynamicRange                       // the project's
+model.suggestedDynamicRange              // non-nil: show the suggestion
+model.setDynamicRange(.hlg)              // one undo step; the preview redraws in it
+model.declineHDRSuggestion()             // keeps SDR, stops suggesting
+model.mediaColor(mediaID)                // MediaColorInfo? for a badge ("HDR", "Dolby Vision")
+model.selectedClipIsHDR                  // show the tone mapping choice
+model.selectedToneMapping / model.setToneMapping(.natural) / setToneMapping(_:for:)
+model.screenShowsHDR                     // the device's screen shows HDR (EDR headroom > 1)
+```
+How it is drawn:
+- **SDR project, HDR clips on Automatic** (`ColorPipeline.sdr`): exactly as before, 8-bit Rec. 709; the system
+  (AVFoundation) brings HDR clips down. Fast.
+- **SDR project, an HDR clip on Natural / Keep highlights / Clip highlights** (`.sdrToneMapped`): HDR clips come to
+  the compositor as recorded and each is brought down by its method (`HDRToneMapping.curve`, on the brightest
+  component so hues stay); Automatic clips use Natural then. Natural keeps everything under 75% of white as it is
+  and rolls off above (reference white lands at about 91%); Keep highlights rolls off from 50%; Clip highlights cuts
+  at white.
+- **HDR project** (`.hdr(.hlg / .pq)`): Core Image works in linear BT.2020, 16-bit floating point; frames are
+  64RGBAHalf holding HLG or PQ values, tagged BT.2020. HLG and PQ are decoded and encoded by the app's kernels.
+  Looks, LUTs, curves, wheels and HSL (made for SDR) grade the picture up to reference white; what is above white is
+  added back unchanged (`HDRMath.gradeKeepingHighlights`), so SDR clips grade as in an SDR project and highlights
+  keep their light. Effects see values above 1 in HDR highlights. Render-cache units are HEVC Main10 tagged as the
+  project.
+- **Export**: `.project` writes what the project is; HDR is HEVC Main10 (or ProRes) tagged BT.2020 with HLG or PQ,
+  with about a quarter more bits on an automatic bitrate. `.project` with H.264 writes SDR (presets keep working);
+  `.hlg`/`.pq` with H.264 is refused (`hdrNeedsCodec`). `.sdr` writes an SDR file of an HDR project, tone mapped as
+  in an SDR project.
+- **Preview**: the player shows an HDR project's frames as HDR on screens that show HDR (iPad Pro, recent iPhones),
+  through the same preview surface; elsewhere the system shows them as it shows any HDR video.
+
+Suggested interface (ChatGPT's side):
+- Project settings: "Colour" picker with SDR / HDR (HLG) / HDR (PQ), a line under it: "HDR looks best on HDR
+  screens and needs HEVC or ProRes to export."
+- When `model.suggestedDynamicRange` is non-nil after adding media: a small banner "This video is HDR. Make the
+  project HDR?" with "Make HDR" (`setDynamicRange(suggested)`) and "Keep SDR" (`declineHDRSuggestion()`).
+- An "HDR" badge on HDR media in the media browser and on the clip in the inspector (`mediaColor(_:)?.title`).
+- Inspector, for an HDR clip (`selectedClipIsHDR`) in an SDR project: "HDR to SDR" picker with
+  `HDRToneMapping.allCases` (`title`).
+- Export sheet: "Dynamic range" picker (`ExportDynamicRange.allCases`); when HDR is picked and the codec is H.264,
+  switch to HEVC or show `ExportSettingsError.hdrNeedsCodec`'s message.
 
 ## Adjustment layers, nesting and multicam (Core: Adjustment.swift, Nesting.swift, NestedRender.swift, Multicam.swift; engine: EditorModel+Nesting.swift, Compositor+Nesting.swift, CompositionBuilder.swift)
 

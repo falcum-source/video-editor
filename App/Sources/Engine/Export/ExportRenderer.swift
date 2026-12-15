@@ -17,6 +17,8 @@ struct ExportRequest {
     /// The writer's sound settings and the PCM the reader hands it; nil for no sound.
     let audioSettings: [String: Any]?
     let readerAudioSettings: [String: Any]?
+    /// The pixels the reader hands the video encoder: BGRA for SDR, 10-bit YCbCr for HDR (`ExportFormats`).
+    var readerPixelFormat: OSType = kCVPixelFormatType_32BGRA
     /// Gain and true-peak limit on the finished sound (a loudness target); nil: as mixed.
     var audioFinish: AudioFinish? = nil
     /// Soft subtitles and chapters (ExportTextTracks.swift); left out when the writer won't take one.
@@ -104,7 +106,7 @@ final class ExportRenderer: @unchecked Sendable {
             let tracks = request.asset.tracks(withMediaType: .video)
             guard !tracks.isEmpty else { throw Failure.noVideo }
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferPixelFormatTypeKey as String: request.readerPixelFormat,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             ])
             output.videoComposition = composition

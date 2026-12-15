@@ -44,7 +44,9 @@ extension EditorModel {
             let resolved = try settings.resolved(for: project)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
-            guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler) else {
+            // SDR or HDR as the settings say (an SDR file of an HDR project is tone mapped).
+            guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler,
+                                                       color: resolved.colorPipeline(for: project)) else {
                 throw Failure.nothingToExport
             }
             // The preview doesn't keep playing (and decoding the same files) under the export.
