@@ -10,6 +10,7 @@ use super::titles::{self, TitleState};
 use super::{icons, theme, widgets};
 use crate::editor::looks::{self, ClipProperty, Effect};
 use crate::editor::Editor;
+use editor_core::masks::BlendMode;
 use editor_core::{Clip, FitMode, Id, MediaKind, Project, Time, TrackKind, Transition, TransitionKind};
 use egui::{RichText, Slider};
 use std::ops::RangeInclusive;
@@ -126,6 +127,16 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             param(ui, editor, "Opacity", looks::clip_value(clip, ClipProperty::Opacity, playhead) * 100.0, 0.0..=100.0, 100.0,
                 |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Opacity, id, v / 100.0, playhead),
                 anim(ClipProperty::Opacity));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Blend").color(theme::TEXT_DIM));
+                let current = clip.blend();
+                let mut mode = current;
+                let combo = egui::ComboBox::from_id_salt(("blend", id)).selected_text(mode.title()).width(140.0).show_ui(ui, |ui| {
+                    for m in BlendMode::ALL { ui.selectable_value(&mut mode, m, m.title()); }
+                });
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How the picture mixes with the tracks below"));
+                if mode != current { editor.edit("Blend mode", |p| p.set_blend_mode(mode, id)); }
+            });
         });
         fold(ui, "Effects", true, |ui| effects_ui(ui, editor, clip, track.locked));
     }
