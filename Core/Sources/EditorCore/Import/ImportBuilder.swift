@@ -152,14 +152,11 @@ struct ImportBuilder {
                 }
                 let duration = end - start
                 guard duration >= frame else { tooShort += 1; continue }
-                // A broken file can give a place, size or turn that is no number, which can't be saved: left out.
-                let t = raw.transform
-                let transform = [t.x, t.y, t.scale, t.rotation].allSatisfy(\.isFinite) ? t : .identity
                 var clip = Clip(mediaID: item.id, start: start, duration: duration, sourceStart: source, speed: speed,
                                 volume: raw.volume.isFinite ? min(max(raw.volume, 0), 4) : 1,
                                 muted: raw.muted || (videoClipsSilent && kind == .video && item.kind == .video),
                                 opacity: raw.opacity.isFinite ? min(max(raw.opacity, 0), 1) : 1,
-                                transform: transform, fadeIn: raw.fadeIn, fadeOut: raw.fadeOut,
+                                transform: raw.transform, fadeIn: raw.fadeIn, fadeOut: raw.fadeOut,
                                 title: item.kind == .title ? raw.title?.clamped() : nil)
                 if kind == .audio { clip.opacity = 1; clip.transform = .identity }
                 if item.kind == .title { titleItems.append(item) }

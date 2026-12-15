@@ -72,21 +72,6 @@ impl Easing {
         Easing::CubicBezier { x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2 }
     }
 
-    /// The share of the way from the earlier value to the next at a share `x` (0…1) of the time between them.
-    pub fn progress(self, x: f64) -> f64 {
-        if !x.gt(&0.0) { return 0.0; }
-        if !x.lt(&1.0) { return 1.0; }
-        match self {
-            Easing::Linear => x,
-            Easing::Hold => 0.0,
-            Easing::EaseInOut => x * x * (3.0 - 2.0 * x),
-            _ => match self.normalized().control_points() {
-                Some(p) => UnitBezier::new(p).y_at_x(x),
-                None => x,
-            },
-        }
-    }
-
     /// The shape between two ramp keys, 0…1 over the stretch, as a share of the change of speed.
     pub fn ramp_shape(self, u: f64) -> f64 {
         match self {

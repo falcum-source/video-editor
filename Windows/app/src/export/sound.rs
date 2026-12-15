@@ -1,35 +1,97 @@
 //! Mixing the export's sound: each heard clip's file is decoded once from start to end, played at its speed
-//! (resampled to 48 kHz by straight-line interpolation between samples), shaped by its loudness (volume or volume
-//! keyframes, fades, transitions), put through its audio effects and added up. The arithmetic is the playback's
-//! and the loudness meter's (media::mix), so what is exported is what was heard.
+//! (resampled to 48 kHz by straight-line interpolation between samples), shaped by its loudness and added up.
 
-use super::plan::Envelope;
-use crate::media::mix::{keyframed_envelope, ClipVoice, TrackMix};
-use editor_core::Clip;
+use super::plan::{Envelope, FLICKS_PER_SAMPLE};
+use editor_core::{Clip, Time};
 
-/// A file's sound, decoded in order (the same as the loudness measurement reads).
-pub use crate::media::mix::SoundSource;
+/// A file's sound, decoded in order.
+pub trait SoundSource {
+    /// Samples per second of what `read` gives.
+    fn rate(&self) -> u32;
+    /// The next piece: the index of its first sample (counted from the file's start, at `rate`) and its samples,
+    /// stereo, left and right in turn. None at the end (or on a read error, which is taken as the end).
+    fn read(&mut self) -> Option<(i64, Vec<f32>)>;
+}
 
 /// One clip's sound being mixed.
-pub struct ClipSound(ClipVoice);
+pub struct ClipSound {
+    source: Box<dyn SoundSource>,
+    rate: f64,
+    /// Decoded stereo samples, the first being the file's sample `buffer_start`.
+    buffer: Vec<f32>,
+    buffer_start: i64,
+    ended: bool,
+    envelope: Envelope,
+    start: Time,
+    source_start: Time,
+    speed: f64,
+}
 
 impl ClipSound {
     pub fn new(source: Box<dyn SoundSource>, clip: &Clip, envelope: Envelope) -> ClipSound {
-        Self::with_mix(source, clip, envelope, TrackMix::UNITY)
-    }
-
-    /// With its track's fader (times the master) and pan, from `TrackMix::of(project, track)`.
-    pub fn with_mix(source: Box<dyn SoundSource>, clip: &Clip, envelope: Envelope, mix: TrackMix) -> ClipSound {
-        let (first, last) = (envelope.first, envelope.last);
-        let shape = keyframed_envelope(clip, move |t| envelope.gain(t));
-        ClipSound(ClipVoice::new(source, clip, first, last, shape, mix))
+        let rate = source.rate().max(1) as f64;
+        ClipSound {
+            source, rate, buffer: vec![], buffer_start: 0, ended: false, envelope,
+            start: clip.start, source_start: clip.source_start, speed: if clip.speed > 0.0 { clip.speed } else { 1.0 },
+        }
     }
 
     /// Done with: nothing of it is heard from this 48 kHz sample on.
-    pub fn finished_by(&self, sample: i64) -> bool { self.0.finished_by(sample) }
+    pub fn finished_by(&self, sample: i64) -> bool { sample * FLICKS_PER_SAMPLE >= self.envelope.last.0 }
+
+    fn buffer_end(&self) -> i64 { self.buffer_start + (self.buffer.len() / 2) as i64 }
+
+    /// Reads until the file's sample `index` is decoded (or the file ends).
+    fn fill_to(&mut self, index: i64) {
+        while !self.ended && self.buffer_end() <= index {
+            let Some((first, samples)) = self.source.read() else { self.ended = true; break };
+            if self.buffer.is_empty() {
+                self.buffer_start = first;
+                self.buffer.extend_from_slice(&samples[..samples.len() & !1]);
+                continue;
+            }
+            let end = self.buffer_end();
+            // A piece that starts later leaves silence; one that overlaps what is there loses its overlap.
+            if first > end { self.buffer.resize(self.buffer.len() + 2 * (first - end) as usize, 0.0); }
+            let skip = ((end - first).max(0) as usize * 2).min(samples.len() & !1);
+            self.buffer.extend_from_slice(&samples[skip..samples.len() & !1]);
+        }
+    }
+
+    fn sample(&self, index: i64) -> (f32, f32) {
+        if index < self.buffer_start || index >= self.buffer_end() { return (0.0, 0.0); }
+        let i = (index - self.buffer_start) as usize * 2;
+        (self.buffer[i], self.buffer[i + 1])
+    }
 
     /// Adds this clip's sound to `out` (stereo), whose first sample is the timeline's 48 kHz sample `first`.
-    pub fn mix_into(&mut self, out: &mut [f32], first: i64) { self.0.mix_into(out, first) }
+    pub fn mix_into(&mut self, out: &mut [f32], first: i64) {
+        let mut lowest = i64::MAX;
+        for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let t = Time((first + i as i64) * FLICKS_PER_SAMPLE);
+            let gain = self.envelope.gain(t) as f32;
+            if gain <= 0.0 { continue; }
+            // Where in the file this sample falls, in the file's samples.
+            let pos = (self.source_start.0 as f64 + (t - self.start).0 as f64 * self.speed) / Time::PER_SECOND as f64 * self.rate;
+            if pos < 0.0 { continue; }
+            let index = pos.floor() as i64;
+            let frac = (pos - index as f64) as f32;
+            self.fill_to(index + 1);
+            lowest = lowest.min(index);
+            let (l0, r0) = self.sample(index);
+            let (l1, r1) = self.sample(index + 1);
+            pair[0] += (l0 + (l1 - l0) * frac) * gain;
+            pair[1] += (r0 + (r1 - r0) * frac) * gain;
+        }
+        // What has been played won't be needed again.
+        if lowest != i64::MAX {
+            let drop = (lowest - 1 - self.buffer_start).clamp(0, (self.buffer.len() / 2) as i64) as usize;
+            if drop > 4096 {
+                self.buffer.drain(..drop * 2);
+                self.buffer_start += drop as i64;
+            }
+        }
+    }
 }
 
 /// Stereo float samples as 16-bit, the encoder's input; anything louder than full scale is clipped.
@@ -54,7 +116,6 @@ pub fn to_stereo(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
 mod tests {
     use super::*;
     use crate::export::plan::sample_index;
-    use editor_core::Time;
 
     /// A file whose left channel counts samples (sample i is i/1000) and right is minus that, given in pieces.
     struct Ramp { rate: u32, next: i64, end: i64, piece: i64 }
@@ -133,34 +194,9 @@ mod tests {
             assert!((out[0] - first as f32 / 1000.0).abs() < 1e-3);
             first += 1600;
         }
-        assert!(s.0.buffered() < 48_000);
+        assert!(s.buffer.len() < 48_000);
         assert!(s.finished_by(sample_index(Time::seconds(10.0))));
         assert!(!s.finished_by(first));
-    }
-
-    #[test]
-    fn volume_keyframes_and_effects_are_heard() {
-        // A steady file at 0.5 with volume keyframes 1 → 0 over the first second (linear).
-        struct Steady;
-        impl SoundSource for Steady {
-            fn rate(&self) -> u32 { 48_000 }
-            fn read(&mut self) -> Option<(i64, Vec<f32>)> { Some((0, vec![0.5; 2 * 96_000])) }
-        }
-        let mut c = clip(0.0, 2.0, 0.0, 1.0);
-        c.keyframes = serde_json::json!({ "volume": [{ "time": 0, "value": 1.0 }, { "time": Time::PER_SECOND, "value": 0.0 }] });
-        let env = Envelope::new(&c, None, None).unwrap();
-        let mut s = ClipSound::new(Box::new(Steady), &c, env);
-        let mut out = vec![0.0; 2 * 48_000];
-        s.mix_into(&mut out, 0);
-        assert!((out[0] - 0.5).abs() < 1e-3);
-        assert!((out[2 * 24_000] - 0.25).abs() < 1e-2, "{}", out[2 * 24_000]);
-        // A track at −6 dB panned hard left.
-        let c = clip(0.0, 2.0, 0.0, 1.0);
-        let env = Envelope::new(&c, None, None).unwrap();
-        let mut s = ClipSound::with_mix(Box::new(Steady), &c, env, TrackMix { gain: 0.5, pan: -1.0 });
-        let mut out = vec![0.0; 8];
-        s.mix_into(&mut out, 0);
-        assert!((out[0] - 0.25).abs() < 1e-6 && out[1].abs() < 1e-6, "{out:?}");
     }
 
     #[test]

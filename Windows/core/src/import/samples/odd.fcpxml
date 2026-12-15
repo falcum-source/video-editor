@@ -1,7 +1,0 @@
-<fcpxml version="1.10"><resources><format id="r1" frameDuration="1/30s"/></resources>
-<project name="Odd"><sequence format="r1"><spine>
-  <asset-clip ref="nope" offset="0s" duration="1s" name="Missing"/>
-  <mystery offset="1s" duration="1s"/>
-  <video ref="r1" offset="1s" duration="0s"/>
-  <gap offset="1s" duration="1s"/>
-</spine></sequence></project></fcpxml>

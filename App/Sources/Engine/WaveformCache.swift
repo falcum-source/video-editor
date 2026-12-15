@@ -29,7 +29,7 @@ final class WaveformCache {
             lock.unlock()
             return waveform
         }
-        if !item.hasAudio || !item.hasFile || missing.contains(item.id) {
+        if !item.hasAudio || missing.contains(item.id) {
             lock.unlock()
             DispatchQueue.main.async { completion(nil) }
             return nil

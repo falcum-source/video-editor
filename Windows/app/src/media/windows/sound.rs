@@ -7,9 +7,8 @@
 
 use super::com;
 use super::sound_file::SoundFile;
-use crate::media::audio_fx::{EffectChain, LoudnessMeter};
-use crate::media::maths::{self, Gain, MeterAccumulator, Ring, TrackPeaks, Voice, VoiceEffects, VoiceFeed, VoiceKey};
-use crate::media::{AudioLevels, SoundClip};
+use crate::media::maths::{self, Gain, Ring, Voice, VoiceFeed, VoiceKey};
+use crate::media::SoundClip;
 use editor_core::Time;
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -107,12 +106,6 @@ struct Shared {
     /// The session whose first sound the feeder has decoded.
     ready_gen: AtomicU64,
     levels: [AtomicU32; 2],
-    /// What the meters gathered since they were last read; the sound thread only tries the lock.
-    meters: Mutex<MeterAccumulator>,
-    /// The highest peak since the last reset, linear.
-    peak_hold: AtomicU32,
-    /// How many tracks the meters report: up to the highest one with sound.
-    track_count: AtomicU32,
     quit: AtomicBool,
 }
 
@@ -140,9 +133,6 @@ impl AudioPlayer {
             cursor_gen: AtomicU64::new(0),
             ready_gen: AtomicU64::new(0),
             levels: [AtomicU32::new(0), AtomicU32::new(0)],
-            meters: Mutex::new(MeterAccumulator::new()),
-            peak_hold: AtomicU32::new(0),
-            track_count: AtomicU32::new(0),
             quit: AtomicBool::new(false),
         });
         AudioPlayer { shared, threads: Vec::new() }
@@ -173,7 +163,6 @@ impl AudioPlayer {
 
     pub fn play(&mut self, clips: Vec<SoundClip>, from: Time) {
         let threads = self.start_threads();
-        self.count_tracks(&clips);
         let mut ctl = self.shared.ctl.lock();
         ctl.gen += 1;
         ctl.playing = true;
@@ -192,7 +181,6 @@ impl AudioPlayer {
     pub fn update(&mut self, clips: Vec<SoundClip>) {
         let mut ctl = self.shared.ctl.lock();
         if !ctl.playing { return; }
-        self.count_tracks(&clips);
         ctl.clips = clips;
         ctl.version += 1;
         drop(ctl);
@@ -208,27 +196,8 @@ impl AudioPlayer {
         drop(ctl);
         *self.shared.clock.lock() = ClockState { clock: Clock::Stopped, shown: None };
         for l in &self.shared.levels { l.store(0, Ordering::Relaxed); }
-        *self.shared.meters.lock() = MeterAccumulator::new();
         self.shared.wake.notify_all();
     }
-
-    fn count_tracks(&self, clips: &[SoundClip]) {
-        let n = clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
-        self.shared.track_count.store(n as u32, Ordering::Relaxed);
-    }
-
-    pub fn meters(&self) -> AudioLevels {
-        if matches!(self.shared.clock.lock().clock, Clock::Stopped) { return AudioLevels::silent(); }
-        let n = self.shared.track_count.load(Ordering::Relaxed) as usize;
-        self.shared.meters.lock().take(n)
-    }
-
-    pub fn peak_hold(&self) -> f64 {
-        let p = f32::from_bits(self.shared.peak_hold.load(Ordering::Relaxed)) as f64;
-        if p > 0.0 { (20.0 * p.log10()).max(AudioLevels::FLOOR) } else { AudioLevels::FLOOR }
-    }
-
-    pub fn reset_peak_hold(&self) { self.shared.peak_hold.store(0, Ordering::Relaxed); }
 
     pub fn position(&self) -> Option<Time> {
         let mut c = self.shared.clock.lock();
@@ -481,8 +450,6 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
     let mut mix = Arc::new(Mix { gen, voices: Vec::new() });
     let mut buf: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
-    // The momentary loudness, measured on what is played (no history, no true peak: cheap enough for this thread).
-    let mut loudness = LoudnessMeter::new(dev.rate as f64, ch, false, false);
     let mut started = false;
     let mut ending: Option<Instant> = None;
     loop {
@@ -508,11 +475,8 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
         if free > 0 {
             buf.clear();
             buf.resize(free * ch, 0.0);
-            let mut track_peaks = TrackPeaks::new();
-            maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks);
+            maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch);
             maths::apply_ramp(&mut buf, ch, &mut level, target, step);
-            loudness.process(&buf);
-            if let Some(mut m) = shared.meters.try_lock() { m.add(&buf, ch, loudness.momentary_power(), &track_peaks); }
             dev.write(&buf)?;
             cursor += free as i64;
             shared.cursor.store(cursor, Ordering::Release);
@@ -522,8 +486,6 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
                 let old = f32::from_bits(slot.load(Ordering::Relaxed));
                 slot.store(peak.max(old * decay).to_bits(), Ordering::Relaxed);
             }
-            let held = f32::from_bits(shared.peak_hold.load(Ordering::Relaxed));
-            if l.max(r) > held { shared.peak_hold.store(l.max(r).to_bits(), Ordering::Relaxed); }
         }
         if !started {
             // SAFETY: starting our own client after its buffer was filled.
@@ -583,9 +545,8 @@ impl Plan {
         match opened {
             Ok(file) => {
                 let ring = Ring::new(ch, (rate as f64 * RING_SECONDS) as usize);
-                let effects = parking_lot::Mutex::new(effects_for(&self.clip, rate, ch));
                 self.voice = Some(Feeding {
-                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring, effects }),
+                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring }),
                     feed: VoiceFeed::new(ch, rate, self.clip.speed, source, self.end - start),
                     file,
                     ended: false,
@@ -618,30 +579,8 @@ impl Plan {
     }
 }
 
-/// A clip's effect chain at the sound card's rate (None without effects). Made here, off the sound thread,
-/// because it allocates.
-fn effects_for(clip: &SoundClip, rate: u32, ch: usize) -> Option<VoiceEffects> {
-    let fx = clip.effects.as_ref()?;
-    Some(VoiceEffects { chain: EffectChain::new(&fx.effects, rate, ch), clip: fx.clone() })
-}
-
-/// After an edit while playing: new settings go into the running chain (keeping its reverb tails and filter
-/// memory); a change of effects makes a new one.
-fn refresh_effects(plan: &Plan, rate: u32, ch: usize) {
-    let Some(f) = plan.voice.as_ref() else { return };
-    let mut slot = f.voice.effects.lock();
-    if let (Some(old), Some(new)) = (slot.as_mut(), plan.clip.effects.as_ref()) {
-        if Arc::ptr_eq(&old.clip, new) { return; }
-        if old.chain.retune(&new.effects) {
-            old.clip = new.clone();
-            return;
-        }
-    }
-    *slot = effects_for(&plan.clip, rate, ch);
-}
-
 fn publish(shared: &Shared, gen: u64, plans: &[Plan]) {
-    let voices = plans.iter().filter_map(|p| p.voice.as_ref().map(|f| (f.voice.clone(), p.gain.clone()))).collect();
+    let voices = plans.iter().filter_map(|p| p.voice.as_ref().map(|f| (f.voice.clone(), p.gain))).collect();
     *shared.mix.lock() = Arc::new(Mix { gen, voices });
 }
 
@@ -686,8 +625,6 @@ fn feed_thread(shared: &Shared) {
                 plans.push(match kept {
                     Some(mut p) => {
                         p.gain = Gain::of(&c);
-                        p.clip = c;
-                        refresh_effects(&p, rate, ch);
                         p
                     }
                     None => Plan::new(c, from, rate),

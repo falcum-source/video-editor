@@ -1,76 +1,51 @@
-//! The Effects tab: the video effects, which a click puts on the selected clip (at the end of its effect stack, shown
-//! in Effect Controls), and the transitions, which apply to the cut before the selected clip.
+//! The Effects tab: the video effects the iPad app has (shown, but not usable here until the Windows renderer
+//! draws them) and the transitions, which apply to the cut before the selected clip.
 
 use super::{icons, theme, widgets};
-use crate::editor::looks::{self, EffectKind};
 use crate::editor::Editor;
-use editor_core::{Time, TrackKind, Transition, TransitionKind};
+use editor_core::{Time, Transition, TransitionKind};
 use egui::{Align2, Color32, FontId, Rect, Sense};
 
 const BLUE: Color32 = Color32::from_rgb(140, 200, 255);
 const PURPLE: Color32 = Color32::from_rgb(190, 150, 255);
 const GREEN: Color32 = Color32::from_rgb(120, 220, 170);
-/// A card's height: two rows of controls.
-const CARD_HEIGHT: f32 = theme::ROW + 8.0;
+const CARD_HEIGHT: f32 = 44.0;
 /// The narrowest a card in two columns may be.
 const MIN_CARD: f32 = 150.0;
 
-/// Each effect's icon and colour, in the order of `looks::EFFECT_KINDS`.
-const LOOKS: [(&str, Color32); 9] = [
-    (icons::WIND, BLUE), (icons::DROPLET, PURPLE), (icons::SLASH, GREEN), (icons::TRIANGLE, BLUE),
-    (icons::APERTURE, PURPLE), (icons::SPARKLES, GREEN), (icons::SQUARE_USER, BLUE), (icons::DOTS, PURPLE), (icons::GRID, GREEN),
+/// The iPad app's effects, by name, with an icon and its colour.
+const EFFECTS: [(&str, &str, Color32); 9] = [
+    ("Motion blur", icons::WIND, BLUE),
+    ("Gaussian blur", icons::DROPLET, PURPLE),
+    ("Directional blur", icons::SLASH, GREEN),
+    ("Sharpen", icons::TRIANGLE, BLUE),
+    ("Vignette", icons::APERTURE, PURPLE),
+    ("Glow", icons::SPARKLES, GREEN),
+    ("Chroma key", icons::SQUARE_USER, BLUE),
+    ("Film grain", icons::DOTS, PURPLE),
+    ("Pixelate", icons::GRID, GREEN),
 ];
 
-/// Gives true when an effect was put on the selected clip, so Effect Controls can be shown.
-pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    let mut added = false;
+pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         widgets::section(ui, "Video effects");
-        let gap = 4.0;
+        let gap = 6.0;
         let full = ui.available_width();
         // Two cards a row, or one when the panel is too narrow for the names.
         let columns = if full >= 2.0 * MIN_CARD + gap { 2 } else { 1 };
         let card_width = if columns == 2 { ((full - gap) / 2.0).floor() } else { full };
-        // Effects go on clips that show a picture: those on video tracks.
-        let target = editor.selected_clip().cloned().filter(|c| {
-            editor.project().locate(c.id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video)
-        });
-        let locked = target.as_ref().and_then(|c| editor.project().locate(c.id)).is_some_and(|(t, _)| editor.project().tracks[t].locked);
-        let usable = target.is_some() && !locked;
-        let why = if locked { "The selected clip's track is locked" } else { "Select a clip on a video track to add an effect to it" };
-        let used: Vec<String> = target.as_ref().map(|c| looks::effects(c).into_iter().flatten().map(|e| e.kind).collect()).unwrap_or_default();
-        let mut chosen: Option<&'static EffectKind> = None;
-        // Motion blur on its own row, as on the iPad, then the others two by two.
-        let mut show = |ui: &mut egui::Ui, i: usize, width: f32| {
-            let kind = &looks::EFFECT_KINDS[i];
-            let (icon, colour) = LOOKS[i];
-            let on = used.iter().any(|k| k == kind.raw);
-            let r = card(ui, width, icon, colour, kind.title, on, usable);
-            let r = if usable {
-                r.on_hover_text(format!("Add {} to the selected clip", kind.title))
-            } else {
-                r.on_hover_text(why)
-            };
-            if r.clicked() { chosen = Some(kind); }
-        };
-        show(ui, 0, full);
+        // Effects are kept in project files from the iPad, but this app can't draw them yet.
+        let why = "Coming soon on Windows";
+        let (name, icon, colour) = EFFECTS[0];
+        card(ui, full, icon, colour, name, true, false).on_hover_text(why);
         ui.add_space(gap - ui.spacing().item_spacing.y);
-        let rest: Vec<usize> = (1..looks::EFFECT_KINDS.len()).collect();
-        for pair in rest.chunks(columns) {
+        for pair in EFFECTS[1..].chunks(columns) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for &i in pair { show(ui, i, card_width); }
+                for &(name, icon, colour) in pair { card(ui, card_width, icon, colour, name, false, false).on_hover_text(why); }
             });
             ui.add_space(gap - ui.spacing().item_spacing.y);
-        }
-        if let (Some(kind), Some(clip)) = (chosen, &target) {
-            let id = clip.id;
-            editor.pause();
-            added = editor.edit("Add effect", |p| looks::add_effect(p, kind, id));
-        }
-        if !usable {
-            ui.label(egui::RichText::new(why).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
         }
 
         widgets::section(ui, "Transitions");
@@ -96,14 +71,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         }
         if let (Some(kind), Some(clip)) = (chosen, target) {
             let duration = clip.transition_in.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
-            editor.set_transition(clip.id, Some(Transition::new(kind, duration)));
+            editor.set_transition(clip.id, Some(Transition { kind, duration }));
         }
         if target.is_none() {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("Select the clip after a cut, then pick a transition.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+            ui.label(egui::RichText::new("Select the clip after a cut, then pick a transition.").color(theme::TEXT_DIM).size(12.0));
         }
     });
-    added
 }
 
 /// One effect or transition: its icon in its colour, the name and a "+". `on` lights it; it can be clicked only
@@ -121,18 +95,18 @@ fn card(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, 
     let p = ui.painter();
     p.rect(rect, theme::RADIUS, fill, egui::Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
     let text = if enabled || on { theme::TEXT } else { Color32::from_rgb(196, 200, 210) };
-    let inner = Rect::from_min_max(rect.min + egui::vec2(8.0, 0.0), rect.max - egui::vec2(8.0, 0.0));
-    p.text(egui::pos2(inner.min.x, inner.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(theme::ICON_SIZE + 1.0), colour);
-    let plus = p.text(egui::pos2(inner.max.x, inner.center().y), Align2::RIGHT_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE), if hovered { theme::ACCENT } else { theme::TEXT_DIM });
-    let room = (plus.min.x - inner.min.x - 26.0).max(10.0);
-    let galley = p.layout(name.to_string(), FontId::proportional(theme::TEXT_SIZE), text, room);
+    let inner = Rect::from_min_max(rect.min + egui::vec2(10.0, 0.0), rect.max - egui::vec2(10.0, 0.0));
+    p.text(egui::pos2(inner.min.x, inner.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(16.0), colour);
+    let plus = p.text(egui::pos2(inner.max.x, inner.center().y), Align2::RIGHT_CENTER, icons::PLUS, FontId::proportional(14.0), theme::TEXT_DIM);
+    let room = (plus.min.x - inner.min.x - 30.0).max(10.0);
+    let galley = p.layout(name.to_string(), FontId::proportional(13.5), text, room);
     let galley = if galley.rows.len() > 1 {
         // Too narrow for the whole name on one line: cut it short rather than spill out of the card.
-        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::TEXT_SIZE), text);
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.5), text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         p.layout_job(job)
     } else { galley };
-    p.galley(egui::pos2(inner.min.x + 22.0, inner.center().y - galley.size().y / 2.0), galley, text);
+    p.galley(egui::pos2(inner.min.x + 26.0, inner.center().y - galley.size().y / 2.0), galley, text);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
     r
 }

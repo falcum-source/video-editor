@@ -4,12 +4,6 @@ public enum MediaKind: String, Codable, Sendable {
     case video, audio, image
     /// Text drawn by the app (a title): no file, and its words are on the clip (`Clip.title`).
     case title
-    /// An adjustment layer: no file and no picture of its own. Its effects, colour, masks, opacity and blend mode
-    /// apply to everything drawn under it (Adjustment.swift).
-    case adjustment
-    /// A nested sequence (compound clip): the media item's id is the id of a `NestedSequence` in
-    /// `Project.nested`, and its duration that sequence's length (Nesting.swift).
-    case sequence
 }
 
 /// A file brought into a project. Clips point at it; the file itself is never changed.
@@ -131,9 +125,6 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var freeze: Bool = false
     /// How it is drawn where it plays slower than its media's frames.
     public var slowMotionQuality: SlowMotionQuality = .frameSampling
-    /// For a clip of a multicam sequence: the angle it shows (an index into its `MulticamInfo.angles`).
-    /// nil for every other clip (Multicam.swift).
-    public var multicamAngle: Int? = nil
     /// Steadies the picture before its transform (Stabilize.swift); nil: not stabilised.
     public var stabilization: Stabilization? = nil
 
@@ -160,7 +151,6 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case audioEffects
         case linkID
         case speedRamp, reversed, freeze, slowMotionQuality
-        case multicamAngle
         case stabilization
     }
 
@@ -191,7 +181,6 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         reversed = try c.decodeIfPresent(Bool.self, forKey: .reversed) ?? false
         freeze = try c.decodeIfPresent(Bool.self, forKey: .freeze) ?? false
         slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
-        multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
         stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
     }
 
@@ -220,32 +209,11 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
     /// A hidden video track isn't drawn (its sound still plays unless muted).
     public var hidden: Bool
     public var locked: Bool
-    /// The track's fader, its pan (−1 left … 1 right) and solo (Mixer.swift).
-    public var volume: Double = 1
-    public var pan: Double = 0
-    public var solo: Bool = false
 
     public init(id: UUID = UUID(), kind: TrackKind, name: String, clips: [Clip] = [], muted: Bool = false,
                 hidden: Bool = false, locked: Bool = false) {
         self.id = id; self.kind = kind; self.name = name; self.clips = clips
         self.muted = muted; self.hidden = hidden; self.locked = locked
-    }
-
-    private enum CodingKeys: String, CodingKey { case id, kind, name, clips, muted, hidden, locked, volume, pan, solo }
-
-    // Tracks saved before the mixer open at full volume, centred, not soloed.
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        kind = try c.decode(TrackKind.self, forKey: .kind)
-        name = try c.decode(String.self, forKey: .name)
-        clips = try c.decode([Clip].self, forKey: .clips)
-        muted = try c.decode(Bool.self, forKey: .muted)
-        hidden = try c.decode(Bool.self, forKey: .hidden)
-        locked = try c.decode(Bool.self, forKey: .locked)
-        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
-        pan = try c.decodeIfPresent(Double.self, forKey: .pan) ?? 0
-        solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
     }
 
     public var end: Time { clips.last?.end ?? .zero }
@@ -301,19 +269,10 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public var outPoint: Time?
     /// In and out marks in media files, for the source viewer, one entry per marked file (Marks.swift).
     public var sourceMarks: [SourceMarks]
-    /// Timelines of their own, placed on a timeline as compound clips (Nesting.swift). Older files have none.
-    public var nested: [NestedSequence] = []
-    /// Set (and never saved) on a project made by `focused(on:)`: `tracks` are then this nested sequence's tracks,
-    /// being edited, and the main timeline waits in the project it came from.
-    public internal(set) var focusedSequence: UUID? = nil
-    /// The mix's master fader, after every track (Mixer.swift).
-    public var masterVolume: Double = 1
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
         case inPoint, outPoint, sourceMarks
-        case nested
-        case masterVolume
     }
 
     public init(from decoder: Decoder) throws {
@@ -328,8 +287,6 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         inPoint = try c.decodeIfPresent(Time.self, forKey: .inPoint)
         outPoint = try c.decodeIfPresent(Time.self, forKey: .outPoint)
         sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
-        nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
-        masterVolume = try c.decodeIfPresent(Double.self, forKey: .masterVolume) ?? 1
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {

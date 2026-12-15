@@ -2,17 +2,13 @@
 //! to the encoder, which runs on its own thread so drawing the next frame overlaps encoding this one. The files
 //! are read by a `Media` and written by an `Encoder` (Media Foundation on Windows; stand-ins in the tests).
 
-use super::picture::{self, Picture};
-use super::plan::{self, Role, Timeline, TransitionLook, FLICKS_PER_SAMPLE};
+use super::picture::{self, Look, Picture};
+use super::plan::{self, Timeline, TransitionLook, FLICKS_PER_SAMPLE};
 use super::sound::{self, ClipSound, SoundSource};
 use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
-use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
-use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
-use crate::media::audio_fx::LoudnessTarget;
-use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
-use std::cell::RefCell;
+use editor_core::{MediaKind, Project, Time};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,197 +49,8 @@ pub type MakeEncoder = Box<dyn FnOnce() -> Result<Box<dyn Encoder>, String> + Se
 
 enum Visual {
     Video(Box<dyn VideoSource>),
-    /// A picture file or a title, in linear light, made once.
-    Still(Arc<Image>),
+    Still(Arc<Picture>),
     Nothing,
-}
-
-/// Draws the frames: every clip's picture with its look (src/render), placed, through its transition, mixed over
-/// what is under it by its blend mode, in linear light as the iPad's compositor does (`Compositor.draw`). Keeps the
-/// files it has open from one frame to the next.
-struct Drawer<'a> {
-    project: &'a Project,
-    folder: &'a Path,
-    size: (usize, usize),
-    /// One frame of the export: a motion blur's shutter is a share of it.
-    frame: Time,
-    luts: LutLibrary,
-    /// By clip id (a compound clip's content has ids of its own, made from the compound clip's).
-    visuals: HashMap<Id, Visual>,
-    stills: HashMap<PathBuf, Arc<Image>>,
-    /// Compound clips' content, as a project and timeline of their own, made once.
-    nested: HashMap<Id, Arc<(Project, Timeline)>>,
-    /// The clips drawn in this frame, so the files of the others are closed.
-    used: HashSet<Id>,
-    missing: HashSet<String>,
-}
-
-impl<'a> Drawer<'a> {
-    fn new(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), frame, luts: LutLibrary::for_media_folder(folder),
-                 visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new() }
-    }
-
-    /// The whole frame at `t` into `canvas` (opaque).
-    fn frame(&mut self, timeline: &Timeline, t: Time, canvas: &mut Image, media: &mut dyn Media) {
-        canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
-        self.used.clear();
-        let project = self.project;
-        self.draw(project, timeline, t, canvas, media);
-        let used = std::mem::take(&mut self.used);
-        self.visuals.retain(|id, _| used.contains(id));
-        self.stills.retain(|_, p| Arc::strong_count(p) > 1);
-        self.used = used;
-    }
-
-    /// A timeline's layers at `t` drawn over `canvas`, lowest first.
-    fn draw(&mut self, project: &Project, timeline: &Timeline, t: Time, canvas: &mut Image, media: &mut dyn Media) {
-        let (w, h) = self.size;
-        for layer in timeline.layers_at(project, t) {
-            let clip = &project.tracks[layer.track].clips[layer.clip];
-            let Some(item) = project.media_item(clip.media_id) else { continue };
-            let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
-            let strength = plan::strength(clip, t) * tr.strength;
-            if !tr.shown || strength <= 0.001 { continue; }
-            let look = ClipLook::read(clip);
-
-            // The clip's own picture, and its width at one file pixel per project pixel (for "Original").
-            let (mut img, original) = match item.kind {
-                // What is drawn so far is its picture.
-                MediaKind::Adjustment => (canvas.clone(), 0.0),
-                // The content drawn on its own, over nothing; the compound clip's settings then apply to it.
-                MediaKind::Sequence => {
-                    let inner = self.nested_for(project, clip);
-                    let mut content = Image::new(w, h);
-                    self.draw(&inner.0, &inner.1, t, &mut content, media);
-                    (content, 0.0)
-                }
-                MediaKind::Audio => continue,
-                MediaKind::Video | MediaKind::Image | MediaKind::Title => {
-                    let Some(img) = self.picture(clip, item, t, media) else { continue };
-                    // A title is drawn the frame's size; a file's own size against the project's.
-                    let original = if item.kind == MediaKind::Title { 1.0 }
-                        else { item.width as f64 / self.project.settings.width.max(1) as f64 };
-                    (img, original)
-                }
-            };
-            if img.is_empty() { continue; }
-            if item.kind == MediaKind::Title {
-                // Its in and out animation moves its picture before anything is drawn on it.
-                let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
-                if !state.is_at_rest() {
-                    let font = TitleLook::read(clip.title.as_ref()).font_size(h as u32);
-                    img = title_motion::animate(&img, &state, font);
-                }
-            }
-
-            // Effects, colour and masks, in the media's own time.
-            let source_time = clip.source_time(t);
-            let scale = render::pixel_scale((img.width as f64, img.height as f64), (w as f64, h as f64), clip.transform.fit, original);
-            render::process(&mut img, &look, source_time, scale, &self.luts);
-
-            // Placed by its (animated) settings, blurred along its own movement when it has a motion blur.
-            let shutter = look.keys.animates_placement().then(|| (self.frame, look.shutter_angle(source_time)));
-            let mut placed = place::motion_blurred(&img, (w, h), t, shutter, |at| look.keys.transform(clip, at), original);
-            drop(img);
-            if let (Some(p), Some(ltr)) = (tr.moving, layer.transition) {
-                match transitions::apply(&placed, ltr.kind, ltr.role == Role::Incoming, p, t) {
-                    Some(moved) => placed = moved,
-                    None => continue,
-                }
-            }
-            if let Some((white, k)) = tr.dip.filter(|d| d.1 > 0.0) {
-                // A masked clip dips only where it shows, so what its masks cut away stays cut away.
-                dip(&mut placed, white, k, !look.masks.is_empty());
-            }
-            if let Some((a, b)) = tr.wipe { wipe(&mut placed, a, b); }
-            if strength < 1.0 {
-                let k = strength as f32;
-                placed.img.px.iter_mut().for_each(|p| *p = p.map(|v| v * k));
-            }
-            // Opacity, fades and dissolves are in the picture's alpha, so they weaken the blend too.
-            blend::blend_onto(canvas, &placed.img, look.blend, placed.area());
-        }
-    }
-
-    /// A file's or title's picture at `t`, in linear light; None when there is none (missing, not decoded yet).
-    fn picture(&mut self, clip: &Clip, item: &MediaItem, t: Time, media: &mut dyn Media) -> Option<Image> {
-        self.used.insert(clip.id);
-        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
-        let path = self.folder.join(&item.file_name);
-        if !self.visuals.contains_key(&clip.id) {
-            let opened = match item.kind {
-                MediaKind::Video => media.video(&path, clip.source_time(t).max(Time::ZERO)).map(Visual::Video),
-                MediaKind::Image => match self.stills.get(&path) {
-                    Some(p) => Ok(Visual::Still(p.clone())),
-                    None => media.still(&path, w.max(h) * 2).map(|p| {
-                        let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
-                        self.stills.insert(path.clone(), img.clone());
-                        Visual::Still(img)
-                    }),
-                },
-                MediaKind::Title => Ok(media.title(&TitleLook::read(clip.title.as_ref()), w, h)
-                    .map(|p| Visual::Still(Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))))
-                    .unwrap_or(Visual::Nothing)),
-                _ => Ok(Visual::Nothing),
-            };
-            let visual = opened.unwrap_or_else(|_| {
-                self.missing.insert(item.file_name.clone());
-                Visual::Nothing
-            });
-            self.visuals.insert(clip.id, visual);
-        }
-        match self.visuals.get_mut(&clip.id)? {
-            Visual::Video(v) => {
-                v.advance(clip.source_time(t));
-                let p = v.picture()?;
-                Some(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))
-            }
-            Visual::Still(img) => Some((**img).clone()),
-            Visual::Nothing => None,
-        }
-    }
-
-    /// A compound clip's content as a timeline of its own: the nested sequence's tracks moved into this timeline's
-    /// time, a multicam's angles that aren't shown hidden (`Project::content_tracks`).
-    fn nested_for(&mut self, project: &Project, clip: &Clip) -> Arc<(Project, Timeline)> {
-        self.nested.entry(clip.id).or_insert_with(|| {
-            let mut inner = project.clone();
-            inner.tracks = project.content_tracks(clip, true, false, ContentIds::Derived).into_iter()
-                .map(|(mut track, plays)| { if !plays { track.hidden = true; } track })
-                .collect();
-            let timeline = Timeline::new(&inner);
-            Arc::new((inner, timeline))
-        }).clone()
-    }
-}
-
-/// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
-fn dip(placed: &mut Placed, white: f32, k: f32, only_where_shown: bool) {
-    let (x0, y0, x1, y1) = placed.area();
-    let k = k.clamp(0.0, 1.0);
-    placed.img.map(|x, y, p| {
-        if x < x0 || x >= x1 || y < y0 || y >= y1 { return p; }
-        if only_where_shown {
-            let a = p[3];
-            [white * k * a + p[0] * (1.0 - k), white * k * a + p[1] * (1.0 - k), white * k * a + p[2] * (1.0 - k), a]
-        } else {
-            [white * k + p[0] * (1.0 - k), white * k + p[1] * (1.0 - k), white * k + p[2] * (1.0 - k), k + p[3] * (1.0 - k)]
-        }
-    });
-}
-
-/// Only the part between two fractions of the frame's width kept (a wipe).
-fn wipe(placed: &mut Placed, from: f64, to: f64) {
-    let w = placed.img.width as f64;
-    let (a, b) = (from * w, to * w);
-    placed.img.map(|x, _, p| {
-        let c = x as f64 + 0.5;
-        if c >= a && c < b { p } else { [0.0; 4] }
-    });
-    placed.bounds.x0 = placed.bounds.x0.max(a as f32);
-    placed.bounds.x1 = placed.bounds.x1.min(b as f32);
 }
 
 /// One frame for the encoder; sent back afterwards so its buffers are used again.
@@ -265,27 +72,6 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
     let total = plan::frame_count(project.duration(), rate);
     if total == 0 { return Err("There is nothing to export: the timeline is empty.".into()); }
     let threads = picture::threads();
-    // The pictures and the sound both read files through `media`, the sound sometimes from inside the mix.
-    let media = RefCell::new(media);
-
-    // With a loudness target the whole mix is measured first (the same mix, read the same way), then exported
-    // through the gain that brings it to the target and the true-peak limiter. The measuring is the first part
-    // of the progress bar.
-    let measuring_share = if settings.loudness_target.is_some() { 0.3 } else { 0.0 };
-    let mut finished_mix = match settings.loudness_target {
-        None => None,
-        Some(target) => {
-            let range = TimeRange::new(Time::ZERO, project.duration());
-            let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
-            let report = mix::measure(project, folder, open, range, &mut |x| shared.set_progress((x * measuring_share) as f32),
-                                      &|| shared.is_cancelled())
-                .map_err(|e| if shared.is_cancelled() { CANCELLED.to_string() } else { e })?;
-            // Silence has no loudness to bring anywhere: left as it is.
-            let gain = crate::media::normalising_gain(&report, target).unwrap_or(0.0);
-            let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
-            Some(FinishedMix::new(OfflineMix::new(project, folder, open), gain, LoudnessTarget::TRUE_PEAK_CEILING))
-        }
-    };
 
     let (to_encoder, packets) = bounded::<Packet>(3);
     let (recycle, recycled) = bounded::<Packet>(4);
@@ -307,66 +93,104 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             encoder.finish()
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
-        let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
-        let mut canvas = Image::new(width as usize, height as usize);
-        let mut finished = Picture::new(width, height);
+        let mut canvas = Picture::new(width, height);
+        let mut visuals: HashMap<(usize, usize), Visual> = HashMap::new();
+        let mut stills: HashMap<PathBuf, Arc<Picture>> = HashMap::new();
+        let mut missing: HashSet<String> = HashSet::new();
         let mut next_sound = 0;
         let mut playing: Vec<ClipSound> = vec![];
         let mut mix: Vec<f32> = vec![];
+        let still_side = width.max(height) * 2;
 
         for n in 0..total {
             if shared.is_cancelled() { break; }
             let t = plan::frame_time(n, rate);
+            let layers = timeline.layers_at(project, t);
+            visuals.retain(|k, _| layers.iter().any(|l| (l.track, l.clip) == *k));
+            stills.retain(|_, p| Arc::strong_count(p) > 1);
 
             // The picture.
-            drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
-            canvas.write_bgra_premultiplied(&mut finished.bgra);
+            canvas.fill([0, 0, 0, 255]);
+            for layer in &layers {
+                let clip = &project.tracks[layer.track].clips[layer.clip];
+                let Some(item) = project.media_item(clip.media_id) else { continue };
+                let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
+                let strength = plan::strength(clip, t) * tr.strength;
+                if !tr.shown || strength <= 0.001 { continue; }
+                let visual = visuals.entry((layer.track, layer.clip)).or_insert_with(|| {
+                    let path = folder.join(&item.file_name);
+                    let opened = match item.kind {
+                        MediaKind::Video => media.video(&path, clip.source_time(t).max(Time::ZERO)).map(Visual::Video),
+                        MediaKind::Image => match stills.get(&path) {
+                            Some(p) => Ok(Visual::Still(p.clone())),
+                            None => media.still(&path, still_side).map(|p| {
+                                let p = Arc::new(p);
+                                stills.insert(path.clone(), p.clone());
+                                Visual::Still(p)
+                            }),
+                        },
+                        MediaKind::Title => {
+                            return media.title(&TitleLook::read(clip.title.as_ref()), width, height)
+                                .map(|p| Visual::Still(Arc::new(p))).unwrap_or(Visual::Nothing);
+                        }
+                        MediaKind::Audio => Ok(Visual::Nothing),
+                    };
+                    opened.unwrap_or_else(|_| {
+                        missing.insert(item.file_name.clone());
+                        Visual::Nothing
+                    })
+                });
+                let picture: &Picture = match visual {
+                    Visual::Video(v) => {
+                        v.advance(clip.source_time(t));
+                        match v.picture() { Some(p) => p, None => continue }
+                    }
+                    Visual::Still(p) => p,
+                    Visual::Nothing => continue,
+                };
+                // A title is drawn the frame's size; a file's own size against the project's, for "Original".
+                let original = if item.kind == MediaKind::Title { 1.0 }
+                    else { item.width as f64 / project.settings.width.max(1) as f64 };
+                let m = plan::placement((picture.width as f64, picture.height as f64), (width as f64, height as f64),
+                                        &clip.transform, original);
+                picture::draw(&mut canvas, picture, &m, &Look { strength: strength as f32, dip: tr.dip, wipe: tr.wipe },
+                              threads);
+            }
 
             // The sound of this frame.
             let s0 = plan::sample_index(t);
             let s1 = plan::sample_index(plan::frame_time(n + 1, rate));
             let until = Time(s1 * FLICKS_PER_SAMPLE);
-            while finished_mix.is_none() && next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
+            while next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
                 let s = sounds[next_sound];
                 next_sound += 1;
                 let clip = &project.tracks[s.track].clips[s.clip];
                 let Some(item) = project.media_item(clip.media_id) else { continue };
                 let from = clip.source_time(s.envelope.first).max(Time::ZERO);
                 let path = folder.join(&item.file_name);
-                let opened = media.borrow_mut().sound(&path, from);
-                match opened {
-                    Ok(source) => {
-                        let track_mix = TrackMix::of(project, &project.tracks[s.track]);
-                        playing.push(ClipSound::with_mix(source, clip, s.envelope, track_mix));
-                    }
+                match media.sound(&path, from) {
+                    Ok(source) => playing.push(ClipSound::new(source, clip, s.envelope)),
                     // A video file that is there but has no sound isn't missing.
                     Err(_) if path.exists() => {}
-                    Err(_) => { drawer.missing.insert(item.file_name.clone()); }
+                    Err(_) => { missing.insert(item.file_name.clone()); }
                 }
             }
-            if let Some(finish) = finished_mix.as_mut() {
-                finish.render(s0, s1, &mut mix);
-            } else {
-                mix.clear();
-                mix.resize((s1 - s0).max(0) as usize * 2, 0.0);
-                for p in &mut playing { p.mix_into(&mut mix, s0); }
-                playing.retain(|p| !p.finished_by(s1));
-            }
+            mix.clear();
+            mix.resize((s1 - s0).max(0) as usize * 2, 0.0);
+            for p in &mut playing { p.mix_into(&mut mix, s0); }
+            playing.retain(|p| !p.finished_by(s1));
 
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0;
-            picture::to_nv12(&finished, &mut packet.nv12, threads);
+            picture::to_nv12(&canvas, &mut packet.nv12, threads);
             sound::to_pcm16(&mix, &mut packet.pcm);
             // The encoder stopped (it failed): its error is the export's.
             if to_encoder.send(packet).is_err() { break; }
-            shared.set_progress(measuring_share as f32 + (0.99 - measuring_share as f32) * (n + 1) as f32 / total as f32);
+            shared.set_progress(0.99 * (n + 1) as f32 / total as f32);
         }
         drop(to_encoder);
-        if let Some(finish) = &finished_mix {
-            drawer.missing.extend(finish.missing().iter().cloned());
-        }
-        let mut names: Vec<String> = drawer.missing.into_iter().collect();
+        let mut names: Vec<String> = missing.into_iter().collect();
         names.sort();
         *shared.missing.lock() = names;
         let result = encoder.join().unwrap_or_else(|_| Err("The encoder stopped unexpectedly.".into()));
@@ -379,7 +203,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 mod tests {
     use super::*;
     use crate::export::{Codec, Quality};
-    use editor_core::{FrameRate, TrackKind, Transition, TransitionKind};
+    use editor_core::{Clip, FrameRate, MediaItem, TrackKind, Transition, TransitionKind};
     use parking_lot::Mutex;
 
     /// Every frame of a file is one flat colour: its blue is the frame's number (at 10 frames a second).
@@ -401,19 +225,8 @@ mod tests {
         fn read(&mut self) -> Option<(i64, Vec<f32>)> { Some((0, vec![0.5; 2 * 48_000 * 60])) }
     }
 
-    /// A 1 kHz sine at half of full scale, on both sides.
-    struct Sine { done: bool }
-    impl SoundSource for Sine {
-        fn rate(&self) -> u32 { 48_000 }
-        fn read(&mut self) -> Option<(i64, Vec<f32>)> {
-            if std::mem::replace(&mut self.done, true) { return None; }
-            let n = 48_000 * 20;
-            Some((0, (0..n * 2).map(|i| 0.5 * ((i / 2) as f32 * std::f32::consts::TAU * 1000.0 / 48_000.0).sin()).collect()))
-        }
-    }
-
     #[derive(Default)]
-    struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
+    struct FakeMedia { opened: Vec<(String, Time)> }
     impl Media for FakeMedia {
         fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
@@ -424,13 +237,12 @@ mod tests {
         fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
         fn sound(&mut self, path: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
-            self.sounds_opened += 1;
-            if self.sine { Ok(Box::new(Sine { done: false })) } else { Ok(Box::new(Tone)) }
+            Ok(Box::new(Tone))
         }
     }
 
     #[derive(Default, Clone)]
-    struct Written { frames: Vec<(i64, i64, u8)>, audio: Vec<(i64, i64, usize, i16)>, pcm: Vec<i16>, finished: bool }
+    struct Written { frames: Vec<(i64, i64, u8)>, audio: Vec<(i64, i64, usize, i16)>, finished: bool }
     struct FakeEncoder(Arc<Mutex<Written>>);
     impl Encoder for FakeEncoder {
         fn video(&mut self, nv12: &[u8], time: i64, duration: i64) -> Result<(), String> {
@@ -438,9 +250,7 @@ mod tests {
             Ok(())
         }
         fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String> {
-            let mut w = self.0.lock();
-            w.audio.push((time, duration, pcm.len(), pcm[0]));
-            w.pcm.extend_from_slice(pcm);
+            self.0.lock().audio.push((time, duration, pcm.len(), pcm[0]));
             Ok(())
         }
         fn finish(self: Box<Self>) -> Result<(), String> { self.0.lock().finished = true; Ok(()) }
@@ -464,133 +274,12 @@ mod tests {
     }
 
     fn export(p: &Project, media: &mut FakeMedia, shared: &Shared) -> (Result<(), String>, Written) {
-        export_to(p, media, shared, None)
-    }
-
-    fn export_to(p: &Project, media: &mut FakeMedia, shared: &Shared, loudness_target: Option<LoudnessTarget>)
-                 -> (Result<(), String>, Written) {
         let written = Arc::new(Mutex::new(Written::default()));
         let w = written.clone();
-        let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
-                                        codec: Codec::H264, loudness_target };
+        let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High, codec: Codec::H264 };
         let result = run(p, Path::new("media"), &settings, media, Box::new(move || Ok(Box::new(FakeEncoder(w)) as Box<dyn Encoder>)), shared);
         let out = written.lock().clone();
         (result, out)
-    }
-
-    /// The frame at `t` as drawn, in linear light.
-    fn drawn(p: &Project, t: Time) -> Image {
-        let mut media = FakeMedia::default();
-        let timeline = Timeline::new(p);
-        let mut drawer = Drawer::new(p, Path::new("media"), 16, 8, p.settings.frame_rate.frame());
-        let mut canvas = Image::new(16, 8);
-        drawer.frame(&timeline, t, &mut canvas, &mut media);
-        canvas
-    }
-
-    /// Counting's blue at 0.55 s of its media (its fifth frame), in linear light.
-    fn blue() -> f32 { crate::render::color::to_linear(100.0 / 255.0) }
-
-    fn close(a: [f32; 4], b: [f32; 4]) -> bool { a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 2e-3) }
-
-    fn add_layer(p: &mut Project, kind: MediaKind) -> Id {
-        p.add_track(TrackKind::Video);
-        let item = MediaItem { id: Default::default(), name: "layer".into(), kind, file_name: String::new(),
-            duration: Time::seconds(10.0), width: 16, height: 8, frame_rate: None, has_audio: false, extra: Default::default() };
-        let clip = Clip::new(item.id, Time::ZERO, Time::seconds(1.0));
-        let id = clip.id;
-        let top = p.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap();
-        p.tracks[top].clips.push(clip);
-        p.media.push(item);
-        id
-    }
-
-    #[test]
-    fn clips_are_drawn_with_their_look_in_linear_light() {
-        let t = Time::seconds(0.55);
-        let mut p = project(&["a.mp4"]);
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
-        // Half opacity lets half of the black through, in linear light (as Core Image mixes).
-        p.tracks[0].clips[0].opacity = 0.5;
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue() / 2.0, 1.0]));
-        // Its colour: +1 stop doubles the light.
-        p.tracks[0].clips[0].opacity = 1.0;
-        p.tracks[0].clips[0].color = serde_json::json!({"exposure": 1});
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, 2.0 * blue(), 1.0]));
-        // A mask that shows only the left half: the right half is black.
-        p.tracks[0].clips[0].color = serde_json::json!({});
-        p.tracks[0].clips[0].masks.push(serde_json::json!({"shape": "rectangle", "centerX": {"value": -0.25, "keyframes": []},
-            "width": {"value": 0.5, "keyframes": []}, "height": {"value": 1, "keyframes": []}, "feather": {"value": 0, "keyframes": []}}));
-        let f = drawn(&p, t);
-        assert!(close(f.at(1, 3), [0.0, 0.0, blue(), 1.0]) && close(f.at(14, 3), [0.0, 0.0, 0.0, 1.0]));
-        // Keyframed position: moved right by half the frame, its left half shows black.
-        p.tracks[0].clips[0].masks.clear();
-        p.tracks[0].clips[0].keyframes = serde_json::json!({"x": [{"time": 0, "value": 0.5}]});
-        let f = drawn(&p, t);
-        assert!(close(f.at(3, 3), [0.0, 0.0, 0.0, 1.0]) && close(f.at(12, 3), [0.0, 0.0, blue(), 1.0]));
-    }
-
-    #[test]
-    fn adjustment_layers_change_what_is_under_them() {
-        let t = Time::seconds(0.55);
-        let mut p = project(&["a.mp4"]);
-        let id = add_layer(&mut p, MediaKind::Adjustment);
-        // With no look it changes nothing.
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
-        let (ti, ci) = p.locate(id).unwrap();
-        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "invert"}));
-        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
-        // At half opacity, halfway.
-        p.tracks[ti].clips[ci].opacity = 0.5;
-        assert!(close(drawn(&p, t).at(3, 3), [0.5, 0.5, 0.5, 1.0]));
-    }
-
-    #[test]
-    fn blend_modes_mix_with_what_is_under() {
-        let t = Time::seconds(0.55);
-        let mut p = project(&["a.mp4"]);
-        // An adjustment layer that turns the picture white, screened: white; multiplied: the picture.
-        let id = add_layer(&mut p, MediaKind::Adjustment);
-        let (ti, ci) = p.locate(id).unwrap();
-        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "flash", "parameters": {"rate": {"value": 0, "keyframes": []},
-            "amount": {"value": 2, "keyframes": []}, "bloom": {"value": 0, "keyframes": []}}}));
-        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("multiply");
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
-        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("darken");
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
-        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("difference");
-        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
-    }
-
-    #[test]
-    fn compound_clips_draw_their_content_then_their_own_look() {
-        let t = Time::seconds(0.55);
-        let mut p = project(&["a.mp4"]);
-        let inner = p.tracks[0].clips[0].id;
-        let compound = p.nest(&[inner], None).unwrap();
-        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
-        let (ti, ci) = p.locate(compound).unwrap();
-        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "invert"}));
-        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
-        // Half its size: the content is drawn small in the middle, black round it.
-        p.tracks[ti].clips[ci].effects.clear();
-        p.tracks[ti].clips[ci].transform.scale = 0.5;
-        let f = drawn(&p, t);
-        assert!(close(f.at(7, 3), [0.0, 0.0, blue(), 1.0]) && close(f.at(1, 1), [0.0, 0.0, 0.0, 1.0]));
-    }
-
-    #[test]
-    fn newer_transitions_and_wipes() {
-        let mut p = project(&["a.mp4", "b.mp4"]);
-        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::SlideLeft, Time::seconds(0.4)));
-        // Halfway through the slide (eased), the incoming clip covers part of the frame from the right.
-        let f = drawn(&p, Time::seconds(1.0));
-        // (The incoming clip starts its media there: blue 0; the outgoing one is at its tenth frame: blue 200.)
-        assert!(f.at(15, 3)[2] < 0.01 && f.at(0, 3)[2] > 0.5, "{:?} {:?}", f.at(15, 3), f.at(0, 3));
-        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::WipeRight, Time::seconds(0.4)));
-        let f = drawn(&p, Time::seconds(1.0));
-        // The wipe shows the incoming clip from the left, half way.
-        assert!(f.at(1, 3)[2] < 0.01 && f.at(14, 3)[2] > 0.5);
     }
 
     #[test]
@@ -614,64 +303,6 @@ mod tests {
         assert!(w.frames[9].2 > w.frames[0].2);
     }
 
-    /// The integrated loudness of exported sound, LUFS.
-    fn loudness_of(pcm: &[i16]) -> f64 {
-        let mut meter = crate::media::audio_fx::LoudnessMeter::new(48_000.0, 2, false, false);
-        let samples: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32767.0).collect();
-        meter.process(&samples);
-        meter.report().integrated.unwrap()
-    }
-
-    #[test]
-    fn a_loudness_target_measures_first_then_brings_the_mix_to_it() {
-        let p = project(&["a.mp4", "b.mp4"]);
-        let mut media = FakeMedia { sine: true, ..Default::default() };
-        let (result, plain) = export_to(&p, &mut media, &Shared::default(), None);
-        assert_eq!(result, Ok(()));
-        assert!((loudness_of(&plain.pcm) - -16.0).abs() > 3.0, "{}", loudness_of(&plain.pcm));
-        assert_eq!(media.sounds_opened, 2);
-
-        let mut media = FakeMedia { sine: true, ..Default::default() };
-        let shared = Shared::default();
-        let (result, w) = export_to(&p, &mut media, &shared, Some(LoudnessTarget::Podcast));
-        assert_eq!(result, Ok(()));
-        // Each file read twice: once to measure, once to export.
-        assert_eq!(media.sounds_opened, 4);
-        assert_eq!(w.pcm.len(), plain.pcm.len());
-        assert!(w.audio.windows(2).all(|p| p[0].0 + p[0].1 == p[1].0));
-        let lufs = loudness_of(&w.pcm);
-        assert!((lufs - -16.0).abs() < 0.5, "{lufs}");
-        assert!(w.pcm.iter().all(|&s| (s as f64 / 32767.0).abs() <= 10f64.powf(-1.0 / 20.0) + 1e-3));
-        assert!(f32::from_bits(shared.progress.load(std::sync::atomic::Ordering::Relaxed)) > 0.9);
-    }
-
-    #[test]
-    fn faders_and_solo_reach_the_export() {
-        let mut p = project(&["a.mp4", "b.mp4"]);
-        p.tracks[0].volume = 0.5;
-        let (_, w) = export(&p, &mut FakeMedia::default(), &Shared::default());
-        // Tone 0.5 times the fader's 0.5, centred.
-        assert!((w.audio[0].3 as i32 - 8192).abs() <= 1, "{}", w.audio[0].3);
-        // Another track soloed: nothing of this one is heard.
-        let mut other = p.tracks[0].clone();
-        other.id = Default::default();
-        other.clips.clear();
-        other.solo = true;
-        p.tracks.push(other);
-        let (_, w) = export(&p, &mut FakeMedia::default(), &Shared::default());
-        assert!(w.audio.iter().all(|a| a.3 == 0));
-    }
-
-    #[test]
-    fn cancelling_while_measuring_stops_the_export() {
-        let p = project(&["a.mp4"]);
-        let shared = Shared::default();
-        shared.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        let (result, w) = export_to(&p, &mut FakeMedia { sine: true, ..Default::default() }, &shared, Some(LoudnessTarget::Streaming));
-        assert_eq!(result, Err(CANCELLED.to_string()));
-        assert!(w.frames.is_empty());
-    }
-
     #[test]
     fn a_missing_file_is_black_and_silent_and_listed() {
         let p = project(&["missing.mp4"]);
@@ -687,7 +318,7 @@ mod tests {
     fn transitions_open_the_incoming_clip_before_its_start() {
         let mut p = project(&["a.mp4", "b.mp4"]);
         p.tracks[0].clips[1].source_start = Time::seconds(2.0);
-        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::CrossDissolve, Time::seconds(0.4)));
+        p.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::CrossDissolve, duration: Time::seconds(0.4) });
         let mut media = FakeMedia::default();
         let (result, _) = export(&p, &mut media, &Shared::default());
         assert_eq!(result, Ok(()));

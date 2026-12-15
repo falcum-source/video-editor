@@ -28,8 +28,8 @@ final class ThumbnailCache {
     /// `completion` is not called when the picture is returned at once.
     @discardableResult
     func image(for item: MediaItem, at time: Time, completion: @escaping (CGImage?) -> Void) -> CGImage? {
-        // Sound, titles, adjustment layers and nested sequences have no picture here (a title's clip shows its words).
-        if item.kind != .video && item.kind != .image {
+        // Sound and titles have no picture here (a title's clip shows its words).
+        if item.kind == .audio || item.kind == .title {
             DispatchQueue.main.async { completion(nil) }
             return nil
         }

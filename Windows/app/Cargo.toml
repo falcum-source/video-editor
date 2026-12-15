@@ -25,13 +25,6 @@ crossbeam-channel = "0.5"
 parking_lot = "0.12"
 # Writing the PNG of `--screenshot`.
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Drawing a clip's colour, effects and masks on all the processor's cores (src/render).
-rayon = "1"
-# Updating itself (src/update): asking GitHub for the newest build over HTTPS (Windows' own TLS, Schannel, with
-# Windows' certificate store), checking the download's SHA-256 and unpacking the zip.
-ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
-sha2 = "0.10"
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]
@@ -41,9 +34,6 @@ windows = { version = "0.61", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_Media_MediaFoundation",
-    # Windows' desktop speech recogniser (SAPI), for automatic captions (src/analysis).
-    "Win32_Media_Speech",
-    "Win32_System_Ole",
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
@@ -61,5 +51,3 @@ windows = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-# The exe's file version, product name and icon (build.rs; only when building for Windows on Windows).
-winresource = "0.1"

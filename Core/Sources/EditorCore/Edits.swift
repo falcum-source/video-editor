@@ -48,8 +48,7 @@ extension Project {
     /// The media's length, or nil when it has none (a picture can be stretched to any length, and so can a freeze
     /// frame).
     func sourceLength(of clip: Clip) -> Time? {
-        guard let item = mediaItem(clip.mediaID), item.kind != .image, item.kind != .title, item.kind != .adjustment,
-              !clip.freeze else { return nil }
+        guard let item = mediaItem(clip.mediaID), item.kind != .image, item.kind != .title, !clip.freeze else { return nil }
         return item.duration
     }
 
@@ -67,7 +66,7 @@ extension Project {
     public static func fits(_ item: MediaItem, on kind: TrackKind) -> Bool {
         switch kind {
         case .video: return item.kind != .audio
-        case .audio: return item.kind == .audio || ((item.kind == .video || item.kind == .sequence) && item.hasAudio)  // never a title
+        case .audio: return item.kind == .audio || (item.kind == .video && item.hasAudio)  // never a title
         }
     }
 
@@ -286,8 +285,7 @@ extension Project {
         let t = try trackIndex(trackID)
         guard Project.fits(item, on: tracks[t].kind) else { throw EditError.wrongTrackKind }
         guard !tracks[t].locked else { throw EditError.trackLocked }
-        try checkPlaceable(item)
-        let length = item.hasNoLength ? Project.stillDuration : item.duration
+        let length = item.kind == .image || item.kind == .title ? Project.stillDuration : item.duration
         let duration = max(frame, settings.frameRate.floor(length))
         var clip = Clip(mediaID: mediaID, start: start, duration: duration)
         clip.transform.fit = settings.defaultFit
@@ -295,7 +293,7 @@ extension Project {
             // A title placed again: the words and look of one already on the timeline.
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
         }
-        guard linkSound, tracks[t].kind == .video, item.kind == .video || item.kind == .sequence, item.hasAudio else {
+        guard linkSound, tracks[t].kind == .video, item.kind == .video, item.hasAudio else {
             return try transact { try $0.placeTogether([(clip, t)], mode: mode)[0] }
         }
         return try transact { p in
@@ -668,22 +666,19 @@ extension Project {
                     out.append("fades longer than the clip on \(track.name)")
                 }
                 if (item.kind == .title) != (clip.title != nil) { out.append("title without words, or words on a non-title") }
-                if item.kind == .video || item.kind == .audio || item.kind == .sequence, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
+                if item.kind == .video || item.kind == .audio, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
                 out += maskProblems(clip, on: track, seen: &masksSeen)
                 out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
-                out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio || item.kind == .sequence
-                                     ? item.duration : nil)
+                out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio ? item.duration : nil)
                 out += analysisProblems(clip, on: track)
                 cursor = clip.end
             }
         }
         out += linkProblems()
-        out += mixerProblems()
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
-        out += nestedProblems()
         return out
     }
 }

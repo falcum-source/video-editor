@@ -157,7 +157,7 @@ extension Project {
     /// The marked part of a video or sound file (all of it where unmarked), in the file's time. nil for a picture,
     /// a title or no such media.
     public func sourceRange(of mediaID: UUID) -> TimeRange? {
-        guard let item = mediaItem(mediaID), item.kind == .video || item.kind == .audio || item.kind == .sequence else { return nil }
+        guard let item = mediaItem(mediaID), item.kind == .video || item.kind == .audio else { return nil }
         let marks = sourceMarks(of: mediaID)
         let start = min(marks?.inPoint ?? .zero, item.duration)
         let end = min(marks?.outPoint ?? item.duration, item.duration)
@@ -191,10 +191,9 @@ extension Project {
             guard !tracks[t].locked else { throw EditError.trackLocked }
         }
         guard v != nil || a != nil else { throw EditError.noSuchTrack }
-        try checkPlaceable(item)
 
         // The part of the media, and the clip's length and speed.
-        let hasLength = item.kind == .video || item.kind == .audio || item.kind == .sequence
+        let hasLength = item.kind == .video || item.kind == .audio
         let marks = sourceMarks(of: mediaID)
         var sourceStart = Time.zero
         var duration: Time

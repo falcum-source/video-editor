@@ -11,15 +11,6 @@ use std::fmt;
 pub enum EditError {
     NoSuchClip, NoSuchTrack, NoSuchMedia, WrongTrackKind, TrackLocked, OutOfRange, LastTrack, NoSound,
     LinkedClipInTheWay, NotLinkable, NothingBefore,
-    /// Nesting (nesting.rs, multicam.rs): nothing to nest; not a compound (or multicam) clip; a sequence would hold
-    /// itself; a compound clip that isn't at normal speed can't be unnested; no such nested sequence.
-    NothingToNest, NotACompoundClip, WouldContainItself, NotSimple, NoSuchSequence,
-    /// A trim tool (roll, slip, slide, ripple trim) can't go even one frame further that way (trim_tools.rs).
-    NoRoom,
-    /// A roll needs a clip that touches the next clip on its track.
-    NoEditPoint,
-    /// Lift, extract and fit to fill need in and out marks on the timeline (marks.rs).
-    NoMarks,
 }
 
 impl fmt::Display for EditError {
@@ -36,14 +27,6 @@ impl fmt::Display for EditError {
             EditError::LinkedClipInTheWay => "A linked clip is in the way.",
             EditError::NotLinkable => "Only clips at the same place and length, on different tracks, can be linked.",
             EditError::NothingBefore => "A transition needs a clip right before this one.",
-            EditError::NothingToNest => "There is nothing to nest.",
-            EditError::NotACompoundClip => "That isn't a compound clip.",
-            EditError::WouldContainItself => "A sequence can't be put inside itself.",
-            EditError::NotSimple => "Set the compound clip back to normal speed first.",
-            EditError::NoSuchSequence => "That nested sequence is no longer there.",
-            EditError::NoRoom => "There's no room to go further that way.",
-            EditError::NoEditPoint => "A roll needs a clip that touches the next one.",
-            EditError::NoMarks => "Set in and out marks on the timeline first.",
         })
     }
 }
@@ -61,7 +44,7 @@ pub enum PlaceMode {
     Overwrite,
 }
 
-pub(crate) type At = (usize, usize);
+type At = (usize, usize);
 
 impl Project {
     /// The length a picture gets when first placed.
@@ -69,21 +52,20 @@ impl Project {
     pub const SPEED_MIN: f64 = 0.05;
     pub const SPEED_MAX: f64 = 20.0;
 
-    pub(crate) fn track_index(&self, id: Id) -> EditResult<usize> {
+    fn track_index(&self, id: Id) -> EditResult<usize> {
         self.tracks.iter().position(|t| t.id == id).ok_or(EditError::NoSuchTrack)
     }
-    pub(crate) fn located(&self, clip_id: Id) -> EditResult<At> { self.locate(clip_id).ok_or(EditError::NoSuchClip) }
+    fn located(&self, clip_id: Id) -> EditResult<At> { self.locate(clip_id).ok_or(EditError::NoSuchClip) }
 
-    /// The media's length, or None when it has none (a picture can be stretched to any length, and so can a
-    /// freeze frame).
-    pub(crate) fn source_length(&self, clip: &Clip) -> Option<Time> {
+    /// The media's length, or None when it has none (a picture can be stretched to any length).
+    fn source_length(&self, clip: &Clip) -> Option<Time> {
         let item = self.media_item(clip.media_id)?;
-        if matches!(item.kind, MediaKind::Image | MediaKind::Title | MediaKind::Adjustment) || clip.freeze { return None; }
+        if item.kind == MediaKind::Image || item.kind == MediaKind::Title { return None; }
         Some(item.duration)
     }
 
     /// How many whole frames of timeline a stretch of media lasts at a speed, with a sliver of slack.
-    pub(crate) fn frames_in(&self, source: Time, speed: f64) -> i64 {
+    fn frames_in(&self, source: Time, speed: f64) -> i64 {
         (((source.0 as f64 + 64.0) / (self.frame().0 as f64 * speed)).floor() as i64).max(0)
     }
 
@@ -96,22 +78,18 @@ impl Project {
     pub fn fits(item: &MediaItem, kind: TrackKind) -> bool {
         match kind {
             TrackKind::Video => item.kind != MediaKind::Audio,
-            // Never a title; a nested sequence's sound like a video's.
-            TrackKind::Audio => item.kind == MediaKind::Audio
-                || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio),
+            TrackKind::Audio => item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio),
         }
     }
 
     pub fn has_sound(&self, clip: &Clip) -> bool {
-        if clip.freeze { return false; }   // a still is silent
         match self.media_item(clip.media_id) {
-            Some(item) => item.kind == MediaKind::Audio
-                || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio),
+            Some(item) => item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio),
             None => false,
         }
     }
 
-    pub(crate) fn transact<T>(&mut self, edit: impl FnOnce(&mut Project) -> EditResult<T>) -> EditResult<T> {
+    fn transact<T>(&mut self, edit: impl FnOnce(&mut Project) -> EditResult<T>) -> EditResult<T> {
         let mut copy = self.clone();
         let result = edit(&mut copy)?;
         *self = copy;
@@ -196,7 +174,6 @@ impl Project {
             if !clip.range().overlaps(&range) { out.push(clip); continue; }
             if clip.start < range.start {
                 let mut left = clip.clone();
-                left.rewindow(Time::ZERO, range.start - clip.start);
                 left.duration = range.start - clip.start;
                 left.fade_out = Time::ZERO;
                 self.clamp_fades(&mut left);
@@ -212,7 +189,7 @@ impl Project {
                         right.link_id = Some(new);
                     }
                 }
-                right.rewindow(range.end() - clip.start, clip.duration);
+                right.source_start = clip.source_time(range.end());
                 right.start = range.end();
                 right.duration = clip.end() - range.end();
                 right.fade_in = Time::ZERO;
@@ -224,7 +201,7 @@ impl Project {
         self.tracks[t].clips = out;
     }
 
-    pub(crate) fn carve(&mut self, ts: &[usize], range: TimeRange) {
+    fn carve(&mut self, ts: &[usize], range: TimeRange) {
         let seed: BTreeSet<usize> = ts.iter().copied().collect();
         let mut cut_links = HashSet::new();
         for &t in &seed {
@@ -241,7 +218,7 @@ impl Project {
 
     /// Puts clips that go together (one link group) each on its track, all at the first one's start. Fails (with
     /// some of it done: callers work on a copy) if a ripple can't be done.
-    pub(crate) fn place_together(&mut self, items: Vec<(Clip, usize)>, mode: PlaceMode) -> EditResult<Vec<Clip>> {
+    fn place_together(&mut self, items: Vec<(Clip, usize)>, mode: PlaceMode) -> EditResult<Vec<Clip>> {
         let Some(first) = items.first().map(|i| i.0.clone()) else { return Ok(vec![]) };
         let ts: Vec<usize> = items.iter().map(|i| i.1).collect();
         if ts.iter().any(|&t| self.tracks[t].locked) { return Err(EditError::TrackLocked); }
@@ -274,7 +251,7 @@ impl Project {
 
     /// Moves every clip that starts at or after `time` on these tracks by `delta`; the tracks of clips linked to
     /// them move along (as Premiere's sync lock).
-    pub(crate) fn ripple_shift(&mut self, seed: &BTreeSet<usize>, time: Time, delta: Time) -> EditResult<()> {
+    fn ripple_shift(&mut self, seed: &BTreeSet<usize>, time: Time, delta: Time) -> EditResult<()> {
         if delta == Time::ZERO { return Ok(()); }
         let mut all = seed.clone();
         let mut queue: Vec<usize> = seed.iter().copied().collect();
@@ -309,8 +286,7 @@ impl Project {
         let t = self.track_index(track_id)?;
         if !Project::fits(&item, self.tracks[t].kind) { return Err(EditError::WrongTrackKind); }
         if self.tracks[t].locked { return Err(EditError::TrackLocked); }
-        self.check_placeable(&item)?;
-        let length = if item.has_no_length() { Project::STILL_DURATION } else { item.duration };
+        let length = if item.kind == MediaKind::Image || item.kind == MediaKind::Title { Project::STILL_DURATION } else { item.duration };
         let duration = self.frame().max(self.settings.frame_rate.floor(length));
         let mut clip = Clip::new(media_id, start, duration);
         clip.transform.fit = self.settings.default_fit;
@@ -319,8 +295,7 @@ impl Project {
                 .and_then(|c| c.title.clone())
                 .or_else(|| Some(crate::title::default_title(&item.name)));
         }
-        let sounding = (item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio;
-        if !(link_sound && self.tracks[t].kind == TrackKind::Video && sounding) {
+        if !(link_sound && self.tracks[t].kind == TrackKind::Video && item.kind == MediaKind::Video && item.has_audio) {
             return self.transact(|p| Ok(p.place_together(vec![(clip, t)], mode)?.remove(0)));
         }
         self.transact(|p| {
@@ -449,15 +424,14 @@ impl Project {
             let Some((t, c)) = self.locate(id) else { continue };
             let clip = self.tracks[t].clips[c].clone();
             let (mut left, mut right) = (clip.clone(), clip.clone());
-            left.rewindow(Time::ZERO, cut - clip.start);
             left.duration = cut - clip.start;
             left.fade_out = Time::ZERO;
             self.clamp_fades(&mut left);
             right.id = Id::new();
             right.renew_effect_ids();
-            right.rewindow(cut - clip.start, clip.duration);
             right.start = cut;
             right.duration = clip.end() - cut;
+            right.source_start = clip.source_time(cut);
             right.fade_in = Time::ZERO;
             right.transition_in = None;
             right.link_id = link;
@@ -488,15 +462,17 @@ impl Project {
         for &(t, c) in &group {
             let clip = &self.tracks[t].clips[c];
             if c > 0 { low = low.max(self.tracks[t].clips[c - 1].end()); }
-            if let Some(length) = self.source_length(clip) {
-                low = low.max(clip.start - Time(self.frames_before(clip, length) * frame.0));
+            if self.source_length(clip).is_some() {
+                low = low.max(clip.start - Time(self.frames_in(clip.source_start, clip.speed) * frame.0));
             }
         }
         let asked = self.tracks[group[0].0].clips[group[0].1].clone();
         let start = self.settings.frame_rate.snap(time).clamped(low, asked.end() - frame);
         for &(t, c) in &group {
             let mut clip = self.tracks[t].clips[c].clone();
-            if self.source_length(&clip).is_some() { clip.rewindow(start - clip.start, clip.duration); }
+            if self.source_length(&clip).is_some() {
+                clip.source_start = (clip.source_start + (start - clip.start).scaled(clip.speed)).max(Time::ZERO);
+            }
             clip.duration = clip.end() - start;
             clip.start = start;
             self.clamp_fades(&mut clip);
@@ -514,7 +490,7 @@ impl Project {
         for &(t, c) in &group {
             let clip = &self.tracks[t].clips[c];
             if let Some(length) = self.source_length(clip) {
-                let limit = clip.start + Time(self.frames_available(clip, length) * frame.0);
+                let limit = clip.start + Time(self.frames_in(length - clip.source_start, clip.speed) * frame.0);
                 high = Some(high.map_or(limit, |h| h.min(limit)));
             }
             let next = self.tracks[t].clips.get(c + 1).map(|n| n.start);
@@ -527,7 +503,6 @@ impl Project {
         self.transact(|p| {
             for &(t, c) in &group {
                 let mut clip = p.tracks[t].clips[c].clone();
-                clip.rewindow(Time::ZERO, end - clip.start);   // a reversed clip ends on another moment
                 clip.duration = end - clip.start;
                 p.clamp_fades(&mut clip);
                 p.tracks[t].clips[c] = clip;
@@ -546,7 +521,6 @@ impl Project {
             let mut clip = self.tracks[t].clips[c].clone();
             let length = self.source_length(&clip)?;
             let source = clip.source_duration();
-            clip.speed_ramp = None;   // one steady speed again (see remap.rs)
             clip.speed = speed.clamp(Project::SPEED_MIN, Project::SPEED_MAX);
             clip.duration = frame.max(rate.snap(source.scaled(1.0 / clip.speed)));
             let left = length - clip.source_start;
@@ -595,10 +569,6 @@ impl Project {
         clip.effects = old.effects.clone(); clip.keyframes = old.keyframes.clone(); clip.audio_effects = old.audio_effects.clone();
         clip.blend_mode = old.blend_mode.clone(); clip.masks = old.masks.clone();
         clip.link_id = old.link_id;
-        // Time remapping goes through its own edits (remap.rs); stabilising is done on the iPad.
-        clip.speed_ramp = old.speed_ramp.clone(); clip.reversed = old.reversed; clip.freeze = old.freeze;
-        clip.slow_motion_quality = old.slow_motion_quality;
-        clip.stabilization = old.stabilization.clone();
         // Titles and colour are changed in the iPad app only for now: kept as they were.
         clip.title = old.title.clone();
         clip.color = old.color.clone();
@@ -631,7 +601,6 @@ impl Project {
         if before.end() != clip.start { return Err(EditError::NothingBefore); }
         let rate = self.settings.frame_rate;
         transition.duration = rate.frame().max(rate.floor(transition.duration.min(before.duration).min(clip.duration)));
-        transition.easing = transition.easing.normalized();
         self.tracks[t].clips[c].transition_in = Some(transition);
         Ok(())
     }
@@ -667,7 +636,7 @@ impl Project {
 
     // MARK: Links
 
-    pub(crate) fn link_locations(&self, link: Id) -> Vec<At> {
+    fn link_locations(&self, link: Id) -> Vec<At> {
         let mut out = vec![];
         for (t, track) in self.tracks.iter().enumerate() {
             for (c, clip) in track.clips.iter().enumerate() { if clip.link_id == Some(link) { out.push((t, c)); } }
@@ -676,7 +645,7 @@ impl Project {
     }
 
     /// A clip and the clips linked to it, the clip itself first. Fails if any of them is on a locked track.
-    pub(crate) fn unlocked_group(&self, clip_id: Id) -> EditResult<Vec<At>> {
+    fn unlocked_group(&self, clip_id: Id) -> EditResult<Vec<At>> {
         let at = self.located(clip_id)?;
         let mut group = vec![at];
         if let Some(link) = self.tracks[at.0].clips[at.1].link_id {
@@ -804,11 +773,10 @@ impl Project {
                 if clip.fade_in < Time::ZERO || clip.fade_out < Time::ZERO || clip.fade_in + clip.fade_out > clip.duration {
                     out.push(format!("fades longer than the clip on {}", track.name))
                 }
-                let has_length = item.has_length();
-                if has_length && clip.source_start + clip.source_duration() > item.duration + Time(128) {
+                if (item.kind == MediaKind::Video || item.kind == MediaKind::Audio)
+                    && clip.source_start + clip.source_duration() > item.duration + Time(128) {
                     out.push(format!("clip runs past its media on {}", track.name))
                 }
-                out.extend(Project::remap_problems(clip, if has_length { Some(item.duration) } else { None }));
             }
         }
         let mut groups: HashMap<Id, Vec<(usize, &Clip)>> = HashMap::new();
@@ -820,14 +788,8 @@ impl Project {
             if clips.iter().map(|c| c.0).collect::<HashSet<_>>().len() != clips.len() { out.push("two linked clips on one track".into()) }
             let first = clips[0].1;
             if clips.iter().any(|(_, c)| c.start != first.start || c.duration != first.duration) { out.push("linked clips out of step".into()) }
-            if clips.iter().any(|(_, a)| clips.iter().any(|(_, b)| a.media_id == b.media_id && !a.plays_same_time(b))) {
-                out.push("linked picture and sound out of sync".into())
-            }
         }
         if self.markers.windows(2).any(|w| w[0].time > w[1].time) { out.push("markers out of order".into()) }
-        out.extend(self.mixer_problems());
-        if let (Some(i), Some(o)) = (self.in_point, self.out_point) { if o <= i { out.push("out mark at or before the in mark".into()) } }
-        out.extend(self.nested_problems());
         out
     }
 }

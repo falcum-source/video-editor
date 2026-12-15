@@ -1,7 +1,5 @@
-//! The picture at the playhead, in the project's shape, and the transport under it. The picture can be drawn at
-//! full, half or quarter size (`PreviewQuality`), and a small readout can show how smoothly it plays.
+//! The picture at the playhead, in the project's shape, and the transport under it.
 
-use super::layout::PreviewQuality;
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::{Frame, FrameServer};
@@ -9,10 +7,9 @@ use editor_core::{Clip, FitMode, MediaKind, Project, Time, TrackKind};
 use egui::{Align2, Color32, FontId, Rect, RichText, TextureHandle, TextureOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const TRANSPORT_HEIGHT: f32 = 30.0;
+const TRANSPORT_HEIGHT: f32 = 52.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
@@ -27,49 +24,6 @@ pub struct Preview {
     /// The picture asked for and since when, while it hasn't come.
     waiting: Option<(PathBuf, Time, Instant)>,
     files: widgets::FileCheck,
-    pub quality: PreviewQuality,
-    /// The playback readout (frames per second, dropped frames) over the picture.
-    pub show_stats: bool,
-    stats: PlaybackStats,
-}
-
-/// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
-#[derive(Default)]
-pub struct PlaybackStats {
-    /// Where the playhead was when playing began.
-    since: Option<Time>,
-    /// When each new picture of the last second or so was shown.
-    shown: VecDeque<Instant>,
-    /// New pictures shown since playing began.
-    count: u64,
-    /// Frames the playhead passed without a new picture for them, since playing began.
-    pub dropped: u64,
-}
-
-impl PlaybackStats {
-    /// Called every time the preview is drawn: `new_picture` when a picture not shown before is.
-    pub fn update(&mut self, playing: bool, playhead: Time, frame: Time, new_picture: bool, now: Instant) {
-        if !playing { self.since = None; return; }
-        if self.since.is_none() {
-            self.count = 0;
-            self.shown.clear();
-        }
-        let from = *self.since.get_or_insert(playhead);
-        if new_picture { self.count += 1; self.shown.push_back(now); }
-        while self.shown.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1)) { self.shown.pop_front(); }
-        let passed = if frame.0 > 0 { ((playhead - from).0.max(0) / frame.0) as u64 } else { 0 };
-        self.dropped = passed.saturating_sub(self.count);
-    }
-
-    /// New pictures a second, over the last second.
-    pub fn fps(&self) -> f64 {
-        match (self.shown.front(), self.shown.back()) {
-            (Some(a), Some(b)) if self.shown.len() > 1 => (self.shown.len() - 1) as f64 / b.duration_since(*a).as_secs_f64().max(1e-3),
-            _ => 0.0,
-        }
-    }
-
-    pub fn playing(&self) -> bool { self.since.is_some() }
 }
 
 /// What the preview shows at a time: the topmost picture (video or still) and the titles above it, lowest first.
@@ -120,26 +74,19 @@ pub fn place_picture(area: Rect, w: f32, h: f32, clip: &Clip) -> Rect {
 }
 
 impl Preview {
-    /// The picture on screen (for the Color panel's scopes).
-    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
-
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
         let full = ui.available_rect_before_wrap();
-        let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
+        let screen = Rect::from_min_max(full.min + egui::vec2(-9.0, 0.0), egui::pos2(full.max.x + 9.0, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
         let aspect = settings.width.max(1) as f32 / settings.height.max(1) as f32;
-        let room = screen.shrink(4.0);
+        let room = screen.shrink(6.0);
         let mut size = egui::vec2(room.width(), room.width() / aspect);
         if size.y > room.height() { size = egui::vec2(room.height() * aspect, room.height()); }
         let area = Rect::from_center_size(room.center(), size.max(egui::vec2(1.0, 1.0)));
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, 0, theme::MONITOR);
         painter.rect_filled(area, 0, Color32::BLACK);
-        let before = self.shown.as_ref().map(Arc::as_ptr);
         self.picture(ui, &painter, area, editor, frames);
-        let new_picture = self.shown.as_ref().map(Arc::as_ptr) != before;
-        self.stats.update(editor.is_playing(), editor.playhead(), editor.project().frame(), new_picture, Instant::now());
-        if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
@@ -175,7 +122,7 @@ impl Preview {
             return;
         }
         let source = clip.source_time(t);
-        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        let width = (area.width() * ui.ctx().pixels_per_point()).clamp(64.0, 3840.0) as u32;
         let frame = frames.frame(&path, source, editor.is_playing(), width);
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
@@ -205,26 +152,6 @@ impl Preview {
         let alpha = clip_alpha(clip, t);
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.with_clip_rect(area).image(tex.id(), rect, uv, Color32::WHITE.gamma_multiply(alpha));
-    }
-}
-
-impl Preview {
-    /// The readout in the picture's top-left corner: pictures a second, frames dropped since playing began, and the
-    /// size pictures are decoded at.
-    fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
-        let fps = editor.project().settings.frame_rate.per_second();
-        let lines = if self.stats.playing() {
-            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame", self.stats.fps(), fps, self.stats.dropped,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 })
-        } else {
-            "Paused\nplay to measure".to_string()
-        };
-        let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {}", f.width, f.height, self.quality.title())).unwrap_or_default();
-        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 220.0);
-        let at = screen.min + egui::vec2(8.0, 8.0);
-        painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 3, Color32::from_black_alpha(170));
-        let colour = if self.stats.dropped > 0 && self.stats.playing() { theme::AMBER } else { theme::TEXT };
-        painter.galley(at, galley, colour);
     }
 }
 
@@ -268,16 +195,17 @@ struct TransportFit {
     frame_steps: bool,
 }
 
-const PLAY_SIZE: f32 = 26.0;
-const METER_WIDTH: f32 = 12.0;
+const PLAY_SIZE: f32 = 44.0;
+const METER_WIDTH: f32 = 14.0;
 
 impl TransportFit {
-    const ALL: [TransportFit; 5] = [
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: true, centred: true, frame_steps: true },
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: false, centred: true, frame_steps: true },
-        TransportFit { button: 24.0, gap: 2.0, timecode_size: 13.0, total: false, centred: false, frame_steps: true },
-        TransportFit { button: 22.0, gap: 0.0, timecode_size: 12.0, total: false, centred: false, frame_steps: false },
-        TransportFit { button: 20.0, gap: 0.0, timecode_size: 11.0, total: false, centred: false, frame_steps: false },
+    const ALL: [TransportFit; 6] = [
+        TransportFit { button: 38.0, gap: 4.0, timecode_size: 16.0, total: true, centred: true, frame_steps: true },
+        TransportFit { button: 38.0, gap: 4.0, timecode_size: 16.0, total: false, centred: true, frame_steps: true },
+        TransportFit { button: 38.0, gap: 4.0, timecode_size: 16.0, total: false, centred: false, frame_steps: true },
+        TransportFit { button: 32.0, gap: 2.0, timecode_size: 14.0, total: false, centred: false, frame_steps: true },
+        TransportFit { button: 32.0, gap: 2.0, timecode_size: 14.0, total: false, centred: false, frame_steps: false },
+        TransportFit { button: 28.0, gap: 0.0, timecode_size: 12.0, total: false, centred: false, frame_steps: false },
     ];
 
     fn controls_width(&self) -> f32 {
@@ -289,7 +217,7 @@ impl TransportFit {
 
     /// Where the controls start, if this fits in `width` with a timecode `left` wide.
     fn place(&self, width: f32, left: f32) -> Option<f32> {
-        let margin = 8.0;
+        let margin = 10.0;
         let controls = self.controls_width();
         let right = self.right_width();
         if self.centred {
@@ -312,20 +240,20 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let measure = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_string(), FontId::monospace(size), Color32::WHITE).size().x;
     let mut chosen = (TransportFit::ALL[TransportFit::ALL.len() - 1], 0.0);
     for fit in TransportFit::ALL {
-        let left = measure(&now, fit.timecode_size) + 8.0 + if fit.total { measure(&total, 11.0) } else { 0.0 };
+        let left = measure(&now, fit.timecode_size) + if fit.total { measure(&total, 12.0) } else { 0.0 };
         if let Some(x) = fit.place(rect.width(), left) { chosen = (fit, x); break; }
         chosen = (fit, left + 6.0);
     }
     let (fit, x) = chosen;
 
     let row = |r: Rect, ui: &mut egui::Ui| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let mut left = row(rect.shrink2(egui::vec2(8.0, 0.0)), ui);
+    let mut left = row(rect, ui);
     let tc = left.label(RichText::new(now).monospace().size(fit.timecode_size).color(theme::ACCENT))
         .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
     tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", rate.timecode(editor.playhead()))));
     if fit.total {
         left.add_space(-left.spacing().item_spacing.x);
-        left.label(RichText::new(total).monospace().size(11.0).color(theme::TEXT_DIM)).on_hover_text("The length of the project");
+        left.label(RichText::new(total).monospace().size(12.0).color(theme::TEXT_DIM)).on_hover_text("The length of the project");
     }
 
     let controls = Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2(fit.controls_width(), rect.height()));
@@ -341,10 +269,10 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     if transport_button(&mut c, icons::LAST, "Next marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
     if transport_button(&mut c, icons::SKIP_FORWARD, "Go to the end (End)", true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     level_meter(&mut right, editor.levels());
-    right.add_space(6.0);
+    right.add_space(8.0);
     let redo_tip = editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
     if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }
     let undo_tip = editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
@@ -352,8 +280,8 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
 }
 
 fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { theme::TEXT_DIM }))
-        .frame_when_inactive(false).min_size(egui::vec2(width, theme::CONTROL)));
+    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(18.0).color(if enabled { colour } else { theme::TEXT_DIM }))
+        .frame_when_inactive(false).min_size(egui::vec2(width, theme::TOUCH)));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     r.on_hover_text(label)
 }
@@ -368,24 +296,24 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
     // The play triangle looks centred a little right of the middle.
     let nudge = if playing { 0.0 } else { 1.5 };
-    p.text(rect.center() + egui::vec2(nudge * 0.6, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(13.0), theme::ACCENT);
+    p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
+        FontId::proportional(20.0), theme::ACCENT);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }
 
 /// Two thin bars, left and right, showing how loud the sound is while playing.
 fn level_meter(ui: &mut egui::Ui, (l, r): (f32, f32)) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(METER_WIDTH, 22.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 36.0), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, "Sound level"));
     let painter = ui.painter_at(rect);
     for (i, level) in [l, r].into_iter().enumerate() {
-        let bar = Rect::from_min_size(rect.min + egui::vec2(i as f32 * 7.0, 0.0), egui::vec2(5.0, rect.height()));
-        painter.rect_filled(bar, 1, theme::RAISED);
+        let bar = Rect::from_min_size(rect.min + egui::vec2(i as f32 * 8.0, 0.0), egui::vec2(6.0, rect.height()));
+        painter.rect_filled(bar, 2, theme::RAISED);
         let h = bar.height() * level.clamp(0.0, 1.0);
         let fill = Rect::from_min_max(egui::pos2(bar.min.x, bar.max.y - h), bar.max);
         let colour = if level > 0.9 { theme::DANGER } else if level > 0.7 { Color32::from_rgb(240, 200, 60) } else { Color32::from_rgb(70, 200, 110) };
-        painter.rect_filled(fill, 1, colour);
+        painter.rect_filled(fill, 2, colour);
     }
 }
 
@@ -430,24 +358,6 @@ mod tests {
         assert!((clip_alpha(&c, Time::seconds(10.5)) - 0.25).abs() < 1e-4);
         assert!((clip_alpha(&c, Time::seconds(11.5)) - 0.5).abs() < 1e-4);
         assert!((clip_alpha(&c, Time::seconds(13.0)) - 0.25).abs() < 1e-4);
-    }
-
-    #[test]
-    fn playback_stats_count_dropped_frames() {
-        let mut s = PlaybackStats::default();
-        let frame = FrameRate::FPS30.frame();
-        let t0 = Instant::now();
-        s.update(true, Time::ZERO, frame, true, t0);
-        // Ten frames later, only five new pictures came.
-        for i in 1..=4 { s.update(true, Time(frame.0 * i * 2), frame, true, t0 + Duration::from_millis(66 * i as u64)); }
-        s.update(true, Time(frame.0 * 10), frame, false, t0 + Duration::from_millis(333));
-        assert_eq!(s.dropped, 5);
-        assert!(s.fps() > 10.0 && s.fps() < 20.0, "{}", s.fps());
-        // Pausing starts the count afresh next time.
-        s.update(false, Time(frame.0 * 10), frame, false, t0);
-        assert!(!s.playing());
-        s.update(true, Time(frame.0 * 10), frame, true, t0);
-        assert_eq!(s.dropped, 0);
     }
 
     #[test]

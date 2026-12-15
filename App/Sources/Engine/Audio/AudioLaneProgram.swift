@@ -12,9 +12,6 @@ struct AudioLaneProgram: Sendable {
         let clip: Clip
         /// The clip's switched-on audio effects, in order.
         let effects: [AudioEffect]
-        /// Gain past what the mix's volume ramps can give (they stop at 1): the clip's loudest point over 1, times
-        /// its track's fader and the master (`CompositionBuilder`). 1 for none.
-        var boost: Float = 1
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
@@ -22,25 +19,17 @@ struct AudioLaneProgram: Sendable {
 
     /// In time order, never overlapping.
     private(set) var pieces: [Piece] = []
-    /// The lane's track's pan (Mixer.swift), applied to the first two channels.
-    var pan: Double = 0
-    /// Where the lane's levels go for the meters (`AudioMeterBus`), during playback.
-    var meters: AudioMeterBus? = nil
-    var meterSlot: Int? = nil
 
     var isEmpty: Bool { pieces.isEmpty }
-    /// Whether the lane needs an effects tap at all: effects, gain over 1, pan or meters.
-    var needsTap: Bool { !pieces.isEmpty || pan != 0 || (meters != nil && meterSlot != nil) }
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
-    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1) {
+    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero) {
         let effects = clip.audioEffects.filter(\.enabled)
-        let boost = boost.isFinite ? Float(max(boost, 0)) : 1
-        guard !effects.isEmpty || boost != 1 else { return }
+        guard !effects.isEmpty else { return }
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost))
+        pieces.append(Piece(range: range, clip: clip, effects: effects))
         pieces.sort { $0.range.start < $1.range.start }
     }
 }
@@ -95,8 +84,6 @@ final class AudioLaneRenderer {
             let n = min(frames - i, max(1, samples(from: t, to: pieces[p].range.end, flicksPerSample)))
             for c in 0..<count { stretch[c] = channels[c] + i }
             let sourceTime = pieces[p].sourceTime(at: t)
-            let boost = pieces[p].boost
-            if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
             i += n
         }

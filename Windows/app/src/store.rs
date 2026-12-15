@@ -72,47 +72,12 @@ impl Store {
         save(folder, &project)
     }
 
-    /// A copy of a project, with its media, under a new id and `name`. Gives the copy's folder.
-    pub fn duplicate(&self, folder: &Path, name: &str) -> Result<PathBuf, String> {
-        let mut project = open(folder)?;
-        project.id = editor_core::Id::new();
-        project.name = name.to_string();
-        let copy = self.root.join(project.id.to_string());
-        copy_folder(&media_folder(folder), &media_folder(&copy)).map_err(|e| friendly("Couldn't copy the project's media", &e))?;
-        if let Err(e) = save(&copy, &project) {
-            let _ = fs::remove_dir_all(&copy);
-            return Err(e);
-        }
-        Ok(copy)
-    }
-
     /// Deletes the project and its copied media.
     pub fn delete(&self, folder: &Path) -> Result<(), String> {
         // Only ever a folder inside the projects folder.
         if folder.parent() != Some(self.root.as_path()) { return Err("That isn't a project folder.".into()); }
         fs::remove_dir_all(folder).map_err(|e| friendly("Couldn't delete the project", &e))
     }
-}
-
-/// Copies a folder's files and folders into another (made if needed). A missing source is an empty folder.
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    let Ok(entries) = fs::read_dir(from) else { return Ok(()) };
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.is_dir() { copy_folder(&path, &to.join(e.file_name()))?; } else { fs::copy(&path, to.join(e.file_name()))?; }
-    }
-    Ok(())
-}
-
-/// The bytes a folder and everything in it take on disk.
-pub fn folder_size(folder: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(folder) else { return 0 };
-    entries.flatten().map(|e| match e.metadata() {
-        Ok(m) if m.is_dir() => folder_size(&e.path()),
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    }).sum()
 }
 
 pub fn media_folder(project_folder: &Path) -> PathBuf { project_folder.join(MEDIA_FOLDER) }
@@ -168,7 +133,7 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
     // A cut in the beach clip, with a cross dissolve where its halves meet.
     let first = p.tracks[0].clips[0].id;
     let (_, right) = p.split(first, secs(5.0)).map_err(fail)?;
-    p.set_transition(right, Some(Transition::new(TransitionKind::CrossDissolve, secs(1.0)))).map_err(fail)?;
+    p.set_transition(right, Some(Transition { kind: TransitionKind::CrossDissolve, duration: secs(1.0) })).map_err(fail)?;
     // A title on a track above the pictures.
     let v2 = p.add_track(TrackKind::Video);
     let words = p.insert(title.id, v2, secs(1.0), PlaceMode::NearestFree, false).map_err(fail)?;
@@ -268,21 +233,6 @@ mod tests {
         assert!(!folder.join("project.json.saving").exists());
         store.delete(&folder).unwrap();
         assert!(store.list().is_empty());
-        let _ = fs::remove_dir_all(&store.root);
-    }
-
-    #[test]
-    fn duplicate_copies_media_under_a_new_id() {
-        let store = Store::at(temp_root("dup"));
-        let (folder, project) = store.create("Trip").unwrap();
-        fs::write(media_folder(&folder).join("a.mp4"), b"12345").unwrap();
-        let copy = store.duplicate(&folder, "Trip copy").unwrap();
-        let copied = open(&copy).unwrap();
-        assert_eq!(copied.name, "Trip copy");
-        assert_ne!(copied.id, project.id);
-        assert_eq!(fs::read(media_folder(&copy).join("a.mp4")).unwrap(), b"12345");
-        assert_eq!(store.list().len(), 2);
-        assert!(folder_size(&copy) >= 5);
         let _ = fs::remove_dir_all(&store.root);
     }
 

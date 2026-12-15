@@ -18,27 +18,6 @@ public struct EffectParameter: Hashable, Sendable {
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
-    // Gaming and short-form effects (their names and settings: GamingEffects.swift).
-    case cameraShake, rgbSplit, glitch, zoomPunch, flash, vhs, radialBlur, mirror, kaleidoscope, outlineGlow
-    case lensDistortion, posterize, invert, letterbox
-    /// Cuts people (or any subject) out of the picture (BackgroundRemoval.swift).
-    case removeBackground
-    /// An effect this version doesn't know (saved by a newer one). It changes nothing and is kept as it was saved;
-    /// never offered (`allCases` leaves it out) and can't be added.
-    case unsupported
-
-    /// Every effect that can be added, in the order to offer them (without `unsupported`).
-    public static let allCases: [EffectKind] = [
-        .motionBlur, .gaussianBlur, .directionalBlur, .sharpen, .vignette, .glow, .chromaKey, .filmGrain, .pixelate,
-        .cameraShake, .rgbSplit, .glitch, .zoomPunch, .flash, .vhs, .radialBlur, .mirror, .kaleidoscope,
-        .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .removeBackground,
-    ]
-
-    // A name this version doesn't know opens as `unsupported` instead of making the whole project unreadable.
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = EffectKind(rawValue: raw) ?? .unsupported
-    }
 
     public var title: String {
         switch self {
@@ -51,7 +30,6 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
         case .chromaKey: return "Chroma key"
         case .filmGrain: return "Film grain"
         case .pixelate: return "Pixelate"
-        default: return gamingTitle ?? "Effect from a newer version"
         }
     }
 
@@ -86,8 +64,6 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
                     P(key: "size", title: "Size", range: 0.5...4, defaultValue: 1)]
         case .pixelate:
             return [P(key: "size", title: "Size", range: 1...200, defaultValue: 20, unit: "px")]
-        default:
-            return gamingParameters ?? []
         }
     }
 
@@ -101,9 +77,6 @@ public struct Effect: Identifiable, Hashable, Codable, Sendable {
     public var enabled: Bool
     /// Every key of `kind.parameters`, nothing else.
     public var parameters: [String: Animatable]
-    /// For an `unsupported` effect: the kind's name as saved, written back unchanged (with its settings) so a newer
-    /// version finds it again.
-    public private(set) var savedKind: String? = nil
 
     /// All settings at their defaults.
     public init(id: UUID = UUID(), kind: EffectKind) {
@@ -124,25 +97,10 @@ public struct Effect: Identifiable, Hashable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
-        let raw = try c.decode(String.self, forKey: .kind)
-        kind = EffectKind(rawValue: raw) ?? .unsupported
+        kind = try c.decode(EffectKind.self, forKey: .kind)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        if kind == .unsupported {
-            // Kept as saved (settings whose values don't decode are left out): nothing reads them here.
-            savedKind = raw
-            parameters = (try? c.decodeIfPresent([String: Animatable].self, forKey: .parameters)) ?? [:]
-            return
-        }
         let saved = try c.decodeIfPresent([String: Animatable].self, forKey: .parameters) ?? [:]
         parameters = Dictionary(uniqueKeysWithValues: kind.parameters.map { ($0.key, saved[$0.key] ?? Animatable(value: $0.defaultValue)) })
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(kind == .unsupported ? (savedKind ?? kind.rawValue) : kind.rawValue, forKey: .kind)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(parameters, forKey: .parameters)
     }
 }
 
@@ -173,7 +131,6 @@ extension Project {
         let at = try located(clipID)
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
         guard tracks[at.track].kind == .video else { throw EditError.wrongTrackKind }
-        guard kind != .unsupported else { throw EditError.outOfRange }
         let effect = Effect(kind: kind)
         tracks[at.track].clips[at.clip].effects.append(effect)
         return effect
@@ -275,8 +232,6 @@ extension Project {
         if track.kind == .audio, !clip.effects.isEmpty { out.append("effects on a sound clip on \(track.name)") }
         for effect in clip.effects {
             if !seen.insert(effect.id).inserted { out.append("effect id used twice") }
-            // Kept as a newer version saved it; its settings are that version's business.
-            if effect.kind == .unsupported { continue }
             if Set(effect.parameters.keys) != Set(effect.kind.parameters.map(\.key)) {
                 out.append("effect \(effect.kind.rawValue) with the wrong settings on \(track.name)")
             }
