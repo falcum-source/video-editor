@@ -5,7 +5,8 @@ import UIKit
 // What the screens asked for (pull requests #1 and #3): playback, the preview, thumbnails and how the app starts,
 // without the screens touching AVFoundation or the files themselves.
 extension EditorModel {
-    /// The editor the app opens with. With `demo` (the launch argument `-demo`): a sample project in a store of its
+    /// The editor the app opened with before the projects list (kept while the screens still start this way; the
+    /// list's way is `AppSession.launch(demo:)`). With `demo` (the launch argument `-demo`): a sample project in a store of its
     /// own in a new temporary folder, so nothing the user made is read or changed. Otherwise the project saved most
     /// recently, or a new one when there is none. If the sample can't be made, an empty project, with `message`
     /// saying why.
@@ -27,7 +28,9 @@ extension EditorModel {
         }
         let store = ProjectStore.shared
         store.reload()
-        if let latest = store.projects.first { return EditorModel(project: latest, store: store) }
+        if let latest = store.summaries.first, let project = try? store.open(latest.id) {
+            return EditorModel(project: project, store: store)
+        }
         if let made = try? store.create(name: "Untitled") { return EditorModel(project: made, store: store) }
         // Couldn't even write a new project (the disk is full…): edit it anyway; saving says what is wrong.
         return EditorModel(project: Project(name: "Untitled"), store: store)
