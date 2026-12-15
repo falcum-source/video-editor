@@ -28,11 +28,11 @@ extension EditorModel {
 
     // MARK: Nesting
 
-    /// Turns clips (default: the selected clip, with its linked clips) into one compound clip, which is then
+    /// Turns clips (default: the selected clips, with their linked and grouped clips) into one compound clip, which is then
     /// selected. False when there is nothing to nest or a track is locked.
     @discardableResult
     func nestSelection(_ clipIDs: [UUID] = [], name: String? = nil) -> Bool {
-        let ids = clipIDs.isEmpty ? selection.map { [$0] } ?? [] : clipIDs
+        let ids = clipIDs.isEmpty ? selectedIDs : clipIDs
         guard !ids.isEmpty else { return false }
         var made: UUID?
         snapshotBefore("Nest")

@@ -48,6 +48,11 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [destinova]
               public.mime-type: [application/vnd.destinova.project+zip]
+          # Clips copied in the editor (EditorCore's Clipboard.swift), on the system clipboard and in drags
+          # between the app's windows (EditorModel+Clipboard.swift).
+          - UTTypeIdentifier: com.destinova.studio.clips
+            UTTypeDescription: Destinova Studio Clips
+            UTTypeConformsTo: [public.data]
         CFBundleDocumentTypes:
           - CFBundleTypeName: Destinova Studio Project
             CFBundleTypeRole: Editor
