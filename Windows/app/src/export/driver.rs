@@ -265,7 +265,7 @@ mod tests {
         for f in files {
             let item = MediaItem { id: Default::default(), name: f.to_string(), kind: MediaKind::Video,
                 file_name: f.to_string(), duration: Time::seconds(10.0), width: 16, height: 8, frame_rate: None,
-                has_audio: true };
+                has_audio: true, extra: Default::default() };
             p.tracks[0].clips.push(Clip::new(item.id, at, Time::seconds(1.0)));
             at += Time::seconds(1.0);
             p.media.push(item);

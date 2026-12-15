@@ -327,6 +327,9 @@ public final class EditorSession {
         case .noSuchMask: return "That mask is no longer there."
         case .linkedClipInTheWay: return "A linked clip is in the way."
         case .notLinkable: return "Only clips at the same place and length, on different tracks, can be linked."
+        case .noRoom: return "There's no room to go further that way."
+        case .noEditPoint: return "A roll needs a clip that touches the next one."
+        case .noMarks: return "Set in and out marks on the timeline first."
         }
     }
 

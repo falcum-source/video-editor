@@ -614,7 +614,7 @@ impl Project {
     }
 
     pub fn add_marker(&mut self, time: Time, name: &str, color: MarkerColor) -> Marker {
-        let marker = Marker { id: Id::new(), time: self.settings.frame_rate.snap(time).max(Time::ZERO), name: name.into(), color };
+        let marker = Marker { id: Id::new(), time: self.settings.frame_rate.snap(time).max(Time::ZERO), name: name.into(), color, extra: Default::default() };
         self.markers.push(marker.clone());
         self.markers.sort_by_key(|m| m.time);
         marker

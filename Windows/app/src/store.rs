@@ -118,8 +118,7 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
     let secs = |s: f64| Time::seconds(s);
     let item = |name: &str, kind: MediaKind, file: &str, length: f64, w: i64, h: i64, audio: bool| MediaItem {
         id: Id::new(), name: name.into(), kind, file_name: file.into(), duration: secs(length), width: w, height: h,
-        frame_rate: if kind == MediaKind::Video { Some(FrameRate::FPS30) } else { None }, has_audio: audio,
-    };
+        frame_rate: if kind == MediaKind::Video { Some(FrameRate::FPS30) } else { None }, has_audio: audio, extra: Default::default() };
     let mut p = Project::new("Demo project");
     let beach = item("Beach", MediaKind::Video, "Beach.mp4", 12.0, 1920, 1080, true);
     let city = item("City at night", MediaKind::Video, "City at night.mp4", 6.0, 1920, 1080, false);

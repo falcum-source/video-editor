@@ -326,7 +326,7 @@ mod tests {
     fn project_with(clips: &[(f64, f64)]) -> Project {
         let mut p = Project::new("Test");
         let item = MediaItem { id: Default::default(), name: "v".into(), kind: MediaKind::Video, file_name: "v.mp4".into(),
-            duration: s(100.0), width: 1920, height: 1080, frame_rate: None, has_audio: true };
+            duration: s(100.0), width: 1920, height: 1080, frame_rate: None, has_audio: true, extra: Default::default() };
         let id = item.id;
         p.media.push(item);
         for &(start, len) in clips { p.tracks[0].clips.push(Clip::new(id, s(start), s(len))); }

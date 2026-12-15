@@ -420,8 +420,7 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
     let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shown);
     Ok(MediaItem {
         id: Id::new(), name, kind: probe.kind, file_name, duration: probe.duration, width: probe.width,
-        height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio,
-    })
+        height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio, extra: Default::default() })
 }
 
 /// What the sound player plays: every clip on an audio track and every video clip that plays its own sound,
@@ -496,8 +495,7 @@ mod tests {
     fn item(kind: MediaKind, secs: i64, has_audio: bool) -> MediaItem {
         MediaItem {
             id: Id::new(), name: "x".into(), kind, file_name: format!("{:?}.file", kind), duration: Time(secs * Time::PER_SECOND),
-            width: 1920, height: 1080, frame_rate: Some(FrameRate::FPS30), has_audio,
-        }
+            width: 1920, height: 1080, frame_rate: Some(FrameRate::FPS30), has_audio, extra: Default::default() }
     }
 
     fn temp_editor(project: Project) -> Editor {
