@@ -27,6 +27,7 @@ struct EditorView: View {
 
     @State private var browsePhotos = true
     @State private var compactBrowser: Bool?
+    @State private var showPlaybackStats = false
 
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
@@ -181,7 +182,12 @@ struct EditorView: View {
                 }
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if panel == .monitor {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: note)
+                    .layoutPriority(1)
+            } else {
+                Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
         .lineLimit(1)
         .padding(.trailing, 10)
@@ -287,7 +293,7 @@ struct EditorView: View {
                    !model.project.tracks[location.track].locked {
                     ClipLinkAction(model: model, clip: clip, compact: true)
                 }
-                layoutMenu(docked: docked, horizontal: horizontal)
+                layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
             }
             if !docked && (tab == .effects || tab == .controls) {
                 if showingBoth {
@@ -308,7 +314,7 @@ struct EditorView: View {
         model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
     }
 
-    private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
+    private func layoutMenu(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
         Menu {
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(cannotLeaveProject)
@@ -323,6 +329,9 @@ struct EditorView: View {
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
+            if !docked && (compact || showBrowser) {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
+            }
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
@@ -371,6 +380,13 @@ struct EditorView: View {
             }
         }
         .clipped()
+        .overlay(alignment: .topLeading) {
+            if showPlaybackStats && model.isOpen && !model.project.isEmpty {
+                PlaybackStatsOverlay(model: model)
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var mediaList: some View {
