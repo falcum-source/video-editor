@@ -58,9 +58,9 @@ how they stay out of each other's way. Read all of it before changing anything.
 - Nothing in commits, code or pull requests about which AI model wrote it.
 
 ## The plan
-1. Core editor (in progress, Claude): tracks, cut, trim, split, move, snap, undo, projects that save, preview,
+1. Core editor (done): tracks, cut, trim, split, move, snap, undo, projects that save, preview,
    export.
-2. Picture and sound: transitions, titles, colour, volume and fades, waveforms, voice-over.
+2. Picture and sound (in progress): transitions, titles, colour, volume and fades, waveforms, voice-over.
 3. Pro tools: keyframes, masks, green screen, blend modes, audio effects.
 4. HDR, ProRes, proxies, multi-camera, tracking, captions.
 
@@ -79,22 +79,32 @@ how they stay out of each other's way. Read all of it before changing anything.
   every new screen.
 
 ## ChatGPT's work list
-One pull request each, in order. The screens in `App/Sources/UI` now are a bare placeholder so the app builds:
-replace them.
-1. The editor screen's layout: preview on top, transport row (timecode, play/pause, to start, undo, redo), tool row
-   (add media, split at playhead, delete, ripple delete, add track, export), timeline below. On an iPad in
-   landscape, the media list sits beside the preview.
-2. The timeline view (UIKit): ruler with timecode, track rows with headers (name, mute, hide, lock), clips with
-   their name, thumbnails (`model.thumbnails`) and, for anything with sound, its waveform (`model.waveforms`, drawn
-   from `Waveform.peaks(in:count:)` with one column per point), fixed playhead, scroll to scrub, pinch to zoom, tap
-   to select.
-3. Timeline gestures: long-press and drag a clip (along its track and to other tracks of its kind, snapping to
-   `project.snapPoints`), trim handles on the selected clip, all as one undo step each.
-4. The clip inspector: speed, volume, mute, opacity, scale, position, rotation, and the clip actions duplicate
-   and detach audio (`Project.duplicate`, `Project.detachAudio` through `model.edit`). Track headers: move a track
-   up or down (`Project.moveTrack`).
-5. Projects screen: grid with name and length, new project (name, shape 16:9 / 9:16 / 1:1 / 4:5, frame rate,
-   1080p or 4K), rename, delete.
-6. Export sheet: quality, progress with cancel, then share or save.
+Stage 1 (layout, timeline, gestures, inspector, projects, export) is done. Stage 2: one pull request each, in
+order. The engine for all of it is on `main` (`Core/Sources/EditorCore/Looks.swift`,
+`App/Sources/Engine/EditorModel+Looks.swift`); every change is one undo step through the model.
+1. Fades: on the selected clip, two small handles in its top corners that drag the fade in and fade out
+   (`model.adjustSelection("Fade") { $0.fadeIn = … }`, inside `beginDrag`/`endDrag`), drawn as a slope over the
+   clip; the same two values as sliders in the inspector. The core keeps them inside the clip, on frames.
+2. Transitions: where two clips touch (`model.canHaveTransition(clipID)` for the later one), a small button on
+   the cut. It opens a picker with `TransitionKind.allCases` (`.title` is the name to show) and a length; apply with
+   `model.setTransition(Transition(kind:duration:), for: clipID)`, remove with `nil`. Draw each played transition
+   on the timeline from `model.playedTransitions(onTrack:)` (its `window` is where it plays). Read
+   `clip.transitionIn` back for the length it got.
+3. Colour: an inspector section for the selected video, picture or title clip: exposure (−3…3), contrast (0…2),
+   saturation (0…2), temperature (−1…1), tint (−1…1), each with a reset, and a reset-all
+   (`$0.color = .identity`). All through `model.adjustSelection("Colour") { $0.color.exposure = … }`.
+4. Titles: an "Add title" tool (`model.addTitle()`, which places and selects it). A title clip (its media item's
+   `kind == .title`, its words in `clip.title`) shows its text on the timeline instead of thumbnails. Its inspector
+   edits `TitleContent`: text (several lines), font (a short list of PostScript names; the engine falls back to
+   the system font), size (fraction of the frame's height, 0.01…1), colour, alignment, background colour (alpha 0
+   for none), through `model.setSelectedTitle(_:)`; wrap typing in `beginDrag()` / `endDrag("Edit title")` so it is
+   one undo step. Moving, trimming and transform work as for any clip.
+5. Markers: an "Add marker" button (`model.addMarker()`), markers drawn on the ruler in their `MarkerColor`, tap
+   one to rename, recolour or delete it (`model.updateMarker`, `model.removeMarker`), and previous / next marker
+   buttons in the transport (`model.goToMarker(forward:)`). The snapping list does not include markers yet: ask
+   if you want that.
+6. Screenshot tests for each of the above (the `-demo` project), and update the existing ones where the layout
+   moved.
 
+Coming next from Claude (don't build screens for it yet): voice-over recording, keyframes.
 When the list is done, stop and tell the owner; Claude writes the next list here.

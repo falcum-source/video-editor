@@ -434,7 +434,7 @@ final class EditorModel: ObservableObject {
     /// The length a media item gets when it is first placed on the timeline (as `Project.insert` gives it).
     private static func length(of item: MediaItem, in project: Project) -> Time {
         let rate = project.settings.frameRate
-        return max(rate.frame, rate.floor(item.kind == .image ? Project.stillDuration : item.duration))
+        return max(rate.frame, rate.floor(item.kind == .image || item.kind == .title ? Project.stillDuration : item.duration))
     }
 
     /// The first place at or after `time` where a clip of this length fits on the track.

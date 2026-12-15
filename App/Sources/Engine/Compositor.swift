@@ -3,16 +3,36 @@ import CoreImage
 import EditorCore
 import ImageIO
 import Metal
+import UIKit
 
-/// One picture drawn in a frame: a video track's current frame or a still picture.
+/// One picture drawn in a frame: a video track's current frame, a still picture or a title.
 struct FrameLayer {
     enum Source {
         case track(CMPersistentTrackID, orientation: CGImagePropertyOrientation)
         case still(URL)
+        case title(TitleContent)
     }
     var source: Source
     var transform: ClipTransform
     var opacity: Double
+    var color: ColorAdjustment = .identity
+    /// Where the clip is on the timeline, for its fades.
+    var range: TimeRange = TimeRange(start: .zero, duration: .zero)
+    var fadeIn: Time = .zero
+    var fadeOut: Time = .zero
+    var transition: RenderSegment.LayerTransition? = nil
+
+    /// How much of the layer shows at a time: its opacity, faded in and out.
+    func strength(at time: Time) -> Double {
+        var a = opacity
+        if fadeIn > .zero, time < range.start + fadeIn {
+            a *= min(max(Double((time - range.start).flicks) / Double(fadeIn.flicks), 0), 1)
+        }
+        if fadeOut > .zero, time > range.end - fadeOut {
+            a *= min(max(Double((range.end - time).flicks) / Double(fadeOut.flicks), 0), 1)
+        }
+        return a
+    }
 }
 
 /// What the compositor draws during one stretch of the timeline (one render segment).
@@ -29,6 +49,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.timeRange = timeRange
         self.layers = layers
         var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
+        ids = Array(Set(ids)).sorted()
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
         if ids.isEmpty, filler != kCMPersistentTrackID_Invalid { ids = [filler] }
         // Without the filler: nil ("every track"), never track 0, which no composition has.
@@ -85,13 +106,39 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let size = request.renderContext.size
             let frame = CGRect(origin: .zero, size: size)
+            let time = Time(request.compositionTime)
             var image = CIImage(color: .black).cropped(to: frame)
-            for layer in instruction.layers where layer.opacity > 0 {
-                guard var picture = self.picture(for: layer, request: request, fitting: size) else { continue }
+            for layer in instruction.layers {
+                var strength = layer.strength(at: time)
+                // A dip shows the outgoing clip in its first half and the incoming one in its second.
+                var dip: (CIColor, Double)?
+                var wipe: CGRect?
+                if let t = layer.transition {
+                    let p = t.progress(at: time)
+                    switch t.kind {
+                    case .crossDissolve:
+                        if t.role == .incoming { strength *= p }
+                    case .dipToBlack, .dipToWhite:
+                        if (t.role == .outgoing) != (p < 0.5) { continue }
+                        dip = (t.kind == .dipToBlack ? .black : .white, 1 - abs(2 * p - 1))
+                    case .wipeLeft:
+                        if t.role == .incoming { wipe = CGRect(x: size.width * (1 - p), y: 0, width: size.width * p, height: size.height) }
+                    case .wipeRight:
+                        if t.role == .incoming { wipe = CGRect(x: 0, y: 0, width: size.width * p, height: size.height) }
+                    }
+                }
+                guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size) else { continue }
+                picture = Compositor.adjust(picture, layer.color)
                 picture = Compositor.place(picture, in: size, layer.transform)
-                if layer.opacity < 1 {
+                if let dip, dip.1 > 0 {
+                    let color = dip.0
+                    picture = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
+                        .cropped(to: picture.extent).composited(over: picture)
+                }
+                if let wipe { picture = picture.cropped(to: wipe) }
+                if strength < 1 {
                     picture = picture.applyingFilter("CIColorMatrix", parameters: [
-                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(layer.opacity)),
+                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(strength)),
                     ])
                 }
                 image = picture.composited(over: image)
@@ -116,7 +163,30 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             return CIImage(cvPixelBuffer: buffer).oriented(orientation)
         case .still(let url):
             return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
+        case .title(let content):
+            return TitleRenderer.shared.image(content, size: size)
         }
+    }
+
+    /// A clip's colour correction. Nothing is done for the identity.
+    static func adjust(_ picture: CIImage, _ c: ColorAdjustment) -> CIImage {
+        var out = picture
+        if c.exposure != 0 {
+            out = out.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: c.exposure])
+        }
+        if c.contrast != 1 || c.saturation != 1 {
+            out = out.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: c.saturation, kCIInputContrastKey: c.contrast, kCIInputBrightnessKey: 0,
+            ])
+        }
+        if c.temperature != 0 || c.tint != 0 {
+            // The picture is taken as lit by a bluer light (warmer result) or a warmer one (cooler result).
+            out = out.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500 + 3000 * CGFloat(c.temperature), y: 100 * CGFloat(c.tint)),
+                "inputTargetNeutral": CIVector(x: 6500, y: 0),
+            ])
+        }
+        return out.cropped(to: picture.extent)
     }
 
     /// Fits a picture inside the frame, then applies the clip's own scale, turn and position.
@@ -186,4 +256,73 @@ final class StillCache {
     }
 
     func clear() { images.removeAllObjects() }
+}
+
+/// Titles drawn as pictures the size of the frame, kept while they are used.
+final class TitleRenderer {
+    static let shared = TitleRenderer()
+
+    private final class Entry {
+        let image: CIImage
+        init(_ image: CIImage) { self.image = image }
+    }
+    private let images = NSCache<NSString, Entry>()
+
+    init() { images.countLimit = 32 }
+
+    func image(_ content: TitleContent, size: CGSize) -> CIImage? {
+        guard size.width >= 1, size.height >= 1 else { return nil }
+        let key = "\(content.hashValue)|\(Int(size.width))x\(Int(size.height))" as NSString
+        if let made = images.object(forKey: key) { return made.image }
+        guard let cg = TitleRenderer.draw(content, size: size) else { return nil }
+        let image = CIImage(cgImage: cg)
+        images.setObject(Entry(image), forKey: key)
+        return image
+    }
+
+    static func draw(_ content: TitleContent, size: CGSize) -> CGImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let fontSize = max(4, size.height * CGFloat(content.size))
+        let font = UIFont(name: content.fontName, size: fontSize) ?? .boldSystemFont(ofSize: fontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = switch content.alignment {
+        case .leading: .left
+        case .center: .center
+        case .trailing: .right
+        }
+        let text = NSAttributedString(string: content.text, attributes: [
+            .font: font,
+            .foregroundColor: UIColor(content.color),
+            .paragraphStyle: paragraph,
+        ])
+        let margin = size.width * 0.06
+        let room = CGSize(width: size.width - margin * 2, height: size.height - margin * 2)
+        let needed = text.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        let box = CGRect(x: margin, y: (size.height - needed.height) / 2, width: room.width, height: needed.height)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            if content.background.alpha > 0 {
+                // Behind the lines only, not the whole width.
+                let width = min(room.width, needed.width)
+                let x: CGFloat = switch content.alignment {
+                case .leading: margin
+                case .center: (size.width - width) / 2
+                case .trailing: size.width - margin - width
+                }
+                let pad = fontSize * 0.3
+                let back = CGRect(x: x - pad, y: box.minY - pad, width: width + pad * 2, height: box.height + pad * 2)
+                UIColor(content.background).setFill()
+                UIBezierPath(roundedRect: back, cornerRadius: pad).fill()
+            }
+            text.draw(with: box, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        }
+        return image.cgImage
+    }
+}
+
+extension UIColor {
+    convenience init(_ c: RGBA) {
+        self.init(red: CGFloat(c.red), green: CGFloat(c.green), blue: CGFloat(c.blue), alpha: CGFloat(c.alpha))
+    }
 }

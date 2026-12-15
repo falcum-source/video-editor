@@ -167,9 +167,14 @@ extension Project {
         let t = try trackIndex(trackID)
         guard Project.fits(item, on: tracks[t].kind) else { throw EditError.wrongTrackKind }
         guard !tracks[t].locked else { throw EditError.trackLocked }
-        let length = item.kind == .image ? Project.stillDuration : item.duration
+        let length = item.kind == .image || item.kind == .title ? Project.stillDuration : item.duration
         let duration = max(frame, settings.frameRate.floor(length))
-        return place(Clip(mediaID: mediaID, start: start, duration: duration), track: t, mode: mode)
+        var clip = Clip(mediaID: mediaID, start: start, duration: duration)
+        if item.kind == .title {
+            // A title placed again: the words and look of one already on the timeline.
+            clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
+        }
+        return place(clip, track: t, mode: mode)
     }
 
     /// Puts a media file after the last clip of a track.

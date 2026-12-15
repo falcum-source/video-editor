@@ -17,43 +17,57 @@ enum CompositionBuilder {
         guard duration > .zero else { return nil }
         let composition = AVMutableComposition()
         var mixes: [AVMutableAudioMixInputParameters] = []
-        var videoTrackIDs: [UUID: CMPersistentTrackID] = [:]
+        /// The composition track each video clip was put on.
+        var laneOf: [UUID: CMPersistentTrackID] = [:]
 
-        for track in project.tracks {
-            var video: AVMutableCompositionTrack?
-            var audio: AVMutableCompositionTrack?
-            var mix: AVMutableAudioMixInputParameters?
+        for (trackIndex, track) in project.tracks.enumerated() {
+            // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
+            // it, so both can play during the transition.
+            var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
+            var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
+            var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
+            var lane = 0
+            let played = project.playedTransitions(trackIndex: trackIndex)
+            let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let outgoing = Dictionary(played.map { ($0.outgoing.id, $0) }, uniquingKeysWith: { a, _ in a })
             for clip in track.clips {
-                guard let item = project.mediaItem(clip.mediaID), item.kind != .image,
+                let into = incoming[clip.id], outOf = outgoing[clip.id]
+                if into != nil { lane ^= 1 }
+                guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
                       let media = library.entry(item.id) else { continue }
-                let source = clip.sourceRange.cm
-                let placed = CMTimeRange(start: clip.start.cm, duration: source.duration)
+                // How far the clip plays past its edges for its transitions.
+                let before = into.map { clip.start - $0.window.start } ?? .zero
+                let after = outOf.map { $0.window.end - clip.end } ?? .zero
+                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length)
+
                 if track.kind == .video, !track.hidden, let from = media.video {
-                    if video == nil {
-                        video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+                    if videoLanes[lane] == nil {
+                        videoLanes[lane] = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
                     }
-                    if (try? video?.insertTimeRange(source, of: from, at: clip.start.cm)) != nil, clip.speed != 1 {
-                        video?.scaleTimeRange(placed, toDuration: clip.duration.cm)
+                    if let to = videoLanes[lane], piece.insert(from, into: to, freezeEdges: true) {
+                        laneOf[clip.id] = to.trackID
                     }
                 }
                 if !track.muted, !clip.muted, clip.volume > 0, let from = media.audio {
-                    if audio == nil {
-                        audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                        mix = audio.map { AVMutableAudioMixInputParameters(track: $0) }
+                    if audioLanes[lane] == nil {
+                        audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                        let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }
                         mix?.audioTimePitchAlgorithm = .spectral
+                        mixes2[lane] = mix
                     }
-                    if (try? audio?.insertTimeRange(source, of: from, at: clip.start.cm)) != nil {
-                        if clip.speed != 1 { audio?.scaleTimeRange(placed, toDuration: clip.duration.cm) }
-                        mix?.setVolume(Float(clip.volume), at: clip.start.cm)
+                    if let to = audioLanes[lane], piece.insert(from, into: to, freezeEdges: false), let mix = mixes2[lane] {
+                        Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window)
                     }
                 }
             }
             // A track nothing could be put on is taken out again: an empty track can stop the whole timeline
             // from playing or exporting.
-            if let made = video, made.segments.isEmpty { composition.removeTrack(made); video = nil }
-            if let made = audio, made.segments.isEmpty { composition.removeTrack(made); audio = nil; mix = nil }
-            if let video { videoTrackIDs[track.id] = video.trackID }
-            if let mix { mixes.append(mix) }
+            for l in 0..<2 {
+                if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
+                if let made = audioLanes[l] {
+                    if made.segments.isEmpty { composition.removeTrack(made) } else if let mix = mixes2[l] { mixes.append(mix) }
+                }
+            }
         }
 
         // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
@@ -75,16 +89,24 @@ enum CompositionBuilder {
             if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
         }
 
-        let videoTracks = project.videoTracks
         let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap { layer in
-                guard let item = project.mediaItem(layer.clip.mediaID) else { return nil }
-                if item.kind == .image {
-                    return FrameLayer(source: .still(library.url(item)), transform: layer.clip.transform, opacity: layer.clip.opacity)
+                let clip = layer.clip
+                guard let item = project.mediaItem(clip.mediaID) else { return nil }
+                let source: FrameLayer.Source
+                switch item.kind {
+                case .image: source = .still(library.url(item))
+                case .title:
+                    guard let title = clip.title else { return nil }
+                    source = .title(title)
+                case .video:
+                    guard let id = laneOf[clip.id], let media = library.entry(item.id) else { return nil }
+                    source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
+                case .audio: return nil
                 }
-                guard let id = videoTrackIDs[videoTracks[layer.trackIndex].id], let media = library.entry(item.id) else { return nil }
-                return FrameLayer(source: .track(id, orientation: Compositor.orientation(media.preferredTransform)),
-                                  transform: layer.clip.transform, opacity: layer.clip.opacity)
+                return FrameLayer(source: source, transform: clip.transform, opacity: clip.opacity, color: clip.color,
+                                  range: clip.range, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
+                                  transition: layer.transition)
             }
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, filler: fillerID)
         }
@@ -103,5 +125,78 @@ enum CompositionBuilder {
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
         return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration)
+    }
+}
+
+/// A clip's piece of a file, with the extra it plays before and after itself during transitions. Where the file has
+/// no more, a picture holds its edge frame (sound is silent there).
+private struct Handles {
+    let clip: Clip
+    let before: Time
+    let after: Time
+    let mediaLength: Time
+
+    /// Puts it on a composition track. False if nothing could be put there.
+    func insert(_ from: AVAssetTrack, into to: AVMutableCompositionTrack, freezeEdges: Bool) -> Bool {
+        let speed = clip.speed
+        let sourceStart = clip.sourceStart, sourceEnd = clip.sourceStart + clip.sourceDuration
+        // The part of each handle the file has, in the file's time and on the timeline.
+        let earlier = min(before.scaled(by: speed), sourceStart)
+        let later = max(.zero, min(after.scaled(by: speed), mediaLength - sourceEnd))
+        let earlierOnTimeline = speed == 1 ? earlier : earlier.scaled(by: 1 / speed)
+        let laterOnTimeline = speed == 1 ? later : later.scaled(by: 1 / speed)
+
+        let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later).cm)
+        let at = clip.start - earlierOnTimeline
+        let length = clip.duration + earlierOnTimeline + laterOnTimeline
+        guard (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
+        if source.duration != length.cm { to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm) }
+
+        guard freezeEdges else { return true }
+        let frame = Time(seconds: 1.0 / 60)
+        // Held first frame before.
+        let missingBefore = before - earlierOnTimeline
+        if missingBefore > .zero {
+            let first = CMTimeRange(start: (sourceStart - earlier).cm, duration: min(frame, clip.sourceDuration).cm)
+            let place = clip.start - before
+            if (try? to.insertTimeRange(first, of: from, at: place.cm)) != nil {
+                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: first.duration), toDuration: missingBefore.cm)
+            }
+        }
+        // Held last frame after.
+        let missingAfter = after - laterOnTimeline
+        if missingAfter > .zero {
+            let lastStart = max(sourceStart, sourceEnd + later - frame)
+            let last = CMTimeRange(start: lastStart.cm, duration: (sourceEnd + later - lastStart).cm)
+            let place = clip.end + laterOnTimeline
+            if last.duration > .zero, (try? to.insertTimeRange(last, of: from, at: place.cm)) != nil {
+                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: last.duration), toDuration: missingAfter.cm)
+            }
+        }
+        return true
+    }
+}
+
+/// A clip's loudness over time: its volume, its fades, and the crossfades of its transitions.
+private enum Volume {
+    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
+        let volume = Float(clip.volume)
+        // Rising: over the transition in, else over the fade in.
+        var rise = into ?? (clip.fadeIn > .zero ? TimeRange(start: clip.start, duration: clip.fadeIn) : nil)
+        // Falling: over the transition out, else over the fade out; never before the rise is over.
+        var fall = outOf ?? (clip.fadeOut > .zero ? TimeRange(start: clip.end - clip.fadeOut, duration: clip.fadeOut) : nil)
+        if let r = rise, let f = fall, f.start < r.end {
+            let middle = r.end
+            if f.end > middle { fall = TimeRange(start: middle, end: f.end) } else { fall = nil }
+            if r.start >= middle { rise = nil }
+        }
+        if let rise {
+            mix.setVolumeRamp(fromStartVolume: 0, toEndVolume: volume, timeRange: rise.cm)
+        } else {
+            mix.setVolume(volume, at: clip.start.cm)
+        }
+        if let fall {
+            mix.setVolumeRamp(fromStartVolume: volume, toEndVolume: 0, timeRange: fall.cm)
+        }
     }
 }

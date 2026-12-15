@@ -120,6 +120,8 @@ final class LookTests: XCTestCase {
         try p.setTitle(clip.id, TitleContent(text: ""))
         XCTAssertEqual(p.mediaItem(clip.mediaID)?.name, "Title")
         XCTAssertThrowsError(try p.detachAudio(clip.id))
+        let again = try p.insert(media: clip.mediaID, inTrack: v1, at: s(40))
+        XCTAssertEqual(again.title?.text, "")
         XCTAssertEqual(p.problems(), [])
     }
 
