@@ -115,7 +115,10 @@ enum CompositionBuilder {
                     source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
                 case .audio: return nil
                 }
-                return FrameLayer(source: source, clip: clip, transition: layer.transition)
+                // A title is drawn the frame's size; a file's own size against the project's, for `FitMode.original`.
+                let original = item.kind == .title ? 1
+                    : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
+                return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original)
             }
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID)

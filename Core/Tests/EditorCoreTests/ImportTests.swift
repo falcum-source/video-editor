@@ -84,7 +84,7 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(result.format, .fcpxml)
         XCTAssertEqual(p.problems(), [])
         XCTAssertEqual(p.name, "Holiday")
-        XCTAssertEqual(p.settings, ProjectSettings(width: 1920, height: 1080, frameRate: .ntsc30))
+        XCTAssertEqual(p.settings, ProjectSettings(width: 1920, height: 1080, frameRate: .ntsc30, sizeChosen: true))
         XCTAssertEqual(p.tracks.map(\.name), ["V1", "V2", "V3", "A1"])
 
         let v1 = p.tracks[0].clips
@@ -323,7 +323,7 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(result.format, .xmeml)
         XCTAssertEqual(p.problems(), [])
         XCTAssertEqual(p.name, "Premiere Cut")
-        XCTAssertEqual(p.settings, ProjectSettings(width: 1280, height: 720, frameRate: .ntsc30))
+        XCTAssertEqual(p.settings, ProjectSettings(width: 1280, height: 720, frameRate: .ntsc30, sizeChosen: true))
         XCTAssertEqual(p.tracks.map(\.name), ["V1", "V2", "A1"])
 
         let v1 = p.tracks[0].clips
