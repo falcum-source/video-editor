@@ -11,29 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 
-/// SDR or HDR (HDR.swift's `ProjectDynamicRange`): what a project, or an export, is in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProjectDynamicRange {
-    /// Rec. 709: what every screen shows.
-    #[default]
-    Sdr,
-    /// Rec. 2100 HLG (BT.2020): what iPhones record.
-    Hlg,
-    /// Rec. 2100 PQ (BT.2020), as HDR10.
-    Pq,
-}
-
-impl ProjectDynamicRange {
-    pub fn is_hdr(self) -> bool { self != ProjectDynamicRange::Sdr }
-    pub fn title(self) -> &'static str {
-        match self {
-            ProjectDynamicRange::Sdr => "SDR (Rec. 709)",
-            ProjectDynamicRange::Hlg => "HDR (HLG)",
-            ProjectDynamicRange::Pq => "HDR (PQ)",
-        }
-    }
-}
+pub use crate::hdr::ProjectDynamicRange;
 
 /// The picture's compression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -365,6 +343,8 @@ pub enum ExportRange {
     Range(TimeRange),
     Clip(Id),
 }
+
+impl Default for ExportRange { fn default() -> Self { ExportRange::Whole } }
 
 impl ExportRange {
     /// The stretch to render, on the project's frames and inside the timeline; None when it is empty or the clip is

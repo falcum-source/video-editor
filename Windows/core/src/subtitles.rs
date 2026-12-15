@@ -2,7 +2,7 @@
 //! video file: Core/Sources/EditorCore/SubtitleExport.swift and SoftSubtitles.swift. Captions are title clips on a
 //! captions track; here they are read back as cues.
 
-use crate::export_range::ExportRange;
+use crate::export_settings::ExportRange;
 use crate::model::{Id, Project, Track, TrackKind};
 use crate::time::{Time, TimeRange};
 use serde::{Deserialize, Serialize};

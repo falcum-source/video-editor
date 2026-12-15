@@ -9,7 +9,6 @@ pub mod beats;
 pub mod easing;
 pub mod edits;
 pub mod effects;
-pub mod export_range;
 pub mod export_settings;
 pub mod fft;
 pub mod hdr;

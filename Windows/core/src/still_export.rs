@@ -2,7 +2,7 @@
 //! pictures (GIF, APNG, animated WebP), as in Core/Sources/EditorCore/StillExport.swift. Plain values and the
 //! planning (which frames, how long each shows); the app draws the frames.
 
-use crate::export_range::{ExportRange, ExportResolution};
+use crate::export_settings::{ExportRange, ExportResolution};
 use crate::model::{Project, ProjectSettings};
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ pub struct StillExportSettings {
 }
 
 impl Default for StillExportSettings {
-    fn default() -> Self { StillExportSettings { format: StillImageFormat::Png, resolution: ExportResolution::Project {}, quality: 0.9 } }
+    fn default() -> Self { StillExportSettings { format: StillImageFormat::Png, resolution: ExportResolution::Project, quality: 0.9 } }
 }
 
 impl StillExportSettings {
@@ -62,7 +62,7 @@ impl Default for FrameSequenceSettings {
     fn default() -> Self {
         FrameSequenceSettings {
             still: StillExportSettings { format: StillImageFormat::Jpeg, resolution: ExportResolution::Custom { width: 640, height: 0 }, quality: 0.9 },
-            interval: 10.0, range: ExportRange::WHOLE, contact_sheet_columns: None,
+            interval: 10.0, range: ExportRange::Whole, contact_sheet_columns: None,
         }
     }
 }
@@ -154,7 +154,7 @@ pub struct AnimatedExportSettings {
 impl Default for AnimatedExportSettings {
     fn default() -> Self {
         AnimatedExportSettings { format: AnimatedImageFormat::Gif, width: 480, fps: 15.0, loop_count: 0,
-                                 color_quality: AnimatedColorQuality::Medium, dithering: true, range: ExportRange::WHOLE }
+                                 color_quality: AnimatedColorQuality::Medium, dithering: true, range: ExportRange::Whole }
     }
 }
 

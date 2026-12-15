@@ -1,6 +1,6 @@
 //! The subtitle, timed text and still parts of ExportExtrasTests.swift, with the same inputs and expected values.
 
-use editor_core::export_range::{ExportRange, ExportResolution};
+use editor_core::export_settings::{ExportRange, ExportResolution};
 use editor_core::still_export::{AnimatedColorQuality, AnimatedExportSettings, AnimatedImageFormat, FrameSequenceSettings,
                                 StillExportSettings, StillImageFormat};
 use editor_core::subtitles::{is_captions, subtitle_writer, timed_text, SubtitleCue, SubtitleFormat, SubtitleOptions};
@@ -117,12 +117,12 @@ fn styling() {
 #[test]
 fn range_cuts_and_shifts() {
     let (p, _) = captioned();
-    let ranged = SubtitleOptions { range: ExportRange::range(span(2.0, 5.0)), ..options() };
+    let ranged = SubtitleOptions { range: ExportRange::Range(span(2.0, 5.0)), ..options() };
     let cues = p.subtitle_cues(&ranged);
     assert_eq!(cues.iter().map(|c| c.range).collect::<Vec<_>>(), vec![span(0.0, 1.0), span(1.5, 3.0)]);
     let shifted = p.subtitle_cues(&SubtitleOptions { offset: s(10.0), ..ranged });
     assert_eq!(shifted[0].range.start, s(10.0));
-    assert!(p.subtitle_cues(&SubtitleOptions { range: ExportRange::range(span(7.0, 9.0)), ..options() }).is_empty());
+    assert!(p.subtitle_cues(&SubtitleOptions { range: ExportRange::Range(span(7.0, 9.0)), ..options() }).is_empty());
 }
 
 #[test]
@@ -238,18 +238,21 @@ fn animated_frames() {
     assert!(gif.estimated_file_size(&p) > 0);
     assert!(AnimatedExportSettings { color_quality: AnimatedColorQuality::Low, dithering: false, ..Default::default() }.estimated_file_size(&p)
             < AnimatedExportSettings { color_quality: AnimatedColorQuality::High, ..Default::default() }.estimated_file_size(&p));
-    let ranged = AnimatedExportSettings { fps: 10.0, range: ExportRange::range(span(1.0, 1.5)), ..Default::default() }.frames(&p);
+    let ranged = AnimatedExportSettings { fps: 10.0, range: ExportRange::Range(span(1.0, 1.5)), ..Default::default() }.frames(&p);
     assert_eq!(ranged.len(), 5);
     assert_eq!(ranged[0].0, s(1.0));
 }
 
 #[test]
 fn ranges_and_sizes_save_as_swift_does() {
-    assert_eq!(serde_json::to_string(&ExportRange::WHOLE).unwrap(), r#"{"whole":{}}"#);
-    let r = ExportRange::range(TimeRange::new(Time(1), Time(2)));
-    assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"range":{"_0":{"start":1,"duration":2}}}"#);
+    // The same JSON as Swift writes (the order of keys doesn't matter to either side).
+    let text = |t: &str| -> serde_json::Value { serde_json::from_str(t).unwrap() };
+    assert_eq!(serde_json::to_value(ExportRange::Whole).unwrap(), text(r#"{"whole":{}}"#));
+    let r = ExportRange::Range(TimeRange::new(Time(1), Time(2)));
+    assert_eq!(serde_json::to_value(r).unwrap(), text(r#"{"range":{"_0":{"start":1,"duration":2}}}"#));
     assert_eq!(serde_json::from_str::<ExportRange>(r#"{"range":{"_0":{"start":1,"duration":2}}}"#).unwrap(), r);
-    assert_eq!(serde_json::to_string(&ExportResolution::Custom { width: 640, height: 0 }).unwrap(), r#"{"custom":{"width":640,"height":0}}"#);
-    assert_eq!(serde_json::to_string(&ExportResolution::FullHd1080 {}).unwrap(), r#"{"fullHD1080":{}}"#);
-    assert_eq!(ExportResolution::Uhd4K {}.size(1080, 1920), (2160, 3840));
+    assert_eq!(serde_json::to_value(ExportResolution::Custom { width: 640, height: 0 }).unwrap(), text(r#"{"custom":{"width":640,"height":0}}"#));
+    assert_eq!(serde_json::to_value(ExportResolution::FullHd1080).unwrap(), text(r#"{"fullHD1080":{}}"#));
+    assert_eq!(ExportResolution::Uhd4K.size(1080, 1920), (2160, 3840));
 }
+
