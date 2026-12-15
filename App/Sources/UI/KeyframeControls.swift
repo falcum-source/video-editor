@@ -160,7 +160,8 @@ struct KeyframeControls: View {
             if let current {
                 let easing = Binding<Easing>(get: { current.easing }, set: { setEasing($0, at: time, value: current.value) })
                 Picker("Easing", selection: easing) {
-                    ForEach(Easing.allCases, id: \.self) { style in
+                    if current.easing.isCustom { Text("Custom").tag(current.easing) }
+                    ForEach(Easing.presets, id: \.self) { style in
                         Text(style.title).tag(style)
                     }
                 }
@@ -170,6 +171,7 @@ struct KeyframeControls: View {
                 model.player.pause()
                 model.edit("Clear keyframes") {
                     switch track {
+                    case .lookIntensity: try $0.setLUTIntensityKeyframing(false, of: clip.id, at: time)
                     case let .property(property): try $0.clearKeyframes(property, of: clip.id)
                     case let .mask(mask, parameter):
                         try $0.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
@@ -189,6 +191,14 @@ struct KeyframeControls: View {
         let value = track.value(in: clip, at: time)
         model.edit(filled ? "Remove keyframe" : "Add keyframe") {
             switch track {
+            case .lookIntensity:
+                if filled {
+                    try $0.removeLUTIntensityKeyframe(of: clip.id, at: time)
+                } else if track.keys(in: clip).isEmpty {
+                    try $0.setLUTIntensityKeyframing(true, of: clip.id, at: time)
+                } else {
+                    try $0.setLUTIntensity(value, of: clip.id, at: time)
+                }
             case let .property(property):
                 if filled { try $0.removeKeyframe(property, of: clip.id, at: time) }
                 else { try $0.setKeyframe(property, of: clip.id, at: time, value: value) }
@@ -214,6 +224,8 @@ struct KeyframeControls: View {
         model.player.pause()
         model.edit("Keyframe easing") {
             switch track {
+            case .lookIntensity:
+                try $0.setLUTIntensityKeyframeEasing(easing, of: clip.id, at: time)
             case let .property(property):
                 try $0.setKeyframe(property, of: clip.id, at: time, value: value, easing: easing)
             case let .mask(mask, parameter):

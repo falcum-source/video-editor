@@ -2,6 +2,7 @@ import EditorCore
 import Foundation
 
 enum KeyframeTrack {
+    case lookIntensity
     case property(ClipProperty)
     case parameter(Effect, EffectParameter)
     case mask(Mask, MaskParameter)
@@ -16,6 +17,7 @@ enum KeyframeTrack {
 
     func keys(in clip: Clip) -> [Keyframe] {
         switch self {
+        case .lookIntensity: return clip.color.lut?.intensityKeyframes ?? []
         case let .property(property): return clip.keyframes[property]
         case let .mask(mask, parameter): return mask[parameter].keyframes
         case let .parameter(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
@@ -24,6 +26,7 @@ enum KeyframeTrack {
 
     func value(in clip: Clip, at time: Time) -> Double {
         switch self {
+        case .lookIntensity: return clip.color.lut?.intensity(at: clip.sourceTime(at: time)) ?? 0
         case let .property(property): return clip.value(of: property, at: time)
         case let .mask(mask, parameter): return mask.value(parameter, at: clip.sourceTime(at: time))
         case let .parameter(effect, parameter):
@@ -54,14 +57,16 @@ enum KeyframeTrack {
             }
             return nil
         }
-        return (adjacent(from: low - 1, by: -1), current.map { keys[$0] }, adjacent(from: low, by: 1))
+        let before = adjacent(from: low - 1, by: -1)
+        let after = adjacent(from: low, by: 1)
+        return (clip.reversed ? after : before, current.map { keys[$0] }, clip.reversed ? before : after)
     }
 
     // A trim can leave keys beyond the visible source interval. Keep them for interpolation,
     // but never send the playhead to a different clip when stepping between visible keys.
     static func position(_ key: Keyframe, in clip: Clip) -> Time? {
         guard clip.speed > 0, key.time >= clip.sourceStart, key.time <= clip.sourceRange.end else { return nil }
-        return clip.start + (key.time - clip.sourceStart).scaled(by: 1 / clip.speed)
+        return clip.timelineTime(atSource: key.time)
     }
 
     static func positions(in clip: Clip) -> Set<Time> {
@@ -70,6 +75,9 @@ enum KeyframeTrack {
             for key in clip.keyframes[property] {
                 if let time = position(key, in: clip) { times.insert(time) }
             }
+        }
+        for key in clip.color.lut?.intensityKeyframes ?? [] {
+            if let time = position(key, in: clip) { times.insert(time) }
         }
         for effect in clip.effects {
             for parameter in effect.parameters.values {
