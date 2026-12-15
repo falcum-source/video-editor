@@ -110,11 +110,23 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         queue.setSpecific(key: Compositor.onQueue, value: true)
         return queue
     }()
-    private let context: CIContext = {
+    /// The Core Image contexts every compositor draws with, made once. AVFoundation makes a new compositor for
+    /// every video composition it is given, and the preview is given one up to 30 times a second while a slider
+    /// is dragged (`PlayerEngine.update`): a context of its own each time cost its setup and threw away Core
+    /// Image's compiled kernels and textures. Two, so the export's and render cache's frames (`finalQuality`)
+    /// go to the graphics chip on their own queue and never wait in line in front of the preview's.
+    /// Contexts are safe to use from several threads at once.
+    static let previewContext = Compositor.makeContext()
+    static let finalContext = Compositor.makeContext()
+    private static func makeContext() -> CIContext {
         let options: [CIContextOption: Any] = [.cacheIntermediates: false]
         if let device = MTLCreateSystemDefaultDevice() { return CIContext(mtlDevice: device, options: options) }
         return CIContext(options: options)
-    }()
+    }
+    /// The context an instruction's frames are drawn with.
+    static func context(for instruction: FrameInstruction) -> CIContext {
+        instruction.finalQuality ? finalContext : previewContext
+    }
     private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     /// Requests asked for before this many cancels are dropped. Read and written under `lock` (cancels come from
     /// another thread than the drawing queue).
@@ -152,13 +164,14 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let size = request.renderContext.size
             let time = Time(request.compositionTime)
+            let context = Compositor.context(for: instruction)
             self.stats.asked(time, frame: instruction.frame)
             if Compositor.passesFramesThrough, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.finisher.async {
                     request.finish(withComposedVideoFrame: source)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
-                    self.scopeTap?.offer(source, context: self.context)
+                    self.scopeTap?.offer(source, context: context)
                 }
                 return
             }
@@ -170,7 +183,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 return
             }
             let frame = CGRect(origin: .zero, size: size)
-            let composed = self.compose(instruction, request: request, size: size, at: time, asked: asked)
+            let composed = self.compose(instruction, request: request, size: size, at: time, asked: asked, context: context)
             guard let image = composed else {
                 self.inFlight.signal()
                 request.finishCancelledRequest()
@@ -181,7 +194,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let task: CIRenderTask
             do {
                 // Only encodes the drawing for the graphics chip; it runs while this queue goes on to the next frame.
-                task = try self.context.startTask(toRender: image.cropped(to: frame), from: frame, to: destination, at: .zero)
+                task = try context.startTask(toRender: image.cropped(to: frame), from: frame, to: destination, at: .zero)
             } catch {
                 self.inFlight.signal()
                 request.finish(with: error)
@@ -193,7 +206,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     _ = try task.waitUntilCompleted()
                     request.finish(withComposedVideoFrame: output)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
-                    self.scopeTap?.offer(output, context: self.context)
+                    self.scopeTap?.offer(output, context: context)
                 } catch {
                     request.finish(with: error)
                 }
@@ -203,22 +216,25 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     /// The frame's layers drawn over black. nil when a cancel came in meanwhile.
     private func compose(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest, size: CGSize,
-                         at time: Time, asked: Int) -> CIImage? {
+                         at time: Time, asked: Int, context: CIContext) -> CIImage? {
         let frame = CGRect(origin: .zero, size: size)
         let image = CIImage(color: .black).cropped(to: frame)
         // One plain clip: only sized to the frame, and over black only where it doesn't cover it.
         if let layer = Compositor.plainLayer(instruction, at: time) {
-            guard let picture = self.picture(for: layer, request: request, fitting: size, at: time) else { return image }
+            guard let picture = self.picture(for: layer, request: request, fitting: size, at: time, context: context) else {
+                return image
+            }
             let placed = Compositor.place(picture, in: size, layer.clip.transform(at: time), original: layer.original)
             return placed.extent.contains(frame) ? placed : placed.composited(over: image)
         }
         return draw(instruction.layers, over: image, instruction: instruction, request: request, size: size, at: time,
-                    asked: asked)
+                    asked: asked, context: context)
     }
 
     /// Layers drawn over an image, lowest first. nil when a cancel came in meanwhile.
     private func draw(_ layers: [FrameLayer], over base: CIImage, instruction: FrameInstruction,
-              request: AVAsynchronousVideoCompositionRequest, size: CGSize, at time: Time, asked: Int) -> CIImage? {
+              request: AVAsynchronousVideoCompositionRequest, size: CGSize, at time: Time, asked: Int,
+              context ciContext: CIContext) -> CIImage? {
         var image = base
         // One frame of what is drawn (an export can be at another rate than the project): motion blur's shutter is
         // a share of it.
@@ -260,10 +276,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 // The content drawn on its own, over nothing; the compound clip's settings then apply to it.
                 let clear = CIImage(color: .clear).cropped(to: CGRect(origin: .zero, size: size))
                 guard let drawn = draw(inner, over: clear, instruction: instruction, request: request, size: size,
-                                       at: time, asked: asked) else { return nil }
+                                       at: time, asked: asked, context: ciContext) else { return nil }
                 found = drawn
             default:
-                found = self.picture(for: layer, request: request, fitting: size, at: time)
+                found = self.picture(for: layer, request: request, fitting: size, at: time, context: ciContext)
             }
             guard var picture = found else { continue }
             // Effects and their keyframes run on the media's own time.
@@ -285,7 +301,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
                     context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,
                                                        request: request, at: time, outputFrame: outputFrame,
-                                                       quality: quality, fitting: picture.extent, context: self.context)
+                                                       quality: quality, fitting: picture.extent, context: ciContext)
                 }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
@@ -387,7 +403,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 
     private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
-                         at time: Time) -> CIImage? {
+                         at time: Time, context: CIContext) -> CIImage? {
         switch layer.source {
         case .track(let id, let orientation):
             guard let buffer = request.sourceFrame(byTrackID: id) else { return nil }

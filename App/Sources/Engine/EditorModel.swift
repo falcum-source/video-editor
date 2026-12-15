@@ -503,9 +503,21 @@ final class EditorModel: ObservableObject {
         }
         if let id = selection, project.clip(id) == nil { selection = nil }
         if mediaIsOpen, shown != project {
+            let before = shown
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
-                                                    meters: audioMeters.bus))
+            let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                 meters: audioMeters.bus)
+            // A change that only draws or mixes differently (an effect turned on, a look picked, an undo of a
+            // colour change…) swaps the player's drawing and mix in place, as a drag does: no new player item, so
+            // the decoders keep their frames and the picture doesn't flash or stall. Anything that moves pieces of
+            // files in time loads the new timeline (`update` checks the layout itself and says no).
+            let swapped: Bool
+            if let built, let before, EditorModel.timing(of: before) == EditorModel.timing(of: project) {
+                swapped = player.update(built)
+            } else {
+                swapped = false
+            }
+            if !swapped { player.load(built) }
             if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != rootProject { scheduleSave() } else { cancelSave() }

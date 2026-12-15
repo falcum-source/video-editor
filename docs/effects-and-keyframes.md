@@ -466,8 +466,22 @@ PreviewQuality.renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize   // e
 EditorModel.previewQuality: PreviewQuality       // get/set; saved in UserDefaults ("previewQuality"), default .auto
 EditorModel.playbackStats: PlaybackStats         // refreshed once a second while playing; observe `model.player`
 struct PlaybackStats { var framesPerSecond: Double; var averageRenderMilliseconds: Double
-                       var droppedFrames: Int; var framesDrawn: Int }   // dropped/drawn: since the timeline loaded
+                       var droppedFrames: Int; var framesDrawn: Int    // dropped/drawn: since the drawing was last swapped
+                       var slowestRenderMilliseconds: Double            // the slowest frame of the last second
+                       var targetFramesPerSecond: Double }              // the rate wanted (project rate × shuttle speed)
+model.editorSeek(_ time: Time)                   // a jump: always the exact frame
+model.editorScrub(_ time: Time)                  // a finger dragging the playhead or timeline (see below)
 ```
+- Playback overlay (suggested): `framesPerSecond` against `targetFramesPerSecond` (60 holds when they match),
+  `slowestRenderMilliseconds` (above about 16 ms at 60 fps a stutter is likely) and `droppedFrames`.
+- `editorScrub`: a seek that has to wait behind another (the finger moves faster than exact frames come) may show a
+  frame up to a quarter of a second away, which long-GOP video (4K HEVC) finds much faster; when the drag slows or
+  stops, the exact frame is shown. The playhead is always exact. A slow drag shows every frame exactly.
+- An edit that only changes how clips are drawn or mixed (an effect, a look, colour, opacity, volume…, and its
+  undo) swaps the player's drawing and mix in place (`PlayerEngine.update`), as a drag does: no new player item,
+  no flash, no stall. Edits that move pieces of files in time load the new timeline.
+- Every compositor draws with one of two shared Core Image contexts (`Compositor.previewContext`, and
+  `finalContext` for export, the render cache and thumbnails), so a swapped drawing doesn't set up a new one.
 - `.auto` draws about as many pixels as the preview view shows (`model.editorPreview` reports its size itself).
 - Only the player's copy of the video composition gets the smaller `renderSize` (`PlayerEngine.previewQuality`,
   `setViewPixelSize(_:)`); `BuiltTimeline.videoComposition` keeps the project's size for export.

@@ -53,4 +53,24 @@ final class FitTests: XCTestCase {
         XCTAssertFalse(engine.update(try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler))))
         XCTAssertTrue(engine.player.currentItem === item)
     }
+
+    /// An edit that only changes how clips are drawn (not a drag) keeps the player's item too; one that moves
+    /// clips in time gets a new one.
+    func testDrawingEditKeepsThePlayerItem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fit-tests-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = await MainActor.run { EditorModel(project: project, store: store) }
+        await model.open()
+        await MainActor.run {
+            let item = model.player.player.currentItem
+            XCTAssertNotNil(item)
+            guard let clip = model.project.videoTracks.first?.clips.first else { return XCTFail("no clip") }
+            XCTAssertTrue(model.edit("Colour") { p in try p.adjust(clip.id) { c in c.color.saturation = 0.5 } })
+            XCTAssertTrue(model.player.player.currentItem === item, "a colour change swaps only the drawing")
+            XCTAssertTrue(model.edit("Trim") { p in try p.trimEnd(clip.id, to: clip.end - Time(seconds: 1)) })
+            XCTAssertFalse(model.player.player.currentItem === item, "a trim loads the new timeline")
+        }
+    }
 }
