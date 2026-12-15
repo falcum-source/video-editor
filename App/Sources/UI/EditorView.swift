@@ -346,7 +346,10 @@ struct EditorView: View {
                 browserPercent = 42
             }
             Divider()
-            Button("Command palette", systemImage: "command") { commandSheet = .palette }
+            Button("Command palette", systemImage: "command") {
+                activeMask = nil
+                commandSheet = .palette
+            }
                 .disabled(cannotLeaveProject)
             Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
                 .disabled(cannotLeaveProject)

@@ -14,6 +14,7 @@ struct EditorCommands: ViewModifier {
     let blocked: Bool
     @State private var pending: (String, ActionArgument?)?
     @State private var importing = false
+    @State private var requestedInput: EditorAction?
     @Environment(\.scenePhase) private var phase
 
     private var available: Bool {
@@ -41,7 +42,7 @@ struct EditorCommands: ViewModifier {
             .sheet(item: $sheet, onDismiss: runPending) { target in
                 switch target {
                 case .palette:
-                    CommandPalette(model: model) { id, argument in
+                    CommandPalette(model: model, input: requestedInput) { id, argument in
                         pending = (id, argument)
                         sheet = nil
                     }
@@ -61,13 +62,21 @@ struct EditorCommands: ViewModifier {
 
     // Present the next sheet only once the search field and its keyboard have gone.
     private func runPending() {
+        requestedInput = nil
         guard let command = pending else { return }
         pending = nil
         run(command.0, command.1)
     }
 
     private func run(_ id: String, _ argument: ActionArgument?) {
-        guard available, model.canPerform(actionID: id, argument: argument) else { return }
+        guard available else { return }
+        if argument == nil, let action = model.action(id), action.parameter?.required == true {
+            guard CommandPalette.available(action, in: model) else { return }
+            requestedInput = action
+            sheet = .palette
+            return
+        }
+        guard model.canPerform(actionID: id, argument: argument) else { return }
         switch id {
         case "audio.voiceOver":
             model.player.pause()

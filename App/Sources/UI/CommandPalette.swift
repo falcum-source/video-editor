@@ -12,7 +12,7 @@ struct CommandPalette: View {
     @State private var prompt: EditorAction?
     @FocusState private var searching: Bool
 
-    init(model: EditorModel, run: @escaping (String, ActionArgument?) -> Void) {
+    init(model: EditorModel, input: EditorAction? = nil, run: @escaping (String, ActionArgument?) -> Void) {
         self.model = model
         _shortcuts = ObservedObject(wrappedValue: model.shortcuts)
         self.run = run
@@ -107,7 +107,7 @@ struct CommandPalette: View {
     }
 
     private func row(_ action: EditorAction) -> some View {
-        let enabled = available(action)
+        let enabled = Self.available(action, in: model)
         let shortcut = shortcuts.shortcut(for: action.id)?.display
         let needsInput = action.parameter?.required == true
         let preview = action.id == "transcript.removeFillers"
@@ -151,7 +151,7 @@ struct CommandPalette: View {
         .accessibilityIdentifier("command.\(action.id)")
     }
 
-    private func available(_ action: EditorAction) -> Bool {
+    static func available(_ action: EditorAction, in model: EditorModel) -> Bool {
         guard let parameter = action.parameter, parameter.required else { return action.isEnabled(model) }
         // A missing required argument always fails. Check the context with a valid value before offering the prompt.
         switch parameter.kind {
