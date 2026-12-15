@@ -15,15 +15,21 @@ how they stay out of each other's way. Read all of it before changing anything.
   `App/Sources/UI` is the screens.
 - `.github/workflows/` – the checks and builds.
 
-## Who owns what
-- **Claude**: `App/`, `.github/`, and the existing files in `Core/Sources/EditorCore` (`Time.swift`, `Model.swift`,
-  `Edits.swift`, `History.swift`, `RenderPlan.swift`). Claude pushes to `main`.
-- **ChatGPT**: new files in `Core/` for the features in its work list below, with their tests, and reviewing.
-  ChatGPT never pushes to `main`: it works on a branch named `chatgpt/<topic>` and opens a pull request to `main`.
-  The owner asks Claude to check and merge it.
+## Who owns what: two sides
+- **Claude: the engine side.** `Core/` (the model and edit rules), `App/Sources/Engine/` (media, playback, the
+  compositor, export, project storage, and `EditorModel`), `App/Tests`, `App/project.yml` and `.github/` (builds).
+  Claude pushes to `main`.
+- **ChatGPT: the interface side.** Everything in `App/Sources/UI/` and `App/UITests`: every screen, the timeline
+  view, toolbars, inspectors, gestures, layout for iPhone and iPad. ChatGPT never pushes to `main`: it works on a
+  branch named `chatgpt/<topic>` and opens a pull request to `main`. The owner asks Claude to check and merge it.
+- **The line between the sides is `App/Sources/Engine/EditorModel.swift`.** The interface never touches
+  AVFoundation, files or `History` directly: it reads `EditorModel` (the project, the selection, the player's time)
+  and calls its methods. If the interface needs something the model doesn't offer, ChatGPT says exactly what at the
+  top of its pull request (name, arguments, what it should do) and builds against a stub marked `// NEEDS ENGINE`;
+  Claude adds it. ChatGPT doesn't write engine code, and Claude doesn't restyle screens.
 - Need a change in a file the other one owns? Keep it as small as possible, put it in its own commit, and say so at
   the top of the pull request. Never reformat, rename or reorganise the other's files.
-- One pull request per feature, small enough to read in ten minutes.
+- One pull request per screen or feature, small enough to read in ten minutes.
 
 ## Rules for the code
 - Time is `Time` (whole flicks, 1/705 600 000 s). Never a `Double` of seconds in the model, and no rounding except
@@ -45,23 +51,33 @@ how they stay out of each other's way. Read all of it before changing anything.
 3. Pro tools: keyframes, masks, green screen, blend modes, audio effects.
 4. HDR, ProRes, proxies, multi-camera, tracking, captions.
 
+## Rules for the interface
+- SwiftUI for screens; the timeline itself in UIKit (`UIScrollView` with reused clip views or layers) wrapped for
+  SwiftUI, because it must stay smooth with hundreds of clips. Nothing heavy on the main thread; thumbnails are
+  asked from the engine and drawn when they arrive.
+- The playhead stays fixed in the middle of the timeline and the timeline scrolls under it; scrolling it scrubs
+  (`model.player.seek`). Pinch zooms around the playhead.
+- A drag (moving a clip, trimming an edge) is `model.beginDrag()`, edits while the finger moves, then
+  `model.endDrag(name)`: one undo step.
+- iPhone and iPad, portrait and landscape, dark only. Every control at least 44 points, with an accessibility
+  label. No text baked into pictures.
+- The app can't be run where the assistants work: the `App` workflow builds it on a Mac and `App/UITests` takes
+  screenshots in the simulator (the app started with `-demo` opens a sample project). Add a screenshot test for
+  every new screen.
+
 ## ChatGPT's work list
-Do them in order, one pull request each. Each is a new file in `Core/Sources/EditorCore` with a new test file, and
-touches no existing file.
-1. `Keyframes.swift` – a value that changes over time, for stage 3: `Keyframed<Value>` holding keyframes at `Time`s
-   (kept sorted, one per time), each with an interpolation to the next (hold, linear, ease in, ease out, ease
-   in-out, and a cubic Bézier with two control points). `value(at:)` before the first key gives the first value,
-   after the last the last. Values: `Double`, and a protocol so `ClipTransform`-like types can be added later.
-   Adding, moving and removing keys; shifting and scaling all keys (for when a clip is trimmed or its speed
-   changes); splitting at a time so both halves look the same as before (for when a clip is cut).
-2. `Waveform.swift` – for drawing sound on the timeline, stage 2: from a stream of PCM samples (`[Float]`, any
-   channel count, fed in chunks), build min/max peaks at a base resolution and a pyramid of halved levels, so any
-   zoom level reads at most a few thousand values. `Codable` in a compact binary form, since it is cached on disk.
-   No AVFoundation: the app feeds it the samples.
-3. `Markers.swift` – named, coloured markers at timeline times, kept sorted, with next/previous from a time, and
-   moved along by ripple edits when asked.
-4. Review: read `Core/Sources/EditorCore/Edits.swift` and its tests and look for edits that could leave a project
-   unsound or lose the user's work. Report each as a failing test in a pull request; fix only what is in your own
-   files.
+One pull request each, in order. The screens in `App/Sources/UI` now are a bare placeholder so the app builds:
+replace them.
+1. The editor screen's layout: preview on top, transport row (timecode, play/pause, to start, undo, redo), tool row
+   (add media, split at playhead, delete, ripple delete, add track, export), timeline below. On an iPad in
+   landscape, the media list sits beside the preview.
+2. The timeline view (UIKit): ruler with timecode, track rows with headers (name, mute, hide, lock), clips with
+   their name and thumbnails, fixed playhead, scroll to scrub, pinch to zoom, tap to select.
+3. Timeline gestures: long-press and drag a clip (along its track and to other tracks of its kind, snapping to
+   `project.snapPoints`), trim handles on the selected clip, all as one undo step each.
+4. The clip inspector: speed, volume, mute, opacity, scale, position, rotation.
+5. Projects screen: grid with name and length, new project (name, shape 16:9 / 9:16 / 1:1 / 4:5, frame rate,
+   1080p or 4K), rename, delete.
+6. Export sheet: quality, progress with cancel, then share or save.
 
 When the list is done, stop and tell the owner; Claude writes the next list here.
