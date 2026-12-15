@@ -57,7 +57,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The black video the timeline builder puts under everything; made in `open()`.
-    private var filler: MediaLibrary.Loaded?
+    private(set) var filler: MediaLibrary.Loaded?
     /// True once the media is open: from then on the player follows the project. `isOpen` says so to the screens
     /// right after, when the player has its first timeline.
     private var mediaIsOpen = false
@@ -70,7 +70,7 @@ final class EditorModel: ObservableObject {
     private var shown: Project?
     /// The project as the store has it, which is how it is on disk: only a project that differs from it is
     /// written. Asked of the store each time, so a file that something else wrote meanwhile is noticed.
-    private var saved: Project? { store.projects.first { $0.id == project.id } }
+    private var saved: Project? { store.savedProject(project.id) }
     /// True once the store has had this project. If it then has it no more, it was deleted.
     private var wasSaved: Bool
     /// Deleted while this model was still at work (an import can go on long after its screen is gone): nothing
@@ -102,7 +102,7 @@ final class EditorModel: ObservableObject {
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         history = History(project)
         // A project the store doesn't have yet is written by the first save.
-        wasSaved = store.projects.contains { $0.id == project.id }
+        wasSaved = store.contains(project.id)
         voiceOver.onChange = { [weak self] recording, level in
             guard let self else { return }
             if self.isRecordingVoiceOver != recording { self.isRecordingVoiceOver = recording }
@@ -492,14 +492,14 @@ final class EditorModel: ObservableObject {
         return out
     }
 
-    /// Saves half a second from now, unless another change comes first and puts it off again.
+    /// Saves a second from now, unless another change comes first and puts it off again.
     private func scheduleSave() {
         pendingSave?.cancel()
         // The work keeps hold of the model on purpose: a change made just before the screen goes away is still
         // saved.
         let work = DispatchWorkItem { self.saveNow() }
         pendingSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
     private func cancelSave() {
@@ -507,7 +507,8 @@ final class EditorModel: ObservableObject {
         pendingSave = nil
     }
 
-    private func saveNow() {
+    /// Saves now if anything changed since the last save (not during a drag: its end saves).
+    func saveNow() {
         cancelSave()
         // Never the half-moved state of a drag: the end of the drag saves.
         guard dragStart == nil, saved != project else { return }
@@ -516,6 +517,7 @@ final class EditorModel: ObservableObject {
             if isGone { throw ProjectStore.Failure.noSuchProject }
             try store.save(project)
             wasSaved = true
+            store.thumbnailer.schedule(self)
         } catch {
             message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
                 : "Couldn't save the project."
@@ -572,7 +574,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The project's name without what a file name can't hold.
-    private static func fileName(for name: String) -> String {
+    static func fileName(for name: String) -> String {
         // "/" and ":" can't be in a file name here; the others can't on Windows, where the video may well end up.
         let unwanted = "/\\:*?\"<>|".unicodeScalars
         var cleaned = String.UnicodeScalarView()

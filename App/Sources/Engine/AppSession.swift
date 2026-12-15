@@ -1,0 +1,155 @@
+import Combine
+import EditorCore
+import Foundation
+import UIKit
+
+/// The app as a whole: the projects on the device (`store`) and the one open in the editor, if any (`current`).
+/// The projects list shows when `current` is nil. Used from the main thread.
+final class AppSession: ObservableObject {
+    let store: ProjectStore
+    /// The open project; nil while the projects list shows.
+    @Published private(set) var current: EditorModel?
+
+    private let defaults: UserDefaults
+    private static let lastProjectKey = "session.lastProjectID"
+    private var observers: [NSObjectProtocol] = []
+
+    init(store: ProjectStore = .shared, defaults: UserDefaults = .standard) {
+        self.store = store
+        self.defaults = defaults
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appDidEnterBackground() }
+        })
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// How the app starts: on the projects list, nothing open. With `demo` (the launch argument `-demo`, for the
+    /// screenshot tests): a sample project in a store of its own in a new temporary folder, opened at once, so
+    /// nothing the user made is read or changed.
+    @MainActor
+    static func launch(demo: Bool) async -> AppSession {
+        guard demo else {
+            ProjectStore.shared.reload()
+            return AppSession()
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Demo-" + UUID().uuidString, isDirectory: true)
+        let store = ProjectStore(root: root)
+        // Not the user's own: their last project is neither read nor changed.
+        let session = AppSession(store: store, defaults: UserDefaults(suiteName: "demo-session") ?? .standard)
+        do {
+            let project = try await SampleMedia.makeDemoProject(in: store)
+            store.reload()
+            try session.openProject(project.id)
+        } catch {
+            let model = EditorModel(project: Project(name: "Demo"), store: store)
+            model.message = "Couldn't make the sample project: \(error.localizedDescription)"
+            session.current = model
+        }
+        return session
+    }
+
+    /// The project open last time, if it is still on the device (for a "continue editing" place in the list).
+    /// The app doesn't open it by itself.
+    var lastProjectID: UUID? {
+        guard let text = defaults.string(forKey: AppSession.lastProjectKey), let id = UUID(uuidString: text),
+              store.contains(id) else { return nil }
+        return id
+    }
+
+    // MARK: Opening and closing
+
+    /// Opens a project in the editor, closing the one open before. The editor's screen calls `model.open()` to
+    /// open its media, as before.
+    @MainActor
+    @discardableResult
+    func openProject(_ id: UUID) throws -> EditorModel {
+        if let current, current.project.id == id { return current }
+        let project = try store.open(id)
+        closeProject()
+        let model = EditorModel(project: project, store: store)
+        current = model
+        defaults.set(id.uuidString, forKey: AppSession.lastProjectKey)
+        return model
+    }
+
+    /// Makes a new project and opens it. A name of nothing but spaces becomes "Untitled".
+    @MainActor
+    @discardableResult
+    func newProject(name: String, settings: ProjectSettings = ProjectSettings()) throws -> EditorModel {
+        let project = try store.create(name: name, settings: settings)
+        return try openProject(project.id)
+    }
+
+    /// Back to the projects list: saves first, stops playing, makes the project's picture if it is due, and lets go
+    /// of the player.
+    @MainActor
+    func closeProject() {
+        guard let model = current else { return }
+        model.close()
+        current = nil
+        // The picture is taken at the playhead, so the player goes once it is made (at once when none is due).
+        Task { @MainActor in
+            await self.store.thumbnailer.flush(model)
+            model.release()
+        }
+    }
+
+    // MARK: The projects list
+
+    /// A copy of a project with all its media, named "<name> copy". The open project is saved first, so the copy
+    /// has its latest changes.
+    @MainActor
+    @discardableResult
+    func duplicateProject(_ id: UUID) throws -> ProjectSummary {
+        if let current, current.project.id == id { current.saveNow() }
+        return try store.duplicate(id)
+    }
+
+    /// Renames a project; the open one through its model, so its next save doesn't put the old name back.
+    @MainActor
+    func renameProject(_ id: UUID, to name: String) throws {
+        if let current, current.project.id == id {
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw ProjectStore.Failure.noName }
+            current.renameProject(name)
+            current.saveNow()
+        } else {
+            try store.rename(id, to: name)
+        }
+    }
+
+    /// Removes a project and its media for good (the screen asks the user first). The open one is closed first.
+    /// False if it couldn't be removed.
+    @MainActor
+    @discardableResult
+    func deleteProject(_ id: UUID) -> Bool {
+        if let current, current.project.id == id {
+            current.close()
+            current.release()
+            self.current = nil
+        }
+        let gone = store.delete(id)
+        if gone, defaults.string(forKey: AppSession.lastProjectKey) == id.uuidString {
+            defaults.removeObject(forKey: AppSession.lastProjectKey)
+        }
+        return gone
+    }
+
+    // MARK: The app in the background
+
+    /// Saves the open project (the system may end the app from here without warning) and makes its picture if
+    /// one is waiting.
+    @MainActor
+    func appDidEnterBackground() {
+        guard let model = current else { return }
+        model.saveNow()
+        // Best effort: the app has a few seconds before it is suspended, and the picture is made again later.
+        Task { @MainActor in await self.store.thumbnailer.flush(model) }
+    }
+}

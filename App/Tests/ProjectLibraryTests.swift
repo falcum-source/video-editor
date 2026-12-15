@@ -1,0 +1,112 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// The projects list: summaries, duplicating, renaming, deleting, and opening and closing through the session.
+final class ProjectLibraryTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("library-tests-" + UUID().uuidString, isDirectory: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeStore() -> ProjectStore { ProjectStore(root: root) }
+
+    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+    func testSummariesAreWrittenAndReadBack() throws {
+        let store = makeStore()
+        var trip = try store.create(name: "  Trip ", settings: ProjectSettings(width: 1280, height: 720, frameRate: .fps25))
+        XCTAssertEqual(trip.name, "Trip")
+        Thread.sleep(forTimeInterval: 0.02)
+        try store.create(name: "")
+        XCTAssertEqual(store.summaries.map(\.name), ["Untitled", "Trip"])
+        XCTAssertTrue(exists(store.folder(trip.id).appendingPathComponent("summary.json")))
+        let created = try XCTUnwrap(store.summary(trip.id)).created
+        Thread.sleep(forTimeInterval: 0.02)
+        trip.name = "Trip 2"
+        try store.save(trip)
+        XCTAssertEqual(store.summaries.first?.name, "Trip 2")
+
+        let again = makeStore()
+        XCTAssertEqual(again.summaries.map(\.name), ["Trip 2", "Untitled"])
+        let summary = try XCTUnwrap(again.summary(trip.id))
+        XCTAssertEqual(summary.created.timeIntervalSince1970, created.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(summary.settings.frameRate, .fps25)
+        XCTAssertNil(summary.thumbnailURL)
+    }
+
+    func testOlderProjectsWithoutASummary() throws {
+        let store = makeStore()
+        let project = try store.create(name: "Old")
+        try FileManager.default.removeItem(at: store.folder(project.id).appendingPathComponent("summary.json"))
+        let again = makeStore()
+        XCTAssertEqual(again.summary(project.id)?.name, "Old")
+        // Written for next time.
+        XCTAssertTrue(exists(store.folder(project.id).appendingPathComponent("summary.json")))
+    }
+
+    func testDuplicateRenameDelete() throws {
+        let store = makeStore()
+        let project = try store.create(name: "Trip")
+        try Data("media".utf8).write(to: store.mediaFolder(project.id).appendingPathComponent("a.mov"))
+        let copy = try store.duplicate(project.id)
+        XCTAssertEqual(copy.name, "Trip copy")
+        XCTAssertNotEqual(copy.id, project.id)
+        XCTAssertEqual(store.summaries.first?.id, copy.id)
+        XCTAssertTrue(exists(store.mediaFolder(copy.id).appendingPathComponent("a.mov")))
+        XCTAssertEqual(try store.open(copy.id).id, copy.id)
+        let hidden = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".") }
+        XCTAssertEqual(hidden, [])
+
+        try store.rename(copy.id, to: "Renamed")
+        XCTAssertEqual(store.summary(copy.id)?.name, "Renamed")
+        XCTAssertEqual(try store.open(copy.id).name, "Renamed")
+        XCTAssertThrowsError(try store.rename(copy.id, to: "  "))
+
+        XCTAssertTrue(store.delete(copy.id))
+        XCTAssertFalse(store.contains(copy.id))
+        XCTAssertFalse(exists(store.folder(copy.id)))
+        XCTAssertThrowsError(try store.open(copy.id))
+        XCTAssertEqual(store.projects.map(\.id), store.summaries.map(\.id))
+    }
+
+    @MainActor
+    func testSessionOpensAndClosesProjects() throws {
+        let store = makeStore()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "library-tests"))
+        defaults.removePersistentDomain(forName: "library-tests")
+        let session = AppSession(store: store, defaults: defaults)
+        XCTAssertNil(session.current)
+        let model = try session.newProject(name: "First", settings: ProjectSettings(frameRate: .fps30))
+        XCTAssertTrue(session.current === model)
+        XCTAssertEqual(session.lastProjectID, model.project.id)
+
+        // A change, saved when the project is closed.
+        XCTAssertTrue(model.setProjectSettings(frameRate: .fps60))
+        XCTAssertTrue(model.renameProject("Sixty"))
+        session.closeProject()
+        XCTAssertNil(session.current)
+        let saved = try store.open(model.project.id)
+        XCTAssertEqual(saved.settings.frameRate, .fps60)
+        XCTAssertEqual(saved.name, "Sixty")
+        // Remembered, but not opened by itself.
+        XCTAssertEqual(AppSession(store: store, defaults: defaults).lastProjectID, model.project.id)
+
+        let reopened = try session.openProject(model.project.id)
+        XCTAssertFalse(reopened === model)
+        try session.renameProject(reopened.project.id, to: "Renamed")
+        XCTAssertEqual(store.summary(reopened.project.id)?.name, "Renamed")
+        let copy = try session.duplicateProject(reopened.project.id)
+        XCTAssertEqual(copy.name, "Renamed copy")
+        XCTAssertTrue(session.deleteProject(reopened.project.id))
+        XCTAssertNil(session.current)
+        XCTAssertNil(session.lastProjectID)
+        defaults.removePersistentDomain(forName: "library-tests")
+    }
+}

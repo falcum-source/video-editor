@@ -240,3 +240,94 @@ struct PlaybackStats { var framesPerSecond: Double; var averageRenderMillisecond
 - Frame timing per frame in the device log (category "frame-timing"): launch argument `-debugFrameTiming YES`.
 - The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
   unset on purpose, so preview and export both run at the project's rate (the first video sets it).
+
+## Projects home screen (Core: ProjectSummary.swift, ProjectSettingsChange.swift; engine: AppSession.swift, ProjectStore.swift, ProjectThumbnailer.swift, EditorModel+Project.swift)
+The app starts on the projects list; the editor shows while a project is open. One object holds both:
+```swift
+final class AppSession: ObservableObject                      // main thread
+    static func launch(demo: Bool) async -> AppSession       // nothing open; with -demo the sample project is open
+    let store: ProjectStore
+    @Published private(set) var current: EditorModel?        // nil: show the list; else EditorView(model: current)
+    var lastProjectID: UUID?                                 // the project open last time (for "Continue"), never opened by itself
+    func openProject(_ id: UUID) throws -> EditorModel       // closes the one open before
+    func newProject(name: String, settings: ProjectSettings) throws -> EditorModel   // creates and opens
+    func closeProject()                                      // saves, stops playing, makes the picture, lets go of the player
+    func duplicateProject(_ id: UUID) throws -> ProjectSummary   // "<name> copy", media included, listed first
+    func renameProject(_ id: UUID, to name: String) throws   // ProjectStore.Failure.noName for a blank name
+    func deleteProject(_ id: UUID) -> Bool                   // for good: ask the user first; false if it is still there
+    func appDidEnterBackground()                             // called by the session itself; saves the open project
+
+ProjectStore
+    @Published private(set) var summaries: [ProjectSummary] // the list, newest first (by `modified`)
+    func summary(_ id: UUID) -> ProjectSummary?
+    func reload()
+    @Published private(set) var projects: [Project]         // old, full projects: goes once the screens use `summaries`
+
+public struct ProjectSummary: Identifiable, Hashable        // Core
+    id, name, created: Date, modified: Date, duration: Time, settings: ProjectSettings (width, height, frameRate),
+    clipCount: Int, thumbnailURL: URL?, thumbnailDate: Date?
+```
+- The picture is `thumbnailURL` (a JPEG about 480 pixels wide), nil while there is none (an empty project): draw a
+  placeholder then. It is made about 2 s after a save, from the frame at the playhead (1 s in when the playhead is
+  at the start), with effects; `thumbnailDate` changes when a new one is written, so key the image on it.
+  Load it off the main thread.
+- Saving is automatic: a second after the last edit (a drag saves at its end), on closing, and when the app goes to
+  the background. There is no save button.
+- Project settings after creation, one undo step: `model.setProjectSettings(width:height:frameRate:) -> Bool` (nil
+  keeps that value; false for a size that isn't positive). A new frame rate moves every clip and marker to its
+  frames (`Project.changeSettings(size:rate:)`), so an old 30 fps project can become 60. Rename the open project with
+  `model.renameProject(_:)` (one undo step) or `session.renameProject`.
+- Switching the screens over: the app's root holds `@State private var session: AppSession?`, set in its `.task`
+  from `await AppSession.launch(demo: ProcessInfo.processInfo.arguments.contains("-demo"))`, observes it (a child
+  view with `@ObservedObject var session`) and shows the list when
+  `session.current` is nil, else `EditorView(model: session.current!)`, whose "Projects" button calls
+  `session.closeProject()`. The list reads `session.store.summaries` and calls the session's methods above.
+  Until then the old way still works (`EditorModel.initialEditor(demo:)`, `model.store.projects`,
+  `EditorModel(project:store:)`).
+
+## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
+Settings are plain values in the core:
+```swift
+public struct ExportSettings {          // Codable, Hashable; init has defaults for every field
+    var codec: ExportCodec              // .h264, .hevc, .hevcAlpha (not offered yet), .proRes422, .proRes422HQ; .title
+    var resolution: ExportResolution    // .project, .uhd4K, .qhd1440, .fullHD1080, .hd720, .custom(width:height:); .title
+    var frameRate: ExportFrameRate      // .project, .fps24, .fps25, .fps30, .fps50, .fps60; .title
+    var bitrate: ExportBitrate          // .auto(ExportQuality: .low/.medium/.high/.best) or .custom(mbps:) (0.5…500)
+    var keyframeInterval: Double        // seconds, 0 = encoder chooses; ignored for ProRes
+    var audio: ExportAudio              // .none, .aac(AACBitrate: .kbps128/.kbps192/.kbps256/.kbps320), .pcm (.mov only); .title
+    var range: ExportRange              // .whole, .range(TimeRange), .clip(UUID)
+    var fileType: ExportFileType        // .mp4, .mov; ProRes, HEVC alpha and PCM always write .mov (`effectiveFileType`)
+    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge (readable)
+    func estimatedFileSize(duration: Time, project: ProjectSettings) -> Int64
+}
+ResolvedExport: width, height, frameRate, videoBitsPerSecond, keyframeIntervalFrames, range, fileType,
+    estimatedFileSize, estimatedFileSize(duration:)
+ExportPreset.all: [ExportPreset]        // id, title, settings: "YouTube 4K60", "YouTube 1080p60",
+    // "TikTok / Reels / Shorts 1080×1920", "Instagram square", "ProRes master", "Small file"
+AudioExportSettings(format: AudioExportFormat, range: ExportRange)   // .m4a(AACBitrate) or .wav (24-bit 48 kHz)
+```
+Sizes: the named ones keep the project's shape and fit in their box turned the project's way (1080p of a vertical
+project is 1080 × 1920; of a square one 1080 × 1080). Always even, 16…8192. A `.custom` size with both sides set
+can change the shape: every clip is laid out again in the new frame by its fit mode. H.264 goes up to 4096 × 2304.
+Auto bitrate = width × height × fps × bits per pixel (H.264 0.1, HEVC 0.06) × quality (0.5, 0.75, 1, 1.5).
+The model has no in and out marks yet: `.range` is ready for them. The picture is SDR (Rec. 709) only.
+
+Model (all on the main thread):
+```swift
+model.exportPresets: [ExportPreset]     // only those this device can make (ProRes needs a ProRes encoder)
+model.exportCodecs: [ExportCodec]; model.canExport(_ codec) -> Bool
+model.exportEstimate(_ settings) -> Int64?           // bytes; nil when it can't be exported (empty range…)
+model.audioExportEstimate(_ settings: AudioExportSettings) -> Int64?
+model.resolvedExport(_ settings) throws -> ResolvedExport   // to show the final size and bitrate
+model.export(settings:) -> ExportJob    // starts at once
+model.exportAudio(settings:) -> ExportJob
+model.exportJob: ExportJob?             // the running or last job (e.g. to show it again after the sheet closed)
+```
+`ExportJob` (ObservableObject): `state` (`.preparing`, `.exporting`, `.finished`, `.failed(String)` with a sentence
+to show, `.cancelled`; `state.isRunning`), `progress` 0…1, `secondsLeft: Double?` (nil until known),
+`estimatedFileSize: Int64?`, `isPaused` (true while the app isn't in front: it waits and goes on when it is back;
+the system keeps it alive for about half a minute), `outputURL`, `shareURL` (for `ShareLink` / a share sheet,
+set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permission; errors are `LocalizedError`
+with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
+is in the temporary folder and the next export replaces it. Free space is checked before it starts.
+The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.

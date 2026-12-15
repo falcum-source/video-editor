@@ -2,8 +2,10 @@ import AVFoundation
 import Combine
 import EditorCore
 
-/// Renders the timeline to a video file.
+/// Runs one export at a time (an `ExportJob`) and shows its progress. The jobs render with AVAssetReader and
+/// AVAssetWriter (Export/ExportRenderer.swift); the settings are `ExportSettings` from the core.
 final class Exporter: ObservableObject {
+    /// The first export screen's two choices; kept for it. New screens use `ExportSettings`.
     enum Quality: String, CaseIterable, Identifiable {
         case h264, hevc
 
@@ -16,92 +18,72 @@ final class Exporter: ObservableObject {
             }
         }
 
-        fileprivate var preset: String {
-            switch self {
-            case .h264: return AVAssetExportPresetHighestQuality
-            case .hevc: return AVAssetExportPresetHEVCHighestQuality
-            }
-        }
+        var codec: ExportCodec { self == .h264 ? .h264 : .hevc }
     }
 
     enum Failure: Error { case busy, cannotStart, failed }
 
-    @Published private(set) var progress: Double = 0      // 0...1
+    /// The running job's progress, 0...1 (for screens that don't observe the job itself).
+    @Published private(set) var progress: Double = 0
     @Published private(set) var isExporting: Bool = false
+    /// The job going on, or the last one.
+    @Published private(set) var job: ExportJob?
 
-    // Both only touched on the main thread.
-    private var session: AVAssetExportSession?
-    private var timer: Timer?
+    private var watching: Set<AnyCancellable> = []
 
-    /// Renders the timeline to an .mp4 (replacing a file that is there). Throws `CancellationError` when cancelled.
-    func export(_ built: BuiltTimeline, to url: URL, quality: Quality = .h264) async throws {
-        // A copy, so an edit made while it renders can't change what is being rendered.
-        let asset = built.composition.copy() as? AVAsset ?? built.composition
-        guard let session = AVAssetExportSession(asset: asset, presetName: quality.preset) else {
-            throw Failure.cannotStart
-        }
-        // The frame size is the video composition's render size (the project's), whatever the media's own sizes.
-        session.videoComposition = built.videoComposition
-        session.audioMix = built.audioMix
-        session.outputURL = url
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-
-        let started = await MainActor.run { self.begin(session) }
-        guard started else { throw Failure.busy }
-        // The export refuses to write over a file.
-        try? FileManager.default.removeItem(at: url)
-
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously { done.resume() }
-            }
-        } onCancel: {
-            session.cancelExport()
-        }
-
-        let status = session.status
-        await MainActor.run { self.end(session, completed: status == .completed) }
-        switch status {
-        case .completed:
-            return
-        case .cancelled:
-            try? FileManager.default.removeItem(at: url)
-            throw CancellationError()
-        default:
-            try? FileManager.default.removeItem(at: url)
-            throw session.error ?? Failure.failed
-        }
-    }
-
-    func cancel() {
-        session?.cancelExport()
-    }
-
-    /// False when an export is already running.
-    private func begin(_ session: AVAssetExportSession) -> Bool {
-        guard self.session == nil else { return false }
-        self.session = session
+    /// Takes a new job as the current one; false while another is running.
+    @MainActor
+    func begin(_ job: ExportJob) -> Bool {
+        if let current = self.job, current.state.isRunning { return false }
+        watching = []
+        self.job = job
         progress = 0
         isExporting = true
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self = self, let running = self.session else { return }
-            // Never backwards, whatever the session reports.
-            let now = min(1, max(self.progress, Double(running.progress)))
-            if now != self.progress { self.progress = now }
-        }
-        // Common modes: the bar keeps moving while a finger is scrolling something.
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        job.$progress.sink { [weak self] value in
+            if self?.progress != value { self?.progress = value }
+        }.store(in: &watching)
+        job.$state.sink { [weak self] state in
+            guard let self else { return }
+            if self.isExporting != state.isRunning { self.isExporting = state.isRunning }
+        }.store(in: &watching)
         return true
     }
 
-    private func end(_ session: AVAssetExportSession, completed: Bool) {
-        guard self.session === session else { return }
-        timer?.invalidate()
-        timer = nil
-        self.session = nil
-        if completed { progress = 1 }
-        isExporting = false
+    /// The first export screen's entry: the timeline at the project's size and frame rate to an .mp4 (replacing a
+    /// file that is there). Throws `CancellationError` when cancelled.
+    func export(_ built: BuiltTimeline, to url: URL, quality: Quality = .h264) async throws {
+        let size = built.videoComposition.renderSize
+        let frame = built.videoComposition.frameDuration
+        let rate = frame.value > 0 && frame.timescale > 0
+            ? FrameRate(Int64(frame.timescale), Int64(frame.value)) : .fps30
+        let settings = ExportSettings(codec: quality.codec, resolution: .project, frameRate: .project,
+                                      bitrate: .auto(.high), audio: .aac(.kbps256), fileType: .mp4)
+        let bits = ExportSettings.videoBitsPerSecond(codec: settings.codec, bitrate: settings.bitrate,
+                                                     width: Int(size.width), height: Int(size.height),
+                                                     fps: rate.framesPerSecond)
+        let resolved = ResolvedExport(codec: settings.codec, width: Int(size.width), height: Int(size.height),
+                                      frameRate: rate, videoBitsPerSecond: bits,
+                                      keyframeIntervalFrames: max(1, Int((2 * rate.framesPerSecond).rounded())),
+                                      keyframeIntervalSeconds: 2, audio: settings.audio,
+                                      range: TimeRange(start: .zero, duration: built.duration), fileType: .mp4)
+        let job = try await MainActor.run { () throws -> ExportJob in
+            let job = ExportJob(kind: .video)
+            guard self.begin(job) else { throw Failure.busy }
+            job.start {
+                ExportJob.Prepared(request: ExportFormats.request(built, resolved, to: url),
+                                   estimatedBytes: resolved.estimatedFileSize)
+            }
+            return job
+        }
+        try await withTaskCancellationHandler {
+            _ = try await job.finished()
+        } onCancel: {
+            Task { @MainActor in job.cancel() }
+        }
+    }
+
+    @MainActor
+    func cancel() {
+        job?.cancel()
     }
 }

@@ -1,0 +1,199 @@
+@testable import EditorCore
+import XCTest
+
+final class ChangeSettingsTests: XCTestCase {
+    func testSizeOnlyLeavesTheTimelineAlone() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.insert(media: video, inTrack: v1, at: s(1))
+        let tracks = p.tracks
+        try p.changeSettings(size: (1080, 1920))
+        XCTAssertEqual(p.settings.width, 1080)
+        XCTAssertEqual(p.settings.height, 1920)
+        XCTAssertTrue(p.settings.sizeChosen)
+        XCTAssertEqual(p.settings.frameRate, .fps30)
+        XCTAssertEqual(p.tracks, tracks)
+        XCTAssertThrowsError(try p.changeSettings(size: (0, 1080))) { XCTAssertEqual($0 as? EditError, .outOfRange) }
+        XCTAssertThrowsError(try p.changeSettings(size: (1920, -2)))
+        XCTAssertEqual(p.settings.width, 1080)
+    }
+
+    func testNothingChangesForTheSameSettings() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.insert(media: video, inTrack: v1, at: s(1))
+        let before = p
+        try p.changeSettings(size: (1920, 1080), rate: .fps30)
+        XCTAssertEqual(p, before)
+        try p.changeSettings()
+        XCTAssertEqual(p, before)
+    }
+
+    func test30To60KeepsEveryTime() throws {
+        var (p, video, audio, _, v1, a1) = makeProject()
+        try p.insert(media: video, inTrack: v1, at: s(0))
+        try p.insert(media: audio, inTrack: a1, at: s(2))
+        p.addMarker(at: s(1.5))
+        let before = p
+        try p.changeSettings(rate: .fps60)
+        XCTAssertEqual(p.settings.frameRate, .fps60)
+        // Every 30 fps frame is a 60 fps frame too.
+        XCTAssertEqual(p.tracks, before.tracks)
+        XCTAssertEqual(p.markers, before.markers)
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func test60To30SnapsToTheNewFrames() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .fps60
+        let first = try p.insert(media: video, inTrack: v1, at: .zero)
+        // One 60 fps frame shorter than a whole 30 fps frame, then a one-frame clip right after it.
+        _ = try p.trimEnd(first.id, to: FrameRate.fps60.time(ofFrame: 61))
+        let second = try p.insert(media: video, inTrack: v1, at: FrameRate.fps60.time(ofFrame: 61))
+        _ = try p.trimEnd(second.id, to: FrameRate.fps60.time(ofFrame: 62))
+        try p.adjust(first.id) { $0.fadeIn = FrameRate.fps60.time(ofFrame: 3) }
+        try p.setTransition(second.id, Transition(kind: .crossDissolve, duration: FrameRate.fps60.frame))
+        p.addMarker(at: FrameRate.fps60.time(ofFrame: 7))
+        try p.changeSettings(rate: .fps30)
+        XCTAssertEqual(p.problems(), [])
+        let clips = p.tracks[0].clips
+        XCTAssertEqual(clips.count, 2)
+        let rate = FrameRate.fps30
+        for clip in clips {
+            XCTAssertEqual(rate.snap(clip.start), clip.start)
+            XCTAssertGreaterThanOrEqual(clip.duration, rate.frame)
+            XCTAssertEqual(rate.floor(clip.fadeIn), clip.fadeIn)
+        }
+        XCTAssertLessThanOrEqual(clips[0].end, clips[1].start)
+        XCTAssertGreaterThanOrEqual(clips[1].transitionIn?.duration ?? .zero, rate.frame)
+        XCTAssertEqual(p.markers[0].time, rate.snap(FrameRate.fps60.time(ofFrame: 7)))
+    }
+
+    func testNTSCAndTheEndOfTheMedia() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        // The whole 10 s file, at 30 fps.
+        try p.insert(media: video, inTrack: v1, at: s(0.5))
+        try p.changeSettings(rate: .ntsc30)
+        XCTAssertEqual(p.problems(), [])
+        let clip = p.tracks[0].clips[0]
+        XCTAssertLessThanOrEqual(clip.sourceStart + clip.sourceDuration, s(10) + Time(flicks: 128))
+        try p.changeSettings(rate: .ntsc24)
+        XCTAssertEqual(p.problems(), [])
+        try p.changeSettings(rate: .fps60)
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testFastClipAtTheEndOfItsMedia() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .fps60
+        let clip = try p.insert(media: video, inTrack: v1, at: .zero)
+        _ = try p.setSpeed(clip.id, 20)
+        try p.changeSettings(rate: .fps24)
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testOneUndoStep() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .fps60
+        try p.insert(media: video, inTrack: v1, at: FrameRate.fps60.time(ofFrame: 1))
+        var h = History(p)
+        try h.perform("Project settings") { try $0.changeSettings(size: (3840, 2160), rate: .ntsc30) }
+        XCTAssertEqual(h.project.settings.width, 3840)
+        XCTAssertEqual(h.project.problems(), [])
+        h.undo()
+        XCTAssertEqual(h.project, p)
+    }
+
+    /// Random timelines made at one rate, then moved to another: always sound.
+    func testRandomTimelinesStaySound() throws {
+        let rates: [FrameRate] = [.fps24, .fps25, .fps30, .fps50, .fps60, .ntsc24, .ntsc30, .ntsc60]
+        for seed in 1...60 {
+            var dice = RandomEditTests.Dice(state: UInt64(seed))
+            var (p, video, audio, image, _, _) = makeProject()
+            p.settings.frameRate = rates.randomElement(using: &dice)!
+            p.addTrack(.video)
+            p.addTrack(.audio)
+            for _ in 0..<40 {
+                let time = Time(seconds: Double.random(in: 0...60, using: &dice))
+                let clip = p.tracks.flatMap(\.clips).randomElement(using: &dice)
+                do {
+                    switch Int.random(in: 0..<7, using: &dice) {
+                    case 0, 1:
+                        let track = p.tracks.randomElement(using: &dice)!
+                        try p.insert(media: [video, audio, image].randomElement(using: &dice)!, inTrack: track.id,
+                                     at: time, mode: [.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!)
+                    case 2: if let clip { _ = try p.split(clip.id, at: time) }
+                    case 3: if let clip { _ = try p.trimEnd(clip.id, to: time) }
+                    case 4: if let clip { _ = try p.setSpeed(clip.id, Double.random(in: 0.1...20, using: &dice)) }
+                    case 5:
+                        if let clip {
+                            try p.setTransition(clip.id, Transition(kind: .crossDissolve,
+                                                                    duration: Time(seconds: Double.random(in: 0...3, using: &dice))))
+                            try p.adjust(clip.id) { $0.fadeOut = Time(seconds: Double.random(in: 0...3, using: &dice)) }
+                        }
+                    default: p.addMarker(at: time)
+                    }
+                } catch {}
+            }
+            XCTAssertEqual(p.problems(), [], "seed \(seed) before")
+            for _ in 0..<3 {
+                let rate = rates.randomElement(using: &dice)!
+                let clips = p.tracks.map(\.clips.count)
+                try p.changeSettings(rate: rate)
+                XCTAssertEqual(p.problems(), [], "seed \(seed) to \(rate)")
+                XCTAssertEqual(p.tracks.map(\.clips.count), clips, "seed \(seed): no clip lost")
+            }
+        }
+    }
+}
+
+final class ProjectSummaryTests: XCTestCase {
+    func testMadeFromTheProject() throws {
+        var (p, video, audio, _, v1, a1) = makeProject()
+        p.name = "Holiday"
+        try p.insert(media: video, inTrack: v1, at: .zero, linkSound: false)
+        try p.insert(media: audio, inTrack: a1, at: s(1))
+        let created = Date(timeIntervalSince1970: 1_700_000_000.25)
+        let summary = ProjectSummary(project: p, created: created, modified: created.addingTimeInterval(60))
+        XCTAssertEqual(summary.id, p.id)
+        XCTAssertEqual(summary.name, "Holiday")
+        XCTAssertEqual(summary.duration, p.duration)
+        XCTAssertEqual(summary.settings, p.settings)
+        XCTAssertEqual(summary.clipCount, 2)
+        XCTAssertEqual(summary.projectFormat, Project.currentFormat)
+        XCTAssertNil(summary.thumbnailURL)
+    }
+
+    func testEncodeAndDecode() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .ntsc30
+        try p.insert(media: video, inTrack: v1, at: .zero)
+        var summary = ProjectSummary(project: p, created: Date(timeIntervalSince1970: 1_700_000_000.123),
+                                     modified: Date(timeIntervalSince1970: 1_700_000_100.456))
+        let data = try SummaryFile.encode(summary)
+        let back = try SummaryFile.decode(data)
+        XCTAssertEqual(back, summary)
+        // The picture's place is never written: it is the device's, and changes between launches.
+        summary.thumbnailURL = URL(fileURLWithPath: "/tmp/thumbnail.jpg")
+        summary.thumbnailDate = Date()
+        XCTAssertFalse(String(decoding: try SummaryFile.encode(summary), as: UTF8.self).contains("thumbnail"))
+        XCTAssertNil(try SummaryFile.decode(SummaryFile.encode(summary)).thumbnailURL)
+        // Fractions of a second survive: the list is sorted by them.
+        XCTAssertEqual(back.modified.timeIntervalSince1970, 1_700_000_100.456, accuracy: 0.0001)
+    }
+
+    func testOlderAndNewerFiles() throws {
+        // Without the fields added later.
+        let old = """
+        {"created":1700000000,"duration":0,"format":1,"id":"\(UUID().uuidString)","modified":1700000001,"name":"Old",
+         "settings":{"frameRate":{"denominator":1,"numerator":30},"height":1080,"width":1920}}
+        """
+        let summary = try SummaryFile.decode(Data(old.utf8))
+        XCTAssertEqual(summary.name, "Old")
+        XCTAssertEqual(summary.clipCount, 0)
+        XCTAssertEqual(summary.projectFormat, 1)
+        let newer = old.replacingOccurrences(of: "\"format\":1", with: "\"format\":99")
+        XCTAssertThrowsError(try SummaryFile.decode(Data(newer.utf8))) {
+            XCTAssertEqual($0 as? SummaryFile.Failure, .newerFormat(99))
+        }
+        XCTAssertThrowsError(try SummaryFile.decode(Data("{}".utf8)))
+    }
+}
