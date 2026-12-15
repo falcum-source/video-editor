@@ -14,7 +14,7 @@ pub mod geometry;
 mod profile;
 pub mod readouts;
 pub use profile::note_whole_frame;
-mod thumbs;
+pub(super) mod thumbs;
 
 use super::media_bin::MediaDrag;
 use super::templates_panel::TemplateDrag;
@@ -533,6 +533,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
+                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
