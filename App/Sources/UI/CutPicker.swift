@@ -9,70 +9,107 @@ struct CutPicker: View {
     @ObservedObject var model: EditorModel
     let clipID: UUID
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var kind = TransitionKind.crossDissolve
     @State private var frames: Double = 1
     @State private var failed = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let at = model.project.locate(clipID), at.clip > 0, model.canHaveTransition(clipID) {
-                    let track = model.project.tracks[at.track]
-                    let clip = track.clips[at.clip]
-                    let previous = track.clips[at.clip - 1]
-                    let rate = model.project.settings.frameRate
-                    let limit = max(1, rate.frameIndex(at: min(previous.duration, clip.duration)))
-                    let length = rate.time(ofFrame: Int64(frames))
-                    if track.kind == .video {
-                        Picker("Transition", selection: $kind) {
-                            ForEach(TransitionKind.allCases, id: \.self) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                    } else {
-                        Text("Audio crossfade")
-                    }
-                    Section("Length") {
-                        LabeledContent("Duration", value: rate.timecode(length)).monospacedDigit()
-                        Slider(value: $frames, in: 1...Double(max(2, limit)), step: 1)
-                            .disabled(limit == 1)
-                            .frame(minHeight: 44)
-                            .accessibilityLabel("Transition length")
-                            .accessibilityValue(rate.timecode(length))
-                        Stepper("\(Int(frames)) frames", value: $frames, in: 1...Double(limit), step: 1)
-                            .frame(minHeight: 44)
-                    }
-                    if clip.transitionIn != nil {
-                        Button("Remove transition", role: .destructive) { save(nil) }
-                            .frame(minHeight: 44)
-                    }
-                    if failed { Text("Couldn’t change this cut. Try again.").foregroundStyle(.red) }
-                } else {
-                    Text("Choose two touching clips on an unlocked track.")
-                }
-            }
-            .navigationTitle("Transition")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        let length = model.project.settings.frameRate.time(ofFrame: Int64(frames))
-                        save(EditorCore.Transition(kind: kind, duration: length))
-                    }
-                    .disabled(!model.canHaveTransition(clipID))
-                }
-            }
-        }
-        .onAppear {
-            guard let at = model.project.locate(clipID), at.clip > 0 else { return }
+        if let at = model.project.locate(clipID), at.clip > 0, model.canHaveTransition(clipID) {
             let track = model.project.tracks[at.track]
             let clip = track.clips[at.clip]
-            let transition = clip.transitionIn ?? EditorCore.Transition()
-            kind = track.kind == .audio ? .crossDissolve : transition.kind
-            let length = min(transition.duration, clip.duration, track.clips[at.clip - 1].duration)
-            frames = Double(max(1, model.project.settings.frameRate.frameIndex(at: length)))
+            let rate = model.project.settings.frameRate
+            let limit = max(1, rate.frameIndex(at: min(track.clips[at.clip - 1].duration, clip.duration)))
+            let length = rate.time(ofFrame: min(limit, Int64(frames)))
+            let audio = track.kind == .audio
+            ClipToolPanel(title: audio ? "Audio crossfade" : "Transition", action: "Apply", enabled: true,
+                          height: audio ? 242 : 484, apply: {
+                // Changing the duration of a preset must preserve its custom curve.
+                let easing = clip.transitionIn.flatMap { $0.kind == kind ? $0.easing : nil }
+                save(EditorCore.Transition(kind: kind, duration: length, easing: easing))
+            }) {
+                let controls = timing(rate, limit: limit, length: length, audio: audio, removable: clip.transitionIn != nil)
+                if audio {
+                    controls
+                } else {
+                    Section { styles } header: { controls }
+                }
+            }
+            .onAppear {
+                let transition = clip.transitionIn ?? EditorCore.Transition()
+                kind = audio ? .crossDissolve : transition.kind
+                frames = Double(min(limit, max(1, rate.frameIndex(at: transition.duration))))
+            }
+            .onChange(of: limit) { _, value in frames = min(frames, Double(value)) }
+        } else {
+            ClipToolPanel(title: "Transition", action: "Close", enabled: true, height: 160,
+                          apply: { dismiss() }) {
+                Text("Choose two touching clips on an unlocked track.")
+            }
+        }
+    }
+
+    private func timing(_ rate: FrameRate, limit: Int64, length: Time, audio: Bool, removable: Bool) -> some View {
+        VStack(spacing: 6) {
+            if failed { Text("Couldn’t change this cut. Try again.").foregroundStyle(.red) }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(audio ? "Duration" : kind.title).font(.footnote.weight(.medium))
+                    Text(rate.timecode(length)).font(.subheadline.monospacedDigit().bold()).foregroundStyle(.tint)
+                        .accessibilityLabel("Duration \(rate.timecode(length))")
+                }
+                Spacer()
+                if removable {
+                    Button(role: .destructive) { save(nil) } label: {
+                        Label("Remove transition", systemImage: "trash")
+                            .foregroundStyle(.red).frame(minHeight: 44)
+                    }
+                }
+            }
+            Slider(value: $frames, in: 1...Double(max(2, limit)), step: 1)
+                .disabled(limit == 1)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Transition length")
+                .accessibilityValue(rate.timecode(length))
+            Stepper("\(Int(frames)) frames", value: $frames, in: 1...Double(limit), step: 1)
+                .frame(minHeight: 44)
+        }
+        .background(Color(red: 0.106, green: 0.118, blue: 0.149))
+    }
+
+    private var styles: some View {
+        let column = typeSize.isAccessibilitySize ? GridItem(.flexible()) : GridItem(.adaptive(minimum: 135))
+        return LazyVGrid(columns: [column], spacing: 6) {
+            ForEach(TransitionKind.allCases, id: \.self) { option in
+                let selected = kind == option
+                Button { kind = option } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : icon(option))
+                            .foregroundStyle(.tint).frame(width: 18)
+                        Text(option.title)
+                    }
+                }
+                .buttonStyle(ClipToolChoice(selected: selected))
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private func icon(_ option: TransitionKind) -> String {
+        if let direction = option.direction { return "arrow." + direction.rawValue }
+        switch option {
+        case .zoomIn: return "plus.magnifyingglass"
+        case .zoomOut: return "minus.magnifyingglass"
+        case .spin: return "arrow.triangle.2.circlepath"
+        case .glitch: return "waveform"
+        case .flash: return "bolt.fill"
+        case .lightLeak: return "sun.max"
+        case .wipeLeft: return "arrow.left.to.line"
+        case .wipeRight: return "arrow.right.to.line"
+        case .dipToBlack: return "moon.fill"
+        case .dipToWhite: return "sun.max.fill"
+        default: return "circle.lefthalf.filled"
         }
     }
 

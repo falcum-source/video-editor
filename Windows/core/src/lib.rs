@@ -1,11 +1,11 @@
 //! The editor's model and edit rules for the Windows app: a copy of the Swift core (Core/Sources/EditorCore), kept
-//! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and putting an
-//! effect preset on a clip; most settings of effects, masks, keyframes, colour, titles' look and stabilising are kept
-//! as read (the iPad edits them).
+//! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and those of a
+//! clip's look: effects, keyframes, masks, colour and titles. Stabilising is kept as read (the iPad does it).
 
 pub mod archive;
 pub mod audio_sync;
 pub mod beats;
+pub mod color;
 pub mod easing;
 pub mod edits;
 pub mod effects;
@@ -16,7 +16,9 @@ pub mod history;
 pub mod import;
 pub mod key_shortcuts;
 pub mod layouts;
+pub mod keyframes;
 pub mod marks;
+pub mod masks;
 pub mod mixer;
 pub mod model;
 pub mod multicam;
@@ -37,7 +39,11 @@ pub mod trim_tools;
 
 pub use easing::Easing;
 pub use edits::{EditError, PlaceMode};
-pub use effects::EffectPreset;
+pub use color::{ColorAdjustment, ColorGrade, LutReference};
+pub use effects::{Effect, EffectPreset};
+pub use keyframes::{Animatable, ClipKeyframes, ClipProperty, Keyframe};
+pub use masks::{BlendMode, Mask, MaskParameter, MaskShape};
+pub use title::{Rgba, TitleAnimation, TitleContent};
 pub use marks::SourceEditMode;
 pub use multicam::MulticamSync;
 pub use nesting::ContentIds;

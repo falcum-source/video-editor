@@ -15,7 +15,15 @@ struct TimelineScale {
     }
 
     mutating func zoom(from initial: CGFloat, by factor: CGFloat) {
-        pointsPerSecond = min(2048, max(4, initial * factor))
+        // Long sequences can fit below the normal minimum. Pinching back in stays continuous.
+        pointsPerSecond = min(2048, max(min(4, initial), initial * factor))
+    }
+
+    func fittedScale(width: CGFloat, around position: Time) -> CGFloat {
+        // With a centred playhead the longer side must fit in half of the viewport.
+        let longest = max(position, duration - position)
+        guard width > 0, longest > .zero else { return pointsPerSecond }
+        return min(2048, width / 2 / CGFloat(longest.seconds))
     }
 
     var tickFrames: Int64 {
@@ -34,5 +42,27 @@ struct TimelineScale {
         var end = low
         while end < clips.count && x(clips[end].start) < window.upperBound { end += 1 }
         return clips[low..<end]
+    }
+}
+
+/// The clip layout is stable while scrolling within the same 256-point sections and track rows.
+struct TimelineClipWindow: Equatable {
+    let span: Range<CGFloat>
+    let rows: Range<Int>
+    private let width: CGFloat
+    private let rowHeight: CGFloat
+    private let pointsPerSecond: CGFloat
+
+    init(bounds: CGRect, rowHeight: CGFloat, rowCount: Int, pointsPerSecond: CGFloat) {
+        width = bounds.width
+        self.rowHeight = rowHeight
+        self.pointsPerSecond = pointsPerSecond
+        let left = bounds.minX - width / 2
+        let lower = floor(left / 256) * 256
+        let upper = ceil((left + width) / 256) * 256
+        span = lower..<upper
+        let first = Int(floor(bounds.minY / rowHeight))
+        let end = Int(ceil(bounds.maxY / rowHeight))
+        rows = (first..<end).clamped(to: 0..<rowCount)
     }
 }

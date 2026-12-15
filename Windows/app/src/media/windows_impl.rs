@@ -22,6 +22,7 @@ mod sound_file;
 mod video;
 
 pub use capture::start_capture;
+pub(crate) use card::CardShare;
 pub use frames::FrameServer;
 pub use probe::probe;
 pub use sound::AudioPlayer;

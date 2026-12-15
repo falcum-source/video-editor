@@ -10,16 +10,20 @@ use std::time::{Duration, Instant};
 /// After an edit, units are worked out again once the project has stayed the same this long (not during a drag).
 const SETTLE: Duration = Duration::from_millis(300);
 
+/// The bar is worked out again at most this often (the finished files are looked at once a second anyway).
+const BAR_EVERY: Duration = Duration::from_millis(250);
+
 #[derive(Default)]
 pub struct CacheUi {
     cache: RenderCache,
     units: Vec<Unit>,
-    /// The project the units were worked out for.
-    worked_out: Option<Project>,
+    /// The units are for the project as it is now (false from an edit until it settles).
+    fresh: bool,
     /// When the project was last seen to change.
     changed_at: Option<Instant>,
-    /// The last project seen, to tell when it changes.
+    /// The last project seen, to tell when it changes (compared once a frame).
     seen: Option<Project>,
+    bar: Option<(Instant, Vec<BarSegment>)>,
 }
 
 impl CacheUi {
@@ -33,43 +37,48 @@ impl CacheUi {
             // A project just opened is worked out at once; an edit waits until it settles.
             if self.seen.is_some() { self.changed_at = Some(Instant::now()); }
             self.seen = Some(project.clone());
+            self.fresh = false;
+            self.bar = None;
         }
-        if self.worked_out.as_ref() == Some(project) { return; }
+        if self.fresh { return; }
         let settled = self.changed_at.is_none_or(|t| t.elapsed() >= SETTLE);
         if settled && !editor.is_dragging() {
             self.units = self.cache.units(project);
-            self.worked_out = Some(project.clone());
+            self.fresh = true;
+            self.bar = None;
         } else {
             ctx.request_repaint_after(SETTLE);
         }
     }
 
-    /// The units as they are now: none while an edit hasn't settled (an old unit could show an old picture).
-    fn current(&self, editor: &Editor) -> Option<&[Unit]> {
-        (Self::on_main_timeline(editor) && self.worked_out.as_ref() == Some(editor.root_project())).then_some(&self.units[..])
-    }
+    /// Whether the units can be used now: none while an edit hasn't settled (an old unit could show an old picture).
+    fn usable(&self, editor: &Editor) -> bool { self.fresh && Self::on_main_timeline(editor) }
 
     /// The bar over the ruler.
     pub fn bar(&mut self, editor: &Editor) -> Vec<BarSegment> {
-        let Some(units) = self.current(editor).map(<[Unit]>::to_vec) else { return vec![] };
-        self.cache.bar(&units)
+        if !self.usable(editor) { return vec![]; }
+        if let Some((at, bar)) = &self.bar {
+            if at.elapsed() < BAR_EVERY { return bar.clone(); }
+        }
+        let bar = self.cache.bar(&self.units);
+        self.bar = Some((Instant::now(), bar.clone()));
+        bar
     }
 
     /// The rendered file that shows the playhead's time, if there is one.
     pub fn cached_at(&mut self, editor: &Editor, t: Time) -> Option<Cached> {
-        let units = self.current(editor)?.to_vec();
-        self.cache.cached_at(&units, t)
+        if !self.usable(editor) { return None; }
+        self.cache.cached_at(&self.units, t)
     }
 
     /// Render in to out (`in_to_out`) or Render all: what to say in the status bar.
     pub fn render(&mut self, editor: &Editor, in_to_out: bool) -> String {
-        let Some(units) = self.current(editor).map(<[Unit]>::to_vec) else {
-            return "Rendering works on the main timeline, once an edit has finished.".into();
-        };
+        if !self.usable(editor) { return "Rendering works on the main timeline, once an edit has finished.".into(); }
         let project = editor.root_project();
         let within = if in_to_out { project.marked_range() } else { None };
         if in_to_out && within.is_none() { return "Mark an in and an out point first (I and O).".into(); }
-        let n = self.cache.render(project, editor.media_folder(), &units, editor.playhead(), within, !in_to_out);
+        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, !in_to_out);
+        self.bar = None;
         match n {
             0 => "Nothing there needs rendering.".into(),
             1 => "Rendering 1 part of the timeline…".into(),
@@ -79,6 +88,7 @@ impl CacheUi {
 
     pub fn delete_all(&mut self) -> String {
         let n = self.cache.delete_all();
+        self.bar = None;
         match n {
             0 => "There were no render files.".into(),
             1 => "Deleted 1 render file.".into(),
