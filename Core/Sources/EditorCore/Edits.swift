@@ -592,6 +592,7 @@ extension Project {
         // Blend mode and masks go through their own edits (setBlendMode, the mask edits).
         clip.blendMode = old.blendMode; clip.masks = old.masks
         clip.linkID = old.linkID   // links change through link and unlink
+        clip.stabilization = old.stabilization   // through setStabilization
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -665,6 +666,7 @@ extension Project {
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
                 out += maskProblems(clip, on: track, seen: &masksSeen)
                 out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
+                out += analysisProblems(clip, on: track)
                 cursor = clip.end
             }
         }

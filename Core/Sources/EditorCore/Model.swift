@@ -117,6 +117,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// trim, cut, remove, copy or change the speed of one do the same to all of them, so they always share their
     /// place and length. nil: not linked.
     public var linkID: UUID? = nil
+    /// Steadies the picture before its transform (Stabilize.swift); nil: not stabilised.
+    public var stabilization: Stabilization? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -140,6 +142,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case blendMode, masks
         case audioEffects
         case linkID
+        case stabilization
     }
 
     public init(from decoder: Decoder) throws {
@@ -165,6 +168,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         masks = try c.decodeIfPresent([Mask].self, forKey: .masks) ?? []
         audioEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .audioEffects) ?? []
         linkID = try c.decodeIfPresent(UUID.self, forKey: .linkID)
+        stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
     }
 
     public var end: Time { start + duration }
