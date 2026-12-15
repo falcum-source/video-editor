@@ -17,11 +17,7 @@ struct KeyframeGraphSheet: View {
         VStack(spacing: 4) {
             header
             if let clip = model.project.clip(clipID) {
-                if clip.keyframes.followsMotionPath &&
-                    model.allKeyframeTimes(property, of: clipID).count > clip.keyframes.x.count {
-                    // NEEDS ENGINE: graphSamples currently indexes Position X for every property on a path.
-                    unavailable("This graph is unavailable while the clip follows a motion path.")
-                } else if let graph = model.keyframeGraph(property, of: clipID, range: clip.range) {
+                if let graph = model.keyframeGraph(property, of: clipID, range: clip.range) {
                     editor(graph, range: clip.range)
                 } else {
                     unavailable("This setting is no longer available.")
