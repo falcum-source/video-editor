@@ -5,18 +5,21 @@ import UIKit
 
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
+    @Binding var duckingTrack: Track?
 
     let openCut: (UUID) -> Void
 
     func makeUIView(context: Context) -> TimelineSurface { TimelineSurface(frame: .zero) }
     func updateUIView(_ view: TimelineSurface, context: Context) {
         view.openCut = openCut
+        view.duckingTrack = $duckingTrack
         view.update(model)
     }
 }
 
 final class TimelineSurface: UIView, UIScrollViewDelegate {
     var openCut: ((UUID) -> Void)?
+    var duckingTrack: Binding<Track?>?
     private var cuts: [UUID: UIButton] = [:]
     private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
@@ -151,6 +154,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
         var actions = [toggle("Mute", \.muted), toggle("Lock", \.locked)]
         if track.kind == .video { actions.insert(toggle("Hide", \.hidden), at: 1) }
+        if track.kind == .audio {
+            let id = track.id
+            actions.append(UIAction(title: "Auto duck", image: UIImage(systemName: "waveform")) { [weak self] _ in
+                guard let self, let model = self.model, model.isOpen, let current = model.project.track(id) else { return }
+                model.player.pause()
+                self.duckingTrack?.wrappedValue = current
+            })
+        }
         let sameKind = rows.filter { $0.kind == track.kind }
         if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
             // Video tracks are displayed topmost first. Audio tracks use project order.
