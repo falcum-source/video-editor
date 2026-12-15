@@ -41,6 +41,9 @@ pub trait Media {
     fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String>;
     /// A file's sound from `from` on.
     fn sound(&mut self, path: &Path, from: Time) -> Result<Box<dyn SoundSource>, String>;
+    /// From now on, decode video so that it stays on the graphics card, as `VideoSource::card` pictures on
+    /// `device`, where it can. False (and nothing changes) where it can't.
+    fn use_card(&mut self, _device: &wgpu::Device) -> bool { false }
 }
 
 /// Writes the file. Times and lengths are in 100 ns steps.
@@ -450,6 +453,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
+#[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
             shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
     // 10 bits need the float picture, which only the processor's path keeps.
@@ -507,6 +511,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             encoder.finish()
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
+        // Video decoded on the graphics chip goes to the renderer without a copy through memory, where it can.
+        if let Some(g) = &gpu { media.borrow_mut().use_card(g.device()); }
         let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
         // The processor's pictures, only needed without the card.
         let (cw, ch) = if gpu.is_some() { (0, 0) } else { (width, height) };

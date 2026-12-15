@@ -151,6 +151,14 @@ fn graphics_setup() -> WgpuConfiguration {
             .cloned()
             .ok_or_else(|| "No graphics adapter can draw this window.".to_string())
     }));
+    // egui's own device settings, plus NV12 textures where the card has them: decoded video can then be drawn
+    // without a copy through memory (media/windows/card.rs).
+    let egui_descriptor = create.device_descriptor.clone();
+    create.device_descriptor = Arc::new(move |adapter| {
+        let mut d = egui_descriptor(adapter);
+        d.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+        d
+    });
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }
 }
 
