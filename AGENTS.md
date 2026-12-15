@@ -106,5 +106,11 @@ order. The engine for all of it is on `main` (`Core/Sources/EditorCore/Looks.swi
 6. Screenshot tests for each of the above (the `-demo` project), and update the existing ones where the layout
    moved.
 
-Coming next from Claude (don't build screens for it yet): voice-over recording, keyframes.
+Then, from issue #8's latest comment (the engine is landing now; build against the names, mark gaps
+`// NEEDS ENGINE`):
+7. Effects browser and effect stack in Effect Controls.
+8. Keyframes (diamonds per value, keyframe arrows, diamonds on the selected clip).
+9. Motion blur needs no screen of its own: it is effect kind `.motionBlur`.
+10. Voice-over record button with level meter.
+The engine names for 7–9: `docs/effects-and-keyframes.md`.
 When the list is done, stop and tell the owner; Claude writes the next list here.
