@@ -16,7 +16,8 @@ struct EditorTools: View {
     var body: some View {
         GeometryReader { area in
             ScrollView(.horizontal, showsIndicators: false) {
-                tools.frame(width: max(area.size.width, 7 * 44))
+                // Reserve a full touch target for each tool, including voice-over.
+                tools.frame(width: max(area.size.width, 8 * 44))
             }
         }
         .sheet(isPresented: $showTitle) {
