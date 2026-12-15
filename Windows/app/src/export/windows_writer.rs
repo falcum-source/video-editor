@@ -75,7 +75,14 @@ impl Writer {
             let video = sink.AddStream(&out).map_err(step("video encoder"))?;
             let input = video_type(&MFVideoFormat_NV12).map_err(step("video input"))?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, s.width).map_err(step("video input"))?;
-            sink.SetInputMediaType(video, &input, None).map_err(step("video encoder"))?;
+            // No B-frames. With them (Windows' H.264 encoder uses them at High profile) the MP4 writer stores every
+            // frame's time a frame or two late and writes no edit list to undo it, so players showed the picture
+            // about 67 ms behind its sound (the self-test found this).
+            let mut params = None;
+            MFCreateAttributes(&mut params, 1).map_err(step("video encoder settings"))?;
+            let params = params.ok_or("Couldn't start the video file.")?;
+            params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).map_err(step("video encoder settings"))?;
+            sink.SetInputMediaType(video, &input, &params).map_err(step("video encoder"))?;
 
             let audio_type = |subtype: &GUID| -> windows::core::Result<IMFMediaType> {
                 let t = MFCreateMediaType()?;
