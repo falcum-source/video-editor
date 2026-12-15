@@ -119,7 +119,13 @@ extension EditorModel {
     func keyCommands(action selector: Selector) -> [UIKeyCommand] {
         EditorAction.all.compactMap { action -> UIKeyCommand? in
             guard let shortcut = shortcut(for: action.id) else { return nil }
-            let command = UIKeyCommand(title: action.title, image: UIImage(systemName: action.symbol), action: selector,
+            // Paste goes through the system's own paste (`UIResponderStandardEditActions.paste(_:)`, which the
+            // editor's responder answers with `paste(itemProviders:)` and `model.pasteMedia(_:)`): a paste the
+            // user starts that way reads the clipboard without iOS asking "Allow Paste?". Through `selector` it
+            // would read it on its own.
+            let isPaste = action.id == "media.paste"
+            let command = UIKeyCommand(title: action.title, image: UIImage(systemName: action.symbol),
+                                       action: isPaste ? #selector(UIResponderStandardEditActions.paste(_:)) : selector,
                                        input: shortcut.keyCommandInput, modifierFlags: shortcut.keyCommandModifiers,
                                        propertyList: action.id)
             command.discoverabilityTitle = action.title
