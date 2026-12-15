@@ -2,7 +2,7 @@
 # kept the same by the check in core/tests/agrees_with_swift.rs); `app` is the app itself.
 [workspace]
 resolver = "2"
-members = ["core", "app"]
+members = ["core", "app", "cutout"]
 
 [workspace.package]
 edition = "2021"

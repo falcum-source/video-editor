@@ -1,0 +1,12 @@
+[package]
+name = "cutout"
+description = "Subject cutouts for Destinova Studio on Windows: saved mattes, compositing, and the local segmentation interface"
+edition.workspace = true
+version.workspace = true
+
+# Only crates the workspace already uses: no new third-party code (the owner approves any new dependency).
+[dependencies]
+editor-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

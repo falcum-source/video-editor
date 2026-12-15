@@ -58,6 +58,8 @@ Everything for Windows is in this folder, as one Rust workspace:
 
 - `core/` – the crate `editor-core`: the project model and every edit rule. It is a copy of the Swift core in
   `../Core`, in Rust, and saves and reads the same JSON project files.
+- `cutout/` – the crate `cutout`: subject cutouts. Saved mattes (`docs/matte-asset.md`), compositing them onto
+  frames, and the interface a local segmentation backend plugs into, run off the UI thread. Issue #63.
 - `app/` – the crate `destinova-studio`, which builds `DestinovaStudio.exe`: the window and screens (eframe/egui,
   drawn with wgpu on Direct3D 12) and the media side (Windows Media Foundation through the `windows` crate).
 
