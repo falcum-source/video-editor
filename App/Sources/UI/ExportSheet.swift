@@ -223,7 +223,8 @@ struct ExportSheet: View {
         VStack {
             if audioOnly {
                 let audio = AudioExportSettings(format: sound, range: range)
-                if let bytes = model.audioExportEstimate(audio) {
+                if let span = try? audio.resolvedRange(for: model.rootProject) {
+                    let bytes = audio.estimatedFileSize(duration: span.duration)
                     start(bytes: bytes) { model.exportAudio(settings: audio) }
                 } else {
                     Text(ExportSettingsError.emptyRange.localizedDescription)
@@ -254,7 +255,7 @@ struct ExportSheet: View {
             }
             settings.embedChapters = embedChapters && !model.rootProject.chapters(range: range).isEmpty
                 && model.canEmbedChapters(settings.fileType)
-            return (settings, try model.resolvedExport(settings))
+            return (settings, try settings.resolved(for: model.rootProject))
         }
     }
 
@@ -275,7 +276,7 @@ struct ExportSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.project.isEmpty || model.isImporting)
+            .disabled(model.rootProject.isEmpty || model.isImporting)
         }
     }
 }
