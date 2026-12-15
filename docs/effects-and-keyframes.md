@@ -219,6 +219,122 @@ For the timeline: draw the sound clip on its audio track; when one clip of a gro
 group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
 "Unlink" / "Link" in the clip menu.
 
+## Trim tools, marks and shuttle (Core: TrimTools.swift, Marks.swift, Shuttle.swift, Ducking.swift; engine: EditorModel+Trim.swift, EditorModel+Ducking.swift, PlayerEngine.swift)
+
+Premiere-style editing. Every edit acts on whole link groups (see "Linked clips"), refuses clips on locked tracks
+(`trackLocked`), keeps clips inside their media and lands on frames. A trim asked to go further than there is room
+for goes as far as it can (a drag stops at the limit); when it can't move even one frame that way it throws
+`EditError.noRoom` and nothing changes. Each model call is one undo step with the name in quotes; inside
+`beginDrag()`/`endDrag(name)` a drag is one. Model calls return false when refused and (outside a drag) set
+`message`.
+
+```swift
+// New EditError cases
+case noRoom        // a trim tool can't go even one frame that way
+case noEditPoint   // roll: no clip touches it on the right
+case noMarks       // lift / extract / fit to fill without timeline marks
+
+// Core (Project) – trims
+@discardableResult mutating func roll(_ leftClipID: UUID, to time: Time) throws -> (left: Clip, right: Clip)
+@discardableResult mutating func slip(_ clipID: UUID, by offset: Time) throws -> Clip          // timeline time × speed in the media
+@discardableResult mutating func slip(_ clipID: UUID, toSourceStart: Time) throws -> Clip
+@discardableResult mutating func slide(_ clipID: UUID, by offset: Time) throws -> Clip
+@discardableResult mutating func slide(_ clipID: UUID, toStart: Time) throws -> Clip
+@discardableResult mutating func rippleTrimStart(_ clipID: UUID, to time: Time) throws -> Clip  // clip keeps its start
+@discardableResult mutating func rippleTrimEnd(_ clipID: UUID, to time: Time) throws -> Clip    // trimEnd(ripple: true) + noRoom
+// ripple delete: remove(_:ripple: true) (already there)
+func editPoints() -> [Time]                                    // every clip start and end, and 0
+func editPoint(_ direction: EditDirection, from: Time) -> Time? // enum EditDirection { case next, previous }
+
+// Core – timeline marks (saved in the project; nil = not set; on frames; out = where the marked part ENDS)
+var inPoint: Time?;  var outPoint: Time?
+var markedRange: TimeRange?        // in (or 0) to out (or the end); nil without marks. Export: ExportRange.range(markedRange!)
+mutating func setInPoint(_ time: Time?)     // drops an out mark at or before it
+mutating func setOutPoint(_ time: Time?)    // drops an in mark at or after it
+mutating func clearInOut()
+mutating func markClip(_ clipID: UUID) throws
+@discardableResult mutating func lift(tracks: [UUID]? = nil) throws -> TimeRange     // nil: every unlocked track
+@discardableResult mutating func extract(tracks: [UUID]? = nil) throws -> TimeRange  // and closes the gap
+
+// Core – source marks (per media file, in its own time; video and sound files only)
+var sourceMarks: [SourceMarks]     // struct SourceMarks { mediaID: UUID; inPoint: Time?; outPoint: Time? }
+func sourceMarks(of mediaID: UUID) -> SourceMarks?
+mutating func setSourceIn(_ mediaID: UUID, _ time: Time?) throws    // noSuchMedia, wrongTrackKind
+mutating func setSourceOut(_ mediaID: UUID, _ time: Time?) throws
+mutating func clearSourceMarks(_ mediaID: UUID)
+func sourceRange(of mediaID: UUID) -> TimeRange?   // the marked part, all of it where unmarked
+// Three-point edit. enum SourceEditMode { case insert, overwrite; var title: String }
+@discardableResult mutating func sourceEdit(media: UUID, mode: SourceEditMode, at playhead: Time,
+    videoTrack: UUID?, audioTrack: UUID?, fitToFill: Bool = false) throws -> [Clip]   // picture first
+
+// Core – shuttle and ducking
+enum ShuttleKey { case forward, backward, stop }
+Shuttle.rate(after: Double, pressing: ShuttleKey) -> Double   // 1, 2, 4, 8; the other key turns round at 1×; K: 0
+struct DuckingSettings { amount (dB, 12), threshold (dBFS, −30), hysteresis (dB, 6), hold (0.3 s), attack (0.25 s),
+                         release (0.5 s), minimumSpeech (0.1 s); var duckedGain: Double }
+@discardableResult mutating func autoDuck(dialogueTrack: UUID, musicTrack: UUID, waveforms: [UUID: Waveform],
+    settings: DuckingSettings = DuckingSettings()) throws -> [TimeRange]   // the speech found
+func trackLevels(_ trackID: UUID, waveforms: [UUID: Waveform], step: Time = Ducking.step) throws -> [Double]  // dB
+Ducking.speechRegions(levels:start:step:settings:frameRate:) -> [TimeRange];  Ducking.gain(at:regions:settings:)
+Waveform.peak(in: TimeRange) -> Float   // 0…1, from the finest level
+
+// Engine (EditorModel)
+@discardableResult func rollEdit(_ leftClipID: UUID, to: Time) -> Bool               // "Roll edit"
+@discardableResult func slip(_ clipID: UUID, by: Time) -> Bool                       // "Slip"
+@discardableResult func slip(_ clipID: UUID, toSourceStart: Time) -> Bool
+@discardableResult func slide(_ clipID: UUID, by: Time) -> Bool                      // "Slide"
+@discardableResult func slide(_ clipID: UUID, toStart: Time) -> Bool
+@discardableResult func rippleTrimStart(_ clipID: UUID, to: Time) -> Bool            // "Ripple trim"
+@discardableResult func rippleTrimEnd(_ clipID: UUID, to: Time) -> Bool
+func deleteSelection(ripple: true)                                                   // "Ripple delete" (already there)
+var inPoint: Time?; var outPoint: Time?; var markedRange: TimeRange?
+func markIn(); func markOut()               // at the playhead ("Mark in", "Mark out"); out includes the frame under it
+func setInPoint(_: Time?); func setOutPoint(_: Time?); func clearInOut(); func markSelectedClip()   // "Mark clip"
+func goToInPoint(); func goToOutPoint()
+@discardableResult func lift(tracks: [UUID]? = nil) -> Bool       // "Lift"
+@discardableResult func extract(tracks: [UUID]? = nil) -> Bool    // "Extract"; playhead to the in mark
+func sourceMarks(of: UUID) -> SourceMarks?; func sourceRange(of: UUID) -> TimeRange?
+func markSourceIn(_ mediaID: UUID, at: Time?); func markSourceOut(_ mediaID: UUID, at: Time?)   // out includes that frame
+func clearSourceMarks(_ mediaID: UUID)
+func defaultSourceTargets(for mediaID: UUID) -> (video: UUID?, audio: UUID?)
+@discardableResult func insertSource(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?) -> Bool     // "Insert"
+@discardableResult func overwriteSource(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?) -> Bool  // "Overwrite"
+@discardableResult func fitToFill(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?, mode: SourceEditMode = .overwrite) -> Bool
+@discardableResult func insertSource(_ mediaID: UUID) -> Bool; @discardableResult func overwriteSource(_ mediaID: UUID) -> Bool
+func shuttle(_ key: ShuttleKey); var shuttleRate: Double          // 0 stopped, negative backward
+func stepFrame(_ frames: Int); func jumpToEdit(_ direction: EditDirection)
+@MainActor @discardableResult func autoDuck(dialogueTrack: UUID, musicTrack: UUID,
+    settings: DuckingSettings = DuckingSettings()) async -> Bool                    // "Auto duck"
+// PlayerEngine: shuttle(_:), currentShuttleRate, @Published shuttleRate
+```
+
+- **Roll** moves the cut between a clip and the clip touching it on its right (`roll(leftClip, to:)`); both groups are
+  trimmed, nothing else moves. **Slip** changes the media start, keeping place and length (`noRoom` for a picture
+  or title). **Slide** moves the clip; clips touching it on either side get longer or shorter so nothing overlaps
+  and no gap opens; where nothing touches it, it moves into the free space. **Ripple trim start** keeps the clip's
+  start and moves what follows; **ripple trim end** is `trimEnd(ripple: true)`. Ripples move the tracks of linked
+  clips along (sync lock). Keyframes are in source time, so they stay on their picture.
+- **Lift / extract** cut clips at the marks on the chosen tracks (every unlocked one by default) and on the tracks of
+  clips linked to what is cut, so groups stay together; refused (`trackLocked`) if one of those is locked. Marks are
+  kept. Markers don't move.
+- **Three-point edit**: where = the timeline in mark, else ending at the out mark, else the playhead. Length = the
+  source marks (all of the file unmarked; pictures and titles `Project.stillDuration`); with timeline in AND out and
+  no source out, the timeline's length. A video with sound given both tracks goes on both, linked; only a video
+  track: the picture alone, muted; only an audio track: its sound alone. Insert pushes later clips (and their linked
+  tracks) along and cuts a clip at the in point; overwrite replaces (a group cut on some of its tracks is unlinked,
+  as for any overwrite). **Fit to fill** needs timeline in and out, and sets the speed (source length / timeline
+  length; `outOfRange` outside 0.05…20). The model selects the new clip and puts the playhead at its end.
+- **Shuttle**: L 1×, 2×, 4×, 8×; J the same backward; L while going backward (or J going forward) turns round at
+  1×; K stops. Backward uses AVPlayer's reverse play when the item `canPlayReverse` (`canPlayFastReverse` beyond
+  −1×), else the playhead steps back frame by frame at that speed (30 seeks a second). Above 2× forward only where
+  `canPlayFastForward`. `play()` goes back to 1×.
+- **Auto duck**: the dialogue track's level (waveform peaks of its media × clip volume, every 20 ms) is speech above
+  `threshold`; it stays speech until below `threshold − hysteresis` for `hold`. Bits shorter than `minimumSpeech`
+  are ignored, stretches closer than `attack + release` are joined. On each music clip the volume goes down by
+  `amount` dB over `attack` before speech and back over `release` after; inside those windows the old volume curve
+  is kept, lowered (as linear keyframes), and keyframes outside them aren't touched. The model waits for the
+  waveforms, and says so when no speech was found.
+
 ## Preview (App engine: PreviewQuality.swift, PlayerEngine.swift, Compositor.swift)
 How large the preview draws and how smoothly it plays. Device settings, not saved in the project; export always
 draws at the project's size and full quality.
