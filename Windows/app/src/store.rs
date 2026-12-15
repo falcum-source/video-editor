@@ -148,16 +148,7 @@ pub fn save_text(folder: &Path, text: &str) -> Result<(), String> {
 /// don't exist, so the preview says "Media missing"), placed on the timeline, with a cut, a transition at it, a
 /// title above and a marker. The app's look can be checked on any machine with it, and the build's screenshots
 /// show it.
-pub fn create_demo() -> Result<(PathBuf, Project), String> {
-    let p = demo_project()?;
-    let root = std::env::temp_dir().join("Destinova Studio Demo");
-    // Only the newest demo is kept: earlier runs' are thrown away.
-    let _ = std::fs::remove_dir_all(&root);
-    let folder = root.join(p.id.to_string());
-    std::fs::create_dir_all(media_folder(&folder)).map_err(|e| friendly("Couldn't make the demo's folder", &e))?;
-    save(&folder, &p)?;
-    Ok((folder, p))
-}
+pub fn create_demo() -> Result<(PathBuf, Project), String> { save_demo(demo_project()?) }
 
 /// The demo project itself, without saving it anywhere (tests use this, so they don't share a folder on disk).
 pub fn demo_project() -> Result<Project, String> {
@@ -189,6 +180,69 @@ pub fn demo_project() -> Result<Project, String> {
     p.add_marker(secs(8.0), "Music starts", MarkerColor::Yellow);
     p.add_marker(secs(14.0), "Ending", MarkerColor::Green);
     Ok(p)
+}
+
+/// A long demo for measuring the timeline (`--demo-large`): 500 clips on 8 video and 4 sound tracks, about three
+/// minutes, with gaps, cross dissolves, fades and markers. Always the same project. The files aren't there.
+pub fn create_large_demo() -> Result<(PathBuf, Project), String> { save_demo(large_demo_project()) }
+
+fn large_demo_project() -> Project {
+    use editor_core::{Clip, FrameRate, Id, MarkerColor, MediaItem, MediaKind, Time, TrackKind, Transition, TransitionKind};
+    let secs = |s: f64| Time::seconds(s);
+    let item = |name: String, kind: MediaKind, w: i64, h: i64| MediaItem {
+        id: Id::new(), file_name: format!("{name}.{}", if kind == MediaKind::Audio { "m4a" } else { "mp4" }), name, kind,
+        duration: secs(60.0), width: w, height: h,
+        frame_rate: if kind == MediaKind::Video { Some(FrameRate::FPS30) } else { None }, has_audio: kind != MediaKind::Image,
+        extra: Default::default() };
+    let mut p = Project::new("Large demo project");
+    let videos: Vec<MediaItem> = (1..=6).map(|i| item(format!("Shot {i}"), MediaKind::Video, 1920, 1080)).collect();
+    let sounds: Vec<MediaItem> = (1..=2).map(|i| item(format!("Sound {i}"), MediaKind::Audio, 0, 0)).collect();
+    p.media.extend(videos.iter().cloned());
+    p.media.extend(sounds.iter().cloned());
+    while p.tracks.iter().filter(|t| t.kind == TrackKind::Video).count() < 8 { p.add_track(TrackKind::Video); }
+    while p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count() < 4 { p.add_track(TrackKind::Audio); }
+    // A small fixed random sequence, so every run has the same project.
+    let mut seed = 0x2545_f491_u64;
+    let mut next = move |n: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % n };
+    let per_track = [42usize, 42, 42, 42, 42, 42, 42, 42, 41, 41, 41, 41];
+    let tracks: Vec<usize> = (0..p.tracks.len()).collect();
+    let mut cuts = vec![];
+    for (&ti, &count) in tracks.iter().zip(per_track.iter()) {
+        let audio = p.tracks[ti].kind == TrackKind::Audio;
+        let mut at = secs(next(3) as f64 * 0.5);
+        for k in 0..count {
+            let len = secs(2.0 + next(9) as f64 * 0.5);
+            let media = if audio { &sounds[k % 2] } else { &videos[(k + ti) % 6] };
+            let mut clip = Clip::new(media.id, at, len);
+            clip.source_start = secs(next(20) as f64);
+            if next(5) == 0 { clip.fade_in = secs(0.5); }
+            if next(5) == 0 { clip.fade_out = secs(0.5); }
+            let id = clip.id;
+            p.tracks[ti].clips.push(clip);
+            at += len;
+            // Some gaps; otherwise the next clip touches this one and may get a dissolve.
+            if next(4) == 0 { at += secs(1.0); } else if !audio && next(3) == 0 { cuts.push(id); }
+        }
+    }
+    // A dissolve into the clip after each chosen cut (the core checks that it fits).
+    for id in cuts {
+        let Some((ti, ci)) = p.locate(id) else { continue };
+        let Some(next_clip) = p.tracks[ti].clips.get(ci + 1).map(|c| c.id) else { continue };
+        let _ = p.set_transition(next_clip, Some(Transition::new(TransitionKind::CrossDissolve, secs(0.5))));
+    }
+    for i in 0..12 { p.add_marker(secs(15.0 * i as f64 + 3.0), &format!("Marker {}", i + 1), MarkerColor::Blue); }
+    p
+}
+
+/// Saves a demo project in a temporary folder (only the newest demo is kept).
+fn save_demo(p: Project) -> Result<(PathBuf, Project), String> {
+    let root = std::env::temp_dir().join("Destinova Studio Demo");
+    // Only the newest demo is kept: earlier runs' are thrown away.
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join(p.id.to_string());
+    std::fs::create_dir_all(media_folder(&folder)).map_err(|e| friendly("Couldn't make the demo's folder", &e))?;
+    save(&folder, &p)?;
+    Ok((folder, p))
 }
 
 /// A name for a copied file that no file in `folder` has yet: "clip.mp4", then "clip 2.mp4", "clip 3.mp4"…
@@ -319,6 +373,18 @@ mod tests {
         assert!(p.tracks.iter().flat_map(|t| &t.clips).any(|c| c.title_text() == Some("Summer by the sea")));
         assert_eq!(open(&folder).unwrap(), p);
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn large_demo_project_is_sound_and_the_same_every_time() {
+        let p = large_demo_project();
+        assert!(p.problems().is_empty(), "{:?}", p.problems());
+        assert_eq!(p.tracks.len(), 12);
+        assert_eq!(p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 500);
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.transition_in.is_some()).count() > 20);
+        let q = large_demo_project();
+        let starts = |p: &Project| p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.start)).collect::<Vec<_>>();
+        assert_eq!(starts(&p), starts(&q));
     }
 
     #[test]
