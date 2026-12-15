@@ -20,7 +20,7 @@ pub enum Action {
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
     AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-    DetectBeats, SplitAtScenes, RemoveSilences,
+    DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
     MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
@@ -47,14 +47,14 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 124] = {
+    pub const ALL: [Action; 126] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-         DetectBeats, SplitAtScenes, RemoveSilences,
+         DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
          MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
@@ -87,7 +87,7 @@ impl Action {
             AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
             Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
             CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
-            RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
+            RemoveSilences => "Remove silences…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
             ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
@@ -124,7 +124,7 @@ impl Action {
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
-            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences => "Clip",
+            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | AutoDuck | ReduceNoise => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
             | MarkOut | MarkClip | Lift | Extract | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
             | DeleteRenderFiles | ToggleSnap => "Sequence",

@@ -3,6 +3,7 @@
 
 mod archive_dialog;
 mod clipboard;
+mod ducking_dialog;
 mod exchange_dialog;
 mod stills_dialog;
 mod command_palette;
