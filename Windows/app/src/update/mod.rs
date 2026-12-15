@@ -511,12 +511,10 @@ fn open_in_browser(url: &str, ctx: Option<&egui::Context>) {
     if url.is_empty() {
         return;
     }
-    match ctx {
-        Some(ctx) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        None => {
-            #[cfg(windows)]
-            let _ = std::process::Command::new("explorer").arg(url).spawn();
-        }
+    if let Some(ctx) = ctx {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    } else if cfg!(windows) {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
     }
 }
 
