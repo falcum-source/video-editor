@@ -43,6 +43,7 @@ struct AutoCaptionSheet: View {
     @State private var listen = CaptionAudioChoice.automatic
     @State private var detection: Task<Void, Never>?
     @State private var trackID: UUID?
+    @State private var regroup = false
     @State private var selected = "clean"
     @State private var custom: TitleContent?
     @State private var editingStyle = false
@@ -73,7 +74,7 @@ struct AutoCaptionSheet: View {
                 Image(systemName: "captions.bubble").foregroundStyle(sky)
                 Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if !busy {
+                if !busy && !regroup {
                     Button { editingStyle = true } label: {
                         Image(systemName: "slider.horizontal.3")
                             .foregroundStyle(sky).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -91,6 +92,8 @@ struct AutoCaptionSheet: View {
             Divider()
             if busy {
                 transcription
+            } else if regroup, let trackID {
+                CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
             } else {
                 options
             }
@@ -157,6 +160,13 @@ struct AutoCaptionSheet: View {
                         .pickerStyle(.inline)
                     } label: {
                         field("Track", value: trackName(trackID))
+                    }
+                    .accessibilityIdentifier("captions.track")
+                    if trackID != nil {
+                        Button { regroup = true } label: {
+                            field("Timing", value: "Regroup captions")
+                        }
+                        .accessibilityLabel("Regroup captions")
                     }
                     if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
                        trackID == nil || trackID == model.targetCaptionTrack {
