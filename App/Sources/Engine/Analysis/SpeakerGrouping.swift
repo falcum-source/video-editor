@@ -1,11 +1,18 @@
 import Foundation
 
+/// Only valid inside a single source. Track numbers have no identity across files.
+struct SpeakerMicrophone: Hashable, Sendable {
+    let mediaID: UUID
+    let stream: Int
+}
+
 /// Local, anonymous grouping for transcript words. No voiceprint is saved. The estimates are deliberately
 /// sparse: unvoiced consonants, unstable pitch, mixed microphones and isolated readings are left alone.
 struct SpeakerReading: Sendable {
     let pitch: Double // semitones above 100 Hz
     let brightness: Double // high/low spectral balance in dB
     let level: Double
+    var microphone: SpeakerMicrophone? = nil
 
     /// A word at 48 kHz. Average six samples at a time for the 8 kHz correlation search.
     static func measure(_ pcm: ArraySlice<Float>) -> SpeakerReading? {
@@ -57,7 +64,7 @@ struct SpeakerReading: Sendable {
         pitches.sort()
         balances.sort()
         let n = pitches.count
-        guard pitches[3*n/4] - pitches[n/4] < 3 else { return nil }
+        guard pitches[3*n/4] - pitches[n/4] < 3, !SpeechOverlap.likely(pcm) else { return nil }
         return SpeakerReading(pitch: pitches[n/2], brightness: balances[n/2],
                               level: 10 * log10(energy / Double(frames * x.count)))
     }
@@ -88,7 +95,79 @@ struct SpeakerReading: Sendable {
     /// Find peaks in the whole recording first. Changes in intonation and vowel brightness can
     /// fragment one person's speech into several small groups if we assign words as they arrive.
     static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
+        // A microphone is evidence only within one recording. Require repeated, clean
+        // observations from two inputs before using it instead of a pitch estimate.
+        var byMic: [SpeakerMicrophone: [Int]] = [:]
+        for (index, word) in words.enumerated() {
+            if let mic = word.reading.microphone { byMic[mic, default: []].append(index) }
+        }
+        let supported = byMic.filter { $0.value.count >= 3 }
+        let sources = Dictionary(grouping: supported.keys, by: \.mediaID)
+        let independent = Set(sources.filter { $0.value.count >= 2 }.keys)
+        guard !independent.isEmpty else { return acousticLabels(words, reserved: reserved) }
+        var result = words.map(\.speaker)
+        let anchors = Dictionary(grouping: result.compactMap { $0 }, by: { $0 })
+        var used = reserved.union(anchors.keys)
+        var covered = Set<Int>()
+        for (mic, indices) in byMic.sorted(by: { $0.value[0] < $1.value[0] }) where independent.contains(mic.mediaID) {
+            covered.formUnion(indices)
+            guard indices.count >= 3 else { continue }
+            let corrections = indices.compactMap { result[$0] }
+            let distinct = Set(corrections)
+            guard distinct.count <= 1,
+                  let id = corrections.first ?? (0..<64).first(where: { !used.contains($0) }),
+                  (0..<64).contains(id), !reserved.contains(id),
+                  corrections.count == (anchors[id]?.count ?? 0) else { continue }
+            // One mic may have changed hands. Never flatten distinct recurring voices.
+            let evidence = acousticLabels(indices.map { (words[$0].reading, nil) }, reserved: [])
+            guard Set(evidence.compactMap { $0 }).count <= 1 else { continue }
+            for i in indices { result[i] = id }
+            used.insert(id)
+        }
+        let remaining = words.indices.filter { !covered.contains($0) }
+        let protected = reserved.union(covered.compactMap { result[$0] })
+        let rest = acousticLabels(remaining.map { words[$0] }, reserved: protected)
+        for (i, label) in zip(remaining, rest) { result[i] = label }
+        return result
+    }
+
+    private static func acousticLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
         var out = words.map(\.speaker)
+        // When two corrected voices share a pitch, use spectral balance only when
+        // repeated examples are tight, separate and consistent. Never seed a new ID.
+        // Skip this refinement on heavily labelled transcripts instead of ignoring
+        // contradictions beyond an arbitrary prefix of the examples.
+        let labelled = words.indices.filter { out[$0] != nil }
+        if (6...256).contains(labelled.count) {
+            let examples = Dictionary(grouping: labelled, by: { out[$0]! })
+            for i in words.indices where out[i] == nil {
+                if i.isMultiple(of: 128), Task.isCancelled { return out }
+                let reading = words[i].reading
+                var nearby = 0
+                var candidate: Int?
+                var ambiguous = false
+                for (id, references) in examples {
+                    var close = 0, nearest = Double.infinity, furthest = 0.0
+                    for index in references {
+                        let sample = words[index].reading
+                        guard abs(sample.pitch - reading.pitch) < 1.5 else { continue }
+                        close += 1
+                        let distance = abs(sample.brightness - reading.brightness)
+                        nearest = min(nearest, distance)
+                        furthest = max(furthest, distance)
+                    }
+                    if close >= 3 { nearby += 1 }
+                    if close >= 3, furthest <= 2, candidate == nil {
+                        candidate = id
+                    } else if nearest < 6 {
+                        ambiguous = true
+                        break
+                    }
+                }
+                if nearby >= 2, !ambiguous, let id = candidate, !reserved.contains(id),
+                   (0..<64).contains(id) { out[i] = id }
+            }
+        }
         let assigned = out.compactMap { $0 }
         var used = reserved.union(assigned)
         let peaks = pitchPeaks(words.map { $0.reading.pitch })
