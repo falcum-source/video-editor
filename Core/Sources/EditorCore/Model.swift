@@ -125,6 +125,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var freeze: Bool = false
     /// How it is drawn where it plays slower than its media's frames.
     public var slowMotionQuality: SlowMotionQuality = .frameSampling
+    /// Steadies the picture before its transform (Stabilize.swift); nil: not stabilised.
+    public var stabilization: Stabilization? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -149,6 +151,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case audioEffects
         case linkID
         case speedRamp, reversed, freeze, slowMotionQuality
+        case stabilization
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +181,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         reversed = try c.decodeIfPresent(Bool.self, forKey: .reversed) ?? false
         freeze = try c.decodeIfPresent(Bool.self, forKey: .freeze) ?? false
         slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
+        stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
     }
 
     public var end: Time { start + duration }

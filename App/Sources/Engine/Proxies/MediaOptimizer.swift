@@ -1,0 +1,187 @@
+import AVFoundation
+import EditorCore
+import VideoToolbox
+
+/// Optimised media: a constant-frame-rate copy of a phone or screen recording whose frames come at uneven times
+/// (variable frame rate), which can make the preview stutter. The copy replaces the item's file (export reads it
+/// too), so it is made at full size and a high data rate; its sound is copied over as it is.
+enum MediaOptimizer {
+    /// How many frames `frameTiming` reads at most: enough to tell, quick even for a long file.
+    static let sampledFrames = 900
+
+    /// The frame times of a video track (compressed samples only: nothing is decoded), up to `limit` frames, in
+    /// presentation order. nil if they can't be read.
+    static func frameTimes(asset: AVAsset, track: AVAssetTrack, limit: Int?, flag: JobFlag? = nil) -> [Time]? {
+        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        var times: [Time] = []
+        while let sample = output.copyNextSampleBuffer() {
+            if flag?.isCancelled == true { reader.cancelReading(); return nil }
+            // A sample buffer can hold several frames.
+            var count: CMItemCount = 0
+            CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
+            if count > 1 {
+                var timing = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+                CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: count, arrayToFill: &timing, entriesNeededOut: &count)
+                times.append(contentsOf: timing.map(\.presentationTimeStamp).filter(\.isNumeric).map { Time($0) })
+            } else {
+                let t = CMSampleBufferGetPresentationTimeStamp(sample)
+                if t.isNumeric, CMSampleBufferGetNumSamples(sample) > 0 { times.append(Time(t)) }
+            }
+            if let limit, times.count >= limit { reader.cancelReading(); break }
+        }
+        return times.sorted()
+    }
+
+    /// Writes a constant-rate copy of `asset` to `url` (.mov): every frame of the copy shows the source frame that
+    /// was on screen at its time, from the picture's own start to its end, so the copy lasts as long and its sound
+    /// stays in step. The tracks' formats, transform and time range are loaded by the caller. Blocks: call it off
+    /// the main thread.
+    static func makeConstantRate(asset: AVAsset, video: AVAssetTrack, videoFormat: CMFormatDescription?,
+                                 audio: AVAssetTrack?, audioFormat: CMFormatDescription?, traits: VideoTraits,
+                                 transform: CGAffineTransform, range: CMTimeRange, rate: FrameRate, to url: URL,
+                                 flag: JobFlag, progress: @escaping (Double) -> Void) throws {
+        guard range.isValid, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
+        guard let sourceTimes = frameTimes(asset: asset, track: video, limit: nil, flag: flag), !sourceTimes.isEmpty
+        else { throw flag.isCancelled ? ProxyFailure.cancelled : ProxyFailure.cantRead }
+        let start = Time(range.start)
+        let map = FrameTiming.constantRateMap(sourceTimes: sourceTimes, start: start, duration: Time(range.duration), rate: rate)
+        // For each source frame, the copy's frames that show it.
+        var shownAt: [Int: [Int]] = [:]
+        for (n, i) in map.enumerated() { shownAt[i, default: []].append(n) }
+
+        try? FileManager.default.removeItem(at: url)
+        let reader: AVAssetReader
+        do { reader = try AVAssetReader(asset: asset) } catch { throw ProxyFailure.cantRead }
+        let tenBit = traits.bitsPerComponent > 8
+        let format = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let videoOut = AVAssetReaderTrackOutput(track: video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
+        videoOut.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOut) else { throw ProxyFailure.cantRead }
+        reader.add(videoOut)
+        var audioOut: AVAssetReaderTrackOutput?
+        if let audio {
+            // Compressed as it is: the sound isn't touched.
+            let out = AVAssetReaderTrackOutput(track: audio, outputSettings: nil)
+            if reader.canAdd(out) { reader.add(out); audioOut = out }
+        }
+
+        let writer: AVAssetWriter
+        do { writer = try AVAssetWriter(outputURL: url, fileType: .mov) } catch { throw ProxyFailure.cantWrite }
+        // Well above the original's rate: the copy is what export reads from now on.
+        let bits = max(20_000_000, traits.bitsPerSecond * 1.5)
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bits,
+            AVVideoExpectedSourceFrameRateKey: rate.framesPerSecond,
+            AVVideoMaxKeyFrameIntervalKey: max(1, Int(rate.framesPerSecond.rounded())),
+        ]
+        if tenBit { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
+        var settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: traits.width,
+            AVVideoHeightKey: traits.height,
+            AVVideoCompressionPropertiesKey: compression,
+        ]
+        if let videoFormat, let colour = colourProperties(of: videoFormat) { settings[AVVideoColorPropertiesKey] = colour }
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        videoIn.expectsMediaDataInRealTime = false
+        videoIn.transform = transform
+        // The copy's frames fall on whole ticks of the track's clock (1001/30000 s for 29.97).
+        if rate.numerator > 0, rate.numerator <= Int64(Int32.max) { videoIn.mediaTimeScale = CMTimeScale(rate.numerator) }
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: nil)
+        guard writer.canAdd(videoIn) else { throw ProxyFailure.cantWrite }
+        writer.add(videoIn)
+        var audioIn: AVAssetWriterInput?
+        if audioOut != nil {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFormat)
+            input.expectsMediaDataInRealTime = false
+            guard writer.canAdd(input) else { throw ProxyFailure.cantWrite }
+            writer.add(input)
+            audioIn = input
+        }
+
+        guard reader.startReading() else { throw ProxyFailure.cantRead }
+        guard writer.startWriting() else { throw ProxyFailure.cantWrite }
+        writer.startSession(atSourceTime: min(.zero, range.start))
+
+        let lock = NSLock()
+        let failure = JobState<Error?>(nil)
+        let fail: @Sendable (Error) -> Void = { e in lock.withLock { if failure.value == nil { failure.value = e } } }
+        let hasFailed: @Sendable () -> Bool = { flag.isCancelled || lock.withLock { failure.value != nil } }
+        let group = DispatchGroup()
+
+        // The picture: source frames in order, each written at the copy's frames that show it.
+        group.enter()
+        let sourceIndex = JobState(0)
+        let pending = JobState<[(CVPixelBuffer, CMTime)]>([])
+        let total = max(1, map.count)
+        videoIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.video", qos: .utility)) {
+            while videoIn.isReadyForMoreMediaData {
+                if let (buffer, time) = pending.value.first {
+                    pending.value.removeFirst()
+                    if !adaptor.append(buffer, withPresentationTime: time) { fail(writer.error ?? ProxyFailure.cantWrite) }
+                    continue
+                }
+                guard !hasFailed(), let sample = videoOut.copyNextSampleBuffer() else {
+                    videoIn.markAsFinished()
+                    group.leave()
+                    return
+                }
+                guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
+                // Frames that no frame of the copy shows are skipped.
+                let index = sourceIndex.value
+                sourceIndex.value += 1
+                for n in shownAt[index] ?? [] {
+                    pending.value.append((frame, (start + rate.time(ofFrame: Int64(n))).cm))
+                }
+                if let last = shownAt[index]?.last { progress(Double(last + 1) / Double(total)) }
+            }
+        }
+        // The sound, copied as it is.
+        if let audioIn, let audioOut {
+            group.enter()
+            audioIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.audio", qos: .utility)) {
+                while audioIn.isReadyForMoreMediaData {
+                    guard !hasFailed(), let sample = audioOut.copyNextSampleBuffer() else {
+                        audioIn.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    if !audioIn.append(sample) { fail(writer.error ?? ProxyFailure.cantWrite) }
+                }
+            }
+        }
+        group.wait()
+        if flag.isCancelled { fail(ProxyFailure.cancelled) }
+        var problem = lock.withLock { failure.value }
+        if problem == nil, reader.status != .completed { problem = ProxyFailure.cantRead }
+        if let failed = problem {
+            reader.cancelReading()
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            throw failed
+        }
+        writer.endSession(atSourceTime: range.end)
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        finished.wait()
+        guard writer.status == .completed else {
+            try? FileManager.default.removeItem(at: url)
+            throw writer.error ?? ProxyFailure.cantWrite
+        }
+        progress(1)
+    }
+
+    /// The source's colour tags as the writer's colour properties, where AVFoundation knows all three.
+    private static func colourProperties(of format: CMFormatDescription) -> [String: Any]? {
+        guard let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String,
+              let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+              let matrix = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String
+        else { return nil }
+        return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+    }
+}

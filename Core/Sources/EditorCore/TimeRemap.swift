@@ -23,11 +23,12 @@ import Foundation
 // Ramp keys use the keyframes' `Easing` (Keyframes.swift), read for speed:
 // - linear: a straight line to the next key's speed;
 // - hold: this key's speed until the next key, then a jump;
-// - easeIn / easeOut: gentle at the first / the second key;
+// - easeIn, easeOut: slow to leave the key (u²), slow to reach the next (u(2 − u));
 // - easeInOut: gentle at both keys (smoothstep, an S-curve as a Bézier with flat handles);
-// - cubicBezier: the keyframes' custom curve.
-// The integral of each named shape is closed-form, so the media time of any moment is exact; a custom curve's is
-// summed finely.
+// - cubicBezier: the curve's y at x = u, with its handles' y kept inside 0…1 (`rampCurve`): a speed curve doesn't
+//   overshoot, so the speed stays between its two keys'.
+// The integral of each shape is closed-form (a custom curve's is a polynomial in the curve's parameter), so the
+// media time of any moment is exact.
 extension Easing {
     /// The shape between two ramp keys, 0…1 over the stretch, as a share of the change of speed.
     func rampShape(_ u: Double) -> Double {
@@ -37,7 +38,7 @@ extension Easing {
         case .easeIn: return u * u
         case .easeOut: return u * (2 - u)
         case .easeInOut: return u * u * (3 - 2 * u)
-        case .cubicBezier: return progress(u)
+        case .cubicBezier: return rampCurve.y(atX: min(max(u, 0), 1))
         }
     }
 
@@ -50,13 +51,15 @@ extension Easing {
         case .easeOut: return u * u - u * u * u / 3
         case .easeInOut: return u * u * u - u * u * u * u / 2
         case .cubicBezier:
-            // No closed form: Simpson's rule over 64 steps, far finer than a frame.
-            guard u > 0 else { return 0 }
-            let n = 64, h = u / Double(n)
-            var sum = rampShape(0) + rampShape(u)
-            for i in 1..<n { sum += rampShape(Double(i) * h) * (i % 2 == 0 ? 2 : 4) }
-            return sum * h / 3
+            return rampCurve.area(toX: min(max(u, 0), 1))
         }
+    }
+
+    /// A custom curve for speed: handles' x inside 0…1, y inside 0…1, so the curve (inside its handles' hull)
+    /// never leaves 0…1.
+    private var rampCurve: UnitBezier {
+        let p = controlPoints?.clamped ?? EasingControlPoints(x1: 0, y1: 0, x2: 1, y2: 1)
+        return UnitBezier(EasingControlPoints(x1: p.x1, y1: min(max(p.y1, 0), 1), x2: p.x2, y2: min(max(p.y2, 0), 1)))
     }
 }
 
@@ -480,6 +483,7 @@ extension Project {
         for key in keys.sorted(by: { $0.time < $1.time }) {
             var key = key
             key.speed = min(max(key.speed, Project.speedRange.lowerBound), Project.speedRange.upperBound)
+            key.easing = key.easing.normalized
             if let last = cleaned.last, (key.time - last.time).flicks * 2 < frame.flicks {
                 cleaned[cleaned.count - 1] = key
             } else {

@@ -17,6 +17,8 @@ final class EditorModel: ObservableObject {
     let thumbnails: ThumbnailCache
     /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
     let waveforms: WaveformCache
+    /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
+    let mediaManager: MediaManager
 
     @Published private(set) var history: History
     /// The selected clip, if any.
@@ -42,6 +44,8 @@ final class EditorModel: ObservableObject {
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
     let reverseProgress = ReverseProgress()
+    /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
+    let analysis = AnalysisProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -106,7 +110,11 @@ final class EditorModel: ObservableObject {
         thumbnails = ThumbnailCache(library: library)
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
+        mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
         history = History(project)
+        // So the compositor finds the project's stabilisation analyses.
+        StabilizationLibrary.shared.register(folder: store.folder(project.id)
+            .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
         // A project the store doesn't have yet is written by the first save.
         wasSaved = store.contains(project.id)
         voiceOver.onChange = { [weak self] recording, level in
@@ -118,6 +126,7 @@ final class EditorModel: ObservableObject {
         voiceOver.onStoppedByItself = { [weak self] in
             Task { @MainActor in self?.stopVoiceOver() }
         }
+        mediaManager.attach(to: self)
     }
 
     /// Opens the project's media and gives the player its timeline. Safe to call twice: a later call waits for the
@@ -296,6 +305,7 @@ final class EditorModel: ObservableObject {
     @MainActor
     private func openMedia() async {
         await library.open(project.media)
+        mediaManager.projectOpened(project.media)
         filler = await SampleMedia.filler()
         mediaIsOpen = true
         projectChanged()
@@ -451,7 +461,7 @@ final class EditorModel: ObservableObject {
         if let id = selection, project.clip(id) == nil { selection = nil }
         if mediaIsOpen, shown != project {
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler))
+            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
             if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != project { scheduleSave() } else { cancelSave() }
@@ -465,7 +475,14 @@ final class EditorModel: ObservableObject {
             return
         }
         shown = project
-        player.load(CompositionBuilder.build(project, library: library, filler: filler))
+        player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
+    }
+
+    /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
+    /// proxies were turned on or off, an optimised copy took a file's place).
+    func reloadPreview() {
+        shown = nil
+        projectChanged()
     }
 
     /// Shows a drag's newest state in the player, at most about 30 times a second: a slider or a gesture on a
@@ -490,7 +507,8 @@ final class EditorModel: ObservableObject {
         guard dragStart != nil, mediaIsOpen, let shown, shown != project,
               EditorModel.timing(of: project) == EditorModel.timing(of: shown) else { return }
         lastLivePreview = ProcessInfo.processInfo.systemUptime
-        guard let built = CompositionBuilder.build(project, library: library, filler: filler), player.update(built)
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia),
+              player.update(built)
         else { return }
         self.shown = project
     }

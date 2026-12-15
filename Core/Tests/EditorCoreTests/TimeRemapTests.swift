@@ -35,7 +35,7 @@ final class TimeRemapTests: XCTestCase {
         let hold = rampClip([SpeedKey(time: .zero, speed: 2, easing: .hold), SpeedKey(time: s(1), speed: 0.5)])
         XCTAssertEqual(hold.sourceOffset(atClipTime: s(1)).seconds, 2, accuracy: 1e-9)
         XCTAssertEqual(hold.sourceOffset(atClipTime: s(3)).seconds, 3, accuracy: 1e-9)
-        for easing in Easing.allCases {
+        for easing in Easing.allCases + [Easing.cubicBezier(x1: 0.7, y1: 0, x2: 0.3, y2: 1), .cubicBezier(x1: 0.5, y1: -1, x2: 0.5, y2: 2)] {
             let clip = rampClip([SpeedKey(time: s(0.5), speed: 0.25, easing: easing), SpeedKey(time: s(1.5), speed: 6, easing: easing),
                                  SpeedKey(time: s(3), speed: 1)])
             // A hold jumps: checked exactly below rather than against the numeric sum.
@@ -52,7 +52,7 @@ final class TimeRemapTests: XCTestCase {
     }
 
     func testInverse() {
-        for easing in Easing.allCases {
+        for easing in Easing.allCases + [Easing.cubicBezier(x1: 0.7, y1: 0, x2: 0.3, y2: 1), .cubicBezier(x1: 0.5, y1: -1, x2: 0.5, y2: 2)] {
             let clip = rampClip([SpeedKey(time: s(0.4), speed: 0.1, easing: easing), SpeedKey(time: s(1), speed: 20, easing: .easeInOut),
                                  SpeedKey(time: s(2.5), speed: 0.5)])
             for i in -20...60 {

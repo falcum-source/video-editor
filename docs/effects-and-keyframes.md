@@ -5,7 +5,28 @@ titles, which have sourceStart 0 and speed 1, that is time since the clip's star
 changes never move keyframes relative to the picture.
 
 ```swift
-public enum Easing: Hashable, Codable, CaseIterable, Sendable { case linear, hold, easeIn, easeOut, easeInOut, cubicBezier(x1:y1:x2:y2:) } // allCases = the five named; progress(_:), controlPoints, curve(x1:y1:x2:y2:), isCustom, title
+/// How a value goes from a keyframe to the next one (applied from the earlier key to the next).
+public enum Easing: Hashable, Codable, Sendable {
+    case linear
+    case hold                                   // stays at this keyframe's value until the next one
+    case easeIn                                 // handles 0.42, 0, 1, 1 (CSS ease-in)
+    case easeOut                                // handles 0, 0, 0.58, 1 (CSS ease-out)
+    case easeInOut                              // smoothstep = handles 1/3, 0, 2/3, 1 (unchanged from before)
+    case cubicBezier(x1: Double, y1: Double, x2: Double, y2: Double)   // custom, CSS cubic-bezier() style
+    public static let presets: [Easing]         // [.linear, .hold, .easeIn, .easeOut, .easeInOut], in menu order
+    public static var allCases: [Easing]        // = presets (kept for older screens)
+    public static let handleY: ClosedRange<Double>   // -1...2
+    public var title: String                    // "Linear", "Hold", "Ease in", "Ease out", "Ease in and out", "Custom"
+    public var isCustom: Bool                   // true for .cubicBezier
+    public var controlPoints: EasingControlPoints?   // the two handles to draw; nil for .hold
+    public init(controlPoints: EasingControlPoints)  // clamps; handles equal to a named one give that one
+    public var normalized: Easing               // handles clamped into range
+    public func progress(_ x: Double) -> Double // 0 at 0, 1 at 1; may go past 0…1 between for a custom curve
+}
+public struct EasingControlPoints: Hashable, Sendable {
+    public var x1, y1, x2, y2: Double
+    public var clamped: EasingControlPoints
+}
 public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
@@ -29,6 +50,19 @@ public struct Effect: Identifiable, Hashable, Codable, Sendable {
     public func value(_ key: String, at sourceTime: Time) -> Double   // clamped to the parameter's range; default if missing
 }
 ```
+Easing curves: every one but `hold` is a cubic Bézier from (0, 0) to (1, 1), x = share of the time between the
+two keyframes, y = share of the way from the earlier value to the next, solved for y at x like WebKit (Newton steps,
+bisection fallback). `x1`, `x2` are kept inside 0…1 (time never runs back); `y1`, `y2` inside −1…2, so a custom curve
+can overshoot and come back (a bounce). The value it gives is then kept inside the setting's range (clip settings,
+effect, audio effect and mask numbers). The edits clamp handles; so does decoding. Saved files: the named curves stay
+plain strings (`"linear"`, `"hold"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`), so older files open unchanged; a custom
+curve is `{"cubicBezier":{"x1":…,"y1":…,"x2":…,"y2":…}}`; an unknown name opens as linear. The same curve drives the
+preview and the export: the picture (clip opacity and transform, effects, masks) through the compositor, and the
+volume through the audio mix, whose ramps follow a curved volume stretch with a point every 50 ms, at least 32 points
+per stretch (none closer than 5 ms). Colour: the look's intensity keyframes (`LUTReference.intensityKeyframes`) use the
+same curves (`Project.setLUTIntensityKeyframeEasing(_:of:at:)`). Speed ramps (`SpeedKey.easing`) use them too, with
+the handles' y kept inside 0…1 so the speed never overshoots its keys; see "Speed ramps".
+
 Parameters (key: range, default, unit):
 - motionBlur: shutterAngle 0...720, 180, "°"; quality 1...3, 2, "" (1 = transform only, 2 = + optical flow at 1/4 size, 3 = flow at 1/2 size)
 - gaussianBlur: radius 0...100, 10, "px" (px at 1080 frame height; renderer scales with frame height)
@@ -66,10 +100,16 @@ public mutating func setEffectParameter(_ key: String, of effectID: UUID, in cli
 public mutating func setKeyframing(_ on: Bool, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
 public enum ClipProperty: String, CaseIterable, Sendable { case opacity, volume, scale, x, y, rotation }
 public mutating func setKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
-public mutating func setKeyframeEasing(_ easing: Easing, property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func removeKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func clearKeyframes(_ property: ClipProperty, of clipID: UUID) throws
+/// Changes a keyframe's easing at a timeline time, keeping its value; nothing when there's no keyframe there.
+public mutating func setKeyframeEasing(_ easing: Easing, _ property: ClipProperty, of clipID: UUID, at time: Time) throws
+public mutating func setEffectKeyframeEasing(_ easing: Easing, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
 ```
+EditorModel (App/Sources/Engine/EditorModel+Keyframes.swift), each one undo step "Keyframe easing", false if it
+can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in:at:)`,
+`setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
+arguments as the Project edits).
 
 ## Blend modes and masks (Core: Masks.swift)
 
@@ -114,9 +154,9 @@ public mutating func updateMask(_ maskID: UUID, in clipID: UUID, _ change: (inou
 /// Like setEffectParameter: no keyframes → the value; with keyframes → the keyframe at `time`.
 public mutating func setMaskParameter(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, to value: Double, at time: Time?) throws
 public mutating func setMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
-public mutating func setMaskKeyframeEasing(_ easing: Easing, parameter: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
 public mutating func removeMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
 public mutating func clearMaskKeyframes(_ p: MaskParameter, of maskID: UUID, in clipID: UUID) throws
+public mutating func setMaskKeyframeEasing(_ easing: Easing, _ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws   // keeps the value
 ```
 `adjust` doesn't change blend modes or masks; use these. `hasKeyframe(mask[p].keyframes, of: clip, at:)` for a
 filled keyframe button.
@@ -343,7 +383,8 @@ func stepFrame(_ frames: Int); func jumpToEdit(_ direction: EditDirection)
 public struct SpeedKey: Hashable, Codable, Sendable {
     public var time: Time      // CLIP time: since the clip's start on the timeline
     public var speed: Double   // 0.05…20 (Project.speedRange)
-    public var easing: Easing  // to the next key: .linear, .hold (jump at the next key), .easeInOut (S-curve)
+    public var easing: Easing  // to the next key: .linear, .hold (jump at the next key), .easeIn (u²), .easeOut (u(2−u)),
+                               // .easeInOut (S-curve), .cubicBezier (handles' y kept in 0…1 here: no overshoot; exact integral)
 }
 public enum SlowMotionQuality { case frameSampling, frameBlending, opticalFlow }   // .title
 public enum SpeedRampPreset { case rampUp, rampDown, speedUpMiddle, slowMoHit }     // .title: "Ramp up"…
@@ -586,6 +627,7 @@ model.deleteImportedLUT(_ id: UUID) -> Bool           // false + model.message w
 model.setLUT(_ lut: LUTReference?, intensity: Double? = nil) -> Bool   // nil removes
 model.setLUTIntensity(_ value: Double) -> Bool         // keyframe-aware, at the playhead; wrap a slider in beginDrag/endDrag("Look intensity")
 model.setLUTIntensityKeyframing(_ on: Bool) -> Bool; model.removeLUTIntensityKeyframe()
+model.setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool   // the keyframe at the playhead; keeps its value
 ```
 Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
 keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
@@ -645,3 +687,133 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
 - **Match**: "Match to…" (pick a clip), strength, remove.
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).
+
+## Proxies and media management (Core: Proxies.swift; engine: Proxies/, MediaResolver.swift, EditorModel+Media.swift)
+Proxies are small copies of heavy videos that only the preview plays; export always reads the original files.
+The setting is per device (UserDefaults "proxyMode"), not saved in the project.
+```swift
+// Core
+enum ProxyMode: String, CaseIterable, Identifiable { case off, auto, always; var title: String; var usesProxies: Bool }
+enum ProxyStatus: Hashable { case none, queued, making(progress: Double), ready, failed; var isReady: Bool; var isBusy: Bool }
+struct VideoTraits { width, height, framesPerSecond, codec: VideoCodecFamily (.h264/.hevc/.prores/.other), bitsPerComponent, bitsPerSecond }
+ProxyPolicy.isHeavy(_:) / wantsProxy(_:mode:) / proxySize(width:height:longSide:) / longSide (1280), smallLongSide (960)
+ProxyCacheKey.fileName(mediaID:fileName:byteCount:longSide:) / partialName(_:) / belongs(_:to:) / mediaID(of:)
+FrameTiming.analyze([Time]) -> FrameTimingReport? { isVariable, suggestedRate, typicalFrame, irregularShare }
+FrameTiming.constantRateMap(sourceTimes:start:duration:rate:) -> [Int]
+Project.mediaUsage: [UUID: [MediaUse]]   // MediaUse { trackID, clipID, range }; unused items: []
+Project.unusedMedia: [MediaItem]; Project.removeUnusedMedia() -> [MediaItem]   // drops their sourceMarks too
+struct StorageUse { media, proxies, caches, other: Int64; var total: Int64 }
+
+// EditorModel
+model.proxyMode: ProxyMode                       // get/set; default .auto
+model.proxyStatus(for: mediaID) -> ProxyStatus
+model.makeProxies(for: [UUID])                   // videos only, whatever the mode
+model.deleteProxies()
+model.mediaUsage: [UUID: [MediaUse]]
+model.removeUnusedMedia() -> Int                 // one undo step "Remove unused media"; returns how many went
+model.storageUsed: StorageUse                    // reads the disk: ask when a screen shows it
+model.clearCaches()                              // this project's proxies and waveforms
+model.needsOptimizing(mediaID) -> Bool           // uneven frame times (phone/screen recording)
+model.optimizeMedia(mediaID) async -> Bool       // one undo step "Optimise media"
+model.mediaManager                               // ObservableObject: observe for progress
+model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Double]; .variableFrameRate: [UUID: FrameRate]
+```
+- Compare with `ProxyStatus.none` written out (or `switch`): a bare `.none` next to an optional means
+  `Optional.none`.
+- Which media get one: `.auto` makes proxies for heavy videos (`ProxyPolicy.isHeavy`: above 1080p, 1080p above
+  60 fps, ProRes, 10-bit/HDR, HEVC above 60 Mbit/s or anything above 100 Mbit/s); `.always` also for every video
+  larger than a proxy; `.off` makes none by itself and plays none (`makeProxies` still makes them for later).
+- A proxy is H.264, long side 1280 (same shape, even sides), a key frame every half second, no frame reordering,
+  Rec. 709, every frame at its original time (same frame rate, variable or not, same start), ending where the
+  original's picture ends. It holds no sound: the preview plays the original's sound track with it, so the sound
+  is the very same.
+- One proxy is made at a time, in the background; progress per item in `proxyStatuses`. Removing a media item
+  from the project (or changing its file) cancels its proxy.
+- Cache: `Library/Caches/Proxies/` for the whole app, never in the project's folder, so `ProjectStore.duplicate`
+  copies none (the copy keeps its media ids and finds the same proxies) and they aren't backed up. Names come from
+  `ProxyCacheKey` (media id + fingerprint of the file's name and size + version + size). A proxy is written as
+  `….partial.mov` and renamed when done; a partial one found when the project opens is made again.
+- The hook: `CompositionBuilder.build(_:library:filler:media:)` takes a `MediaResolver` (media id → the opened
+  file to read). The player's builds pass `model.previewMedia`; export, captions and thumbnails pass nothing and so
+  read the originals. A proxy's `MediaLibrary.Loaded` has the original's length, turn (`preferredTransform`) and
+  sound; placement uses the media item's own size (`FrameLayer.original`, fit modes work on fractions of the
+  picture), so nothing moves when the preview switches between proxy and original.
+- Removed media files (`removeUnusedMedia`, the file an optimised copy replaced) stay until the model is released
+  or the project is next opened, so undo still works; then the ones the project no longer uses are deleted
+  (`removed-media.json` in the project folder remembers them across restarts).
+- Optimised media: the frame times of each video are sampled in the background (up to 900 frames, nothing
+  decoded); `needsOptimizing` is true when more than 5% of the steps are over a quarter frame off. The copy is
+  HEVC at full size (Main 10 for 10-bit files, the source's colour tags), constant rate
+  (`FrameTimingReport.suggestedRate`, repeating or skipping frames by `FrameTiming.constantRateMap`), the same
+  length, the sound copied unchanged; it becomes the item's file (and `frameRate`).
+## Stabilisation, tracking and auto reframe (Core: Stabilize.swift, Tracking.swift, Reframe.swift; engine: Analysis/, EditorModel+Tracking.swift)
+
+Each analysis reads the clip's frames in the background with Apple's Vision, one at a time per project. Observe
+`model.analysis` (`AnalysisProgress`: `kind: AnalysisKind?` (`.stabilize`, `.track`, `.faces`, `.reframe`, with
+`title`), `fraction` 0…1, `clipID`, `isRunning`) for a progress bar, and `model.cancelAnalysis()` to stop: nothing
+changes then. Every model call below is `@MainActor async -> Bool` (discardable) unless shown otherwise; the result
+goes on as ONE undo step; false means nothing changed (`model.message` says why; no message when cancelled).
+Everything is in the clip's media time, so split, trim and speed keep working.
+
+### Stabilisation (video clips only)
+```swift
+public enum StabilizationMode: String, Codable, CaseIterable, Sendable { case smooth, noMotion; public var title: String }
+public struct Stabilization: Hashable, Codable, Sendable {   // Clip.stabilization: Stabilization? (nil = off)
+    public var analysisID: UUID          // the <id>.motion file in the project's Analysis folder
+    public var clipID: UUID              // the clip it was made for (split halves share it)
+    public var sourceRange: TimeRange    // media time the analysis covers (the clip ±1 s)
+    public var mode: StabilizationMode   // .smooth (default) or .noMotion (tripod)
+    public var smoothness: Double        // 0…100, default 50 (Stabilization.smoothnessRange)
+    public var autoScale: Bool           // default true: crop follows the analysis
+    public var crop: Double              // zoom 1…4 that hides the edges (Stabilization.cropRange)
+    public var maxZoom: Double           // 1…3, default 1.5: auto-scale's limit; past it the correction eases off
+}
+model.stabilize(_ clipID: UUID, smoothness: Double = 50, mode: StabilizationMode = .smooth) async -> Bool   // "Stabilise"
+model.adjustStabilization(_ clipID: UUID, _ change: (inout Stabilization) -> Void)   // sync, "Stabilisation"; no new analysis
+model.removeStabilization(_ clipID: UUID)                                             // sync, "Remove stabilisation"
+model.stabilizationInfo(_ clipID: UUID) -> EditorModel.StabilizationInfo?
+//   .stabilization, .neededZoom, .edgesShow, .needsAnalysis (trimmed past the analysis), .isAnalysed (file found)
+// Core: Project.setStabilization(_:of:), Project.stabilizationNeedsAnalysis(_:); `adjust` never changes it.
+```
+Drawn before everything else of the clip (effects, colour, masks, its transform), so masks and tracking see the
+steadied picture. **Stabilise first, then track**: re-stabilising a tracked clip needs tracking again.
+
+### Tracking and blurring
+```swift
+public struct PictureBox { centerX, centerY, width, height }   // like a mask: picture widths/heights from the centre, y down
+public enum MaskMode: String, Codable, CaseIterable, Sendable { case cut, blur, pixelate; public var title: String }
+// Mask gains (decodeIfPresent): mode: MaskMode (.cut), amount: Double (Mask.amountRange 1…200, default 40, px at 1080)
+// .blur / .pixelate masks cut nothing: they blur or pixelate the picture inside them (outside when inverted);
+// their feather, opacity and keyframes work as for any mask. Mask.cutting(_:) lists the ones that cut.
+model.trackMask(clipID: UUID, maskID: UUID, from time: Time? = nil, backwards: Bool = true, followSize: Bool = true)  // "Track mask"
+model.attach(clipID: UUID, toTrackOf targetID: UUID, maskID: UUID? = nil, region: PictureBox? = nil, from time: Time? = nil)  // "Attach to track"
+model.blurFaces(clipID: UUID, mode: MaskMode = .blur, amount: Double = Mask.defaultAmount)   // "Blur faces"
+```
+- `trackMask` follows what the mask covers from the playhead (or `time`) to the clip's end and back to its start;
+  keyframes on the mask's position and size, fewest that stay within about a pixel.
+- `attach`: the follower (a title, sticker or video on a track above) gets x/y keyframes in its own media time
+  wherever both clips play, keeping the offset it has at the playhead. With a mask that was tracked, its keyframes
+  are reused (no new tracking); otherwise the mask or `region` is tracked now.
+- `blurFaces`: one blurred ellipse mask per face, shown only while that face is there.
+
+### Auto reframe
+```swift
+model.autoReframe(clipID: UUID, smoothness: Double = 50)   // "Auto reframe"
+// Core: Project.autoReframe(_:subject:smoothness:), Project.centringPosition(of:pictureX:pictureY:)
+```
+Sets the clip's fit to `.fill` and keyframes its x/y so the subject (largest face, else what draws the eye) stays in
+the middle without showing an edge. Change the project's shape first (e.g. 1080 × 1920); scale and turn stay.
+
+### Suggested interface
+- Inspector of a video clip, section "Stabilise": a Stabilise button (shows `model.analysis` progress with Cancel
+  while `analysis.clipID == clip.id`), then a Smoothness slider (0…100, `beginDrag`/`adjustStabilization`/`endDrag`),
+  a Smooth motion / No motion picker, an Auto-scale switch with the zoom shown ("Zoom 112%") and a Crop slider when
+  it is off, a note "Some edges show" when `edgesShow`, "Analyse again" when `needsAnalysis` or `!isAnalysed`, and
+  Remove.
+- Masks section: per mask a Mode picker (Mask / Blur / Pixelate) with an Amount slider for Blur and Pixelate, and a
+  "Track" button (forwards and backwards from the playhead) with a progress bar and Cancel.
+- A "Blur faces" one-tap button in the clip's toolbar or Effects browser.
+- On a title or overlay clip: "Follow…", then pick a tracked mask of a clip under it (or draw a box on the
+  preview), calling `attach`.
+- "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
+  after it ran (running it again replaces the keyframes).

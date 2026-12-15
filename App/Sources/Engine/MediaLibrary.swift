@@ -31,9 +31,11 @@ final class MediaLibrary {
         return loaded[id]
     }
 
-    /// Opens every video and audio file of the project that isn't open yet.
+    /// Opens every video and audio file of the project that isn't open yet, or whose file changed (an optimised
+    /// copy took its place, or that was undone).
     func open(_ items: [MediaItem]) async {
-        for item in items where (item.kind == .video || item.kind == .audio) && entry(item.id) == nil {
+        for item in items where (item.kind == .video || item.kind == .audio)
+            && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
             let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let video = try? await asset.loadTracks(withMediaType: .video).first
             let audio = try? await asset.loadTracks(withMediaType: .audio).first

@@ -597,7 +597,7 @@ public struct LUTReference: Hashable, Codable, Sendable {
         var r = self
         r.intensity = intensity.isFinite ? min(max(intensity, 0), 1) : 1
         var keys = intensityKeyframes.filter { $0.value.isFinite }.map { k -> Keyframe in
-            var k = k; k.value = min(max(k.value, 0), 1); return k
+            var k = k; k.value = min(max(k.value, 0), 1); k.easing = k.easing.normalized; return k
         }
         keys.sort { $0.time < $1.time }
         var unique: [Keyframe] = []
