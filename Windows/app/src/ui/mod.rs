@@ -67,6 +67,8 @@ pub enum Go {
 }
 
 pub struct StudioApp {
+    /// The interface's size and high contrast as last applied (theme::set_look), from the preferences.
+    look: Option<(f32, bool)>,
     store: Store,
     screen: Screen,
     frames: FrameServer,
@@ -106,6 +108,7 @@ impl StudioApp {
         // The build's screenshots show the default keys, whatever this machine has.
         if args.screenshot.is_none() { shortcuts::load_saved(); }
         let mut app = StudioApp {
+            look: None,
             screen: Screen::Projects(Box::new(ProjectsScreen::new(&store))),
             store,
             frames: FrameServer::new(),
@@ -233,6 +236,12 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         timeline::note_whole_frame(frame.info().cpu_usage);
+        let prefs = crate::prefs::get();
+        let look = (prefs.ui_scale as f32, prefs.high_contrast);
+        if self.look != Some(look) {
+            theme::set_look(ctx, look.0, look.1);
+            self.look = Some(look);
+        }
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);
