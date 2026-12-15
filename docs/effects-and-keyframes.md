@@ -157,3 +157,32 @@ Parameters (key: range, default, unit):
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
+
+## Title and caption styles (Core: Looks.swift, TitleAnimation.swift, Captions.swift)
+`TitleContent` gains (all decode from older files; sizes are fractions of the letters' size unless said):
+```swift
+public var backgroundStyle: TitleBackgroundStyle   // .none, .box (one box, as before), .pill (one per line); colour is `background`
+public var outline: RGBA?; public var outlineWidth: Double          // 0…0.5, default 0.08
+public var shadow: RGBA?; public var shadowRadius: Double           // 0…2, default 0.15
+public var shadowOffsetX, shadowOffsetY: Double                     // −1…1, right and down (default 0, 0.06)
+public var uppercase: Bool                                          // shown in capitals; `displayText`
+public var highlight: RGBA?                                         // colour of the word being said
+public var highlightBackground: RGBA?                               // box behind the word being said
+public var emphasisColor: RGBA?                                     // colour (and a little bigger) for emphasised words
+public var animation: TitleAnimation
+public var words: [TitleWord]                                       // timing per word; empty = spread over the clip
+public func withLook(of look: TitleContent) -> TitleContent        // keeps text and words
+TitleFont.choices: [TitleFont]                                      // name, postScriptName
+public struct TitleAnimation { var inStyle: TextAnimationStyle; var outStyle: TextOutStyle; var inDuration, outDuration: Time }
+public enum TextAnimationStyle { case none, fade, pop, scaleUp, slideUp, bounce, typewriter, wordPop, karaoke, punch; var title: String; var isPerWord: Bool }
+public enum TextOutStyle { case none, fade, pop, slideDown; var title: String }
+public struct TitleWord { var text: String; var start: Time; var duration: Time; var emphasis: Bool }   // start: since the clip's start
+```
+Captions: `CaptionStyle.presets: [CaptionPreset]` (`id`, `name`, `style`; ids clean, boxed, pop, karaoke, wordBox,
+boldOutline, gamerPunch, bounce, typewriter, neon, pill, minimalLower), `CaptionStyle.preset(id:)`. Captions keep the
+heard words' timing (`Project.timedCaptionLines`, `addCaptions(timed:style:)`); words typed with "!" or in capitals
+are emphasised. `Project.restyleCaptions(trackID:style:)` changes the look of every caption on a track.
+Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption style"),
+`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
+The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
+(`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
