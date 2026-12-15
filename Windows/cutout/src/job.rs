@@ -3,7 +3,7 @@
 //! lost or the scene changes. A result names what it was made for ([`JobKey`]); one made for an older revision or
 //! another file is thrown away by [`JobResult::is_current`] instead of being saved.
 
-use crate::backend::{BackendError, CancelToken, Prompt, Segmentation, SegmentationBackend};
+use crate::backend::{BackendError, CancelToken, Prompt, SegmentationBackend};
 use crate::dmat::{encode_frame, EncodedFrame, FrameEntry, FrameFlags};
 use crate::image::RgbaImage;
 use crate::matte::{Matte, Precision};
@@ -135,16 +135,13 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
         Propagation::Backward => &[-1],
         Propagation::Both => &[1, -1],
     };
-    let mut start_state: Option<(Segmentation, [f32; 16])> = None;
     'directions: for &step in directions {
-        let mut previous: Option<Segmentation> = None;
+        // Each direction starts its own tracker on the prompted frame; going back after going forward, that
+        // frame's result is already kept.
+        let start_done = frames.iter().any(|f| f.entry.time == list[request.start].0);
+        let mut tracker: Option<Box<dyn crate::backend::Tracker>> = None;
         let mut previous_histogram: Option<[f32; 16]> = None;
         let mut index = request.start as i64;
-        // Going back after going forward: the start frame is done; carry on from it as the neighbour.
-        if step == -1 && request.propagation == Propagation::Both {
-            index -= 1;
-            if let Some((seg, histogram)) = start_state.clone() { previous = Some(seg); previous_histogram = Some(histogram); }
-        }
         while index >= request.first as i64 && index <= last as i64 {
             if cancel.is_cancelled() { stop = Stop::Cancelled; break 'directions; }
             let i = index as usize;
@@ -155,19 +152,23 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
             let histogram = luma_histogram(&image);
             let cut = previous_histogram.map_or(false, |p| histogram_distance(&p, &histogram) > 0.5);
             previous_histogram = Some(histogram);
-            // A scene cut drops what the previous frame said: the subject may be gone or somewhere else.
-            if cut {
-                if request.stop_at_scene_cut { early.push((i, StopReason::SceneCut)); break; }
-                previous = None;
-            }
+            if cut && request.stop_at_scene_cut { early.push((i, StopReason::SceneCut)); break; }
             let is_start = i == request.start;
-            let prompt = if is_start { Some(&request.prompt) } else { None };
-            let seg = match backend.segment(&image, list[i].0, prompt, previous.as_ref(), cancel) {
+            let result = match tracker.as_mut() {
+                None => backend.start(&image, list[i].0, &request.prompt, step < 0, cancel).map(|(t, seg)| {
+                    tracker = Some(t);
+                    seg
+                }),
+                Some(t) => t.next(&image, list[i].0, cancel),
+            };
+            let seg = match result {
                 Ok(seg) => seg,
                 Err(BackendError::Cancelled) => { stop = Stop::Cancelled; break 'directions; }
                 Err(e) => { stop = Stop::Failed(e.to_string()); break 'directions; }
             };
-            let matte = to_precision(seg.matte.clone(), request.precision);
+            index += step;
+            if is_start && start_done { continue; }
+            let matte = to_precision(seg.matte, request.precision);
             let empty = matte.values.iter().all(|&v| v == 0);
             let mut flags = FrameFlags::default();
             if is_start && request.prompt.corrected.is_some() { flags = flags.with(FrameFlags::CORRECTED); }
@@ -188,9 +189,6 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
                 early.push((i, StopReason::Lost));
                 break;
             }
-            previous = Some(Segmentation { matte, confidence: seg.confidence });
-            if is_start { start_state = Some((previous.clone().unwrap(), histogram)); }
-            index += step;
         }
     }
     if stop == Stop::Done && !early.is_empty() { stop = Stop::Early(early); }

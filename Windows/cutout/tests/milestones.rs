@@ -4,7 +4,7 @@
 //! files reported; and the job runner's progress, cancellation, memory cap, stale results and scene-change stops.
 
 use cutout::asset::{self, Generator, MatteAsset, PixelMapping, SourceIdentity};
-use cutout::backend::{CancelToken, Prompt, Segmentation, SegmentationBackend, SuppliedMattes};
+use cutout::backend::{CancelToken, Prompt, Segmentation, SegmentationBackend, SuppliedMattes, Tracker};
 use cutout::dmat::{FrameFlags};
 use cutout::fixture::{Fixture, FixtureSource};
 use cutout::job::{self, JobKey, JobRequest, Propagation, Stop, StopReason};
@@ -282,14 +282,21 @@ fn the_store_stays_within_its_memory_budget() {
 
 /// A backend that finds the subject the slow way, so a job can be cancelled while it runs.
 struct Slow(Arc<SuppliedMattes>);
+struct SlowTracker(Box<dyn Tracker>);
+impl Tracker for SlowTracker {
+    fn next(&mut self, frame: &RgbaImage, time: Time, cancel: &CancelToken) -> Result<Segmentation, cutout::backend::BackendError> {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        self.0.next(frame, time, cancel)
+    }
+}
 impl SegmentationBackend for Slow {
     fn name(&self) -> &str { "slow" }
     fn version(&self) -> &str { "1" }
     fn extracts_subjects(&self) -> bool { false }
-    fn segment(&self, frame: &RgbaImage, time: Time, prompt: Option<&Prompt>, previous: Option<&Segmentation>,
-               cancel: &CancelToken) -> Result<Segmentation, cutout::backend::BackendError> {
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        self.0.segment(frame, time, prompt, previous, cancel)
+    fn start(&self, frame: &RgbaImage, time: Time, prompt: &Prompt, reverse: bool, cancel: &CancelToken)
+             -> Result<(Box<dyn Tracker>, Segmentation), cutout::backend::BackendError> {
+        let (t, s) = self.0.start(frame, time, prompt, reverse, cancel)?;
+        Ok((Box::new(SlowTracker(t)), s))
     }
 }
 

@@ -61,24 +61,50 @@ pub trait SegmentationBackend: Send + Sync {
     fn version(&self) -> &str;
     /// Whether real subject extraction is done (false: the backend only passes on mattes it was given).
     fn extracts_subjects(&self) -> bool;
-    /// The subject on `frame` (at media time `time`). `previous` is the result for the neighbouring frame in the
-    /// direction of travel, when propagating; `prompt` is set on the frame the user clicked or corrected.
-    fn segment(&self, frame: &RgbaImage, time: Time, prompt: Option<&Prompt>, previous: Option<&Segmentation>,
-               cancel: &CancelToken) -> Result<Segmentation, BackendError>;
+    /// Finds the subject on the frame the user clicked or corrected, and returns a tracker that follows it from
+    /// there frame by frame: forwards in time, or backwards when `reverse`.
+    fn start(&self, frame: &RgbaImage, time: Time, prompt: &Prompt, reverse: bool, cancel: &CancelToken)
+             -> Result<(Box<dyn Tracker>, Segmentation), BackendError>;
+}
+
+/// Follows one subject through consecutive frames (each call the next frame in the tracker's direction). It keeps
+/// whatever memory of earlier frames its model needs.
+pub trait Tracker: Send {
+    fn next(&mut self, frame: &RgbaImage, time: Time, cancel: &CancelToken) -> Result<Segmentation, BackendError>;
 }
 
 /// Mattes the user supplied (made elsewhere, or a test's known answer), handed back by time. It finds nothing by
 /// itself: the cutout it gives is only as good as what it was given. A frame it has nothing for comes back empty
 /// with confidence 0, so the job runner marks it lost.
 pub struct SuppliedMattes {
-    mattes: BTreeMap<Time, Matte>,
+    mattes: Arc<BTreeMap<Time, Matte>>,
     width: u32,
     height: u32,
 }
 
 impl SuppliedMattes {
     pub fn new(width: u32, height: u32, mattes: impl IntoIterator<Item = (Time, Matte)>) -> SuppliedMattes {
-        SuppliedMattes { mattes: mattes.into_iter().collect(), width, height }
+        SuppliedMattes { mattes: Arc::new(mattes.into_iter().collect()), width, height }
+    }
+
+    fn lookup(&self, time: Time) -> Segmentation {
+        lookup(&self.mattes, self.width, self.height, time)
+    }
+}
+
+fn lookup(mattes: &BTreeMap<Time, Matte>, width: u32, height: u32, time: Time) -> Segmentation {
+    match mattes.get(&time) {
+        Some(m) => Segmentation { matte: m.clone(), confidence: 1.0 },
+        None => Segmentation { matte: Matte::empty(width, height, crate::Precision::Bits8), confidence: 0.0 },
+    }
+}
+
+struct SuppliedTracker { mattes: Arc<BTreeMap<Time, Matte>>, width: u32, height: u32 }
+
+impl Tracker for SuppliedTracker {
+    fn next(&mut self, _: &RgbaImage, time: Time, cancel: &CancelToken) -> Result<Segmentation, BackendError> {
+        if cancel.is_cancelled() { return Err(BackendError::Cancelled); }
+        Ok(lookup(&self.mattes, self.width, self.height, time))
     }
 }
 
@@ -86,13 +112,14 @@ impl SegmentationBackend for SuppliedMattes {
     fn name(&self) -> &str { "Supplied mattes" }
     fn version(&self) -> &str { "1" }
     fn extracts_subjects(&self) -> bool { false }
-    fn segment(&self, _: &RgbaImage, time: Time, prompt: Option<&Prompt>, _: Option<&Segmentation>,
-               cancel: &CancelToken) -> Result<Segmentation, BackendError> {
+    fn start(&self, _: &RgbaImage, time: Time, prompt: &Prompt, _: bool, cancel: &CancelToken)
+             -> Result<(Box<dyn Tracker>, Segmentation), BackendError> {
         if cancel.is_cancelled() { return Err(BackendError::Cancelled); }
-        if let Some(m) = prompt.and_then(|p| p.corrected.clone()) { return Ok(Segmentation { matte: m, confidence: 1.0 }); }
-        Ok(match self.mattes.get(&time) {
+        let first = match &prompt.corrected {
             Some(m) => Segmentation { matte: m.clone(), confidence: 1.0 },
-            None => Segmentation { matte: Matte::empty(self.width, self.height, crate::Precision::Bits8), confidence: 0.0 },
-        })
+            None => self.lookup(time),
+        };
+        let tracker = SuppliedTracker { mattes: self.mattes.clone(), width: self.width, height: self.height };
+        Ok((Box::new(tracker), first))
     }
 }

@@ -13,6 +13,7 @@
 //! - [`store`]: saved mattes opened from a project folder, checked against their media, cached within a memory cap.
 //! - [`backend`] and [`job`]: the replaceable local segmentation interface, and running it off the UI thread with
 //!   progress, cancellation and stale results thrown away.
+//! - [`sam2`] (with the `onnx` feature): SAM 2.1 as a backend: click a subject, follow it (models/README.md).
 //! - [`fixture`]: a synthetic, exactly known clip and matte for tests.
 
 pub mod asset;
@@ -25,6 +26,9 @@ pub mod fixture;
 pub mod image;
 pub mod job;
 pub mod matte;
+pub mod resample;
+#[cfg(feature = "onnx")]
+pub mod sam2;
 pub mod sha256;
 pub mod store;
 pub mod timing;

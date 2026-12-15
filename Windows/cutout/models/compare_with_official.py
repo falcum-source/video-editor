@@ -58,6 +58,22 @@ def official(args):
     np.savez(args.result, images=images * std + mean, **{f"m{f}": m for f, m in masks.items()})
 
 
+def dump(args):
+    """Raw files for the Rust test (tests/sam2_official.rs): frames.rgba (each frame W×H×4, the JPEGs as decoded),
+    official.f32 (each frame's logits, W×H little-endian float), point.txt."""
+    from PIL import Image
+
+    data = np.load(args.result)
+    with open(os.path.join(args.work, "frames.rgba"), "wb") as f:
+        for i in range(FRAMES):
+            f.write(np.asarray(Image.open(f"{args.video}/{i:05d}.jpg").convert("RGBA"), np.uint8).tobytes())
+    with open(os.path.join(args.work, "official.f32"), "wb") as f:
+        for i in range(FRAMES):
+            f.write(data[f"m{i}"].astype("<f4").tobytes())
+    with open(os.path.join(args.work, "point.txt"), "w") as f:
+        f.write(f"{W} {H} {FRAMES} {args.point}")
+
+
 def ours(args):
     import torch
     import torch.nn.functional as F
@@ -93,6 +109,8 @@ if __name__ == "__main__":
     a = p.parse_args()
     if a.stage == "official":
         official(a)
+    elif a.stage == "dump":
+        dump(a)
     elif a.stage == "ours":
         ours(a)
     else:
@@ -102,3 +120,4 @@ if __name__ == "__main__":
                   "--video", video, "--result", os.path.join(a.work, "official.npz"), "--point", f"{point[0]},{point[1]}"]
         subprocess.run([sys.executable, __file__, "--stage", "official"] + common, check=True)
         subprocess.run([sys.executable, __file__, "--stage", "ours"] + common, check=True)
+        subprocess.run([sys.executable, __file__, "--stage", "dump", "--work", a.work] + common, check=True)
