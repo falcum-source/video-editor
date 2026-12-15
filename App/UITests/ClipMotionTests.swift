@@ -1,0 +1,48 @@
+import UIKit
+import XCTest
+
+final class ClipMotionTests: XCTestCase {
+    @MainActor
+    func testResizeAndMoveOnPreview() {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                              object: app.buttons["editor.play"])
+        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
+            XCTFail("No playable demo project")
+            return
+        }
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        if !red.isSelected { red.tap() }
+        let preview = app.descendants(matching: .any)["motion.preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        app.buttons["Effect Controls"].tap()
+        let scale = app.textFields["Scale value"]
+        XCTAssertTrue(scale.waitForExistence(timeout: 4))
+        scale.tap()
+        scale.typeText("60")
+        app.buttons["Apply Scale"].tap()
+        XCTAssertEqual(scale.value as? String, "60")
+        let start = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 40, dy: 0)))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Moved clip and motion fields"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(scale.value as? String, "60")
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(scale.value as? String, "100")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        let wide = XCTAttachment(screenshot: app.screenshot())
+        wide.name = "Clip handles in landscape"
+        wide.lifetime = .keepAlways
+        add(wide)
+        XCUIDevice.shared.orientation = .portrait
+    }
+}

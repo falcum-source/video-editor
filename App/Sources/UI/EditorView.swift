@@ -218,6 +218,7 @@ struct EditorView: View {
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .accessibilityLabel("Video preview")
+                    .overlay { MotionOverlay(model: model, player: model.player) }
             }
         }
         .clipped()

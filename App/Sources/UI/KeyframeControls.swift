@@ -17,35 +17,78 @@ struct ClipAdjustment: View {
     @ObservedObject var player: PlayerEngine
     let clip: Clip
     let property: ClipProperty
-    let path: WritableKeyPath<Clip, Double>
     let name: String
     let limits: ClosedRange<Double>
     let percent: Bool
     let editing: (Bool) -> Void
 
+    @FocusState private var focused: Bool
+    @State private var draft = ""
+
     var body: some View {
         let track = KeyframeTrack.property(property)
         let time = model.project.settings.frameRate.snap(player.time)
         let value = track.value(in: clip, at: player.time)
-        let reading = (value * (percent ? 100 : 1)).formatted(.number.precision(.fractionLength(0)))
+        let disabled = !track.keys(in: clip).isEmpty && !(clip.start...clip.end).contains(time)
         let slider = Binding<Double>(get: { min(max(value, limits.lowerBound), limits.upperBound) }, set: { updated in
-            guard model.selection == clip.id else { return }
-            if track.keys(in: clip).isEmpty {
-                model.adjustSelection(name) { $0[keyPath: path] = updated }
-            } else {
-                let easing = track.neighbours(in: clip, at: time, project: model.project).current?.easing ?? .linear
-                model.edit(name) {
-                    try $0.setKeyframe(property, of: clip.id, at: time, value: updated, easing: easing)
-                }
-            }
+            focused = false
+            ClipValues.apply([property: updated], to: clip.id, at: time, name: name, model: model)
         })
         VStack(spacing: 0) {
-            LabeledContent(name, value: "\(reading)\(percent ? "%" : "°")")
+            if property == .volume {
+                LabeledContent(name, value: value.formatted(.percent.precision(.fractionLength(0))))
+            } else {
+                numberField(value, at: time).disabled(disabled)
+            }
             Slider(value: slider, in: limits, step: percent ? 0.01 : 1, onEditingChanged: editing)
                 .frame(minHeight: 44)
                 .accessibilityLabel(name)
-                .disabled(!track.keys(in: clip).isEmpty && !(clip.start...clip.end).contains(time))
+                .disabled(disabled)
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: name)
+        }
+        .onChange(of: clip.id) { _, _ in focused = false }
+        .onChange(of: time) { _, _ in focused = false }
+    }
+
+    private func numberField(_ value: Double, at time: Time) -> some View {
+        let factor = percent ? 100.0 : 1.0
+        let reading = (value * factor).formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
+        let text = Binding(get: { focused ? draft : reading }, set: { draft = $0 })
+        let parsed = Double(draft.replacingOccurrences(of: ",", with: "."))
+        func commit() {
+            if let parsed, parsed.isFinite {
+                ClipValues.apply([property: parsed / factor], to: clip.id, at: time, name: name, model: model)
+            }
+            focused = false
+        }
+        return HStack(spacing: 4) {
+            if !focused {
+                Text(property.title)
+                Spacer(minLength: 0)
+            }
+            TextField(reading, text: text)
+                .keyboardType(.numbersAndPunctuation)
+                .submitLabel(.done)
+                .focused($focused)
+                .multilineTextAlignment(.trailing)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 62, maxWidth: focused ? .infinity : 80, minHeight: 44)
+                .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("\(property.title) value")
+                .accessibilityHint(percent ? "Enter a percentage" : "Enter degrees")
+                .onChange(of: focused) { _, active in
+                    draft = ""
+                    if active { model.player.pause() }
+                }
+                .onSubmit { commit() }
+            Text(percent ? "%" : "°")
+            if focused {
+                Button(action: commit) {
+                    Image(systemName: "checkmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Apply \(property.title)")
+                .disabled(parsed?.isFinite != true)
+            }
         }
     }
 }
