@@ -11,6 +11,7 @@ struct EditorEffects: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                    effectPanels(clip, on: model.project.tracks[location.track])
                     let track = model.project.tracks[location.track]
                     Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
                         .font(.headline).lineLimit(1)
@@ -145,6 +146,17 @@ struct EditorEffects: View {
             }
             .frame(minHeight: 44)
             .accessibilityLabel(name)
+        }
+    }
+
+    @ViewBuilder
+    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+        if !track.locked, track.kind == .video {
+            if controls {
+                EffectStack(model: model, clip: clip)
+            } else {
+                EffectBrowser(model: model, clip: clip, revealControls: revealControls)
+            }
         }
     }
 }
