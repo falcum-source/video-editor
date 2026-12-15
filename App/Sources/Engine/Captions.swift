@@ -160,12 +160,6 @@ enum TimelineTranscriber {
         }
     }
 
-    /// Recognition on the device has no hard length limit, but it can end a request at a long pause (game
-    /// recordings are mostly long pauses), so pieces are kept to about a minute there too. The server's limit is
-    /// about a minute.
-    static let onDevicePiece = Time(seconds: 60), serverPiece = Time(seconds: 55)
-    static let overlap = Time(seconds: 2)
-
     /// The recogniser for a language, and the language it is for: the one asked for where it is offered, else the
     /// same language in another region ("en-BE" isn't offered: British English is), nil when none is.
     static func makeRecognizer(for locale: Locale) -> (SFSpeechRecognizer, Locale)? {
@@ -242,8 +236,8 @@ enum TimelineTranscriber {
 
         // A copy, so an edit made meanwhile can't change what is being mixed down.
         let asset = built.composition.copy() as? AVAsset ?? built.composition
-        let chunks = Project.transcriptionChunks(duration: built.duration,
-                                                 maxLength: onDevice ? onDevicePiece : serverPiece, overlap: overlap)
+        // A long request may return only the final utterance after pauses.
+        let chunks = SpeechPass.chunks(for: built.duration)
         let total = max(1, Double(chunks.reduce(Int64(0)) { $0 + $1.range.duration.flicks }))
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Captions-" + UUID().uuidString, isDirectory: true)
@@ -253,7 +247,6 @@ enum TimelineTranscriber {
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
         var done = 0.0
-        var lastError: Error?
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
             let share = Double(chunk.range.duration.flicks) / total
@@ -284,7 +277,12 @@ enum TimelineTranscriber {
                         try Task.checkCancellation()
                     }
                     // A piece with no speech in it ends with an error too: it just has no words.
-                    if let failure { lastError = failure }
+                    // Never save a partially failed pass as a complete transcript.
+                    if let failure {
+                        let outcome = Outcome(words: [], presence: presence, locale: used,
+                                              onDevice: onDevice, failure: failure)
+                        throw explain(outcome) ?? Failure.recognitionFailed
+                    }
                     pieces.append((chunk: chunk, words: answer))
                 }
             }
@@ -293,7 +291,7 @@ enum TimelineTranscriber {
             progress(done)
         }
         return Outcome(words: Project.mergeTranscriptions(pieces), presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: lastError)
+                       onDevice: onDevice, failure: nil)
     }
 
     // MARK: Steps
@@ -347,7 +345,9 @@ enum TimelineTranscriber {
                                                   destination: base.advanced(by: start * MemoryLayout<Float>.size))
             }
             if status != kCMBlockBufferNoErr { samples.removeLast(count) }
-            progress(min(1, Double(samples.count) / expected))
+            if samples.count / 4096 != start / 4096 {
+                progress(min(1, Double(samples.count) / expected))
+            }
         }
         guard reader.status == .completed else {
             try Task.checkCancellation()
@@ -384,18 +384,20 @@ enum TimelineTranscriber {
     private static func recognize(_ url: URL, with recognizer: SFSpeechRecognizer,
                                   onDevice: Bool) async throws -> [TranscribedWord] {
         let request = SFSpeechURLRecognitionRequest(url: url)
-        request.shouldReportPartialResults = false
+        request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = onDevice
         request.addsPunctuation = true
         request.taskHint = .dictation
         let running = RunningRecognition()
-        let transcription = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (done: CheckedContinuation<SFTranscription, Error>) in
+        let recognized = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<[TranscribedWord], Error>) in
                 running.start(done) {
                     recognizer.recognitionTask(with: request) { result, error in
-                        if let result, result.isFinal {
-                            running.finish(.success(result.bestTranscription))
-                        } else if let error {
+                        if let result {
+                            running.receive(words(in: result.bestTranscription), final: result.isFinal)
+                            if result.isFinal { return }
+                        }
+                        if let error {
                             running.finish(.failure(error))
                         }
                     }
@@ -405,7 +407,7 @@ enum TimelineTranscriber {
             running.cancel()
         }
         try Task.checkCancellation()
-        return words(in: transcription)
+        return recognized
     }
 
     /// The recogniser's segments as words. Each takes its text from the punctuated transcription up to the next
@@ -445,10 +447,20 @@ enum TimelineTranscriber {
 private final class RunningRecognition {
     private let lock = NSLock()
     private var task: SFSpeechRecognitionTask?
-    private var waiting: CheckedContinuation<SFTranscription, Error>?
+    private var waiting: CheckedContinuation<[TranscribedWord], Error>?
     private var cancelled = false
+    private var pass = SpeechPass()
 
-    func start(_ continuation: CheckedContinuation<SFTranscription, Error>, _ make: () -> SFSpeechRecognitionTask) {
+    func receive(_ words: [TranscribedWord], final: Bool) {
+        lock.lock()
+        guard waiting != nil, !cancelled else { lock.unlock(); return }
+        pass.receive(words)
+        let answer = pass.words
+        lock.unlock()
+        if final { finish(.success(answer)) }
+    }
+
+    func start(_ continuation: CheckedContinuation<[TranscribedWord], Error>, _ make: () -> SFSpeechRecognitionTask) {
         lock.lock()
         let cancelledAlready = cancelled
         if !cancelledAlready { waiting = continuation }
@@ -456,7 +468,7 @@ private final class RunningRecognition {
         if cancelledAlready { continuation.resume(throwing: CancellationError()); return }
         let made = make()
         lock.lock()
-        task = made
+        if waiting != nil { task = made }
         let cancelNow = cancelled
         lock.unlock()
         if cancelNow { made.cancel() }
@@ -471,10 +483,11 @@ private final class RunningRecognition {
         finish(.failure(CancellationError()))
     }
 
-    func finish(_ answer: Result<SFTranscription, Error>) {
+    func finish(_ answer: Result<[TranscribedWord], Error>) {
         lock.lock()
         let continuation = waiting
         waiting = nil
+        task = nil
         lock.unlock()
         continuation?.resume(with: answer)
     }
