@@ -42,8 +42,9 @@ public struct ClipTransform: Hashable, Codable, Sendable {
     public static let identity = ClipTransform()
 }
 
-/// A piece of a media file placed on a track. A video clip carries its own sound (as in LumaFusion), so picture and
-/// sound can't slip apart.
+/// A piece of a media file placed on a track. A video placed on a video track gets its sound as a clip of its own on
+/// an audio track, linked to the picture (`linkID`, see Links.swift); a video clip without such a partner (an old
+/// project, or one placed with `linkSound: false`) plays its own sound.
 public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var id: UUID
     public var mediaID: UUID
@@ -77,18 +78,24 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var masks: [Mask] = []
     /// Effects on the sound, applied in order. Only on clips with sound (`Project.hasSound`).
     public var audioEffects: [AudioEffect]
+    /// Clips with the same link id are one link group (normally a video's picture and its sound): edits that move,
+    /// trim, cut, remove, copy or change the speed of one do the same to all of them, so they always share their
+    /// place and length. nil: not linked.
+    public var linkID: UUID? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
                 transform: ClipTransform = .identity, fadeIn: Time = .zero, fadeOut: Time = .zero,
                 color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil,
-                effects: [Effect] = [], keyframes: ClipKeyframes = .none, audioEffects: [AudioEffect] = []) {
+                effects: [Effect] = [], keyframes: ClipKeyframes = .none, audioEffects: [AudioEffect] = [],
+                linkID: UUID? = nil) {
         self.id = id; self.mediaID = mediaID; self.start = start; self.duration = duration
         self.sourceStart = sourceStart; self.speed = speed; self.volume = volume; self.muted = muted
         self.opacity = opacity; self.transform = transform; self.fadeIn = fadeIn; self.fadeOut = fadeOut
         self.color = color; self.transitionIn = transitionIn; self.title = title
         self.effects = effects; self.keyframes = keyframes
         self.audioEffects = audioEffects
+        self.linkID = linkID
     }
 
     // Projects saved before fades, colour, transitions, titles, effects and keyframes existed open with none of them.
@@ -97,6 +104,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case fadeIn, fadeOut, color, transitionIn, title, effects, keyframes
         case blendMode, masks
         case audioEffects
+        case linkID
     }
 
     public init(from decoder: Decoder) throws {
@@ -121,6 +129,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         blendMode = try c.decodeIfPresent(BlendMode.self, forKey: .blendMode) ?? .normal
         masks = try c.decodeIfPresent([Mask].self, forKey: .masks) ?? []
         audioEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .audioEffects) ?? []
+        linkID = try c.decodeIfPresent(UUID.self, forKey: .linkID)
     }
 
     public var end: Time { start + duration }
