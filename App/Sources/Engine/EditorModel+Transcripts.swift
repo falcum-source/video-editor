@@ -61,7 +61,13 @@ extension EditorModel {
                 continue
             }
             let share = 1 / Double(ids.count), done = Double(k) * share
-            let job = Task { try await MediaTranscriber.transcribe(entry, locale: locale) { report(done + share * $0) } }
+            // A game recording's microphone alone where the file has one (AudioStreams.swift), else all its sound.
+            let voice = item.likelyVoiceStreams
+            let job = Task {
+                try await MediaTranscriber.transcribe(entry, locale: locale, streams: voice.isEmpty ? nil : voice) {
+                    report(done + share * $0)
+                }
+            }
             progress.attach(job)
             do {
                 let words = try await job.value

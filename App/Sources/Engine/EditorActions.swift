@@ -141,7 +141,7 @@ extension EditorAction {
 
         switch id {
         // File
-        case "file.export":
+        case "file.export", "file.exportFCPXML", "file.exportPremiereXML", "file.exportEDL":
             return now({ m, _ in m.project.duration > .zero }) { m, a in m.requestInterface(id, a) }
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }
@@ -462,6 +462,10 @@ extension EditorAction {
         case "audio.splitAtBeats":
             return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
                 m.splitAtBeats(every: a?.integer ?? 1)
+            }
+        case "audio.remix":
+            return later({ m, _ in m.remixClip != nil && !m.audioAnalysis.isRunning }) { m, a in
+                await m.remixMusic(to: MusicRemixEnd(rawValue: a?.text ?? "") ?? .videoEnd) != nil
             }
         case "audio.syncBySound":
             return later({ m, a in

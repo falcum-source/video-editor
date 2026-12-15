@@ -1,0 +1,124 @@
+import AVFoundation
+import EditorCore
+import Foundation
+
+// Files with several sound tracks (game, microphone, voice chat; AudioStreams.swift in Core). For the screens:
+// `audioStreams(of:)` lists a file's streams, `audioStreamLayout` / `setAudioStreamLayout` is the project's choice of
+// how such files are placed (each stream on its own track, or one clip of all of them), `place(_:streams:)` and
+// `placeItem(_:streams:)` take a choice for one placing, and `setAudioStream`, `mergeAudioStreams` and
+// `separateAudioStreams` change clips afterwards. Waveforms per stream: `waveforms.waveform(for:of:completion:)`.
+extension EditorModel {
+    /// A media item's sound tracks (empty for one without sound; one, unnamed, for items brought in before they
+    /// were noted and not read yet).
+    func audioStreams(of mediaID: UUID) -> [MediaAudioStream] {
+        guard let item = project.mediaItem(mediaID) ?? rootProject.mediaItem(mediaID) else { return [] }
+        if let streams = item.audioStreams { return streams }
+        return item.audioStreamCount > 0 ? [MediaAudioStream(index: 0, duration: item.duration)] : []
+    }
+
+    /// How a file with several sound tracks is placed in this project.
+    var audioStreamLayout: AudioStreamLayout { rootProject.settings.audioStreamLayout }
+
+    /// Sets how files with several sound tracks are placed from now on (one undo step). Clips already placed stay.
+    @discardableResult
+    func setAudioStreamLayout(_ layout: AudioStreamLayout) -> Bool {
+        editProject("Audio tracks") { $0.settings.audioStreamLayout = layout }
+    }
+
+    /// Which stream a clip plays (`Clip.allAudioStreams` for all mixed); the clip given or the selected one, a
+    /// picture's sound clip when it has one. nil for a clip without sound.
+    func audioStream(of clipID: UUID? = nil) -> Int? {
+        guard let id = clipID ?? selection, let clip = soundClip(of: id) ?? project.clip(id), project.hasSound(clip) else {
+            return nil
+        }
+        return clip.audioStream ?? 0
+    }
+
+    /// Plays another stream of its file in a sound clip (the one given or selected; a picture's sound clip):
+    /// a stream index, or `Clip.allAudioStreams` for all of them mixed. One undo step ("Audio track").
+    @discardableResult
+    func setAudioStream(_ stream: Int, clipID: UUID? = nil) -> Bool {
+        guard let id = clipID ?? selection, let clip = soundClip(of: id) ?? project.clip(id) else { return false }
+        return proEdit("Audio track") { try $0.setAudioStream(clip.id, to: stream) }
+    }
+
+    /// One sound clip playing every stream of the file, in place of a clip per stream (one undo step).
+    @discardableResult
+    func mergeAudioStreams(clipID: UUID? = nil) -> Bool {
+        guard let id = clipID ?? selection else { return false }
+        var kept: Clip?
+        let done = proEdit("Merge audio tracks") { kept = try $0.mergeAudioStreams(id) }
+        if done, let kept, selection != id { selection = kept.id }
+        return done
+    }
+
+    /// A sound clip per stream of the file, each on an audio track of its own, linked (one undo step).
+    @discardableResult
+    func separateAudioStreams(clipID: UUID? = nil) -> Bool {
+        guard let id = clipID ?? selection else { return false }
+        return proEdit("Separate audio tracks") { _ = try $0.separateAudioStreams(id) }
+    }
+
+    /// The tracks with sound, for a "listen to" picker before making captions (`generateCaptions(listenTo:)`).
+    var captionAudioSources: [CaptionAudioSource] { project.captionAudioSources() }
+
+    /// Notes the sound tracks of media brought in before they were noted (no undo step): so captions can find a
+    /// game recording's microphone track, and its clips can be split into streams. Playback doesn't change: their
+    /// clips go on playing the first stream. Runs after opening and before captions.
+    @MainActor
+    func fillAudioStreams() async {
+        let missing = rootProject.media.filter { item in
+            item.audioStreams == nil && item.hasFile && (item.kind == .video || item.kind == .audio)
+        }
+        guard !missing.isEmpty else { return }
+        var found: [(id: UUID, fileName: String, streams: [MediaAudioStream])] = []
+        for item in missing {
+            if isGone { return }
+            let tracks: [AVAssetTrack]
+            if let entry = library.entry(item.id) {
+                tracks = entry.streams
+            } else {
+                let asset = AVURLAsset(url: library.url(item))
+                tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            }
+            found.append((item.id, item.fileName, await MediaLibrary.audioStreams(of: tracks)))
+        }
+        guard !isGone else { return }
+        amendWithoutUndo { project in
+            for entry in found {
+                // Only where the item is still the same file (an undo can't bring back another one by this id).
+                guard let m = project.media.firstIndex(where: { $0.id == entry.id && $0.fileName == entry.fileName }),
+                      project.media[m].audioStreams == nil else { continue }
+                project.media[m].audioStreams = entry.streams
+            }
+        }
+    }
+
+    /// The waveforms of the given clips' media, each of the streams those clips play (drawn as one where they play
+    /// several): for analysis that reads waveforms by media (auto ducking, silences).
+    @MainActor
+    func streamWaveforms(for clips: [Clip]) async -> [UUID: Waveform] {
+        var streams: [UUID: Set<Int>] = [:]
+        for clip in clips {
+            guard let item = project.mediaItem(clip.mediaID) else { continue }
+            streams[clip.mediaID, default: []].formUnion(clip.audioStreams(of: max(1, item.audioStreamCount)))
+        }
+        var out: [UUID: Waveform] = [:]
+        for (id, wanted) in streams {
+            guard let item = project.mediaItem(id), item.hasAudio || item.kind == .audio else { continue }
+            let list = wanted.sorted()
+            let wave: Waveform? = await withCheckedContinuation { done in
+                let ready: Waveform?
+                if list.count > 1 {
+                    ready = waveforms.waveform(for: item, streams: list) { done.resume(returning: $0) }
+                } else {
+                    ready = waveforms.waveform(for: item, stream: list.first ?? 0) { done.resume(returning: $0) }
+                }
+                // Either returned at once (and the completion is never called) or given to the completion later.
+                if let ready { done.resume(returning: ready) }
+            }
+            if let wave { out[id] = wave }
+        }
+        return out
+    }
+}

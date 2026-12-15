@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod color;
+mod curve_editor;
 mod editor_screen;
 mod demo_scene;
 mod effects;
@@ -25,8 +26,10 @@ mod shortcuts;
 mod theme;
 mod timeline;
 mod titles;
+mod value_graph;
 mod voice_over;
 mod widgets;
+mod analysis_jobs; mod analysis_panels; mod captions; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};

@@ -4,8 +4,6 @@
 //! playing, as in Premiere's multicam view), cuts to it at the playhead. Each is one undo step, on the timeline
 //! being edited (`Editor::project`).
 
-// Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
-#![allow(dead_code)]
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;

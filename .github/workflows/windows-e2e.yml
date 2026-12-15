@@ -1,0 +1,92 @@
+# The Windows app's media side, end to end, on a real Windows machine: `DestinovaStudio.exe --self-test` makes its
+# own test video, picture and sound, reads them as the app does (probe, pictures, thumbnails, waveforms), exports a
+# project with the real export code, reads the export back and checks it, and plays a second of sound when the
+# machine has a sound card (GitHub's usually don't: that check is skipped with a note). See
+# Windows/app/src/self_test.rs. The report and the exported video are kept: Actions → Windows E2E → a run →
+# Artifacts.
+name: Windows E2E
+on:
+  push:
+    branches: [main]
+    paths: ['Windows/**', 'Core/**', '.github/workflows/windows-e2e.yml']
+  workflow_dispatch:
+# Builds are never cancelled: a newer push waits for the one that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+jobs:
+  self-test:
+    name: Media self-test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup show active-toolchain; rustc --version; cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Windows/target
+          key: cargo-e2e-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-${{ hashFiles('Windows/**/*.rs', 'Windows/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-e2e-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-
+            cargo-e2e-${{ runner.os }}-
+            cargo-build-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-
+      - name: Build the app
+        working-directory: Windows
+        run: cargo build --locked --release -p destinova-studio
+      # The app is a windowed program, so it is started with its output sent to files, and waited for.
+      - name: Run the self-test
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/release/DestinovaStudio.exe').Path
+          $dir = (New-Item -ItemType Directory -Force -Path e2e).FullName
+          $out = Join-Path $dir 'output.log'
+          $err = Join-Path $dir 'errors.log'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', $dir) -PassThru -NoNewWindow -WorkingDirectory $dir `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          # Without this the exit code reads as empty once the process has ended.
+          $null = $p.Handle
+          $failed = $false
+          if (-not $p.WaitForExit(1500000)) {
+            Write-Host "::error::The self-test didn't finish within 25 minutes."
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $failed = $true
+          } else {
+            $p.WaitForExit()
+            Write-Host "Exit code: $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { $failed = $true }
+          }
+          $report = Join-Path $dir 'self-test-report.txt'
+          if (Test-Path $report) { Get-Content $report } else { Write-Host '::error::No report was written.'; $failed = $true }
+          foreach ($log in @($out, $err)) {
+            if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) { Write-Host "-- $log"; Get-Content $log }
+          }
+          if (Test-Path $report) {
+            foreach ($line in (Get-Content $report | Where-Object { $_ -match '^\s+FAIL' })) { Write-Host "::error::$($line.Trim())" }
+          }
+          Get-ChildItem $dir -Recurse | Format-Table FullName, Length
+          if ($failed) { exit 1 }
+      - name: Keep the report and the export
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-e2e-report
+          path: |
+            Windows/e2e/self-test-report.*
+            Windows/e2e/self-test.log
+            Windows/e2e/*.log
+            Windows/e2e/project.json
+            Windows/e2e/export.mp4
+            Windows/e2e/media
+          if-no-files-found: warn

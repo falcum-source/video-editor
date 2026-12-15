@@ -8,11 +8,16 @@ extension EditorModel {
     /// captions"). Asks for speech recognition the first time. False, with `message` saying why, when no captions
     /// were added (also when cancelled, then without a message). The captions are timed to the timeline as it was
     /// when this started.
+    ///
+    /// `listenTo`: which sound (CaptionListening.swift). `.automatic` hears the voice streams of game recordings
+    /// (a microphone or voice chat on a sound track of its own) instead of the game, and the rest as it plays; when
+    /// that finds no words it listens again to everything as it plays. `.tracks` for the tracks a picker chose
+    /// (`captionAudioSources`). A language that isn't offered is heard in the same language of another region.
     /// The style's clean-up language is the locale's when not set. With `onDeviceOnly`, a language that would
     /// need Apple's servers is refused instead (privacy).
     @MainActor
     func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
-                          onDeviceOnly: Bool = false) async -> Bool {
+                          listenTo choice: CaptionAudioChoice = .automatic, onDeviceOnly: Bool = false) async -> Bool {
         var style = style
         if style.cleanup.language.isEmpty { style.cleanup.language = locale.identifier }
         let progress = captionProgress
@@ -22,28 +27,45 @@ extension EditorModel {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
             return false
         }
-        // The media must be open, or the timeline would be silent.
+        // The media must be open, or the timeline would be silent; and files from before sound tracks were
+        // noted are read now, so their microphone track can be found.
         await open()
+        await fillAudioStreams()
         guard !progress.isCancelled else { return false }
-        guard let built = CompositionBuilder.build(project, library: library, filler: nil) else {
-            message = TimelineTranscriber.Failure.noSound.errorDescription
-            return false
-        }
-        let rate = project.settings.frameRate
+        let timeline = project
+        var tries: [Project] = [timeline.captionListening(choice)]
+        if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
+        let rate = timeline.settings.frameRate
         let report = progress.reporter()
-        let job = Task {
-            try await TimelineTranscriber.transcribe(built, locale: locale, onDeviceOnly: onDeviceOnly, progress: report)
+        var words: [TranscribedWord] = []
+        var failure: Error?
+        for (n, listening) in tries.enumerated() {
+            guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
+                failure = TimelineTranscriber.Failure.noSound
+                continue
+            }
+            // A second try (everything) has the bar's second half.
+            let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
+            let job = Task { try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly) { report(from + part * $0) } }
+            progress.attach(job)
+            do {
+                let outcome = try await job.value
+                words = outcome.words
+                failure = TimelineTranscriber.explain(outcome)
+            } catch is CancellationError {
+                return false
+            } catch {
+                failure = error
+            }
+            if progress.isCancelled { return false }
+            if !words.isEmpty { break }
         }
-        progress.attach(job)
-
-        let words: [TranscribedWord]
-        do {
-            words = try await job.value
-        } catch is CancellationError {
-            return false
-        } catch {
-            if !progress.isCancelled {
-                message = (error as? LocalizedError)?.errorDescription ?? TimelineTranscriber.Failure.recognitionFailed.errorDescription
+        if words.isEmpty {
+            if let failure {
+                message = (failure as? LocalizedError)?.errorDescription
+                    ?? TimelineTranscriber.Failure.recognitionFailedBecause(failure.localizedDescription).errorDescription
+            } else {
+                message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             }
             return false
         }
@@ -51,7 +73,7 @@ extension EditorModel {
         // With the heard words' timing, so word-by-word styles follow the speech.
         let captions = Project.timedCaptionLines(words, style: style, frameRate: rate)
         guard !captions.isEmpty else {
-            message = "No speech was found on the timeline."
+            message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             return false
         }
         // A drag takes every change into its own undo step: this waits for its end.

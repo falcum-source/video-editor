@@ -339,8 +339,10 @@ final class MediaManager: ObservableObject {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
+        // Every sound track comes from the original (proxies have none of their own).
         return MediaLibrary.Loaded(asset: asset, video: track, audio: original.audio, naturalSize: size,
-                                   preferredTransform: original.preferredTransform, length: original.length)
+                                   preferredTransform: original.preferredTransform, length: original.length,
+                                   audioTracks: original.audioTracks)
     }
 
     /// Where an item's proxy goes (`hdr`: the file is HLG or PQ, `VideoTraits.isHDR`); nil for an item whose file
@@ -408,7 +410,9 @@ final class MediaManager: ObservableObject {
         } else { return nil }
         guard let (transform, range, videoFormats) = try? await video.load(.preferredTransform, .timeRange, .formatDescriptions)
         else { return nil }
-        let audioFormat = try? await entry.audio?.load(.formatDescriptions).first
+        // Every sound track is copied over (a game recording's microphone and voice chat included).
+        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
+        for track in entry.streams { audio.append((track, (try? await track.load(.formatDescriptions))?.first)) }
         let flag = JobFlag()
         optimizeFlags[item.id] = flag
         optimizing[item.id] = 0
@@ -423,7 +427,7 @@ final class MediaManager: ObservableObject {
             DispatchQueue.global(qos: .utility).async {
                 do {
                     try MediaOptimizer.makeConstantRate(asset: entry.asset, video: video, videoFormat: videoFormats.first,
-                                                        audio: entry.audio, audioFormat: audioFormat ?? nil, traits: traits,
+                                                        audio: audio, traits: traits,
                                                         transform: transform, range: range, rate: rate, to: url,
                                                         flag: flag) { p in
                         DispatchQueue.main.async { [weak self] in

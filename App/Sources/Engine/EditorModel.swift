@@ -368,7 +368,9 @@ final class EditorModel: ObservableObject {
 
     /// A media item of the project, onto the timeline at the playhead. A video's sound goes on an audio track as a
     /// clip linked to the picture.
-    func place(_ mediaID: UUID) {
+    /// `streams`: for a file with several sound tracks, one clip per track or one of them all (nil: the
+    /// project's `audioStreamLayout`; AudioStreams.swift).
+    func place(_ mediaID: UUID, streams: AudioStreamLayout? = nil) {
         guard let item = project.mediaItem(mediaID) else { return }
         guard let track = EditorModel.track(for: item.kind, in: project) else {
             message = EditorModel.lockedMessage(item.kind)
@@ -377,7 +379,7 @@ final class EditorModel: ObservableObject {
         let time = player.time
         edit("Add clip") {
             $0.matchFirstVideo(item)
-            _ = try $0.insert(media: mediaID, inTrack: track, at: time)
+            _ = try $0.insert(media: mediaID, inTrack: track, at: time, streams: streams)
         }
     }
 
@@ -463,8 +465,12 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         isOpen = true
-        // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift).
-        Task { @MainActor in await self.fillMediaDetails() }
+        // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift),
+        // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
+        Task { @MainActor in
+            await self.fillMediaDetails()
+            await self.fillAudioStreams()
+        }
     }
 
     @MainActor

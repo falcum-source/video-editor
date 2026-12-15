@@ -49,10 +49,13 @@ enum CompositionBuilder {
             // sends, none when it isn't heard. Each gets lanes of its own (a send plays the clips a second time),
             // whose taps run the path's stages: track effects, fader and pan, send level, submixes, master.
             let paths = AudioPath.plan(flat.mixPaths(for: track), track: track, metered: meters != nil)
-            var audioLanes = paths.map { _ in [AVMutableCompositionTrack?](repeating: nil, count: 2) }
-            var mixes2 = paths.map { _ in [AVMutableAudioMixInputParameters?](repeating: nil, count: 2) }
+            // Per path, audio lanes 0 and 1 as above for the first (or only) stream a clip plays; a clip playing
+            // several streams of its file (`Clip.allAudioStreams`) puts its k-th on lane `lane + 2k`
+            // (AudioStreams.swift). Every stream lane goes through the path's taps like any other.
+            var audioLanes = paths.map { _ in [Int: AVMutableCompositionTrack]() }
+            var mixes2 = paths.map { _ in [Int: AVMutableAudioMixInputParameters]() }
             /// The clips with audio effects on each audio lane, for its effects tap.
-            var programs = paths.map { _ in [AudioLaneProgram(), AudioLaneProgram()] }
+            var programs = paths.map { _ in [Int: AudioLaneProgram]() }
             var lane = 0
             let played = flat.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -84,19 +87,26 @@ enum CompositionBuilder {
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
+                // The file's sound track(s) the clip plays (`Clip.audioStream`; the first for older projects).
                 if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   flat.playsOwnSound(clip), let from = media.audio {
+                   flat.playsOwnSound(clip) {
                     for k in paths.indices {
-                        if audioLanes[k][lane] == nil {
-                            audioLanes[k][lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                            let mix = audioLanes[k][lane].map { AVMutableAudioMixInputParameters(track: $0) }
-                            mix?.audioTimePitchAlgorithm = .spectral
-                            mixes2[k][lane] = mix
-                        }
-                        if let to = audioLanes[k][lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
-                           let mix = mixes2[k][lane] {
-                            let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
-                            programs[k][lane].add(clip, before: before, after: after, boost: boost)
+                        for (n, source) in media.audio(for: clip).enumerated() {
+                            let l = lane + 2 * n
+                            if audioLanes[k][l] == nil,
+                               let made = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                                audioLanes[k][l] = made
+                                let mix = AVMutableAudioMixInputParameters(track: made)
+                                mix.audioTimePitchAlgorithm = .spectral
+                                mixes2[k][l] = mix
+                                programs[k][l] = AudioLaneProgram()
+                            }
+                            let reversedFrom = reversedCopy?.audio(stream: source.stream)
+                            if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
+                               let mix = mixes2[k][l] {
+                                let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
+                                programs[k][l]?.add(clip, before: before, after: after, boost: boost)
+                            }
                         }
                     }
                 }
@@ -107,19 +117,21 @@ enum CompositionBuilder {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = previousLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
-                for k in paths.indices {
+            }
+            for k in paths.indices {
+                for l in audioLanes[k].keys.sorted() {
                     guard let made = audioLanes[k][l] else { continue }
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
-                    } else if let mix = mixes2[k][l] {
+                    } else if let mix = mixes2[k][l], var program = programs[k][l] {
                         // Only lanes with audio effects, gain over 1, a mixer stage that does something or meters
                         // get a tap: the others cost nothing extra.
-                        programs[k][l].stages = paths[k].stages(meters: meters)
+                        program.stages = paths[k].stages(meters: meters)
                         if let meters {
-                            programs[k][l].meters = meters
-                            programs[k][l].meterSlot = meters.slot()
+                            program.meters = meters
+                            program.meterSlot = meters.slot()
                         }
-                        if programs[k][l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[k][l]) }
+                        if program.needsTap { mix.audioTapProcessor = AudioEffectsTap.make(program) }
                         mixes.append(mix)
                     }
                 }

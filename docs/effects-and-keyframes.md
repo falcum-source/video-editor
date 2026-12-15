@@ -27,7 +27,8 @@ public struct EasingControlPoints: Hashable, Sendable {
     public var x1, y1, x2, y2: Double
     public var clamped: EasingControlPoints
 }
-public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
+public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing
+                                               public var temporal: KeyframeTemporal?; public var spatial: SpatialTangents? }   // see "Keyframe graph"
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
     public var value: Double
@@ -112,6 +113,130 @@ EditorModel (App/Sources/Engine/EditorModel+Keyframes.swift), each one undo step
 can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in:at:)`,
 `setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
 arguments as the Project edits).
+
+## Keyframe graph: temporal and spatial interpolation (Core: KeyframeGraph.swift, KeyframeGraphEdits.swift; engine: EditorModel+KeyframeGraph.swift)
+
+Premiere's Effect Controls graph (with After Effects' keyframe velocity) for every keyframed number of a clip.
+
+**Temporal interpolation.** Each keyframe can have `temporal: KeyframeTemporal?`: an incoming side (linear or
+Bézier) and an outgoing side (linear, Bézier or hold), a handle per side (`TemporalHandle`: `speed` = slope of the
+value graph in value units per second of SOURCE time, `influence` 0…1 = how far into the stretch on that side it
+reaches) and a `HandleMode` (`broken`, `continuous`: one speed through the keyframe, `auto`: worked out from the
+neighbours whenever they change: the slope between them, 0 at a peak or dip, limited so it never overshoots
+(Fritsch–Carlson), the straight slope at an end). A stretch is the cubic Bézier in (time, value) through both
+keyframes and the earlier one's out handle / the later one's in handle (a linear side's handle lies on the straight
+line at a third); it is solved for its parameter at a time (Newton, bisection fallback) and never runs back in time.
+A stretch follows the handles only when both keyframes have them, else the earlier keyframe's `easing` as before.
+
+Backward compatibility: keyframes from older files have no `temporal` and play exactly as before; the first graph
+edit of a number gives all its keyframes handles made from their easing (exactly the same curve, except a custom
+curve with x1 = 0 and y1 ≠ 0, which has no speed and is flattened). `easing` is kept up to date beside the handles
+(the closest 0 → 1 curve, y clamped to −1…2), so versions without handles still play something close; the old
+`setKeyframeEasing` edits still work and turn into handles. Saved: `"temporal": {"incoming","outgoing","mode",
+"inHandle":{"speed","influence"},"outHandle":…}` and `"spatial"` only when set; unknown kinds open as linear/broken/
+auto Bézier, out-of-range numbers are clamped.
+
+```swift
+public enum KeyframedProperty: Hashable, Sendable {
+    case clip(ClipProperty), effect(UUID, parameter: String), audioEffect(UUID, parameter: String)
+    case mask(UUID, MaskParameter), shape(UUID, GraphicParameter), lutIntensity
+}
+public enum KeyframeInterpolation: String, CaseIterable { case linear, bezier, autoBezier, continuousBezier, hold, easeIn, easeOut, easyEase; var title: String }
+public enum TemporalSide { case linear, bezier, hold }      public enum HandleMode { case broken, continuous, auto }
+public enum KeyframeHandleSide { case incoming, outgoing }
+public struct TemporalHandle { var speed: Double; var influence: Double }   // defaultInfluence 1/3
+public struct KeyframeTemporal { var incoming, outgoing: TemporalSide; var mode: HandleMode; var inHandle, outHandle: TemporalHandle
+                                 var interpolation: KeyframeInterpolation? }   // nil: a mix no menu item gives
+// Keyframe gains: temporal: KeyframeTemporal?, spatial: SpatialTangents?
+
+// Project (Core). Times are TIMELINE times; keyframes are found within half a frame of them (they needn't be on a frame).
+func graphSamples(property: KeyframedProperty, clip: UUID, range: TimeRange, count: Int) throws -> KeyframeGraph
+func keyframeTimes(_ p: KeyframedProperty, of clipID: UUID) throws -> [Time]                        // select all
+mutating func setKeyframeInterpolation(_ kind: KeyframeInterpolation, _ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws
+@discardableResult mutating func moveKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time], by: Time, valueBy: Double = 0) throws -> [Time]
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side: KeyframeHandleSide, toTime: Time, value: Double, breakHandles: Bool = false) throws   // drag in graph space
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side:, speed: Double /* per timeline second */, influence: Double, breakHandles: Bool = false) throws
+func copyKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws -> KeyframeClipboard   // times from the first, timeline time
+@discardableResult mutating func pasteKeyframes(_ board: KeyframeClipboard, into p: KeyframedProperty, of clipID: UUID, at time: Time) throws -> [Time]
+
+public struct KeyframeGraph {
+    var samples: [KeyframeGraphSample]    // time (timeline), value (as it plays, in range), speed (per TIMELINE second)
+    var keyframes: [KeyframeGraphKey]     // time, sourceTime, value, interpolation, mode, inHandle/outHandle: KeyframeGraphHandle?, roving
+    var valueBounds, speedBounds: ClosedRange<Double>   // for fitting the view (handles included in valueBounds)
+    var showsPathDistance: Bool           // Position X on a motion path: the distance along it (see below)
+}
+public struct KeyframeGraphHandle { var time: Time; var value: Double; var speed: Double; var influence: Double }   // its end in graph space
+```
+- Samples: `count` even ones over the range plus every keyframe in it and the moment just before a hold's jump, so
+  joining them with lines draws holds upright. Handles only for Bézier sides with a keyframe on that side (also for
+  old keyframes, from their easing: dragging one gives the list handles).
+- Moves put the offset on the frame grid; they must stay inside the clip and can't pass or land on a keyframe that
+  isn't moving (`outOfRange`; a drag just keeps its last good position). Values are clamped to the range.
+- A handle drag: influence = how far the point is into the stretch (0.001…1), speed = the slope to it; a point on the
+  wrong side counts as at the keyframe. Continuous/auto keyframes turn the other handle (auto becomes continuous)
+  unless `breakHandles`. Interpolations: Linear; Bezier (both sides Bézier, handles broken; a linear side starts on
+  the straight line); Continuous (one speed: the mean, or the auto one); Auto; Hold (outgoing); Ease In / Ease Out
+  (that side Bézier, speed 0, influence 1/3); Easy Ease (both, continuous).
+- Paste: keyframes landing outside the clip are left out, one at a keyframe's time replaces it; pasting into a
+  picture setting of a sound clip is `wrongTrackKind`; an empty board `nothingToPaste`. Speeds are kept as they are
+  (per source second), so a paste onto a clip at another speed keeps the handles' slope in the media's time.
+- Errors as elsewhere: `trackLocked`, `noSuchClip`, `noSuchEffect`, `noSuchMask`, `GraphicError`, `outOfRange`.
+
+**Spatial interpolation (motion path).** `ClipKeyframes.motionPath: MotionPathSettings?` (nil: Position X and Y
+animate on their own, as before). When set, Position X and Y keep keyframes at the same times (an edit of one adds
+or removes the other's; `syncMotionPath`) and the position follows a cubic Bézier through the points, curved by the
+tangents kept on the Position X keyframes (`SpatialTangents`: `interpolation` linear (corner) / bezier / continuous
+/ auto (along the line from the point before to the one after, scaled by the two stretches' lengths; none at the
+ends), `inX, inY, outX, outY` in position units from the point, `roving`). Lengths are measured as seen (x in frame
+widths × `aspect`, so in frame heights). Within a stretch the clip moves along the curve by distance, timed by
+Position X's keyframes: their handles' speeds are then frame heights per second along the path (After Effects'
+speed graph), so `graphSamples(.clip(.x))` shows the distance travelled (`showsPathDistance`) and timing edits on
+Position X or Y act on it; Position Y's graph shows the y values without handles. A clip never overshoots past a
+point along the path. Roving points (never the first or last) get their times from the distance, and the timing
+through a run of them is linear: all middle points roving = one even speed from the first keyframe to the last.
+Older versions see ordinary X and Y keyframes (they play straight lines with the path's easing). Attaching a clip
+to a tracked path (`attach(_:to:of:anchor:)`) and auto reframe turn the motion path off.
+
+```swift
+public struct PathPoint { var x, y: Double }
+public enum SpatialInterpolation: String, CaseIterable { case linear, bezier, continuousBezier, autoBezier; var title: String }
+public var followsMotionPath: Bool                 // on ClipKeyframes: on, with ≥ 2 points
+mutating func setMotionPath(_ on: Bool, of clipID: UUID) throws            // on: smooth through the points; off: X and Y take the path's easing
+mutating func setSpatialInterpolation(_ kind: SpatialInterpolation, of clipID: UUID, at times: [Time]) throws
+mutating func setMotionPathTangent(of clipID: UUID, at time: Time, side: KeyframeHandleSide, to handleEnd: PathPoint, breakTangents: Bool = false) throws
+mutating func moveMotionPathPoint(of clipID: UUID, at time: Time, to point: PathPoint) throws
+mutating func setMotionPathRoving(_ on: Bool, of clipID: UUID, at times: [Time]? = nil) throws   // nil: every middle point (constant speed)
+func motionPath(of clipID: UUID, count: Int = 200) -> MotionPathGraph?
+public struct MotionPathGraph { var points: [Point] /* time, position, inHandle, outHandle (ends), interpolation, roving */
+                                var curve: [PathPoint]; var frameDots: [PathPoint] /* one per frame */; var length: Double; var constantSpeed: Bool }
+```
+The path refuses clips on sound tracks (`wrongTrackKind`) and, but for `setMotionPath`, needs it on (`outOfRange`).
+
+EditorModel (each one undo step, false/nil when refused; wrap drags in `beginDrag()`/`endDrag(name)`):
+`keyframeGraph(_:of:range:count:)`, `allKeyframeTimes(_:of:)`, `setKeyframeInterpolation(_:_:of:at:)` ("Keyframe
+interpolation"), `moveKeyframes(_:of:at:by:valueBy:) -> [Time]?` ("Move keyframes"), both `setKeyframeHandle`
+("Keyframe handle"), `copyKeyframes(_:of:at:)` (kept in memory, `canPasteKeyframes`), `pasteKeyframes(into:of:at:)
+-> [Time]?` ("Paste keyframes"), `motionPath(of:)`, `setMotionPath`, `setSpatialInterpolation`,
+`setMotionPathTangent`, `moveMotionPathPoint`, `setMotionPathRoving` ("Motion path").
+
+Suggested UI (Premiere-like):
+- A graph panel under each keyframed row in the inspector (or a sheet on iPhone): value graph on top, speed graph
+  below, toggled like Premiere's twirl-down. Draw `samples` as a polyline; keyframes as diamonds (hold: a square
+  half, Bézier: an hourglass, auto: a circle, as Premiere); handles as lines from the keyframe to a dot. Fit the
+  view to `valueBounds`/`speedBounds` with a little margin; pinch to zoom time, two-finger drag to scroll.
+- Tap selects, Shift/second-finger tap adds, a marquee drag selects several, "Select All" = `allKeyframeTimes`.
+  Drag selected keyframes inside `beginDrag`/`endDrag("Move keyframes")` calling `moveKeyframes` with the offset
+  from the drag's start against the times at the start (keep the returned times as the new selection). Dragging
+  only up/down after a short hold changes values only (as Premiere's Shift).
+- Drag a handle dot: `setKeyframeHandle(..., toTime:value:)` with the finger's graph point; with the
+  Option/second-finger modifier pass `breakHandles: true`. A long press on a keyframe opens the interpolation menu
+  (`KeyframeInterpolation.allCases`, `title`, ticked by `interpolation`) for the whole selection, plus Copy / Paste
+  (paste at the playhead) and a "Keyframe Velocity…" sheet with speed and influence fields per side.
+- Motion path: while Position is selected, draw `motionPath(of:)` over the preview: the `curve`, `frameDots` (closer
+  dots = slower), points as squares with tangent handles. Drag a point = `moveMotionPathPoint`, a handle =
+  `setMotionPathTangent`; the point's menu: Spatial Interpolation (Linear / Bezier / Continuous / Auto) and "Rove
+  Across Time"; Position's menu: "Motion Path" on/off and "Constant Speed" (`setMotionPathRoving(true, at: nil)`).
+  When `showsPathDistance`, label the X graph "Position (speed along path)".
 
 ## Blend modes and masks (Core: Masks.swift)
 
@@ -234,7 +359,28 @@ boldOutline, gamerPunch, bounce, typewriter, neon, pill, minimalLower), `Caption
 heard words' timing (`Project.timedCaptionLines`, `addCaptions(timed:style:)`); words typed with "!" or in capitals
 are emphasised. `Project.restyleCaptions(trackID:style:)` changes the look of every caption on a track.
 Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption style"),
-`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
+`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:listenTo:)`.
+
+What captions listen to (Core: CaptionListening.swift, SpeechPresence.swift; engine: Captions.swift):
+```swift
+public enum CaptionAudioChoice { case automatic, everything, tracks([UUID]) }   // listenTo:, default .automatic
+public struct CaptionAudioSource { trackID, name, kind, looksLikeVoice: Bool, streams: [String] }   // for a picker
+model.captionAudioSources: [CaptionAudioSource]      // tracks with sound (video tracks for videos playing their own)
+Project.captionListening(_:) -> Project              // the timeline as captions hear it (never saved)
+Project.captionsPreferVoiceStreams: Bool             // .automatic differs from .everything
+SpeechPresence.analyze(_ samples: [Float], sampleRate:) -> SpeechPresence   // isSilent, mayHaveSpeech
+```
+- `.automatic` (default): files with several sound tracks (game recordings) are heard through their voice streams
+  only (`MediaItem.likelyVoiceStreams`: tracks named like a microphone or voice chat, else the mono tracks next to a
+  stereo one), even where the timeline plays another stream of them; everything else as it plays. When that finds
+  no words it listens again to everything as it plays. `.tracks`: only those tracks, even muted ones.
+- Each piece (about a minute) is mixed down with AVAssetReader as export reads the sound, at 16 kHz mono, and
+  checked first: a silent piece isn't sent to the recogniser. A piece the device's recogniser fails on is tried
+  again with Apple's server. A language that isn't offered ("English (Belgium)") is heard in the same language of
+  another region (British English first).
+- Messages say which it was: "Couldn't hear anything" (all silent), "Something that sounds like speech was heard,
+  but no … words could be made out" (speech-like sound, no words), "Speech recognition failed: <reason>",
+  "… can't be recognised on this device without the internet", or "No speech was found on the timeline (<language>)".
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
 ```swift
@@ -288,6 +434,48 @@ clip blocks it. `detachAudio` on a linked picture only unlinks. Audio effects ca
 For the timeline: draw the sound clip on its audio track; when one clip of a group is selected, show the whole
 group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
 "Unlink" / "Link" in the clip menu.
+
+### Files with several sound tracks (Core: AudioStreams.swift; engine: EditorModel+AudioStreams.swift)
+Game recordings often hold the game, the microphone and voice chat on sound tracks of their own (OBS tracks; an
+iPhone or iPad screen recording with the microphone on). Import notes every one (`MediaItem.audioStreams`; files
+brought in before are read when the project opens, with no undo step, and keep playing their first track).
+```swift
+public struct MediaAudioStream { index, trackID, channels, name: String?, language: String?, duration, enabled; label }
+public var audioStreams: [MediaAudioStream]?          // on MediaItem; nil: not noted (counts as one stream)
+MediaItem.audioStreamCount, likelyVoiceStreams: [Int]
+public var audioStream: Int?                          // on Clip; nil: the first; Clip.allAudioStreams (-1): all mixed
+Clip.audioStreams(of count:) -> [Int]; Project.audioStreams(of clip:) -> [Int]
+public enum AudioStreamLayout { case separate, merged }        // ProjectSettings.audioStreamLayout (default separate)
+// Core (Project)
+insert(media:inTrack:at:mode:linkSound:streams: AudioStreamLayout? = nil)   // also append(…streams:), insert(item:…streams:)
+setAudioStream(_ clipID:, to: Int?) throws            // outOfRange for a stream the file doesn't have; noSound
+mergeAudioStreams(_ clipID:) throws -> Clip           // one clip of them all (the top sound clip stays)
+separateAudioStreams(_ clipID:) throws -> [Clip]      // a linked clip per stream, on free audio tracks below
+Waveform.combined(_:) -> Waveform?                    // several streams drawn as one
+// Engine (EditorModel)
+func audioStreams(of mediaID: UUID) -> [MediaAudioStream]
+var audioStreamLayout: AudioStreamLayout; func setAudioStreamLayout(_:) -> Bool      // "Audio tracks"
+func place(_ mediaID:, streams:); func placeItem(_:at:track:mode:streams:)            // a choice for one placing
+func audioStream(of clipID: UUID?) -> Int?; func setAudioStream(_ stream: Int, clipID: UUID?) -> Bool   // "Audio track"
+func mergeAudioStreams(clipID:) -> Bool; func separateAudioStreams(clipID:) -> Bool
+waveforms.waveform(for clip: Clip, of item: MediaItem, completion:)    // the clip's stream(s); also (for:stream:completion:)
+```
+- Placing a video with N streams (as Premiere does): N linked sound clips on N audio tracks (the first free track
+  and the ones below it, adding tracks), one per stream; with `.merged` one sound clip playing them all. On an
+  audio track: its streams on that track and the ones below it. Unlinked (`linkSound: false`) the picture plays
+  them all itself. Three-point edits follow the project's layout; a multicam angle plays all of its file's streams.
+- The stream clips are ordinary linked clips: move, trim, split, ripple, delete, duplicate, copy and paste, nest and
+  speed act on them together, each keeping its stream. Replacing the media drops the clips of streams the new file
+  doesn't have.
+- Every stream plays: the timeline builder puts each stream a clip plays on its own composition track with the
+  clip's volume, fades, effects and track fader. Proxies take the sound from the original; an optimised
+  (constant-frame-rate) copy keeps every sound track; reversed clips reverse each stream; a trimmed archive keeps
+  the whole file when the trimmed copy would lose a sound track. Auto ducking, silences, sync by sound and noise
+  learning read the stream the clip plays; a file's transcript listens to its voice streams.
+- For the timeline: a stream clip's waveform is its own stream's (`waveform(for:of:completion:)`); label it with
+  `audioStreams(of:)[i].label` ("Track 2 · Mic · mono"). Suggested clip menu: "Audio track" (pick a stream or
+  "All"), "Merge audio tracks" / "Separate audio tracks"; a setting "Files with several audio tracks: each on its own
+  / all in one clip" (`setAudioStreamLayout`), and the same choice when placing.
 
 ## Trim tools, marks and shuttle (Core: TrimTools.swift, Marks.swift, Shuttle.swift, Ducking.swift; engine: EditorModel+Trim.swift, EditorModel+Ducking.swift, PlayerEngine.swift)
 
@@ -703,6 +891,57 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   open while it relinks each match through `relink(mediaID:to:)` (which copies the file into the project). It
   returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
   matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
+
+## Exporting for other editors (Core: Exchange/; engine: EditorModel+ExchangeExport.swift)
+```swift
+enum ExchangeFormat { case fcpxml, xmeml, edl }      // title, fileExtension, actionID, init?(actionID:)
+struct OtherEditorExport { let url: URL; let format: ExchangeFormat; let warnings: [String] }
+@MainActor func exportForOtherEditor(format: ExchangeFormat, includeMedia: ArchiveMediaMode = .all,
+                                     handle: Time = 1 s, mediaBaseURL: URL? = nil,
+                                     progress: (Double) -> Void) async throws -> OtherEditorExport
+// Core, for tests and the Windows app
+ExchangeExporter.export(_ project: Project, format:, options: ExchangeOptions) -> ExchangeExport   // data, fileName, media, warnings
+ExchangePackage.writeZip(_:files:to:options:codec:progress:) / writeFolder(_:files:in:options:)
+```
+- The reverse of importing: the main timeline (nested sequences as compound clips) as FCPXML 1.10 (Final Cut Pro
+  10.6+, DaVinci Resolve), Final Cut Pro 7 XML version 4 (Premiere Pro, Resolve) or a CMX 3600 EDL. Saves first.
+- With media (`.all`, or `.trimmed`: the used part of each video and sound file plus `handle`, cut without
+  re-encoding like a trimmed archive, the clips moved to match) the result is a zip in the temporary folder holding
+  one folder: `<Name>/<Name>.fcpxml` and `<Name>/Media/<file>`, each file named after its media ("Beach.mov",
+  unique, safe on any computer). Paths in the file are relative (`Media/Beach.mov`); with `mediaBaseURL` they are
+  absolute file URLs there instead. `.none` gives the file alone. Share it with a share sheet (AirDrop to a Mac).
+  Final Cut Pro may ask to relink relative paths: point it at the `Media` folder.
+- Show `warnings` after the export: what the other editor won't get, grouped by kind with the clips
+  ("Effects aren't in the file (“Beach”, “City” and 2 more).") and media notes (files missing, kept whole).
+- Actions (category File, `effect: .interface`, opening the sheet with the format chosen): `file.exportFCPXML`,
+  `file.exportPremiereXML`, `file.exportEDL` (`ExchangeFormat(actionID:)`).
+
+What each file holds:
+
+| | FCPXML | Premiere XML | EDL |
+|---|---|---|---|
+| Tracks | V1 the primary storyline (gaps between clips); other tracks connected clips, or connected storylines where clips touch or fade, on lanes above (video) and below (sound) | every track | V1 and A1–A4 |
+| Timing | exact fractions of a second, whole frames on the timeline ("1001/30000s" steps at 29.97, drop-frame `tcFormat`) | frames at `timebase` + `ntsc` | timecodes from 01:00:00:00 (`;` drop frame at 29.97/59.94) |
+| Picture and sound | one clip when the linked sound matches the picture, else `srcEnable` video / audio | separate clips with `link`s | separate events |
+| Speed | `timeMap` (reverse and freeze frames too; a ramp as about four straight pieces a second) | Time Remap (average speed, reverse) | `M2` (average speed) |
+| Transitions | `transition` with Cross Dissolve centred on the cut | `transitionitem` centred, clip edges −1 | `D` (wipes `W001`) |
+| Fades | transitions from and to an empty spot; next to a touching clip, `fadeIn`/`fadeOut` on opacity and volume | transition items `start-black`/`end-black` | dissolves from and to `BL` |
+| Opacity, volume | `adjust-blend`, `adjust-volume` (dB), with linear keyframes | Opacity, Audio Levels filters with keyframes | – |
+| Position, size, turn | `adjust-transform`; fill and original size as `adjust-conform` | Basic Motion | – |
+| Titles | Basic Title with font, size, colour, alignment, outline, shadow | Text generator | – |
+| Compound clips | `ref-clip` of a `media` sequence (a multicam clip: its angle in use) | nested `sequence` (described once) | one source |
+| Markers | on the storyline (orange: chapter markers, red/green: to-dos) | sequence markers | `* LOC:` comments |
+
+Not representable, so listed in `warnings`: effects, colour adjustments and grades, masks, blend modes,
+stabilisation, sound effects, graphics' shapes, adjustment layers, title animations, boxes and highlights,
+keyframes of size, position and turn, curved keyframes (written straight), track pan, the master volume, and for
+Premiere and EDL speed ramps (average speed) and freeze frames; for an EDL also everything off the first video
+track and the first four audio tracks. Transitions other than cross dissolves (and dips and wipes where the format
+has them) are written as cross dissolves, keeping their names in FCPXML. Hidden tracks and muted clips are disabled
+clips in FCPXML, disabled tracks and clips in Premiere XML.
+
+Every format reads back with this app's own importers to the same clips and timings (round-trip tests in
+`ExchangeExportTests`, at 23.976, 24, 25, 29.97 and 59.94).
 
 ## Project archives, versions and recovery (Core: Archive/Zip.swift, Archive/ProjectArchive.swift, Archive/Versions.swift; engine: Archive/, AppSession+Archive.swift, EditorModel+Archive.swift, EditorModel+Versions.swift)
 ### Archives: one `.destinova` file per project
@@ -1923,6 +2162,83 @@ Actions (category Audio): `audio.detectBeats` (clip), `audio.snapToBeats` (flag;
   padding (0…0.5 s), which tracks count (dialogue only is common), "Between marks only"; a live preview from
   `silencePreview` drawn as red bands on the timeline and a list with ticks and times ("12 silences, 1:23 in all"),
   then "Remove n" (`removeSilences(_:)` with the ticked ones).
+
+## Remix: music to length (Core: MusicRemix.swift, BeatDetection.swift; engine: EditorModel+Remix.swift)
+
+As Premiere's Remix: a music clip made a chosen length by cutting the song and joining it again where it sounds the
+same, so it starts at its own start and ends at its own ending, only where the video ends. A target longer than the
+song extends it by playing sections again (the same search; jumps then go backwards). Plain Swift in the core,
+tested on Linux with made-up songs (sections of different chords and loudness over a click track, repeated
+choruses).
+
+```swift
+// Core – planning
+enum MusicRemixCrossfade: String, Codable { none, short /* ~50 ms, at least a frame */, beat /* one beat */ }
+struct MusicRemixSettings: Codable { toleranceBeats 1; jumpCost 1; keepIntroBars 2; keepOutroBars 2;
+                                     trimSilence true; crossfade .short }
+struct MusicRemixSegment: Codable { sourceStart; sourceEnd; duration }        // media time
+struct MusicRemixJump: Codable { from; to; similarity (0…1); onDownbeat; keepsBar }
+struct MusicRemixPlan: Codable { mediaID?; segments; jumps; target; duration; beat; withinTolerance;
+                                 songRange; error /* duration − target */; extends }
+enum MusicRemixError: Error { noBeat, tooShort, tooLong, cancelled, notMusic, linkedToPicture, noRoom, noTarget }
+struct MusicBeatFeatures { beats; phase; beatsPerBar; chroma [[12]]; timbre [[8]]; loudness (dB); songStart; songEnd }
+MusicRemixer.songRange(_ signal, trim: = true) -> TimeRange            // silence at the ends left out
+MusicRemixer.features(_ signal, grid:, trimSilence: = true) -> MusicBeatFeatures
+MusicRemixer.plan(_ signal, grid: BeatGrid?, target: Time, settings:, progress:, isCancelled:) throws -> MusicRemixPlan
+MusicRemixer.plan(features:target:settings:progress:isCancelled:) throws -> MusicRemixPlan
+
+// Core – on the timeline
+enum MusicRemixTarget { duration(Time), endingAt(Time) /* playhead */, videoEnd, marks }
+struct MusicRemixSource { mediaID; trackIndex; clipIDs; start; end; isRemix }
+Project.musicRemixSource(of clipID) throws -> MusicRemixSource     // notMusic, linkedToPicture
+Project.musicRemixRange(of clipID, target:) throws -> TimeRange     // start and length, on frames; noTarget
+Project.applyMusicRemix(_ plan, to clipID, at start: Time? = nil, crossfade: = .short) throws -> [UUID]
+                                                                    // noRoom, trackLocked; the pieces in order
+
+// Engine (EditorModel)
+enum MusicRemixEnd: String, CaseIterable { videoEnd, playhead, marks; title }
+var remixClip: Clip?                                   // the selected clip when it can be remixed
+func remixTarget(_ end: MusicRemixEnd) -> MusicRemixTarget
+func remixRange(clipID: UUID? = nil, to: MusicRemixEnd) -> TimeRange?      // for showing before it runs
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixTarget, settings:) async -> MusicRemixPlan?  // "Remix music"
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixEnd, settings:) async -> MusicRemixPlan?
+// progress and cancel: audioAnalysis (job .remix, "Remixing the music"), cancel()
+```
+
+- **Profile per beat**: an FFT of the analysis sound (2048 points, hop 1024 at 11 025 Hz), each frame's magnitudes
+  summed into the 12 pitch classes (65 Hz…2.1 kHz, the chroma) and 8 log-spaced bands (50 Hz…5 kHz, the timbre),
+  averaged over the frames inside each beat; the loudness from the samples. Two beats' similarity = 0.55 × chroma
+  cosine + 0.3 × timbre cosine + 0.15 × (1 − loudness difference / 12 dB). A jump from beat boundary p to q is
+  judged by the bar before and the bar after each (the self-similarity matrix's diagonal around (p, q)).
+- **Search**: dynamic programming over (beats played, place in the song), from the song's start to its last beat
+  and its tail. Playing on costs nothing; a jump costs `jumpCost` + 3 × (1 − similarity), +0.6 off the downbeat
+  (same beat of the bar), +4 when it breaks the bar (only taken when no whole-bar path lands within the
+  tolerance). Jumps are never into or out of the first `keepIntroBars` and last `keepOutroBars` bars (one each for
+  a short song), so intro and outro play whole. The cheapest ending within `toleranceBeats` of the target wins
+  (a quarter of a jump's cost added per beat away from the target); with none in reach, the nearest (shorter than
+  the intro and outro together: the shortest there is, `withinTolerance` false). The same input always gives the same plan.
+  The song already fitting within half a beat: played as it is. Up to ~20× the song (`tooLong` beyond).
+- **Applying**: the clip (or every piece of an earlier remix: a group of touching clips of the same file on one
+  track, so re-remixing starts again from the whole song) is replaced on its track by one clip per segment from the
+  music's start (the in mark for `.marks`), on frames (each edge at the frame nearest its exact time, so rounding
+  never adds up), grouped (Groups.swift), each join a `.crossDissolve` `transitionIn` (the audio crossfades through
+  the clips' handles, CompositionBuilder's transition lanes). The pieces keep the clip's volume, mute and sound
+  effects (new effect ids), the first its fade in and the last its fade out; keyframes don't carry over.
+  `noRoom` when other clips on the track are in the way (nothing changes). Only sound clips on audio tracks
+  playing forwards at normal speed (`notMusic`); a video's linked sound must be unlinked first. The file's beat
+  grid is used, or found and kept on it in the same undo step. Nothing new is saved: a remix is ordinary clips.
+
+Action (category Audio): `audio.remix` (to: videoEnd / playhead / marks; videoEnd), background.
+
+### Suggested interface (ChatGPT's side)
+- "Remix…" in a music clip's menu and the audio inspector (enabled per `canPerform("audio.remix")`). A compact
+  sheet: "End at" segmented control (End of video / Playhead / Marks, `MusicRemixEnd`), the length it gives from
+  `remixRange` ("0:42 → 0:30"), a "Crossfade" picker (Short / One beat / None) and, folded away, "Keep intro" and
+  "Keep ending" steppers (bars). Remix runs with the `audioAnalysis` bar and Cancel.
+- After it: the pieces show as one group with small seam marks at the joins (the pieces' starts); a toast "Remixed
+  to 0:30.2 (2 edits)" from the returned plan (`duration`, `jumps.count`), and `message` when the song can't reach
+  the length. Selecting a piece and choosing Remix again re-remixes from the whole song. Dragging the group's end
+  edge could offer "Remix to here" (`remixMusic(to: .endingAt(time))`).
 
 ## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
 

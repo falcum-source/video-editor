@@ -7,8 +7,6 @@
 //! Every fader or knob drag is one undo step (`Editor::begin_drag` … `end_drag`); a click on mute or solo is one.
 //! The rules are editor_core's mixer.rs. The mixer works on the main timeline's tracks.
 
-// Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
-#![allow(dead_code)]
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;

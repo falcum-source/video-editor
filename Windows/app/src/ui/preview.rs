@@ -44,6 +44,8 @@ pub struct Preview {
     /// The playback readout (frames per second, dropped frames) over the picture.
     pub show_stats: bool,
     stats: PlaybackStats,
+    /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
+    pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -128,7 +130,8 @@ impl Preview {
     /// The picture on screen (for the Color panel's scopes).
     pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
+    /// Gives where the project's frame is drawn (for what is drawn over the picture).
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
         let full = ui.available_rect_before_wrap();
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
@@ -148,6 +151,7 @@ impl Preview {
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
+        area
     }
 
     fn picture(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer) {
@@ -231,7 +235,7 @@ impl Preview {
     fn draw_clip(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time) {
         let project = editor.project();
         let Some(item) = project.media_item(clip.media_id) else { return };
-        let path = editor.media_path(item);
+        let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         if !self.files.exists(&path) {
             self.waiting = None;
             // Low in the frame, so a title over it stays readable.

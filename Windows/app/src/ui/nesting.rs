@@ -8,8 +8,6 @@
 //! made on that view and written back (`Project::absorb`) as one undo step, as the session's ops openSequence,
 //! closeSequence and `perform` do: `Editor::project` is what to draw, `Editor::edit` makes an edit.
 
-// Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
-#![allow(dead_code)]
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -55,12 +53,6 @@ pub fn sequence_breadcrumb(ui: &mut Ui, editor: &mut Editor) -> bool {
 pub fn is_compound_clip(editor: &Editor, clip_id: Id) -> bool {
     let view = editor.project();
     view.clip(clip_id).is_some_and(|c| view.is_compound_clip(c))
-}
-
-/// Whether a clip is an adjustment layer (the timeline draws it as a plain bar with its name).
-pub fn is_adjustment_layer(editor: &Editor, clip_id: Id) -> bool {
-    let view = editor.project();
-    view.clip(clip_id).is_some_and(|c| view.is_adjustment_layer(c))
 }
 
 /// For the timeline's double-click on a clip: opens it when it is a compound clip. Gives whether it did.

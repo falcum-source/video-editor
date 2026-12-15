@@ -148,7 +148,10 @@ pub fn save_text(folder: &Path, text: &str) -> Result<(), String> {
 /// don't exist, so the preview says "Media missing"), placed on the timeline, with a cut, a transition at it, a
 /// title above and a marker. The app's look can be checked on any machine with it, and the build's screenshots
 /// show it.
-pub fn create_demo() -> Result<(PathBuf, Project), String> {
+pub fn create_demo() -> Result<(PathBuf, Project), String> { save_demo(demo_project()?) }
+
+/// The demo project itself, without saving it anywhere (tests use this, so they don't share a folder on disk).
+pub fn demo_project() -> Result<Project, String> {
     use editor_core::{FrameRate, Id, MarkerColor, MediaItem, MediaKind, PlaceMode, Time, TrackKind, Transition, TransitionKind};
     let secs = |s: f64| Time::seconds(s);
     let item = |name: &str, kind: MediaKind, file: &str, length: f64, w: i64, h: i64, audio: bool| MediaItem {
@@ -176,7 +179,7 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
         .for_each(|c| if let Some(t) = c.title.as_mut() { t["text"] = "Summer by the sea".into() });
     p.add_marker(secs(8.0), "Music starts", MarkerColor::Yellow);
     p.add_marker(secs(14.0), "Ending", MarkerColor::Green);
-    save_demo(p)
+    Ok(p)
 }
 
 /// A long demo for measuring the timeline (`--demo-large`): 500 clips on 8 video and 4 sound tracks, about three

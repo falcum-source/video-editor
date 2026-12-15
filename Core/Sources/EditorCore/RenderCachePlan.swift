@@ -381,8 +381,8 @@ public enum RenderCachePlan {
         return out
     }
 
-    /// Every list of keyframes in a JSON tree (an array of `Keyframe`s: objects with only `time`, `value` and
-    /// `easing`) cut down to the ones inside low…high and the nearest one on each side: the values inside depend
+    /// Every list of keyframes in a JSON tree (an array of `Keyframe`s: objects with only `time`, `value`,
+    /// `easing` and the graph's `temporal` and `spatial`, whose automatic handles are worked out when edited) cut down to the ones inside low…high and the nearest one on each side: the values inside depend
     /// on nothing else (`Keyframe.value`).
     static func trimKeyframes(_ node: Any, low: Int64, high: Int64) -> Any {
         if let dict = node as? [String: Any] {
@@ -395,7 +395,7 @@ public enum RenderCachePlan {
             var t: [Int64] = []
             for element in list {
                 guard let d = element as? [String: Any], d["value"] != nil, let time = d["time"] as? NSNumber,
-                      Set(d.keys).isSubset(of: ["time", "value", "easing"]) else { return nil }
+                      Set(d.keys).isSubset(of: ["time", "value", "easing", "temporal", "spatial"]) else { return nil }
                 t.append(time.int64Value)
             }
             return t

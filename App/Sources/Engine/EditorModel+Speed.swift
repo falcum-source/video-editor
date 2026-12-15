@@ -106,7 +106,11 @@ extension EditorModel {
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var video: AVAssetTrack?, audio: AVAssetTrack?
         if item.kind == .video { video = try await asset.loadTracks(withMediaType: .video).first }
-        if item.hasAudio || item.kind == .audio { audio = try await asset.loadTracks(withMediaType: .audio).first }
+        // Every sound track of a file with several (a game's and a microphone's), each reversed on its own.
+        var streams: [AVAssetTrack] = []
+        if item.hasAudio || item.kind == .audio { streams = try await asset.loadTracks(withMediaType: .audio) }
+        if item.audioStreamCount <= 1 { streams = Array(streams.prefix(1)) }
+        audio = streams.first
         let share = video != nil && audio != nil ? 0.8 : 1.0   // the picture takes most of the time
         // Made under a scratch name and moved into place when done, so a half-made copy is never used.
         func make(_ url: URL, _ work: (URL) async throws -> Void) async throws {
@@ -128,11 +132,13 @@ extension EditorModel {
                 }
             }
         }
-        if let audio {
-            let before = video == nil ? 0 : share
-            try await make(urls.audio) { url in
-                try await ReverseProxyMaker.reverseAudio(asset, track: audio, length: item.duration, to: url) { done in
-                    progress(before + (1 - before) * done)
+        let before = video == nil ? 0 : share
+        for (n, track) in streams.enumerated() {
+            let from = before + (1 - before) * Double(n) / Double(streams.count)
+            let part = (1 - before) / Double(streams.count)
+            try await make(ReversedMedia.audioURL(urls.audio, stream: n)) { url in
+                try await ReverseProxyMaker.reverseAudio(asset, track: track, length: item.duration, to: url) { done in
+                    progress(from + part * done)
                 }
             }
         }
@@ -144,11 +150,16 @@ extension EditorModel {
             reversedVideo = try await copy.loadTracks(withMediaType: .video).first
             assets.append(copy)
         }
-        if audio != nil {
-            let copy = AVURLAsset(url: urls.audio, options: options)
-            reversedAudio = try await copy.loadTracks(withMediaType: .audio).first
+        var reversedStreams: [AVAssetTrack?] = []
+        for n in streams.indices {
+            let copy = AVURLAsset(url: ReversedMedia.audioURL(urls.audio, stream: n), options: options)
+            let track = try await copy.loadTracks(withMediaType: .audio).first
+            if n == 0 { reversedAudio = track }
+            reversedStreams.append(track)
             assets.append(copy)
         }
-        return ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
+        var made = ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
+        made.audioStreams = reversedStreams
+        return made
     }
 }

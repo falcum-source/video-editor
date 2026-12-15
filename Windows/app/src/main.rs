@@ -1,5 +1,6 @@
 //! Destinova Studio for Windows.
 //!
+//! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
 //! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
@@ -15,7 +16,9 @@ mod export;
 mod import_project;
 mod media;
 mod render;
+mod render_cache;
 mod scopes;
+mod self_test;
 mod store;
 mod ui;
 mod update;
@@ -78,6 +81,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 }
 
 fn main() {
+    if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -92,6 +96,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")
+            // The app's mark in the title bar and taskbar (assets/icon.svg; the exe's own icon is assets/icon.ico).
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default())
             .with_app_id("DestinovaStudio")
             .with_inner_size([args.size.0, args.size.1])
             .with_min_inner_size([960.0, 600.0])

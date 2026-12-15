@@ -92,7 +92,7 @@ enum AnalysisAudioReader {
 final class AnalysisAudioCache {
     private let library: MediaLibrary
     private let queue = DispatchQueue(label: "editor.analysis-audio", qos: .utility, attributes: .concurrent)
-    private let cache = NSCache<NSUUID, Box>()
+    private let cache = NSCache<NSString, Box>()
 
     private final class Box {
         let signal: AnalysisSignal
@@ -109,13 +109,16 @@ final class AnalysisAudioCache {
 
     /// The media file's sound at the analysis rate, read in the background if it isn't kept already. nil: no sound,
     /// unreadable, not open yet, or cancelled (the flag, or the calling task).
-    func signal(for item: MediaItem, cancel: AnalysisCancelFlag,
+    /// `stream`: which of the file's sound tracks (AudioStreams.swift); the first by default.
+    func signal(for item: MediaItem, stream: Int = 0, cancel: AnalysisCancelFlag,
                 progress: @escaping (Double) -> Void) async -> AnalysisSignal? {
-        if let kept = cache.object(forKey: item.id as NSUUID) {
+        let key = AnalysisAudioCache.key(item.id, stream: stream)
+        if let kept = cache.object(forKey: key) {
             progress(1)
             return kept.signal
         }
-        guard item.hasAudio, item.hasFile, let entry = library.entry(item.id), let track = entry.audio else { return nil }
+        guard item.hasAudio, item.hasFile, let entry = library.entry(item.id),
+              let track = entry.audio(stream: max(0, stream)) else { return nil }
         let asset = entry.asset, length = entry.length
         let read: AnalysisSignal? = await withTaskCancellationHandler {
             await withCheckedContinuation { (done: CheckedContinuation<AnalysisSignal?, Never>) in
@@ -128,11 +131,15 @@ final class AnalysisAudioCache {
             cancel.cancel()
         }
         if let read {
-            cache.setObject(Box(read), forKey: item.id as NSUUID, cost: read.samples.count * MemoryLayout<Float>.size)
+            cache.setObject(Box(read), forKey: key, cost: read.samples.count * MemoryLayout<Float>.size)
         }
         return read
     }
 
     /// Forgets a file's sound (it changed, or was replaced).
-    func forget(_ mediaID: UUID) { cache.removeObject(forKey: mediaID as NSUUID) }
+    func forget(_ mediaID: UUID) {
+        for stream in 0..<64 { cache.removeObject(forKey: AnalysisAudioCache.key(mediaID, stream: stream)) }
+    }
+
+    private static func key(_ id: UUID, stream: Int) -> NSString { "\(id.uuidString)/\(max(0, stream))" as NSString }
 }

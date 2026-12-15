@@ -12,7 +12,7 @@
 //! locked falls back to plain memory buffers.
 
 use super::driver::{Encoder, MakeEncoder};
-use super::frame_copy;
+use super::frame_copy::{self, Frame};
 use super::options::{AacBitrate, Attempt, ColourTags, Matrix, Primaries, Transfer};
 use super::plan::SAMPLE_RATE;
 use super::windows_media::MfThread;
@@ -56,7 +56,7 @@ pub(super) fn make_encoder(output: PathBuf, settings: ExportSettings, plan: Enco
                         for note in &plan.notes { said.push_str(". "); said.push_str(note); }
                         *used.lock() = Some(said);
                         let pool = writer.make_pool(device);
-                        return Ok(Box::new(MfEncoder { writer, pool, throttle: true, scratch: vec![], _gpu: gpu, _mf: mf }) as Box<dyn Encoder>);
+                        return Ok(Box::new(MfEncoder { writer, pool, throttle: true, scratch: vec![], nv12: vec![], _gpu: gpu, _mf: mf }) as Box<dyn Encoder>);
                     }
                     Err(e) => last_error = e,
                 }
@@ -226,7 +226,14 @@ impl Writer {
             let video = sink.AddStream(&out).map_err(step("video encoder"))?;
             let input = video_type(if a.ten_bit { &MFVideoFormat_P010 } else { &MFVideoFormat_NV12 }).map_err(step("video input"))?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, frame_copy::row_bytes(s.width as usize, a.ten_bit) as u32).map_err(step("video input"))?;
-            sink.SetInputMediaType(video, &input, None).map_err(step("video encoder"))?;
+            // No B-frames. With them (Windows' H.264 encoder uses them at High profile) the MP4 writer stores every
+            // frame's time a frame or two late and writes no edit list to undo it, so players showed the picture
+            // about 67 ms behind its sound (the self-test found this).
+            let mut params = None;
+            MFCreateAttributes(&mut params, 1).map_err(step("video encoder settings"))?;
+            let params = params.ok_or("Couldn't start the video file.")?;
+            params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).map_err(step("video encoder settings"))?;
+            sink.SetInputMediaType(video, &input, &params).map_err(step("video encoder"))?;
 
             let audio = match plan.audio_bytes_per_second {
                 Some(rate) => Some(add_aac(&sink, rate).map_err(step("sound encoder"))?),
@@ -305,7 +312,7 @@ impl Writer {
 
 /// Fills a pooled sample's buffer with the frame through a write-only lock. False if it can't be locked or its
 /// layout isn't one this understands.
-fn fill_pooled(sample: &IMFSample, nv12: &[u8], w: usize, h: usize, ten_bit: bool) -> bool {
+fn fill_pooled(sample: &IMFSample, frame: Frame, w: usize, h: usize, ten_bit: bool) -> bool {
     unsafe {
         let Ok(buffer) = sample.GetBufferByIndex(0) else { return false };
         let Ok(b2) = buffer.cast::<IMF2DBuffer2>() else { return false };
@@ -317,7 +324,7 @@ fn fill_pooled(sample: &IMFSample, nv12: &[u8], w: usize, h: usize, ten_bit: boo
             let pitch = pitch as usize;
             let need = frame_copy::needed(h, pitch);
             offset + need <= length as usize
-                && frame_copy::copy(nv12, w, h, ten_bit, std::slice::from_raw_parts_mut(scan0, need), pitch)
+                && frame_copy::copy_frame(frame, w, h, ten_bit, std::slice::from_raw_parts_mut(scan0, need), pitch)
         };
         let _ = b2.Unlock2D();
         ok
@@ -331,6 +338,8 @@ struct MfEncoder {
     /// False once the writer's statistics stopped moving: then nothing is held back.
     throttle: bool,
     scratch: Vec<u8>,
+    /// A 10-bit frame rounded for an 8-bit encoder.
+    nv12: Vec<u8>,
     // Dropped after the writer: the encoder may use the device until then.
     _gpu: Option<Gpu>,
     _mf: MfThread,
@@ -356,7 +365,7 @@ impl MfEncoder {
 
     /// A sample of the pool holding this frame. The pool runs dry while the encoder holds all its samples: it
     /// waits a little for one to come back, then gives up on this frame (it goes in a memory buffer).
-    fn pooled_sample(&mut self, nv12: &[u8]) -> Option<IMFSample> {
+    fn pooled_sample(&mut self, frame: Frame) -> Option<IMFSample> {
         let pool = self.pool.clone()?;
         let until = Instant::now() + Duration::from_millis(500);
         let sample = loop {
@@ -368,17 +377,16 @@ impl MfEncoder {
             }
         };
         let (w, h, ten) = (self.writer.width, self.writer.height, self.writer.ten_bit);
-        if fill_pooled(&sample, nv12, w, h, ten) { Some(sample) } else { self.pool = None; None }
+        if fill_pooled(&sample, frame, w, h, ten) { Some(sample) } else { self.pool = None; None }
     }
-}
 
-impl Encoder for MfEncoder {
-    fn video(&mut self, nv12: &[u8], time: i64, duration: i64) -> Result<(), String> {
+    fn write_frame(&mut self, frame: Frame, time: i64, duration: i64) -> Result<(), String> {
         let fail = |e: windows::core::Error| format!("The video encoder failed: {}", e.message());
         let (w, h, ten) = (self.writer.width, self.writer.height, self.writer.ten_bit);
-        if nv12.len() < frame_copy::nv12_len(w, h) { return Err("The video encoder was given a frame of the wrong size.".into()); }
+        let given = match frame { Frame::Nv12(f) => f.len(), Frame::P010(f) => f.len() };
+        if given < frame_copy::nv12_len(w, h) { return Err("The video encoder was given a frame of the wrong size.".into()); }
         self.wait_for_encoder();
-        let sample = match self.pooled_sample(nv12) {
+        let sample = match self.pooled_sample(frame) {
             Some(s) => {
                 unsafe {
                     s.SetSampleTime(time).map_err(fail)?;
@@ -388,10 +396,26 @@ impl Encoder for MfEncoder {
             }
             None => {
                 let pitch = frame_copy::row_bytes(w, ten);
-                memory_sample(frame_copy::needed(h, pitch), |d| frame_copy::copy(nv12, w, h, ten, d, pitch), time, duration).map_err(fail)?
+                memory_sample(frame_copy::needed(h, pitch), |d| frame_copy::copy_frame(frame, w, h, ten, d, pitch), time, duration).map_err(fail)?
             }
         };
         unsafe { self.writer.sink.WriteSample(self.writer.video, &sample) }.map_err(fail)
+    }
+}
+
+impl Encoder for MfEncoder {
+    fn video(&mut self, nv12: &[u8], time: i64, duration: i64) -> Result<(), String> {
+        self.write_frame(Frame::Nv12(nv12), time, duration)
+    }
+
+    fn video_p010(&mut self, p010: &[u16], time: i64, duration: i64) -> Result<(), String> {
+        if self.writer.ten_bit { return self.write_frame(Frame::P010(p010), time, duration); }
+        // The encoder that started only takes 8 bits.
+        let mut nv12 = std::mem::take(&mut self.nv12);
+        super::picture::p010_to_nv12(p010, &mut nv12);
+        let result = self.write_frame(Frame::Nv12(&nv12), time, duration);
+        self.nv12 = nv12;
+        result
     }
 
     fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String> {
