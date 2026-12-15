@@ -20,6 +20,7 @@ extension FrameLayer {
         default: break
         }
         if let blend { ids.append(blend.track) }
+        if let previous { ids.append(previous.track) }
         return ids
     }
 }

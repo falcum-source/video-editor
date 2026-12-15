@@ -26,11 +26,20 @@ public struct RenderSegment: Hashable, Sendable {
         public var role: Role
         /// The whole transition, which may cover several segments: progress at time t is (t − start) / duration.
         public var window: TimeRange
+        /// How the change speeds up and slows down (`easedProgress`).
+        public var easing: Easing = .linear
+
+        public init(kind: TransitionKind, role: Role, window: TimeRange, easing: Easing = .linear) {
+            self.kind = kind; self.role = role; self.window = window; self.easing = easing
+        }
 
         public func progress(at time: Time) -> Double {
             guard window.duration > .zero else { return 1 }
             return min(max(Double((time - window.start).flicks) / Double(window.duration.flicks), 0), 1)
         }
+
+        /// `progress` through the transition's easing, 0…1: what the compositor draws by.
+        public func easedProgress(at time: Time) -> Double { TransitionKind.ease(progress(at: time), easing) }
     }
     public var range: TimeRange
     /// Lowest layer first. Empty in a gap (a black frame).
@@ -64,9 +73,9 @@ public enum RenderPlan {
                 if tCursors[t] < played.count, played[tCursors[t]].window.start <= range.start {
                     let p = played[tCursors[t]]
                     layers.append(.init(trackIndex: t, clip: p.outgoing,
-                                        transition: .init(kind: p.kind, role: .outgoing, window: p.window)))
+                                        transition: .init(kind: p.kind, role: .outgoing, window: p.window, easing: p.easing)))
                     layers.append(.init(trackIndex: t, clip: p.incoming,
-                                        transition: .init(kind: p.kind, role: .incoming, window: p.window)))
+                                        transition: .init(kind: p.kind, role: .incoming, window: p.window, easing: p.easing)))
                     continue
                 }
                 while cursors[t] < track.clips.count, track.clips[cursors[t]].end <= range.start { cursors[t] += 1 }
