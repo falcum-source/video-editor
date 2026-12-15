@@ -48,6 +48,8 @@ struct SettingsDraft {
     original_rate: FrameRate,
     /// Clips or markers would have to move to the new frame rate's frames.
     has_timing: bool,
+    range: editor_core::hdr::ProjectDynamicRange,
+    original_range: editor_core::hdr::ProjectDynamicRange,
 }
 
 pub struct ProjectsScreen {
@@ -458,6 +460,7 @@ impl ProjectsScreen {
         self.settings = Some(SettingsDraft {
             folder: e.summary.folder.clone(), name: project.name.clone(), width: project.settings.width, height: project.settings.height,
             rate: project.settings.frame_rate, original_rate: project.settings.frame_rate, has_timing,
+            range: project.settings.dynamic_range, original_range: project.settings.dynamic_range,
         });
     }
 
@@ -498,6 +501,11 @@ impl ProjectsScreen {
                     });
                 }).response.on_disabled_hover_text("Changing the frame rate of a project with clips is coming soon on Windows");
                 ui.end_row();
+                ui.label("Dynamic range");
+                egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(200.0).show_ui(ui, |ui| {
+                    for r in editor_core::hdr::ProjectDynamicRange::ALL { ui.selectable_value(&mut d.range, r, r.title()); }
+                }).response.on_hover_text("HDR keeps HDR clips' highlights in exports; the preview is shown in SDR");
+                ui.end_row();
             });
             ui.add_space(4.0);
             ui.label(RichText::new("The canvas is the size the video is made at; clips keep their fit.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
@@ -516,6 +524,7 @@ impl ProjectsScreen {
                     p.settings.size_chosen = true;
                 }
                 if d.rate != d.original_rate && !d.has_timing { p.settings.frame_rate = d.rate; }
+                if d.range != d.original_range { p.set_dynamic_range(d.range); }
                 store::save(&d.folder, &p)
             });
             if let Err(e) = result { self.error = Some(e); }

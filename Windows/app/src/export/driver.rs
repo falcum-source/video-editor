@@ -105,7 +105,7 @@ impl<'a> Drawer<'a> {
     }
 
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::project_range(project), frame, luts,
+        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::screen_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
                  missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new() }
     }
