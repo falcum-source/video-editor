@@ -93,7 +93,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let trimReadout = TrimReadout()
     private var tool = TimelineTool.select
     private var copyOnDrag = false
-    private var copyPreview: TimelineCopy?
+    private var placement: TimelinePlacement?
     private lazy var optionPress = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
     private lazy var bodyHandle = makeHandle(false, body: true)
 
@@ -727,18 +727,18 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             if sender === optionPress || copyOnDrag {
                 let ids = selected.contains(id) ? selected : model.project.selectionClosure([id])
                 guard !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
-                      let copy = TimelineCopy(drag: drag, ids: ids, rows: rows) else {
+                      let copy = TimelinePlacement(drag: drag, ids: ids, rows: rows, copying: true) else {
                     gesture = nil
                     activeRecognizer = nil
                     return
                 }
-                copyPreview = copy
+                placement = copy
                 let points = model.snapPoints(ignoring: nil, extra: [scale.rate.snap(model.player.time)])
                 gesture?.prepareCopy(snappingTo: points)
                 model.beginDrag()
                 positionHandles()
                 UISelectionFeedbackGenerator().selectionChanged()
-                updateCopy(sender, model: model)
+                updatePlacement(sender, model: model)
                 return
             }
             // Grabbing a linked or grouped partner must preserve the rest of the selection.
@@ -746,13 +746,33 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.selection = id
             selectedIDs = gesture?.prepare(in: model.project, selected: selected, playhead: model.player.time,
                                            beats: model.snapToBeats) ?? []
+            if mode == .move, tool == .select, selectedIDs.count > 1 {
+                guard let move = TimelinePlacement(drag: drag, ids: Array(selectedIDs), rows: rows, copying: false) else {
+                    gesture = nil
+                    activeRecognizer = nil
+                    return
+                }
+                guard !move.sourceLocked else {
+                    gesture = nil
+                    activeRecognizer = nil
+                    model.message = "Unlock all selected tracks before moving these clips."
+                    return
+                }
+                placement = move
+            }
             for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             model.beginDrag()
+            if placement != nil {
+                positionHandles()
+                UISelectionFeedbackGenerator().selectionChanged()
+                updatePlacement(sender, model: model)
+                return
+            }
             if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === sender, let drag = gesture else { return }
-            if copyPreview != nil { updateCopy(sender, model: model); return }
+            if placement != nil { updatePlacement(sender, model: model); return }
             guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
@@ -777,26 +797,37 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
     }
 
-    private func updateCopy(_ sender: UIGestureRecognizer, model: EditorModel) {
-        guard let copy = copyPreview, let drag = gesture else { return }
+    private func updatePlacement(_ sender: UIGestureRecognizer, model: EditorModel) {
+        guard let placement, let drag = gesture else { return }
         guard model.isOpen, model.isDragging else { finishEdit(cancel: true); return }
         let point = sender.location(in: self)
         let row = Int(floor(sender.location(in: scroll).y / rowHeight))
-        let drop = copy.landing(drag: drag, x: point.x, row: row, rows: rows)
+        let drop = placement.landing(drag: drag, x: point.x, row: row, rows: rows)
         let valid = scroll.frame.contains(point) && drop.valid
         if sender.state == .ended {
-            let placed = valid && project == model.project &&
-                model.duplicateClips(copy.ids, to: drop.start, videoTracks: drop.videoTracks,
-                                     audioTracks: drop.audioTracks, mode: .nearestFree)
+            // Validate against the same snapshot used for the ghosts. Never let a stale
+            // selection or a collision send the clips to a different free gap.
+            guard valid, project == model.project, !model.isImporting, !model.isRecordingVoiceOver,
+                  !model.exporter.isExporting else { finishEdit(cancel: true); return }
+            let placed: Bool
+            if placement.copying {
+                placed = model.duplicateClips(placement.ids, to: drop.start, videoTracks: drop.videoTracks,
+                                              audioTracks: drop.audioTracks, mode: .nearestFree)
+            } else {
+                let changed = drop.delta != .zero || drop.videoTracks != 0 || drop.audioTracks != 0
+                placed = changed && model.selection == drag.clip.id && Set(model.selectedIDs) == selectedIDs &&
+                    model.moveSelection(by: drop.delta, videoTracks: drop.videoTracks, audioTracks: drop.audioTracks)
+            }
             finishEdit(cancel: !placed)
         } else {
-            previewSelection(in: model.project, valid: valid, landing: drop)
-            trimReadout.showCopy(valid ? scale.rate.timecode(drop.start) : nil)
+            guard let project else { finishEdit(cancel: true); return }
+            previewSelection(in: project, valid: valid, landing: drop)
+            trimReadout.showPlacement(valid ? scale.rate.timecode(drop.start) : nil, copying: placement.copying)
         }
     }
 
     // Read every member back after the edit, including partners on different tracks.
-    private func previewSelection(in project: Project, valid: Bool, landing: TimelineCopy.Landing? = nil) {
+    private func previewSelection(in project: Project, valid: Bool, landing: TimelinePlacement.Landing? = nil) {
         ghost.frame = scroll.bounds
         ghost.bounds = scroll.bounds
         ghost.isHidden = false
@@ -820,11 +851,15 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             bar.isHidden = false
             index += 1
         }
-        if let landing, let copy = copyPreview {
-            for (source, range) in copy.spans {
+        if let landing, let placement {
+            if !placement.copying {
+                for (id, view) in visible where selectedIDs.contains(id) { view.alpha = 0.25 }
+            }
+            let tint: UIColor = placement.copying ? .systemMint : .systemYellow
+            for (source, range) in placement.spans {
                 let row = landing.row(for: source, kind: rows[source].kind)
                 draw(TimeRange(start: range.start + landing.delta, duration: range.duration),
-                     row: row, tint: valid ? .systemMint : .systemRed)
+                     row: row, tint: valid ? tint : .systemRed)
             }
             return
         }
@@ -870,8 +905,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         activeRecognizer = nil
         ghost.isHidden = true
         trimReadout.isHidden = true
-        let name = copyPreview == nil ? drag.name : "Duplicate"
-        copyPreview = nil
+        let name = placement.map { $0.copying ? "Duplicate" : "Move clips" } ?? drag.name
+        placement = nil
         if cancel { model?.cancelDrag() } else { model?.endDrag(name) }
         project = nil
         if let model { update(model) }
