@@ -45,6 +45,12 @@ how they stay out of each other's way. Read all of it before changing anything.
   the top of the pull request. Never reformat, rename or reorganise the other's files.
 - One pull request per screen or feature, small enough to read in ten minutes.
 
+## Handover while Claude is paused
+When the owner gives ChatGPT a brief from `docs/handover/` (`chatgpt-windows.md` or `chatgpt-ipad-engine.md`), the
+files that brief lists are ChatGPT's until the owner says "stop" or "Claude is back". `Core/` and `Windows/core/`
+are never part of a handover. ChatGPT still works only on `chatgpt/*` branches with pull requests; Claude reviews
+and merges them when it's back.
+
 ## Rules for the code
 - Time is `Time` (whole flicks, 1/705 600 000 s). Never a `Double` of seconds in the model, and no rounding except
   to the project's frames with `FrameRate.snap/floor/ceil`.
