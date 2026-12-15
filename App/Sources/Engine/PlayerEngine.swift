@@ -78,7 +78,7 @@ final class PlayerEngine: ObservableObject {
     /// the display, so the timeline scrolling under it doesn't judder. The 60 Hz time observer is the fallback.
     private var displayLink: CADisplayLink?
     private var endObserver: NSObjectProtocol?
-    private var rateObservation: NSKeyValueObservation?
+    private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
     private var loadedLayout: [Int64] = []
@@ -99,12 +99,10 @@ final class PlayerEngine: ObservableObject {
     private var pendingSeek: CMTime?
     /// The pending seek came from `scrub`: it may land near its target rather than on it.
     private var pendingIsScrub = false
-    /// The last seek that landed was a near one: once nothing else waits, the exact frame is asked for.
-    private var landedNear: CMTime?
     /// How far a scrub's in-between seek may land from its target, either way: room to show a frame the decoder
     /// can reach quickly (near a key frame) instead of decoding up to the exact one.
     static let scrubTolerance = CMTime(value: 1, timescale: 4)
-    /// Goes up with every new timeline, so a seek that belonged to the one before is ignored when it reports back.
+    /// Changing timelines or replaying invalidates completions already on the main queue.
     private var seekGeneration = 0
     /// Playing from the end starts only once the jump back to the start has landed, or the player would stop at
     /// the end again straight away.
@@ -131,19 +129,14 @@ final class PlayerEngine: ObservableObject {
             guard let self = self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else {
                 return
             }
-            self.playWhenSeekLands = false
-            self.setPlaying(false)
-            self.setTime(self.duration)
+            self.finishPlayback(item)
         }
 
         // The player stopping by itself (a phone call, another app taking the sound).
-        rateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                // The rate as it is now, not as it was when this was sent: a new timeline loaded while playing
-                // may stop the player for a moment.
-                guard self.isPlaying, !self.playWhenSeekLands, self.reverseStepper == nil, self.player.rate == 0 else { return }
-                self.setPlaying(false)
+                self.reconcilePause()
             }
         }
     }
@@ -152,25 +145,19 @@ final class PlayerEngine: ObservableObject {
         displayLink?.invalidate()
         if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        rateObservation?.invalidate()
+        statusObservation?.invalidate()
     }
 
     /// Shows a newly built timeline and keeps the playhead where it was (at the new end if the timeline got
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
     func load(_ built: BuiltTimeline?) {
         let wasPlaying = isPlaying
-        // Seeks of the timeline before this one no longer count.
-        seekGeneration += 1
-        seekInFlight = false
-        pendingSeek = nil
-        pendingIsScrub = false
-        landedNear = nil
-        playWhenSeekLands = false
+        discardSeeks()
+        player.pause()
 
         guard let built = built else {
             loadedLayout = []
             fullComposition = nil
-            player.pause()
             player.replaceCurrentItem(with: nil)
             drawingSize = nil
             setPlaying(false)
@@ -199,15 +186,9 @@ final class PlayerEngine: ObservableObject {
         meter.stop()
 
         let kept = time.clamped(.zero, duration)
+        if wasPlaying && kept >= duration { setPlaying(false) }
+        playWhenSeekLands = isPlaying && reverseStepper == nil
         seek(to: kept)
-        if wasPlaying {
-            if kept < duration {
-                resumeAtShuttleRate()
-            } else {
-                player.pause()
-                setPlaying(false)
-            }
-        }
     }
 
     /// Shows a rebuilt timeline that plays the same pieces of the same files at the same times as the loaded one
@@ -251,19 +232,69 @@ final class PlayerEngine: ObservableObject {
         return out
     }
 
-    /// From the start when the playhead is at the end.
+    // Buffering is transient. Only a genuine pause should tear down the display link
+    // and release queued preview rebuilds. Check the latest status after a seek, too.
+    private func reconcilePause() {
+        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0,
+              player.timeControlStatus == .paused, let item = player.currentItem else { return }
+        if !finishPlayback(item) { setPlaying(false) }
+    }
+
+    private func discardSeeks() {
+        seekGeneration += 1
+        if seekInFlight { player.currentItem?.cancelPendingSeeks() }
+        seekInFlight = false
+        pendingSeek = nil
+        pendingIsScrub = false
+        playWhenSeekLands = false
+    }
+
+    /// Keep the logical out point at duration while AVPlayer displays the final drawable frame.
+    /// A delayed end notification from before a restart must never stop the new run.
+    @discardableResult
+    private func finishPlayback(_ item: AVPlayerItem) -> Bool {
+        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0 else { return false }
+        let now = item.currentTime()
+        guard now.isNumeric else { return false }
+        if shuttleRate < 0 {
+            guard Time(now) <= .zero else { return false }
+            setTime(.zero)
+            setPlaying(false)
+            return true
+        }
+        let end = item.duration.isNumeric ? min(duration, Time(item.duration)) : duration
+        guard end > .zero, Time(now) >= end else { return false }
+        setTime(duration)
+        setPlaying(false)
+        // Applying a deferred preview resize may already have requested this frame.
+        if !seekInFlight { seek(to: duration) }
+        return true
+    }
+
+    /// Restart immediately, even when the decoder is still finding the last frame.
+    private func startForward() {
+        setPlaying(true)
+        if time >= duration {
+            discardSeeks()
+            playWhenSeekLands = true
+            seek(to: .zero)
+        } else if let latest = pendingSeek {
+            // Play during a fast scrub. Skip decoding the obsolete intermediate picture.
+            discardSeeks()
+            playWhenSeekLands = true
+            chase(latest)
+        } else if seekInFlight {
+            playWhenSeekLands = true
+        } else {
+            resumeAtShuttleRate()
+        }
+    }
+
     func play() {
         guard player.currentItem != nil, duration > .zero else { return }
         stopReverseStepper()
-        shuttleRate = 1
-        if time >= duration {
-            setPlaying(true)
-            playWhenSeekLands = true
-            seek(to: .zero)
-        } else {
-            setPlaying(true)
-            if !playWhenSeekLands { player.play() }
-        }
+        if shuttleRate != 1 { shuttleRate = 1 }
+        startForward()
     }
 
     func pause() {
@@ -295,9 +326,16 @@ final class PlayerEngine: ObservableObject {
         let target = time.clamped(.zero, duration)
         setTime(target)
         guard player.currentItem != nil else { return }
-        // Asked for its very end, the player shows nothing: the last frame starts one frame earlier.
-        let lastFrame = max(.zero, duration - frame)
-        chase(min(target, lastFrame).cm, scrubbing: scrubbing)
+        if target == duration && isPlaying && shuttleRate > 0 {
+            pause()
+        }
+        let last = Self.lastFrameStart(duration: duration, frame: frame)
+        chase(min(target, last).cm, scrubbing: scrubbing && target < last)
+    }
+
+    static func lastFrameStart(duration: Time, frame: Time) -> Time {
+        guard duration > .zero, frame > .zero else { return .zero }
+        return Time(flicks: (duration.flicks - 1) / frame.flicks * frame.flicks)
     }
 
     /// Frames forward (positive) or back.
@@ -306,7 +344,7 @@ final class PlayerEngine: ObservableObject {
         seek(to: from + Time(flicks: Int64(frames) * frameRate.frame.flicks))
     }
 
-    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false) {
+    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false, retry: Bool = true) {
         if seekInFlight {
             pendingSeek = target
             pendingIsScrub = scrubbing
@@ -315,24 +353,32 @@ final class PlayerEngine: ObservableObject {
         seekInFlight = true
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
-        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+        // Never allow a tolerant scrub to land in the empty interval at duration.
+        let remaining = Self.lastFrameStart(duration: duration, frame: frame) - Time(target)
+        let after = min(tolerance, max(.zero, remaining).cm)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: after) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, generation == self.seekGeneration else { return }
                 self.seekInFlight = false
-                self.landedNear = near ? target : nil
                 if let next = self.pendingSeek {
                     // A scrub that had to wait: the finger is moving faster than exact frames come.
                     let scrubbing = self.pendingIsScrub
                     self.pendingSeek = nil
                     self.pendingIsScrub = false
-                    self.chase(next, scrubbing: scrubbing, near: scrubbing)
-                } else if let exact = self.landedNear, !self.isPlaying {
-                    // The scrub stopped on a near frame: now the exact one (playing on from there needs none).
-                    self.landedNear = nil
-                    self.chase(exact)
+                    self.chase(next, near: scrubbing && !self.playWhenSeekLands)
+                } else if !finished {
+                    if retry, self.player.currentItem?.status != .failed {
+                        self.chase(target, retry: false)
+                    } else {
+                        self.pause()
+                    }
+                } else if near && (!self.isPlaying || self.playWhenSeekLands) {
+                    self.chase(target)
                 } else if self.playWhenSeekLands {
                     self.playWhenSeekLands = false
                     if self.isPlaying { self.resumeAtShuttleRate() }
+                } else {
+                    self.reconcilePause()
                 }
             }
         }
@@ -356,13 +402,7 @@ final class PlayerEngine: ObservableObject {
         if rate > 0 {
             // Faster than 2× only where the item says it can.
             shuttleRate = rate > 2 && !item.canPlayFastForward ? 2 : rate
-            setPlaying(true)
-            if time >= duration {
-                playWhenSeekLands = true
-                seek(to: .zero)
-            } else if !playWhenSeekLands {
-                resumeAtShuttleRate()
-            }
+            startForward()
             return
         }
         guard time > .zero else {
@@ -373,7 +413,8 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
         if rate >= -1 ? item.canPlayReverse : item.canPlayFastReverse {
             setPlaying(true)
-            player.rate = Float(rate)
+            if seekInFlight { playWhenSeekLands = true }
+            else { resumeAtShuttleRate() }
         } else {
             // The stepper is set first: the player's rate going to 0 must not count as stopping.
             reverseCarry = 0
