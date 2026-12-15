@@ -46,8 +46,24 @@ final class EditorModel: ObservableObject {
     let reverseProgress = ReverseProgress()
     /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
     let analysis = AnalysisProgress()
+    /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
+    let audioMeters = AudioMeters()
+    let loudnessProgress = LoudnessProgress()
 
-    var project: Project { history.project }
+    /// The nested sequences opened for editing, outermost first; empty on the main timeline. Changed only by
+    /// `openSequence` / `closeSequence` (EditorModel+Nesting.swift).
+    @Published var timelinePath: [UUID] = []
+    /// Where the playhead was on each timeline `timelinePath` left, to go back there on close.
+    var timelineTimes: [Time] = []
+
+    /// The timeline being edited: the whole project, or, inside a nested sequence (`timelinePath`), a view of it
+    /// whose `tracks` are that sequence's (`Project.focused(on:)`). Every edit goes through it (`edit`).
+    var project: Project {
+        guard let open = timelinePath.last, let view = history.project.focused(on: open) else { return history.project }
+        return view
+    }
+    /// The whole project, as it is saved and exported.
+    var rootProject: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
     var canUndo: Bool { history.canUndo }
     var canRedo: Bool { history.canRedo }
@@ -161,8 +177,15 @@ final class EditorModel: ObservableObject {
     @discardableResult
     func edit(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
         var next = history
+        let open = timelinePath.last
         do {
-            try next.perform(name, change)
+            try next.perform(name) { root in
+                guard let open else { return try change(&root) }
+                // Inside a nested sequence: the edit works on its tracks, then goes back into the project.
+                guard var view = root.focused(on: open) else { throw NestError.noSuchSequence }
+                try change(&view)
+                root.absorb(view)
+            }
         } catch {
             return false
         }
@@ -290,7 +313,8 @@ final class EditorModel: ObservableObject {
         defer { exporting = false }
         // The media must be open, or the file would come out black and silent.
         await open()
-        guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
+        // The whole project, also while a nested sequence is open.
+        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -445,7 +469,7 @@ final class EditorModel: ObservableObject {
 
     /// Brings the selection, the player and the saved file in line with the project. Called after every change.
     /// During a drag only the player's picture and sound follow (`scheduleLivePreview`); its end calls this again.
-    private func projectChanged() {
+    func projectChanged() {
         guard dragStart == nil else {
             scheduleLivePreview()
             return
@@ -458,13 +482,19 @@ final class EditorModel: ObservableObject {
             waitingMedia = []
             for items in waiting { addToTimeline(items) }
         }
+        // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
+        if let gone = timelinePath.firstIndex(where: { rootProject.nestedSequence($0) == nil }) {
+            timelinePath.removeSubrange(gone...)
+            timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
+        }
         if let id = selection, project.clip(id) == nil { selection = nil }
         if mediaIsOpen, shown != project {
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
+            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus))
             if mediaIsOpen { prepareReversedMedia() }
         }
-        if saved != project { scheduleSave() } else { cancelSave() }
+        if saved != rootProject { scheduleSave() } else { cancelSave() }
     }
 
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
@@ -475,7 +505,8 @@ final class EditorModel: ObservableObject {
             return
         }
         shown = project
-        player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
+        player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus))
     }
 
     /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
@@ -507,7 +538,8 @@ final class EditorModel: ObservableObject {
         guard dragStart != nil, mediaIsOpen, let shown, shown != project,
               EditorModel.timing(of: project) == EditorModel.timing(of: shown) else { return }
         lastLivePreview = ProcessInfo.processInfo.systemUptime
-        guard let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia),
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus),
               player.update(built)
         else { return }
         self.shown = project
@@ -548,11 +580,11 @@ final class EditorModel: ObservableObject {
     func saveNow() {
         cancelSave()
         // Never the half-moved state of a drag: the end of the drag saves.
-        guard dragStart == nil, saved != project else { return }
+        guard dragStart == nil, saved != rootProject else { return }
         do {
             // Writing a project that was deleted would bring it back.
             if isGone { throw ProjectStore.Failure.noSuchProject }
-            try store.save(project)
+            try store.save(rootProject)
             wasSaved = true
             store.thumbnailer.schedule(self)
         } catch {

@@ -48,6 +48,17 @@ enum VectorOps {
         #endif
     }
 
+    /// `x *= gain`, `n` samples.
+    static func scale(_ x: UnsafeMutablePointer<Float>, _ gain: Float, _ n: Int) {
+        guard n > 0 else { return }
+        #if canImport(Accelerate)
+        var g = gain
+        vDSP_vsmul(x, 1, &g, x, 1, vDSP_Length(n))
+        #else
+        for i in 0..<n { x[i] *= gain }
+        #endif
+    }
+
     /// Takes every `stride`th sample from `from` (one channel of interleaved sound) into `to`.
     static func gather(_ from: UnsafePointer<Float>, stride: Int, into to: UnsafeMutablePointer<Float>, _ n: Int) {
         guard n > 0 else { return }

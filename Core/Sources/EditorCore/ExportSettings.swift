@@ -266,13 +266,16 @@ public struct ExportSettings: Hashable, Codable, Sendable {
     public var audio: ExportAudio
     public var range: ExportRange
     public var fileType: ExportFileType
+    /// Measure the mix first, then bring it to this loudness with a true-peak limiter at −1 dBTP; nil: as mixed.
+    public var loudnessTarget: LoudnessTarget? = nil
 
     public init(codec: ExportCodec = .h264, resolution: ExportResolution = .project,
                 frameRate: ExportFrameRate = .project, bitrate: ExportBitrate = .auto(.high),
                 keyframeInterval: Double = 2, audio: ExportAudio = .aac(.kbps256), range: ExportRange = .whole,
-                fileType: ExportFileType = .mp4) {
+                fileType: ExportFileType = .mp4, loudnessTarget: LoudnessTarget? = nil) {
         self.codec = codec; self.resolution = resolution; self.frameRate = frameRate; self.bitrate = bitrate
         self.keyframeInterval = keyframeInterval; self.audio = audio; self.range = range; self.fileType = fileType
+        self.loudnessTarget = loudnessTarget
     }
 
     /// The file type it will really be written as: .mov when the codec or the sound can't go in an .mp4.
@@ -433,9 +436,12 @@ public enum AudioExportFormat: Hashable, Codable, Sendable {
 public struct AudioExportSettings: Hashable, Codable, Sendable {
     public var format: AudioExportFormat
     public var range: ExportRange
+    /// As `ExportSettings.loudnessTarget`.
+    public var loudnessTarget: LoudnessTarget? = nil
 
-    public init(format: AudioExportFormat = .m4a(.kbps256), range: ExportRange = .whole) {
-        self.format = format; self.range = range
+    public init(format: AudioExportFormat = .m4a(.kbps256), range: ExportRange = .whole,
+                loudnessTarget: LoudnessTarget? = nil) {
+        self.format = format; self.range = range; self.loudnessTarget = loudnessTarget
     }
 
     public func resolvedRange(for project: Project) throws -> TimeRange {

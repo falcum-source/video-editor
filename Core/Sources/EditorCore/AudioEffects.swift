@@ -4,6 +4,8 @@ import Foundation
 /// semitones, or "" for a plain number).
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
+    /// Noise reduction (SpectralDenoise.swift), de-esser and hum removal (DeEssHum.swift).
+    case denoise, deEss, deHum
 
     public var title: String {
         switch self {
@@ -16,6 +18,9 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .delay: return "Echo"
         case .pitch: return "Pitch"
         case .voiceEnhance: return "Voice enhance"
+        case .denoise: return "Noise reduction"
+        case .deEss: return "De-esser"
+        case .deHum: return "Hum removal"
         }
     }
 
@@ -52,6 +57,18 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .voiceEnhance:
             // One knob: a high pass, less mud, more presence and gentle compression, all growing with it.
             return [P(key: "amount", title: "Amount", range: 0...1, defaultValue: 0.5)]
+        case .denoise:
+            // How far the noise comes down: 0 nothing, 1 up to 30 dB. The noise is the effect's learned
+            // `noiseProfile`, or else followed through the quiet moments as it plays.
+            return [P(key: "amount", title: "Amount", range: 0...1, defaultValue: 0.6)]
+        case .deEss:
+            return [P(key: "frequency", title: "Frequency", range: 2000...12000, defaultValue: 6000, unit: "Hz"),
+                    P(key: "threshold", title: "Threshold", range: -60...0, defaultValue: -30, unit: "dB"),
+                    P(key: "range", title: "Reduction", range: 0...24, defaultValue: 8, unit: "dB")]
+        case .deHum:
+            return [P(key: "frequency", title: "Frequency", range: 45...65, defaultValue: 50, unit: "Hz"),
+                    P(key: "harmonics", title: "Harmonics", range: 1...8, defaultValue: 4),
+                    P(key: "amount", title: "Amount", range: 0...1, defaultValue: 1)]
         }
     }
 
@@ -65,6 +82,8 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
     public var enabled: Bool
     /// Every key of `kind.parameters`, nothing else.
     public var parameters: [String: Animatable]
+    /// For `.denoise`: the noise learned from the clip (`Project.setNoiseProfile`); nil: followed as it plays.
+    public var noiseProfile: NoiseProfile? = nil
 
     /// All settings at their defaults.
     public init(id: UUID = UUID(), kind: AudioEffectKind) {
@@ -79,7 +98,7 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
         return p.clamp(v)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, enabled, parameters }
+    private enum CodingKeys: String, CodingKey { case id, kind, enabled, parameters, noiseProfile }
 
     // A setting added to an effect later opens at its default; one no longer used is dropped.
     public init(from decoder: Decoder) throws {
@@ -89,6 +108,7 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         let saved = try c.decodeIfPresent([String: Animatable].self, forKey: .parameters) ?? [:]
         parameters = Dictionary(uniqueKeysWithValues: kind.parameters.map { ($0.key, saved[$0.key] ?? Animatable(value: $0.defaultValue)) })
+        noiseProfile = try c.decodeIfPresent(NoiseProfile.self, forKey: .noiseProfile)
     }
 }
 
@@ -97,7 +117,7 @@ extension Project {
     /// either kind of track). Pictures, titles and silent videos have none.
     public func hasSound(_ clip: Clip) -> Bool {
         guard let item = mediaItem(clip.mediaID), !clip.freeze else { return false }   // a still is silent
-        return item.kind == .audio || (item.kind == .video && item.hasAudio)
+        return item.kind == .audio || ((item.kind == .video || item.kind == .sequence) && item.hasAudio)
     }
 
     func locatedAudioEffect(_ effectID: UUID, in clipID: UUID) throws -> (track: Int, clip: Int, effect: Int) {
