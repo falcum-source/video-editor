@@ -12,8 +12,10 @@ struct TranscriptPanel: View {
     @State private var confirmReplacement = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
+    @State private var documentInput: Input?
     @State private var selection: ClosedRange<Int>?
     @State private var query = ""
+    @State private var jumpToFirstMatch = false
     @State private var matches: [ClosedRange<Int>] = []
     @State private var match = 0
     @State private var correcting = false
@@ -22,11 +24,14 @@ struct TranscriptPanel: View {
 
     private struct Input: Equatable {
         let project: Project
+        let path: [UUID]
         let files: [UUID: Transcript]
         let source: UUID?
     }
 
-    private var input: Input { Input(project: model.project, files: store.all, source: source) }
+    private var input: Input {
+        Input(project: model.project, path: model.timelinePath, files: store.all, source: source)
+    }
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private let card = Color(red: 0.137, green: 0.153, blue: 0.196)
 
@@ -39,7 +44,7 @@ struct TranscriptPanel: View {
                 } else {
                     options
                     Divider()
-                    if let document {
+                    if let document, documentInput == input {
                         if document.words.isEmpty {
                             instructions
                         } else {
@@ -164,23 +169,46 @@ struct TranscriptPanel: View {
         let snapshot = input
         error = nil
         document = nil
+        documentInput = nil
         selection = nil
         correcting = false
         matches = []
         query = ""
+        jumpToFirstMatch = false
         let words = source == nil ? model.timelineTranscript : []
         let next = await Task.detached(priority: .userInitiated) {
             TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
                                rate: snapshot.project.settings.frameRate)
         }.value
         guard !Task.isCancelled, snapshot == input else { return }
+        documentInput = snapshot
         document = next
+    }
+
+    private var searchText: Binding<String> {
+        Binding(get: { query }, set: { term in
+            guard term != query else { return }
+            selection = nil
+            matches = []
+            match = 0
+            jumpToFirstMatch = !term.isEmpty
+            query = term
+        })
+    }
+
+    private func readerSelection(in doc: TranscriptDocument) -> Binding<ClosedRange<Int>?> {
+        Binding(get: { selection }, set: { run in
+            guard document?.id == doc.id, !correcting else { return }
+            // A selection made while search is running takes priority over its first result.
+            jumpToFirstMatch = false
+            selection = run
+        })
     }
 
     private func reader(_ doc: TranscriptDocument) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 2) {
-                TextField("Find words", text: $query)
+                TextField("Find words", text: searchText)
                     .submitLabel(.search)
                     .padding(.horizontal, 8).frame(minHeight: 44)
                     .background(card, in: .rect(cornerRadius: 5))
@@ -198,19 +226,18 @@ struct TranscriptPanel: View {
                 }
             }
             .task(id: query) {
-                matches = []
-                guard !query.isEmpty else { return }
+                let term = query
+                guard !term.isEmpty else { return }
                 try? await Task.sleep(for: .milliseconds(180))
                 guard !Task.isCancelled else { return }
-                let term = query
                 let found = await Task.detached(priority: .userInitiated) {
                     TranscriptSearch.matches(term, in: doc.words.map(\.text))
                 }.value
-                guard !Task.isCancelled, doc.id == document?.id else { return }
+                guard !Task.isCancelled, term == query, doc.id == document?.id else { return }
                 matches = found
-                if !found.isEmpty { jump(0, in: doc) }
+                if jumpToFirstMatch && !found.isEmpty { jump(0, in: doc) }
             }
-            TranscriptReader(model: model, document: doc, selection: $selection)
+            TranscriptReader(model: model, document: doc, selection: readerSelection(in: doc))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let selection, doc.words.indices.contains(selection.upperBound) {
                 Text(source == nil ? "Lift leaves a gap. Delete closes it on all unlocked tracks."
@@ -226,7 +253,8 @@ struct TranscriptPanel: View {
     }
 
     private func jump(_ index: Int, in doc: TranscriptDocument) {
-        guard !matches.isEmpty else { return }
+        guard !matches.isEmpty, document?.id == doc.id, documentInput == input else { return }
+        jumpToFirstMatch = false
         match = (index + matches.count) % matches.count
         let run = matches[match]
         selection = run
@@ -242,20 +270,24 @@ struct TranscriptPanel: View {
             Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
             Spacer()
             if let source {
-                Button("Insert") { edit { model.insertSourceWords(run, of: source, mode: .insert) } }
-                Button("Overwrite") { edit { model.insertSourceWords(run, of: source, mode: .overwrite) } }
+                Button("Insert") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .insert) } }
+                Button("Overwrite") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .overwrite) } }
             } else {
-                Button("Lift") { edit { model.liftTranscriptRange(run) } }
+                Button("Lift") { edit(run, in: doc) { model.liftTranscriptRange(run) } }
                     .accessibilityHint("Leaves a gap across unlocked tracks.")
-                Button("Delete", role: .destructive) { edit { model.deleteTranscriptRange(run) } }
+                Button("Delete", role: .destructive) { edit(run, in: doc) { model.deleteTranscriptRange(run) } }
                     .accessibilityHint("Closes the gap across unlocked tracks.")
             }
             Menu {
                 if source == nil {
-                    Button("Mark In and Out") { model.markTranscriptRange(run) }
+                    Button("Mark In and Out") {
+                        guard canEdit(run, in: doc) else { return }
+                        model.markTranscriptRange(run)
+                    }
                 }
                 Button("Copy text") { UIPasteboard.general.string = doc.words[run].map(\.text).joined(separator: " ") }
                 Button("Correct word") {
+                    guard canEdit(run, in: doc) else { return }
                     speaker = nil
                     replacement = word.text
                     correcting = true
@@ -263,6 +295,7 @@ struct TranscriptPanel: View {
                 .disabled(run.count != 1)
                 if let index = word.speaker {
                     Button("Rename speaker") {
+                        guard canEdit(run, in: doc) else { return }
                         speaker = index
                         let names = store.all[word.mediaID]?.speakers ?? []
                         replacement = names.indices.contains(index) ? names[index] : ""
@@ -281,6 +314,7 @@ struct TranscriptPanel: View {
             TextField("Replacement", text: $replacement)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
+                guard canEdit(run, in: doc) else { return }
                 if let speaker {
                     model.renameSpeaker(mediaID: word.mediaID, speaker: speaker, to: replacement)
                 } else {
@@ -293,7 +327,14 @@ struct TranscriptPanel: View {
         }
     }
 
-    private func edit(_ perform: () -> Bool) {
+    // The engine resolves word indices against the live timeline, even for an already open menu.
+    private func canEdit(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> Bool {
+        model.isOpen && !model.isDragging && !progress.isRunning &&
+            selection == run && document?.id == doc.id && documentInput == input
+    }
+
+    private func edit(_ run: ClosedRange<Int>, in doc: TranscriptDocument, _ perform: () -> Bool) {
+        guard canEdit(run, in: doc) else { return }
         model.player.pause()
         if perform() { selection = nil }
         showError()
