@@ -45,10 +45,12 @@ enum CompositionBuilder {
             var blendLanes: [AVMutableCompositionTrack?] = [nil, nil]
             /// Each lane's motion-blurred clips one media frame behind, for optical flow; made when first needed.
             var previousLanes: [AVMutableCompositionTrack?] = [nil, nil]
-            var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
-            var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
+            // Audio lanes: 0 and 1 as above, for the first (or only) stream a clip plays; a clip playing several
+            // streams of its file (`Clip.allAudioStreams`) puts its k-th on lane `lane + 2k` (AudioStreams.swift).
+            var audioLanes: [Int: AVMutableCompositionTrack] = [:]
+            var mixes2: [Int: AVMutableAudioMixInputParameters] = [:]
             /// The clips with audio effects on each audio lane, for its effects tap.
-            var programs = [AudioLaneProgram(), AudioLaneProgram()]
+            var programs: [Int: AudioLaneProgram] = [:]
             // The mixer: fader times master, 0 when muted or soloed out (Mixer.swift).
             let trackGain = flat.mixGain(of: track)
             var lane = 0
@@ -82,18 +84,25 @@ enum CompositionBuilder {
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
+                // The file's sound track(s) the clip plays (`Clip.audioStream`; the first for older projects).
                 if trackGain > 0, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   flat.playsOwnSound(clip), let from = media.audio {
-                    if audioLanes[lane] == nil {
-                        audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                        let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }
-                        mix?.audioTimePitchAlgorithm = .spectral
-                        mixes2[lane] = mix
-                    }
-                    if let to = audioLanes[lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
-                       let mix = mixes2[lane] {
-                        let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: trackGain)
-                        programs[lane].add(clip, before: before, after: after, boost: boost)
+                   flat.playsOwnSound(clip) {
+                    for (k, source) in media.audio(for: clip).enumerated() {
+                        let l = lane + 2 * k
+                        if audioLanes[l] == nil,
+                           let made = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                            audioLanes[l] = made
+                            let mix = AVMutableAudioMixInputParameters(track: made)
+                            mix.audioTimePitchAlgorithm = .spectral
+                            mixes2[l] = mix
+                            programs[l] = AudioLaneProgram()
+                        }
+                        let reversedFrom = reversedCopy?.audio(stream: source.stream)
+                        if let to = audioLanes[l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
+                           let mix = mixes2[l] {
+                            let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: trackGain)
+                            programs[l]?.add(clip, before: before, after: after, boost: boost)
+                        }
                     }
                 }
             }
@@ -103,20 +112,21 @@ enum CompositionBuilder {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = previousLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
-                if let made = audioLanes[l] {
-                    if made.segments.isEmpty {
-                        composition.removeTrack(made)
-                    } else if let mix = mixes2[l] {
-                        // Only lanes with audio effects, gain over 1, pan or meters get a tap: the others cost
-                        // nothing extra.
-                        programs[l].pan = track.pan
-                        if let meters {
-                            programs[l].meters = meters
-                            programs[l].meterSlot = meters.slot()
-                        }
-                        if programs[l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
-                        mixes.append(mix)
+            }
+            for l in audioLanes.keys.sorted() {
+                guard let made = audioLanes[l] else { continue }
+                if made.segments.isEmpty {
+                    composition.removeTrack(made)
+                } else if let mix = mixes2[l], var program = programs[l] {
+                    // Only lanes with audio effects, gain over 1, pan or meters get a tap: the others cost
+                    // nothing extra.
+                    program.pan = track.pan
+                    if let meters {
+                        program.meters = meters
+                        program.meterSlot = meters.slot()
                     }
+                    if program.needsTap { mix.audioTapProcessor = AudioEffectsTap.make(program) }
+                    mixes.append(mix)
                 }
             }
         }

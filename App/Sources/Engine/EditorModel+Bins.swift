@@ -177,7 +177,8 @@ extension EditorModel {
     /// `track` when it fits (else the first unlocked track of its kind); a subclip plays its range. The clip is
     /// selected. False, with a message, when it can't go there.
     @discardableResult
-    func placeItem(_ id: UUID, at time: Time? = nil, track: UUID? = nil, mode: PlaceMode = .nearestFree) -> Bool {
+    func placeItem(_ id: UUID, at time: Time? = nil, track: UUID? = nil, mode: PlaceMode = .nearestFree,
+                   streams: AudioStreamLayout? = nil) -> Bool {
         let p = project
         guard let mediaID = p.panel.subclip(id)?.mediaID ?? p.mediaItem(id)?.id, let item = p.mediaItem(mediaID) else { return false }
         let kind: TrackKind = item.kind == .audio ? .audio : .video
@@ -190,7 +191,7 @@ extension EditorModel {
         var placed: Clip?
         let done = proEdit("Add clip") { p in
             p.matchFirstVideo(item)
-            placed = try p.insert(item: id, inTrack: target, at: start, mode: mode)
+            placed = try p.insert(item: id, inTrack: target, at: start, mode: mode, streams: streams)
         }
         if done, let placed { selection = placed.id }
         return done

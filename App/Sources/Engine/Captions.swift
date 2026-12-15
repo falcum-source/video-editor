@@ -12,8 +12,8 @@ final class CaptionProgress: ObservableObject {
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
 
-    /// The job going on, so it can be cancelled.
-    private var job: Task<[TranscribedWord], Error>?
+    /// Cancels the job going on.
+    private var cancelJob: (() -> Void)?
     /// Cancelled before its job had started (during the permission question).
     private(set) var isCancelled = false
     /// Which run a progress report belongs to: a late report from an earlier run is ignored.
@@ -29,8 +29,8 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach(_ job: Task<[TranscribedWord], Error>) {
-        self.job = job
+    func attach<T>(_ job: Task<T, Error>) {
+        cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
 
@@ -49,11 +49,11 @@ final class CaptionProgress: ObservableObject {
     func cancel() {
         guard isRunning else { return }
         isCancelled = true
-        job?.cancel()
+        cancelJob?()
     }
 
     func end() {
-        job = nil
+        cancelJob = nil
         isRunning = false
         fraction = 0
     }
@@ -61,10 +61,19 @@ final class CaptionProgress: ObservableObject {
 
 /// Listens to a timeline's sound with Apple's speech recogniser and gives back every word with its time on the
 /// timeline. The sound is mixed down piece by piece (as the timeline plays it, volumes and fades included) into
-/// temporary .m4a files. Cancel with the calling task.
+/// temporary WAV files, each checked for speech-like sound first (SpeechPresence.swift). Cancel with the calling
+/// task.
 enum TimelineTranscriber {
     enum Failure: LocalizedError {
         case notAllowed, unsupportedLanguage, unavailable, noSound, mixdownFailed, recognitionFailed
+        /// Everything listened to was silent (muted tracks, a muted clip, or nothing playing).
+        case silent
+        /// Sound that rises and falls like speech was heard, but the recogniser made out no words.
+        case speechNotRecognized(language: String)
+        /// The recogniser failed, with its reason.
+        case recognitionFailedBecause(String)
+        /// The language can't be recognised on this device, and the recognition server couldn't be reached.
+        case needsInternet(language: String)
 
         var errorDescription: String? {
             switch self {
@@ -75,8 +84,28 @@ enum TimelineTranscriber {
             case .noSound: return "There is no sound on the timeline to make captions from."
             case .mixdownFailed: return "Couldn't read the timeline's sound."
             case .recognitionFailed: return "Couldn't recognise the speech on the timeline."
+            case .silent:
+                return "Couldn't hear anything: the sound listened to is silent. Check that the voice's track and clip aren't muted, or pick the tracks to listen to."
+            case .speechNotRecognized(let language):
+                return "Something that sounds like speech was heard, but no \(language) words could be made out. Try listening only to the voice's track, turning the game sound down, or another language."
+            case .recognitionFailedBecause(let reason):
+                return "Speech recognition failed: \(reason)"
+            case .needsInternet(let language):
+                return "\(language) can't be recognised on this device without the internet. Connect to the internet and try again."
             }
         }
+    }
+
+    /// What listening found, besides the words: for telling the user why there were none.
+    struct Outcome {
+        var words: [TranscribedWord]
+        /// The speech check of everything mixed down (SpeechPresence.swift).
+        var presence: SpeechPresence
+        /// The language listened in (another region of the asked one when that one isn't offered).
+        var locale: Locale
+        var onDevice: Bool
+        /// The recogniser's last real failure (not "no speech"), if any piece failed.
+        var failure: Error?
     }
 
     /// Asks for speech recognition the first time. True when allowed.
@@ -91,21 +120,81 @@ enum TimelineTranscriber {
         }
     }
 
-    /// Recognition on the device has no length limit worth speaking of, but pieces still let the bar move. The
-    /// server's limit is about a minute.
-    static let onDevicePiece = Time(seconds: 120), serverPiece = Time(seconds: 55)
+    /// Recognition on the device has no hard length limit, but it can end a request at a long pause (game
+    /// recordings are mostly long pauses), so pieces are kept to about a minute there too. The server's limit is
+    /// about a minute.
+    static let onDevicePiece = Time(seconds: 60), serverPiece = Time(seconds: 55)
     static let overlap = Time(seconds: 2)
+
+    /// The recogniser for a language, and the language it is for: the one asked for where it is offered, else the
+    /// same language in another region ("en-BE" isn't offered: British English is), nil when none is.
+    static func makeRecognizer(for locale: Locale) -> (SFSpeechRecognizer, Locale)? {
+        func key(_ l: Locale) -> String { l.identifier.replacingOccurrences(of: "_", with: "-").lowercased() }
+        let supported = SFSpeechRecognizer.supportedLocales()
+        let wanted = key(locale)
+        if supported.contains(where: { key($0) == wanted }), let exact = SFSpeechRecognizer(locale: locale) {
+            return (exact, locale)
+        }
+        let language = String(wanted.split(separator: "-").first ?? "")
+        let same = supported.filter { key($0).split(separator: "-").first.map(String.init) == language }
+            .sorted { key($0) < key($1) }
+        // A neighbour's English, Dutch, French or German before the rest.
+        let preferred = ["en-gb", "en-us", "nl-nl", "fr-fr", "de-de", "es-es", "pt-pt", "it-it"]
+        let ordered = same.sorted { a, b in
+            (preferred.firstIndex(of: key(a)) ?? preferred.count) < (preferred.firstIndex(of: key(b)) ?? preferred.count)
+        }
+        for other in ordered {
+            if let r = SFSpeechRecognizer(locale: other) { return (r, other) }
+        }
+        // Not in the list, but the system makes one all the same.
+        return SFSpeechRecognizer(locale: locale).map { ($0, locale) }
+    }
+
+    /// The language's name for messages ("English (Belgium)").
+    static func name(of locale: Locale) -> String {
+        Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
+    }
 
     static func transcribe(_ built: BuiltTimeline, locale: Locale,
                            progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
+        let outcome = try await listen(built, locale: locale, progress: progress)
+        if outcome.words.isEmpty, let failure = explain(outcome) { throw failure }
+        return outcome.words
+    }
+
+    /// Why an outcome has no words, when it isn't simply that nobody spoke: everything silent, a recogniser that
+    /// failed, or speech-like sound it couldn't make out. nil when there are words, or no sign of speech.
+    static func explain(_ outcome: Outcome) -> Failure? {
+        guard outcome.words.isEmpty else { return nil }
+        if outcome.presence.seconds > 0, outcome.presence.isSilent { return .silent }
+        if let failure = outcome.failure {
+            let e = failure as NSError
+            if isNetwork(e) {
+                return outcome.onDevice ? .recognitionFailedBecause(e.localizedDescription) : .needsInternet(language: name(of: outcome.locale))
+            }
+            if let known = failure as? Failure { return known }
+            return .recognitionFailedBecause(e.localizedDescription)
+        }
+        if outcome.presence.mayHaveSpeech { return .speechNotRecognized(language: name(of: outcome.locale)) }
+        return nil
+    }
+
+    /// Listens to the timeline's sound piece by piece: mixed down as it plays, checked for speech-like sound (a
+    /// silent piece isn't sent to the recogniser), then recognised. A piece the device's recogniser fails on is
+    /// tried once more with Apple's server.
+    static func listen(_ built: BuiltTimeline, locale: Locale,
+                       progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
-        guard let recognizer = SFSpeechRecognizer(locale: locale) else { throw Failure.unsupportedLanguage }
-        guard recognizer.isAvailable else { throw Failure.unavailable }
+        guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
+        let recognizer = found.0, used = found.1
+        let onDevice = recognizer.supportsOnDeviceRecognition
+        guard recognizer.isAvailable else {
+            throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
+        }
         // The recogniser's answers come on this queue, not the main one.
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         recognizer.queue = queue
-        let onDevice = recognizer.supportsOnDeviceRecognition
 
         // A copy, so an edit made meanwhile can't change what is being mixed down.
         let asset = built.composition.copy() as? AVAsset ?? built.composition
@@ -118,67 +207,133 @@ enum TimelineTranscriber {
         defer { try? FileManager.default.removeItem(at: folder) }
 
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
+        var heard: [SpeechPresence] = []
         var done = 0.0
         var lastError: Error?
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
             let share = Double(chunk.range.duration.flicks) / total
-            let url = folder.appendingPathComponent("piece-\(i).m4a")
+            let url = folder.appendingPathComponent("piece-\(i).wav")
             // A quarter of a piece's share for mixing it down, the rest for listening to it.
-            try await mixDown(asset, mix: built.audioMix, range: chunk.range, to: url) { progress(done + share * 0.25 * $0) }
+            let samples = try await mixDown(asset, mix: built.audioMix, range: chunk.range, to: url) {
+                progress(done + share * 0.25 * $0)
+            }
             progress(done + share * 0.25)
-            do {
-                pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
-            } catch {
-                try Task.checkCancellation()
-                // A piece with no speech in it ends with an error too: it just has no words.
-                lastError = error
+            let presence = SpeechPresence.analyze(samples, sampleRate: listenRate)
+            heard.append(presence)
+            if presence.isSilent {
+                // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
+            } else {
+                do {
+                    pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
+                } catch {
+                    try Task.checkCancellation()
+                    var answer: [TranscribedWord] = []
+                    var failure: Error? = isNoSpeech(error) ? nil : error
+                    if onDevice, failure != nil {
+                        // The device's recogniser failed: Apple's server may do better (needs the internet).
+                        if let again = try? await recognize(url, with: recognizer, onDevice: false) {
+                            answer = again
+                            failure = nil
+                        }
+                        try Task.checkCancellation()
+                    }
+                    // A piece with no speech in it ends with an error too: it just has no words.
+                    if let failure { lastError = failure }
+                    pieces.append((chunk: chunk, words: answer))
+                }
             }
             try? FileManager.default.removeItem(at: url)
             done += share
             progress(done)
         }
-        let words = Project.mergeTranscriptions(pieces)
-        if words.isEmpty, let lastError, !isNoSpeech(lastError) { throw lastError }
-        return words
+        return Outcome(words: Project.mergeTranscriptions(pieces), presence: SpeechPresence.combined(heard), locale: used,
+                       onDevice: onDevice, failure: lastError)
     }
 
     // MARK: Steps
 
-    /// One stretch of the timeline's sound, mixed as it plays, into an .m4a file.
-    private static func mixDown(_ asset: AVAsset, mix: AVAudioMix, range: TimeRange, to url: URL,
-                                progress: @escaping (Double) -> Void) async throws {
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
-            throw Failure.mixdownFailed
-        }
-        session.outputURL = url
-        session.outputFileType = .m4a
-        session.timeRange = range.cm
-        session.audioMix = mix
-        try? FileManager.default.removeItem(at: url)
+    /// The rate pieces are mixed down at: plenty for speech, and what recognisers work at.
+    static let listenRate = 16_000.0
 
-        let poll = Task {
-            while !Task.isCancelled {
-                progress(Double(session.progress))
-                try? await Task.sleep(nanoseconds: 200_000_000)
+    /// One stretch of the timeline's sound, mixed as it plays (volumes, fades, effects, every audio track of the
+    /// composition), as mono samples at `listenRate`, written to a WAV file for the recogniser. Gives the samples
+    /// too, for the speech check. Read with AVAssetReader as export reads the sound, so the recogniser hears
+    /// exactly what an export would have.
+    private static func mixDown(_ asset: AVAsset, mix: AVAudioMix, range: TimeRange, to url: URL,
+                                progress: @escaping (Double) -> Void) async throws -> [Float] {
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else { throw Failure.noSound }
+        let reader: AVAssetReader
+        do { reader = try AVAssetReader(asset: asset) } catch { throw Failure.mixdownFailed }
+        reader.timeRange = range.cm
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: listenRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ])
+        output.audioMix = mix
+        // Speed changes keep the voice's pitch, as in the preview.
+        output.audioTimePitchAlgorithm = .spectral
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure.mixdownFailed }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? Failure.mixdownFailed }
+        let expected = max(1, range.duration.seconds * listenRate)
+        var samples: [Float] = []
+        samples.reserveCapacity(Int(expected) + 4096)
+        while let buffer = output.copyNextSampleBuffer() {
+            if Task.isCancelled {
+                reader.cancelReading()
+                throw CancellationError()
             }
-        }
-        defer { poll.cancel() }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously { done.resume() }
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            let count = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
+            guard count > 0 else { continue }
+            let start = samples.count
+            samples.append(contentsOf: repeatElement(0, count: count))
+            let status: OSStatus = samples.withUnsafeMutableBytes { bytes in
+                guard let base = bytes.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
+                                                  destination: base.advanced(by: start * MemoryLayout<Float>.size))
             }
-        } onCancel: {
-            session.cancelExport()
+            if status != kCMBlockBufferNoErr { samples.removeLast(count) }
+            progress(min(1, Double(samples.count) / expected))
         }
-        switch session.status {
-        case .completed: return
-        case .cancelled: throw CancellationError()
-        default:
+        guard reader.status == .completed else {
             try Task.checkCancellation()
-            throw session.error ?? Failure.mixdownFailed
+            throw reader.error ?? Failure.mixdownFailed
         }
+        try write(samples, to: url)
+        return samples
+    }
+
+    /// Mono samples at `listenRate` as a 16-bit WAV file (closed when this returns).
+    private static func write(_ samples: [Float], to url: URL) throws {
+        try? FileManager.default.removeItem(at: url)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: listenRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard !samples.isEmpty else { return }
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: listenRate, channels: 1, interleaved: false),
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = pcm.floatChannelData?[0] else { throw Failure.mixdownFailed }
+        pcm.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { source in
+            if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
+        }
+        try file.write(from: pcm)
     }
 
     /// Every word heard in a sound file, timed from the file's start.
@@ -229,9 +384,15 @@ enum TimelineTranscriber {
     }
 
     /// The recogniser's "no speech detected" (it reports silence as an error).
-    private static func isNoSpeech(_ error: Error) -> Bool {
+    static func isNoSpeech(_ error: Error) -> Bool {
         let e = error as NSError
         return e.domain == "kAFAssistantErrorDomain" && (e.code == 1110 || e.code == 203)
+    }
+
+    /// The recogniser couldn't reach Apple's server (a URL error, or one underneath its own).
+    static func isNetwork(_ e: NSError) -> Bool {
+        if e.domain == NSURLErrorDomain { return true }
+        return (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.domain == NSURLErrorDomain
     }
 }
 

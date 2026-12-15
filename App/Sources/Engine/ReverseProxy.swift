@@ -16,6 +16,14 @@ final class ReversedMedia {
         let audio: AVAssetTrack?
         /// Kept open: a track doesn't keep its file's asset alive.
         let assets: [AVURLAsset]
+        /// The reversed sound of every stream of a file with several (`audio` is the first's), by stream index.
+        var audioStreams: [AVAssetTrack?] = []
+
+        /// The reversed sound of a stream (AudioStreams.swift); nil when not made.
+        func audio(stream: Int) -> AVAssetTrack? {
+            if stream == 0 { return audio }
+            return audioStreams.indices.contains(stream) ? audioStreams[stream] : nil
+        }
     }
 
     private var copies: [UUID: Copy] = [:]
@@ -32,6 +40,13 @@ final class ReversedMedia {
             .appendingPathComponent("Cache", isDirectory: true).appendingPathComponent("Reversed", isDirectory: true)
         let base = (item.fileName as NSString).deletingPathExtension
         return (folder.appendingPathComponent(base + "-reversed.mov"), folder.appendingPathComponent(base + "-reversed.caf"))
+    }
+
+    /// Where the reversed sound of a stream goes: the first at `audio`, the others beside it ("-reversed-s2.caf").
+    static func audioURL(_ audio: URL, stream: Int) -> URL {
+        guard stream > 0 else { return audio }
+        let base = audio.deletingPathExtension().lastPathComponent
+        return audio.deletingLastPathComponent().appendingPathComponent(base + "-s\(stream + 1).caf")
     }
 }
 

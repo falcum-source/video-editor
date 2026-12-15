@@ -9,8 +9,10 @@ enum MediaTrimmer {
     /// The copy and how long it really plays. nil when passthrough can't make it, or when the copy doesn't hold
     /// everything up to `mustReach` (the end of the last use, in the copy's time); the caller then keeps the whole
     /// file.
+    /// `audioTracks`: how many sound tracks the copy must keep (a game recording's microphone and voice chat
+    /// too, AudioStreams.swift); one that keeps fewer isn't used.
     static func trim(_ source: URL, kind: MediaKind, range: TimeRange, mustReach: Time, into folder: URL,
-                     baseName: String) async -> (url: URL, duration: Time)? {
+                     baseName: String, audioTracks: Int = 0) async -> (url: URL, duration: Time)? {
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
             return nil
@@ -46,6 +48,13 @@ enum MediaTrimmer {
         guard let length = try? await copy.load(.duration), length.isNumeric, Time(length) >= mustReach else {
             try? FileManager.default.removeItem(at: url)
             return nil
+        }
+        if audioTracks > 1 {
+            let kept = (try? await copy.loadTracks(withMediaType: .audio).count) ?? 0
+            guard kept >= audioTracks else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
         }
         return (url, min(Time(length), range.duration))
     }
