@@ -172,6 +172,7 @@ extension Project {
         let length = item.kind == .image || item.kind == .title ? Project.stillDuration : item.duration
         let duration = max(frame, settings.frameRate.floor(length))
         var clip = Clip(mediaID: mediaID, start: start, duration: duration)
+        clip.transform.fit = settings.defaultFit
         if item.kind == .title {
             // A title placed again: the words and look of one already on the timeline.
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
