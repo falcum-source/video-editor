@@ -111,6 +111,12 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private let inFlight = DispatchSemaphore(value: Compositor.framesInFlight)
     /// Frame times for the playback overlay (`PlayerEngine.stats`).
     let stats = RenderStats()
+    /// Takes drawn frames for the colour scopes while a scope panel is open (`EditorModel.showScopes`).
+    var scopeTap: ScopeTap? {
+        get { lock.withLock { tap } }
+        set { lock.withLock { tap = newValue } }
+    }
+    private var tap: ScopeTap?
 
     private var cancelCount: Int {
         lock.lock(); defer { lock.unlock() }
@@ -137,6 +143,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 self.finisher.async {
                     request.finish(withComposedVideoFrame: source)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.scopeTap?.offer(source, context: self.context)
                 }
                 return
             }
@@ -175,6 +182,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     _ = try task.waitUntilCompleted()
                     request.finish(withComposedVideoFrame: output)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.scopeTap?.offer(output, context: self.context)
                 } catch {
                     request.finish(with: error)
                 }
@@ -229,7 +237,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
-            picture = Compositor.adjust(picture, clip.color)
+            picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime)
             // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
             if !clip.masks.isEmpty {
                 picture = MaskRenderer.apply(clip.masks, to: picture,
@@ -320,8 +328,9 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         }
     }
 
-    /// A clip's colour correction. Nothing is done for the identity.
-    static func adjust(_ picture: CIImage, _ c: ColorAdjustment) -> CIImage {
+    /// A clip's colour: the basic correction, then its look and grade (`ColorGradeRenderer`, keyframes read at
+    /// `sourceTime`). Nothing is done for the identity.
+    static func adjust(_ picture: CIImage, _ c: ColorAdjustment, sourceTime: Time = .zero) -> CIImage {
         var out = picture
         if c.exposure != 0 {
             out = out.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: c.exposure])
@@ -338,7 +347,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 "inputTargetNeutral": CIVector(x: 6500, y: 0),
             ])
         }
-        return out.cropped(to: picture.extent)
+        return ColorGradeRenderer.apply(out.cropped(to: picture.extent), c, sourceTime: sourceTime)
     }
 
     /// Sizes a picture to the frame by the clip's fit mode, then applies the clip's own scale, turn and position.
