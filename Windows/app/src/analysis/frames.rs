@@ -262,7 +262,7 @@ impl Gray {
 
     /// Rec. 709 luma of an RGBA picture.
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Gray {
-        let data = rgba.chunks_exact(4).map(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32).collect();
+        let data = rgba.as_chunks::<4>().0.iter().map(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32).collect();
         Gray { width: width as usize, height: height as usize, data }
     }
 

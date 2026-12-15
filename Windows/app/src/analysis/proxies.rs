@@ -605,7 +605,7 @@ mod tests {
     impl ProxyMaker for FakeMaker {
         fn traits(&self, source: &Path) -> AnalysisResult<VideoTraits> {
             let big = source.to_string_lossy().contains("4k");
-            Ok(VideoTraits::new(if big { 3840 } else { 1280 }, if big { 2160 } else { 720 }, 30.0, VideoCodecFamily::Hevc))
+            Ok(VideoTraits::new(if big { 3840 } else { 1920 }, if big { 2160 } else { 1080 }, 30.0, VideoCodecFamily::Hevc))
         }
         fn make(&self, source: &Path, _: &VideoTraits, _: u32, destination: &Path, cancel: &Cancel, progress: &mut dyn FnMut(f64)) -> AnalysisResult<()> {
             if source.to_string_lossy().contains("bad") { return Err(AnalysisError::Unreadable("bad".into())); }
@@ -644,7 +644,7 @@ mod tests {
         manager.wait_idle();
         assert_eq!(maker.made.load(Ordering::SeqCst), 2);
         assert!(manager.status(sources[0].id).is_ready() && manager.status(sources[2].id).is_ready());
-        assert_eq!(manager.status(sources[1].id), ProxyStatus::None, "1280 × 720 isn't heavy");
+        assert_eq!(manager.status(sources[1].id), ProxyStatus::None, "1920 × 1080 isn't heavy");
         assert_eq!(manager.status(sources[3].id), ProxyStatus::Failed);
         assert!(woken.load(Ordering::SeqCst) > 0);
         let file = manager.preview_file(sources[0].id).unwrap();

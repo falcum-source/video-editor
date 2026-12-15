@@ -58,7 +58,6 @@ pub struct ProjectsScreen {
     settings: Option<SettingsDraft>,
     error: Option<String>,
     picked: Option<Receiver<Option<PathBuf>>>,
-    show_shortcuts: bool,
     show_about: bool,
 }
 
@@ -84,14 +83,14 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_shortcuts: false, show_about: false }
+            picked: None, show_about: false }
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
 
     fn reload(&mut self, store: &Store) { self.projects = store.list().into_iter().map(Entry::read).collect(); }
 
-    pub fn ui(&mut self, ctx: &egui::Context, store: &Store) -> Go {
+    pub fn ui(&mut self, ctx: &egui::Context, store: &Store, blocked: bool) -> Go {
         let mut go = Go::Stay;
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
@@ -102,8 +101,9 @@ impl ProjectsScreen {
             }
         }
         let modal = self.deleting.is_some() || self.settings.is_some();
-        let used = shortcuts::pressed(&ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || modal);
-        let used: Vec<_> = used.into_iter().filter(|s| matches!(s.action, Action::NewProject | Action::OpenProject | Action::FullScreen | Action::Shortcuts)).collect();
+        let used = shortcuts::pressed(&shortcuts::current(), &ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || modal || blocked);
+        let used: Vec<_> = used.into_iter().filter(|s| matches!(s.action, Action::NewProject | Action::OpenProject | Action::FullScreen
+            | Action::Shortcuts | Action::Exit)).collect();
         shortcuts::consume(ctx, &used);
         let mut actions: Vec<Action> = used.iter().map(|s| s.action).collect();
         egui::TopBottomPanel::top("projects-menu").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
@@ -117,7 +117,8 @@ impl ProjectsScreen {
                     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
-                Action::Shortcuts => self.show_shortcuts = true,
+                Action::ImportProject => go = Go::ImportProject,
+                Action::Shortcuts => go = Go::ShowShortcuts,
                 Action::About => self.show_about = true,
                 _ => {}
             }
@@ -142,7 +143,6 @@ impl ProjectsScreen {
             });
         self.confirm_delete(ctx, store);
         self.settings_window(ctx, store);
-        menu::shortcuts_window(ctx, &mut self.show_shortcuts);
         menu::about_window(ctx, &mut self.show_about);
         go
     }
@@ -157,12 +157,16 @@ impl ProjectsScreen {
                 ui.label(RichText::new("Start").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::plain_button(ui, &format!("{}  Open…", icons::FOLDER), &format!("Open a project ({})", shortcuts::text(Action::OpenProject)), true)
-                    .on_hover_text(format!("Open a project file ({})", shortcuts::text(Action::OpenProject))).clicked() {
+                if widgets::plain_button(ui, "Import project…", "Import project", true)
+                    .on_hover_text("Bring in a timeline from Final Cut Pro (FCPXML), Premiere (XML) or an EDL as a new project").clicked() {
+                    go = Some(Go::ImportProject);
+                }
+                if widgets::plain_button(ui, &format!("{}  Open…", icons::FOLDER), "Open a project", true)
+                    .on_hover_text(shortcuts::tip("Open a project file", Action::OpenProject)).clicked() {
                     self.ask_for_project(ctx, store);
                 }
                 if widgets::accent_button(ui, &format!("{}  New project", icons::PLUS), "New project", true)
-                    .on_hover_text(format!("A new, empty project ({})", shortcuts::text(Action::NewProject))).clicked() {
+                    .on_hover_text(shortcuts::tip("A new, empty project", Action::NewProject)).clicked() {
                     go = Some(Go::NewProject);
                 }
             });

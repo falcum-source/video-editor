@@ -216,8 +216,8 @@ impl MfFrameSource {
             for y in 0..ch as usize {
                 let src = scan0.offset(pitch as isize * (y + cy as usize) as isize + cx as isize * 4);
                 let line = std::slice::from_raw_parts(src, cw as usize * 4);
-                for (d, s) in rgba[y * cw as usize * 4..(y + 1) * cw as usize * 4].chunks_exact_mut(4).zip(line.chunks_exact(4)) {
-                    d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+                for (d, s) in rgba[y * cw as usize * 4..(y + 1) * cw as usize * 4].as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
+                    *d = [s[2], s[1], s[0], 255];
                 }
             }
         }
@@ -347,8 +347,8 @@ impl SoundSource for MfSoundSource {
                 let (mut data, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
                 buffer.Lock(&mut data, None, Some(&mut len)).map_err(unreadable(&self.path))?;
                 let out: Vec<f32> = if data.is_null() { vec![] } else {
-                    std::slice::from_raw_parts(data as *const u8, len as usize).chunks_exact(4)
-                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+                    std::slice::from_raw_parts(data as *const u8, len as usize).as_chunks::<4>().0.iter()
+                        .map(|b| f32::from_le_bytes(*b)).collect()
                 };
                 let _ = buffer.Unlock();
                 out
