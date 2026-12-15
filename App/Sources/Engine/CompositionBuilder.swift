@@ -141,10 +141,15 @@ enum CompositionBuilder {
             guard let item = project.mediaItem(clip.mediaID) else { return nil }
             let source: FrameLayer.Source
             switch item.kind {
-            case .image: source = .still(library.url(item))
+            case .image:
+                if let animation = item.animation, animation.isAnimated {
+                    source = .animated(library.url(item), animation)
+                } else {
+                    source = .still(library.url(item))
+                }
             case .title:
                 guard let title = clip.title else { return nil }
-                source = .title(title)
+                source = clip.graphic.map { FrameLayer.Source.graphic($0, title) } ?? .title(title)
             case .video:
                 guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
                 source = .track(id, orientation: Compositor.orientation(media.preferredTransform))

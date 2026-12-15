@@ -25,6 +25,9 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     public var height: Int
     public var frameRate: FrameRate?
     public var hasAudio: Bool
+    /// For a moving picture (an animated GIF, APNG or WebP): its frames' timing. nil for a still picture and
+    /// everything else (StillAnimation.swift). Optional, so older files decode without it.
+    public var animation: StillAnimation? = nil
 
     public init(id: UUID = UUID(), name: String, kind: MediaKind, fileName: String, duration: Time,
                 width: Int = 0, height: Int = 0, frameRate: FrameRate? = nil, hasAudio: Bool = false) {
@@ -136,6 +139,9 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var multicamAngle: Int? = nil
     /// Steadies the picture before its transform (Stabilize.swift); nil: not stabilised.
     public var stabilization: Stabilization? = nil
+    /// For a graphic (a title clip drawn as shapes, Graphics.swift): its shapes, drawn under the title's words.
+    /// nil for every other clip.
+    public var graphic: GraphicContent? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -162,6 +168,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case speedRamp, reversed, freeze, slowMotionQuality
         case multicamAngle
         case stabilization
+        case graphic
     }
 
     public init(from decoder: Decoder) throws {
@@ -193,6 +200,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
         multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
         stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
+        graphic = try c.decodeIfPresent(GraphicContent.self, forKey: .graphic)
     }
 
     public var end: Time { start + duration }
