@@ -32,7 +32,7 @@ struct ProjectRecovery: Identifiable, Hashable {
             let index = VersionKeeper.readIndex(versionsFolder)
             // A folder with no project file and no versions is no project (something else left it there).
             if health == .missing && index.versions.isEmpty { continue }
-            let found = index.newestReadable { try? Data(contentsOf: versionsFolder.appendingPathComponent($0.fileName)) }
+            let found = index.newestReadable { try? readVersion($0, in: versionsFolder) }
             let summaryName = (try? Data(contentsOf: entry.appendingPathComponent("summary.json")))
                 .flatMap { try? SummaryFile.decode($0) }?.name
             out.append(ProjectRecovery(id: id, name: summaryName ?? found?.project.name, health: health,
@@ -45,6 +45,15 @@ struct ProjectRecovery: Identifiable, Hashable {
         case changed
 
         var errorDescription: String? { "This project changed since the recovery check. Its files were left alone." }
+    }
+
+    // A changed but decodable file must not hide an older intact version during the scan.
+    private static func readVersion(_ version: ProjectVersion, in folder: URL) throws -> Data {
+        let data = try Data(contentsOf: folder.appendingPathComponent(version.fileName))
+        guard data.count == version.byteCount, VersionIndex.fingerprint(data) == version.fingerprint else {
+            throw Failure.changed
+        }
+        return data
     }
 
     // Only an absent file counts as missing. A locked device or a temporary read failure must never
@@ -68,10 +77,7 @@ struct ProjectRecovery: Identifiable, Hashable {
         NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
             outcome = Result {
                 let versions = directory.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
-                let data = try Data(contentsOf: versions.appendingPathComponent(version.fileName))
-                guard data.count == version.byteCount, VersionIndex.fingerprint(data) == version.fingerprint else {
-                    throw Failure.changed
-                }
+                let data = try Self.readVersion(version, in: versions)
                 var project = try ProjectFile.decode(data)
                 project.id = self.id
                 let restored = try ProjectFile.encode(project)

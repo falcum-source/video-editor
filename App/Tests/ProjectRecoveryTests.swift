@@ -53,6 +53,32 @@ final class ProjectRecoveryTests: XCTestCase {
         try ProjectFile.encode(Project(name: "Different")).write(to: versions.appendingPathComponent(version.fileName))
         XCTAssertThrowsError(try notice.recover(in: root))
         XCTAssertEqual(try Data(contentsOf: file), damaged)
+        let refreshed = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        XCTAssertFalse(refreshed.canRecover)
+    }
+
+    func testScanSkipsChangedNewestVersionAndRestoresOlderCopy() throws {
+        try damaged.write(to: file)
+        let indexURL = versions.appendingPathComponent(VersionIndex.indexFileName)
+        var index = try VersionIndex.decode(Data(contentsOf: indexURL))
+        let older = try XCTUnwrap(index.newest)
+        var newer = project
+        newer.name = "New edit"
+        let expected = try ProjectFile.encode(newer)
+        let newest = ProjectVersion(name: "Auto-save", kind: .automatic, created: older.created.addingTimeInterval(60),
+                                    project: newer, byteCount: expected.count, fingerprint: VersionIndex.fingerprint(expected))
+        index.add(newest)
+        try index.encoded().write(to: indexURL)
+        // A valid project of the same size still has to match the saved fingerprint.
+        newer.name = "Bad edit"
+        let changed = try ProjectFile.encode(newer)
+        XCTAssertEqual(changed.count, expected.count)
+        try changed.write(to: versions.appendingPathComponent(newest.fileName))
+
+        let notice = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        XCTAssertEqual(notice.version, older)
+        try notice.recover(in: root)
+        XCTAssertEqual(try ProjectFile.decode(Data(contentsOf: file)), project)
     }
 
     func testRestoresMissingAndDamagedFilesAndKeepsDamagedBytes() throws {
