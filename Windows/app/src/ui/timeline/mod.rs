@@ -12,10 +12,12 @@ mod key_lines;
 pub use draw::marker_colour;
 pub mod geometry;
 mod profile;
+pub mod readouts;
 pub use profile::note_whole_frame;
-pub mod thumbs;
+pub(super) mod thumbs;
 
 use super::media_bin::MediaDrag;
+use super::templates_panel::TemplateDrag;
 use super::clipboard::Clipboard;
 use super::multi_select;
 use super::shortcuts::{self, Action};
@@ -272,16 +274,8 @@ impl Timeline {
             p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         }
         if let (Some(text), Some(pos)) = (&self.readout, ui.input(|i| i.pointer.latest_pos())) {
-            // A dark pill by the pointer: the tool's word in grey, then the timecodes, the change in the accent.
-            let mut job = egui::text::LayoutJob::default();
-            let (word, before, last) = readout_parts(text);
-            if let Some(w) = word {
-                job.append(w, 0.0, egui::text::TextFormat { font_id: theme::bold(theme::LABEL_SIZE), color: theme::TEXT_DIM, valign: egui::Align::Center, ..Default::default() });
-            }
-            if let Some(b) = before {
-                job.append(b, 8.0, egui::text::TextFormat { font_id: theme::timecode(theme::TEXT_SIZE), color: theme::TEXT, valign: egui::Align::Center, ..Default::default() });
-            }
-            job.append(last, 8.0, egui::text::TextFormat { font_id: theme::timecode(theme::TEXT_SIZE), color: theme::ACCENT, valign: egui::Align::Center, ..Default::default() });
+            // A dark pill by the pointer, the words in even-width digits.
+            let job = egui::text::LayoutJob::simple_singleline(text.clone(), theme::timecode(theme::TEXT_SIZE), theme::TEXT);
             let galley = painter.layout_job(job);
             let at = egui::pos2((pos.x + 16.0).min(whole.max.x - galley.size().x - 14.0), (areas.ruler.max.y + 6.0).max(pos.y - 32.0));
             let r = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(9.0, 5.0));
@@ -541,6 +535,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
+                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -569,6 +564,7 @@ impl Timeline {
                 if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
                     let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::moving(rate, c.start, *from)); }
             }
             Drag::Trim { clip, part, ripple, points } => {
                 let s = snapped(points);
@@ -601,15 +597,13 @@ impl Timeline {
                 let offset = rate.snap(*origin - at);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
-                self.readout = Some(format!("Slip  {}", signed_timecode(rate, -offset)));
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::slipping(rate, -offset, c)); }
             }
             Drag::Slide { clip, origin } => {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
-                if let Some(c) = editor.project().clip(clip) {
-                    self.readout = Some(format!("Slide  {}  {}", rate.timecode(c.start), signed_timecode(rate, offset)));
-                }
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::sliding(rate, offset, c)); }
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -743,6 +737,17 @@ impl Timeline {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if response.dnd_hover_payload::<TemplateDrag>().is_some() && areas.lanes.contains(pos) {
+            ui.painter().with_clip_rect(areas.lanes).line_segment(
+                [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
+            if areas.lanes.contains(pos) {
+                let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
+                super::templates_panel::add(editor, drag.template, &drag.options, time, drag.nest);
+            }
         }
         if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
             if !areas.lanes.contains(pos) { return; }
@@ -928,20 +933,12 @@ impl Timeline {
     }
 }
 
-/// A readout ("Roll  00:00:04:12  +00:00:00:05") in its three parts: the tool's word, the timecode, and the
-/// change (the last part, drawn in the accent). Parts are two spaces apart; the word and the timecode may be missing.
-fn readout_parts(text: &str) -> (Option<&str>, Option<&str>, &str) {
-    let (word, numbers) = match text.split_once("  ") {
-        Some((w, rest)) if w.chars().next().is_some_and(|c| c.is_alphabetic()) => (Some(w), rest),
-        _ => (None, text),
-    };
-    match numbers.rsplit_once("  ") {
-        Some((before, last)) => (word, Some(before), last),
-        None => (word, None, numbers),
-    }
-}
-
 impl Timeline {
+    /// For the build's screenshot of the snap marker: a snap shown at the second clip's start.
+    pub fn set_up_snap_demo(&mut self, editor: &Editor) {
+        self.snap_line = editor.project().tracks.iter().flat_map(|t| &t.clips).nth(1).map(|c| c.start);
+    }
+
     /// For the build's screenshot of the headers: V2 folded and coloured, A1 armed and soloed.
     pub fn set_up_header_demo(&mut self, editor: &mut Editor) {
         let p = editor.project();
@@ -1024,14 +1021,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readouts_split_into_word_timecode_and_change() {
-        assert_eq!(readout_parts("Roll  00:00:04:12  +00:00:00:05"), (Some("Roll"), Some("00:00:04:12"), "+00:00:00:05"));
-        assert_eq!(readout_parts("Ripple in  00:00:01:00  -00:00:00:02"), (Some("Ripple in"), Some("00:00:01:00"), "-00:00:00:02"));
-        assert_eq!(readout_parts("Slip  +00:00:00:03"), (Some("Slip"), None, "+00:00:00:03"));
-        assert_eq!(readout_parts("00:00:04:12  +00:00:00:05"), (None, Some("00:00:04:12"), "+00:00:00:05"));
-    }
-
-    #[test]
     fn every_tool_has_its_own_key() {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
         assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
@@ -1039,7 +1028,4 @@ mod tests {
 }
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
-fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String {
-    let code = rate.timecode(Time(delta.0.abs()));
-    match delta.0 { 0 => code, d if d > 0 => format!("+{code}"), _ => format!("-{code}") }
-}
+fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String { readouts::signed(rate, delta) }

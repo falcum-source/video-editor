@@ -120,21 +120,26 @@ pub fn state(a: &TitleAnimation, time: Time, clip_duration: Time, words: usize) 
 pub fn animate(img: &Image, s: &TitleState, font_size: f32) -> Image {
     if s.is_at_rest() { return img.clone(); }
     if s.opacity <= 0.001 || s.scale <= 0.001 { return Image::new(img.width, img.height); }
-    // The middle of the words: the middle of the box round everything the picture covers.
-    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-    for y in 0..img.height {
-        for x in 0..img.width {
-            if img.at(x, y)[3] > 0.004 { x0 = x0.min(x); x1 = x1.max(x + 1); y0 = y0.min(y); y1 = y1.max(y + 1); }
-        }
-    }
-    if x0 >= x1 { return img.clone(); }
-    let (mx, my) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+    let Some(centre) = words_centre(img) else { return img.clone() };
+    let (mx, my) = centre;
     let (k, dy, a) = (s.scale as f32, s.offset_y as f32 * font_size, s.opacity as f32);
     Image::generate(img.width, img.height, |x, y| {
         let sx = (x as f32 + 0.5 - mx) / k + mx;
         let sy = (y as f32 + 0.5 - my - dy) / k + my;
         img.sample_clear(sx, sy).map(|v| v * a)
     })
+}
+
+/// The middle of the words: the middle of the box round everything the picture covers. None for an empty picture.
+/// (Found once per title by the GPU renderer, which moves the title's kept picture by it.)
+pub fn words_centre(img: &Image) -> Option<(f32, f32)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if img.at(x, y)[3] > 0.004 { x0 = x0.min(x); x1 = x1.max(x + 1); y0 = y0.min(y); y1 = y1.max(y + 1); }
+        }
+    }
+    (x0 < x1).then(|| ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0))
 }
 
 #[cfg(test)]

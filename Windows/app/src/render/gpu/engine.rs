@@ -163,7 +163,7 @@ impl Engine {
     }
 
     fn pipeline(&mut self, entry: &'static str) -> &wgpu::ComputePipeline {
-        let output = matches!(entry, "encode" | "nv12");
+        let output = matches!(entry, "encode" | "nv12" | "p010");
         let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
         let device = &self.device;
         self.pipelines.entry(entry).or_insert_with(|| {
@@ -466,6 +466,28 @@ impl Engine {
         let read = self.read_buffer(&buffer, size);
         out.clear();
         out.extend_from_slice(&read[..bytes as usize]);
+    }
+
+    /// The export's P010 of a float canvas (10 bits, video range): Rec. 709 (`mode` 0), or BT.2020 PQ (1) or HLG
+    /// (2), as `export::picture::to_p010` and `to_p010_hdr` make it. Width and height even. Waits for it.
+    pub fn p010(&mut self, canvas: Tex, mode: u32, out: &mut Vec<u16>) {
+        self.flush();
+        let (w, h) = self.size(canvas);
+        let values = (w * h * 3 / 2) as usize;
+        let luma_words = w * h / 2;
+        let words = (values as u32).div_ceil(2);
+        let size = (words as u64 * 4).max(4);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render p010"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let groups = words.div_ceil(64);
+        let (gx, gy) = (groups.min(65535), groups.div_ceil(65535));
+        let params = Params::new().u(0, w).u(1, h).u(2, luma_words).u(3, words).u(4, mode);
+        self.output_pass("p010", self.view(canvas).clone(), None, Some(&buffer), params, (gx, gy));
+        let read = self.read_buffer(&buffer, size);
+        out.clear();
+        out.extend(read.as_chunks::<2>().0.iter().take(values).map(|b| u16::from_le_bytes(*b)));
     }
 
     fn read_buffer(&self, src: &wgpu::Buffer, size: u64) -> Vec<u8> {

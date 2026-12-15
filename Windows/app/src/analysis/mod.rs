@@ -31,6 +31,7 @@ pub mod sound_signal;
 pub mod sound_sync;
 pub mod speech;
 pub mod stabilize;
+pub mod transcripts;
 pub mod tracking;
 
 #[cfg(windows)]

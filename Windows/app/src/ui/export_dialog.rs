@@ -27,19 +27,21 @@ const WIDTH: f32 = 460.0;
 /// The sizes offered. Each named size is the length of the picture's short side, so a portrait project exported
 /// at "1080p" is 1080×1920, as phones label it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SizePreset { Project, Uhd, Hd, Sd }
+pub enum SizePreset { Project, Uhd, Hd, Sd, Vertical, Square }
 
 impl SizePreset {
-    const ALL: [SizePreset; 4] = [SizePreset::Project, SizePreset::Uhd, SizePreset::Hd, SizePreset::Sd];
+    const ALL: [SizePreset; 6] = [SizePreset::Project, SizePreset::Uhd, SizePreset::Hd, SizePreset::Sd, SizePreset::Vertical, SizePreset::Square];
 
     fn name(self) -> &'static str {
-        match self { SizePreset::Project => "Project size", SizePreset::Uhd => "4K", SizePreset::Hd => "1080p", SizePreset::Sd => "720p" }
+        match self { SizePreset::Project => "Project size", SizePreset::Uhd => "4K", SizePreset::Hd => "1080p", SizePreset::Sd => "720p", SizePreset::Vertical => "Vertical 9:16", SizePreset::Square => "Square 1:1" }
     }
 
     /// The exported size for a project of `width`×`height`: the same shape, its short side scaled to the preset's,
     /// in even numbers (encoders only take even sizes), 16 to 8192 pixels.
     pub fn size_for(self, width: u32, height: u32) -> (u32, u32) {
-        let short = match self { SizePreset::Project => return (even(width as f64), even(height as f64)), SizePreset::Uhd => 2160.0, SizePreset::Hd => 1080.0, SizePreset::Sd => 720.0 };
+        // Phone shapes: the picture is placed inside the frame as each clip's Fit says (bars where the shape differs).
+        match self { SizePreset::Vertical => return (1080, 1920), SizePreset::Square => return (1080, 1080), _ => {} }
+        let short = match self { SizePreset::Project => return (even(width as f64), even(height as f64)), SizePreset::Uhd => 2160.0, SizePreset::Hd => 1080.0, SizePreset::Sd => 720.0, _ => unreachable!() };
         let (w, h) = (width.max(1) as f64, height.max(1) as f64);
         if w >= h { (even(w * short / h), even(short)) } else { (even(short), even(h * short / w)) }
     }
@@ -96,12 +98,17 @@ const RATES: [(FrameRate, &str); 8] = [
 ];
 
 /// Ready-made sets of choices, as desktop editors offer them.
-const PRESETS: [(&str, SizePreset, Quality, Codec); 5] = [
-    ("Match project (high quality)", SizePreset::Project, Quality::High, Codec::H264),
-    ("YouTube 4K", SizePreset::Uhd, Quality::High, Codec::Hevc),
-    ("YouTube 1080p", SizePreset::Hd, Quality::High, Codec::H264),
-    ("Social 1080p (smaller)", SizePreset::Hd, Quality::Medium, Codec::H264),
-    ("Draft 720p", SizePreset::Sd, Quality::Small, Codec::H264),
+struct Preset { name: &'static str, size: SizePreset, quality: Quality, codec: Codec, container: Container }
+
+const PRESETS: [Preset; 8] = [
+    Preset { name: "Match project (high quality)", size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "YouTube 4K", size: SizePreset::Uhd, quality: Quality::High, codec: Codec::Hevc, container: Container::Mp4 },
+    Preset { name: "YouTube 1080p", size: SizePreset::Hd, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "TikTok / Reels / Shorts 9:16", size: SizePreset::Vertical, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "Instagram square 1:1", size: SizePreset::Square, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "Social 1080p (smaller)", size: SizePreset::Hd, quality: Quality::Medium, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "Master for other editors (MOV, project size)", size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, container: Container::Mov },
+    Preset { name: "Draft 720p", size: SizePreset::Sd, quality: Quality::Small, codec: Codec::H264, container: Container::Mp4 },
 ];
 
 /// Seconds between key frames offered (0: the encoder chooses).
@@ -123,14 +130,26 @@ impl Spec {
 enum Stage {
     Choosing,
     /// Windows' Save dialog is open, on a thread of its own so the window keeps drawing.
-    Saving(Receiver<Option<PathBuf>>, Spec),
+    /// `true`: the file is for the queue, not for exporting now.
+    Saving(Receiver<Option<PathBuf>>, Spec, bool),
     Running { job: ExportJob, output: PathBuf, started: Instant, cancelling: bool },
     Done { output: PathBuf, missing: Vec<String>, encoder: Option<String> },
     Failed(String),
 }
 
+/// An export waiting its turn: the project as it was when it was queued, so editing on doesn't change it.
+struct Queued { project: Project, media: PathBuf, spec: Spec, output: PathBuf }
+
+/// What the choices window asks of the queue.
+#[derive(Default)]
+struct QueueAsk { start: bool, clear: bool }
+
 #[derive(Default)]
 pub struct ExportDialog {
+    /// Exports to run one after the other (Add to queue, then Start queue).
+    queue: std::collections::VecDeque<Queued>,
+    /// What the queue's earlier exports came to: the file and why it failed, if it did.
+    log: Vec<(PathBuf, Option<String>)>,
     choice: Choice,
     /// None while the window is closed.
     stage: Option<Stage>,
@@ -166,18 +185,24 @@ impl ExportDialog {
         let mut next: Option<Option<Stage>> = None;
         let mut choice = self.choice;
         let encoders = &self.encoders;
+        let (queue, log) = (&mut self.queue, &mut self.log);
+        let mut ask = QueueAsk::default();
         let running = matches!(stage, Stage::Running { .. } | Stage::Saving(..));
         let modal = egui::Modal::new(egui::Id::new("export-dialog"))
             .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {
-                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, encoders, None),
-                    Stage::Saving(rx, spec) => {
-                        let spec = *spec;
-                        choosing(ui, ctx, editor, &mut choice, encoders, Some("Choosing where to save…"));
+                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, encoders, None, queue.len(), &mut ask),
+                    Stage::Saving(rx, spec, to_queue) => {
+                        let (spec, to_queue) = (*spec, *to_queue);
+                        choosing(ui, ctx, editor, &mut choice, encoders, Some("Choosing where to save…"), queue.len(), &mut ask);
                         if let Ok(picked) = rx.try_recv() {
                             next = Some(Some(match picked {
+                                Some(output) if to_queue => {
+                                    queue.push_back(snapshot(editor, spec, with_extension(output, spec.extension())));
+                                    Stage::Choosing
+                                }
                                 Some(output) => start(editor, spec, with_extension(output, spec.extension())),
                                 None => Stage::Choosing,
                             }));
@@ -185,25 +210,37 @@ impl ExportDialog {
                     }
                     Stage::Running { job, output, started, cancelling } => {
                         if let Some(result) = job.is_done() {
-                            next = Some(match result {
-                                Ok(()) => Some(Stage::Done { output: output.clone(), missing: job.missing_files(), encoder: job.encoder() }),
-                                // A cancelled export goes back to the choices, to try again or close.
-                                Err(_) if *cancelling => Some(Stage::Choosing),
-                                Err(e) => Some(Stage::Failed(e)),
-                            });
+                            // Cancelling stops the whole queue; otherwise the next export starts by itself.
+                            if *cancelling { queue.clear(); }
+                            if !*cancelling && !queue.is_empty() {
+                                log.push((output.clone(), result.err()));
+                                next = queue.pop_front().map(|q| Some(launch(q)));
+                            } else {
+                                next = Some(match result {
+                                    Ok(()) => Some(Stage::Done { output: output.clone(), missing: job.missing_files(), encoder: job.encoder() }),
+                                    // A cancelled export goes back to the choices, to try again or close.
+                                    Err(_) if *cancelling => Some(Stage::Choosing),
+                                    Err(e) => Some(Stage::Failed(e)),
+                                });
+                            }
                         } else {
-                            progress(ui, editor, job, output, *started, cancelling);
+                            progress(ui, editor, job, output, *started, cancelling, queue.len());
                             ctx.request_repaint_after(PROGRESS_REDRAW);
                         }
                     }
-                    Stage::Done { output, missing, encoder } => next = done(ui, output, missing, encoder.as_deref()),
+                    Stage::Done { output, missing, encoder } => next = done(ui, output, missing, encoder.as_deref(), log),
                     Stage::Failed(message) => next = failed(ui, message),
                 }
             });
         self.choice = choice;
+        if ask.clear { self.queue.clear(); }
+        if ask.start {
+            if let Some(q) = self.queue.pop_front() { self.log.clear(); self.stage = Some(launch(q)); ctx.request_repaint(); return; }
+        }
         // Escape or a click beside the window closes it, but never while the export runs: that needs Cancel.
         if modal.should_close() && !running && next.is_none() { next = Some(None); }
         if let Some(n) = next {
+            if n.is_none() || matches!(n, Some(Stage::Choosing)) { self.log.clear(); }
             self.stage = n;
             ctx.request_repaint();
         }
@@ -224,7 +261,7 @@ fn part_range(part: Part, editor: &Editor) -> Option<TimeRange> {
 /// The choices. `busy` (the Save dialog is open) shows why the buttons are off. Gives the next stage when the
 /// person moves on.
 fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mut Choice, encoders: &[EncoderInfo],
-            busy: Option<&str>) -> Option<Option<Stage>> {
+            busy: Option<&str>, queued: usize, ask: &mut QueueAsk) -> Option<Option<Stage>> {
     let p = editor.root_project();
     let enabled = busy.is_none();
     let mut next = None;
@@ -283,6 +320,16 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
         Err(why) => { ui.label(RichText::new(why).color(theme::DANGER)); }
         Ok((_, notes)) => for note in notes { ui.label(RichText::new(format!("{}  {note}", icons::ALERT)).color(theme::AMBER).size(theme::SMALL_SIZE)); },
     }
+    if queued > 0 {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{queued} export{} waiting in the queue", if queued == 1 { "" } else { "s" })).color(theme::AMBER));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::plain_button(ui, "Clear queue", "Forget the queued exports", enabled).clicked() { ask.clear = true; }
+                if widgets::accent_button(ui, "Start queue", "Run the queued exports one after the other", enabled).clicked() { ask.start = true; }
+            });
+        });
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if let Some(why) = busy {
@@ -295,8 +342,10 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             let go = widgets::accent_button(ui, "Export…", "Choose where to save, then export", enabled && !empty && ok)
                 .on_disabled_hover_text(if empty { "There is nothing to export" } else if !ok { "Change the settings first" } else { "The Save window is open" });
             if go.clicked() {
-                next = Some(Some(Stage::Saving(ask_where(ctx, &p.name, spec), spec)));
+                next = Some(Some(Stage::Saving(ask_where(ctx, &p.name, spec), spec, false)));
             }
+            let add = widgets::plain_button(ui, "Add to queue", "Choose where to save, and export it later with the others, one after the other", enabled && !empty && ok);
+            if add.clicked() { next = Some(Some(Stage::Saving(ask_where(ctx, &p.name, spec), spec, true))); }
             if widgets::plain_button(ui, "Cancel", "Close without exporting", enabled).clicked() { next = Some(None); }
         });
     });
@@ -306,12 +355,13 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
 fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &ExportSettings, choice: &mut Choice,
               encoders: &[EncoderInfo], combo_width: f32) {
     ui.label("Preset");
-    let current = PRESETS.iter().find(|(_, s, q, c)| *s == choice.size && *q == choice.quality && *c == choice.codec && choice.rate.is_none())
-        .map(|p| p.0).unwrap_or("Custom");
+    let current = PRESETS.iter().find(|x| x.size == choice.size && x.quality == choice.quality && x.codec == choice.codec
+        && x.container == choice.options.container && choice.rate.is_none()).map(|x| x.name).unwrap_or("Custom");
     egui::ComboBox::from_id_salt("export-preset").selected_text(current).width(combo_width).show_ui(ui, |ui| {
-        for (name, size, quality, codec) in PRESETS {
-            if ui.selectable_label(current == name, name).clicked() {
-                (choice.size, choice.quality, choice.codec, choice.rate) = (size, quality, codec, None);
+        for x in &PRESETS {
+            if ui.selectable_label(current == x.name, x.name).clicked() {
+                (choice.size, choice.quality, choice.codec, choice.rate) = (x.size, x.quality, x.codec, None);
+                choice.options.container = x.container;
             }
         }
     });
@@ -504,8 +554,16 @@ fn heading(ui: &mut egui::Ui, name: &str) {
 
 fn start(editor: &mut Editor, spec: Spec, output: PathBuf) -> Stage {
     editor.pause();
-    let media = crate::store::media_folder(&editor.folder);
-    let project = editor.root_project().clone();
+    launch(snapshot(editor, spec, output))
+}
+
+/// The project as it is now, with what to export of it and where.
+fn snapshot(editor: &Editor, spec: Spec, output: PathBuf) -> Queued {
+    Queued { project: editor.root_project().clone(), media: crate::store::media_folder(&editor.folder), spec, output }
+}
+
+fn launch(q: Queued) -> Stage {
+    let Queued { project, media, spec, output } = q;
     let job = match spec {
         Spec::Video(settings, options) => ExportJob::start_with(project, media, output.clone(), settings, options),
         Spec::Sound(settings) => ExportJob::start_audio(project, media, output.clone(), settings),
@@ -513,11 +571,12 @@ fn start(editor: &mut Editor, spec: Spec, output: PathBuf) -> Stage {
     Stage::Running { job, output, started: Instant::now(), cancelling: false }
 }
 
-fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, started: Instant, cancelling: &mut bool) {
+fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, started: Instant, cancelling: &mut bool, waiting: usize) {
     let p = job.progress();
     ui.set_width(WIDTH);
     ui.label(RichText::new(format!("Exporting “{}”", editor.root_project().name)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
+    if waiting > 0 { ui.label(RichText::new(format!("{waiting} more waiting in the queue; Cancel stops them all")).color(theme::AMBER).size(theme::SMALL_SIZE)); }
     if let Some(encoder) = job.encoder() {
         ui.label(RichText::new(format!("Encoding with {encoder}")).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     }
@@ -547,8 +606,17 @@ fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, 
     });
 }
 
-fn done(ui: &mut egui::Ui, output: &Path, missing: &[String], encoder: Option<&str>) -> Option<Option<Stage>> {
+fn done(ui: &mut egui::Ui, output: &Path, missing: &[String], encoder: Option<&str>, earlier: &[(PathBuf, Option<String>)]) -> Option<Option<Stage>> {
     let mut next = None;
+    // The queue's earlier exports, each with what came of it.
+    for (file, failure) in earlier {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match failure {
+            None => ui.label(RichText::new(format!("{}  {name}", icons::CHECK)).color(Color32::from_rgb(110, 210, 130))),
+            Some(why) => ui.label(RichText::new(format!("{}  {name}: {why}", icons::ALERT)).color(theme::DANGER)),
+        };
+    }
+    if !earlier.is_empty() { ui.add_space(6.0); }
     ui.label(RichText::new(format!("{}  Saved", icons::CHECK)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::from_rgb(110, 210, 130)));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
     if let Some(encoder) = encoder {
@@ -680,6 +748,18 @@ fn bytes_text(bytes: f64) -> String {
 mod tests {
     use super::*;
     use crate::export::EncoderInfo;
+
+    #[test]
+    fn phone_presets_have_their_own_shape_and_every_preset_is_found_again() {
+        assert_eq!(SizePreset::Vertical.size_for(1920, 1080), (1080, 1920));
+        assert_eq!(SizePreset::Square.size_for(3840, 2160), (1080, 1080));
+        // Each preset is told apart from the others by what it sets.
+        for (i, a) in PRESETS.iter().enumerate() {
+            for b in &PRESETS[i + 1..] {
+                assert!((a.size, a.quality, a.codec, a.container) != (b.size, b.quality, b.codec, b.container), "{} and {}", a.name, b.name);
+            }
+        }
+    }
 
     #[test]
     fn preset_sizes_keep_the_shape() {

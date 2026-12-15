@@ -550,27 +550,6 @@ fn draw_title(painter: &egui::Painter, area: Rect, clip: &Clip, alpha: f32) {
     painter.with_clip_rect(area).galley(origin, galley, fg);
 }
 
-/// While J or L shuttles faster than normal (or backwards): a badge in the picture's top-right corner with the
-/// direction and the speed, as Premiere shows it.
-pub fn shuttle_badge(ui: &egui::Ui, area: Rect, speed: f64) {
-    if speed == 0.0 { return; }
-    let arrows = if speed < 0.0 { "\u{25C0}\u{25C0}" } else { "\u{25B6}\u{25B6}" };
-    let text = format!("{}×", speed.abs().round() as i64);
-    let p = ui.painter();
-    let g = p.layout_no_wrap(text, theme::timecode(15.0), Color32::WHITE);
-    let a = p.layout_no_wrap(arrows.to_string(), FontId::proportional(11.0), theme::ACCENT);
-    let size = egui::vec2(a.size().x + g.size().x + 26.0, 30.0);
-    let badge = Rect::from_min_size(egui::pos2(area.max.x - size.x - 12.0, area.min.y + 12.0), size);
-    p.rect_filled(badge.translate(egui::vec2(0.0, 2.0)), 8, Color32::from_black_alpha(100));
-    p.rect_filled(badge, 8, Color32::from_rgba_unmultiplied(14, 18, 26, 230));
-    p.rect_stroke(badge, 8, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
-    let y = badge.center().y;
-    let ax = badge.min.x + 10.0;
-    let aw = a.size().x;
-    p.galley(egui::pos2(ax, y - a.size().y / 2.0), a, theme::ACCENT);
-    p.galley(egui::pos2(ax + aw + 6.0, y - g.size().y / 2.0), g, Color32::WHITE);
-}
-
 /// How the transport is laid out in the width there is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TransportFit {
