@@ -1,6 +1,6 @@
 import Foundation
 
-// How bytes go over one TCP connection (docs/transfer-protocol.md, "Wire format"):
+// How bytes go over one TCP connection (docs/handover/windows-transfer.md, "Wire format"):
 //   preamble (8 bytes, initiator only) | handshake frames | encrypted record frames
 // Every frame is a 4-byte big-endian length and that many bytes. A record decrypts to one type byte and a body.
 
@@ -10,8 +10,8 @@ public enum TransferWire {
     public static let currentVersion: UInt8 = 1
     /// Bonjour service type.
     public static let serviceType = "_destinova-xfer._tcp"
-    /// The largest record body (plaintext without its type byte): 1 MiB.
-    public static let maxRecordBody = 1 << 20
+    /// The largest record body (plaintext without its type byte): 65,518 bytes.
+    public static let maxRecordBody = 65_518
     /// The largest frame payload: a record body, its type byte and the 16-byte tag.
     public static let maxFrameLength = maxRecordBody + 1 + 16
 

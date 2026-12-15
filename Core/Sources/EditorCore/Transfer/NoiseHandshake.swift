@@ -58,7 +58,7 @@ public struct NoiseTransportKeys: Equatable {
 }
 
 /// Noise_XX_25519_ChaChaPoly_SHA256. Three messages: initiator `-> e`, responder `<- e, ee, s, es`, initiator
-/// `-> s, se`. Each may carry a payload (version 1 puts the `Hello` in the second and third, docs/transfer-protocol.md).
+/// `-> s, se`. Each may carry a payload (version 1 puts the `Hello` in the second and third, docs/handover/windows-transfer.md).
 public struct NoiseHandshake {
     public enum Role: Equatable { case initiator, responder }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 // The control messages (record type 0x01): one JSON object each, with its type in "t". Field names are short and
-// fixed; docs/transfer-protocol.md lists them. Unknown fields are ignored and unknown types decode as `.unknown`,
+// fixed; docs/handover/windows-transfer.md lists them. Unknown fields are ignored and unknown types decode as `.unknown`,
 // so a later version can add both.
 
 /// What a file is, so the receiving app knows where it goes. Unknown values read as `.other`.
@@ -44,7 +44,7 @@ public enum TransferConnectionRole: String, Codable, Sendable {
 public struct TransferHello: Codable, Equatable, Sendable {
     /// The name people see ("Ann's iPad").
     public var name: String
-    /// 32 hex digits: the first 16 bytes of SHA-256 of the static key (`TransferIdentity.deviceID`). Checked
+    /// 32 hex digits: the first 16 bytes of SHA-256 of the static key (`per connection`). Checked
     /// against the key the handshake proved.
     public var id: String
     /// "ios", "ipados", "windows", "macos", "android".
@@ -85,7 +85,7 @@ public struct TransferHello: Codable, Equatable, Sendable {
 public struct TransferFileInfo: Codable, Equatable, Sendable {
     /// Its place in the offer, from 0. Chunks name files by it.
     public var i: Int
-    /// The file name only (no folders); the receiver cleans it (`TransferNames.safeFileName`).
+    /// The file name only (no folders); the receiver cleans it (`TransferPlan`).
     public var name: String
     /// Bytes.
     public var size: Int64
@@ -106,7 +106,7 @@ public struct TransferOffer: Codable, Equatable, Sendable {
     /// A UUID, lowercase. The same id again (after a dropped connection) asks to resume.
     public var transfer: String
     public var files: [TransferFileInfo]
-    /// Bytes per chunk: a power of two from 256 KiB to 64 MiB. 4 MiB normally.
+    /// Bytes per chunk, fixed at 4 MiB in v1.
     public var chunkSize: Int
     /// The most data connections the sender would open.
     public var streams: Int
@@ -119,13 +119,13 @@ public struct TransferOffer: Codable, Equatable, Sendable {
         self.streams = streams
     }
 
-    public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
+    public var totalBytes: Int64? { try? TransferPlan(self).file.size }
 }
 
 /// The chunks the receiver already has of one file (when resuming).
 public struct TransferHave: Codable, Equatable, Sendable {
     public var i: Int
-    /// `ChunkBitmap.base64`.
+    /// `TransferPlan.prefix`.
     public var chunks: String
 
     public init(i: Int, chunks: String) {

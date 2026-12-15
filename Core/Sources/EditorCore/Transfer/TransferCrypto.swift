@@ -1,9 +1,8 @@
 import Foundation
 
-// Nearby transfer (docs/transfer-protocol.md): the few cryptographic primitives the protocol needs, behind a small
+// Nearby transfer (docs/handover/windows-transfer.md): the few cryptographic primitives the protocol needs, behind a small
 // protocol. The core is Foundation only and CryptoKit isn't on Linux, so the app supplies the real implementation
-// (App/Sources/Engine/Transfer/CryptoKitTransferCrypto.swift) and the core's tests use a slow plain-Swift one whose
-// output is checked against the RFC vectors and an independent Noise implementation.
+// (App/Sources/Engine/Transfer/CryptoKitTransferCrypto.swift).
 
 /// The cipher suite of protocol version 1: X25519, ChaCha20-Poly1305 (IETF, 96-bit nonce), SHA-256.
 public protocol TransferCrypto {
