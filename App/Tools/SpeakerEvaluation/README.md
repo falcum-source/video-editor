@@ -40,3 +40,17 @@ This exercises `SpeakerReading.measure`, `dominant` and `labels` on isolated dig
 boundaries. It cannot establish conversational accuracy or test recognition, microphone routing
 or device performance. Trials reuse six speakers and are correlated. The splits are fixed for
 this benchmark and were chosen independently of earlier reports that omitted take IDs.
+
+## Simulated isolated microphones
+
+Run `MIC_TEST=1 App/Tools/SpeakerEvaluation/run.sh /path/to/recordings all` from the repository
+root with a revision containing SpeakerCapture and microphone grouping. This uses the same
+speakers and windows, one fixed input per speaker, and a 5 ms delayed copy at 6% amplitude
+on the other microphone. Each direct signal is normalized to 0.04 RMS before applying the
+second voice's relative gain. Samples are limited to ±1. The capture code gets both streams
+and a new recording ID for each pair. A solo trial puts the same speaker on the first input
+for the whole recording, with only bleed on the second.
+
+This is an idealized test of stream isolation and grouping. Isolation supplies extra
+information about who is talking. It does not show the app can distinguish those same
+people in a mixed recording, with a shared microphone, or in a real room with echoes.

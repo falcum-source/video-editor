@@ -28,5 +28,10 @@ copy_source() {
 
 copy_source SpeakerGrouping.swift
 if grep -q SpeechOverlap "$work/SpeakerGrouping.swift"; then copy_source SpeechOverlap.swift; fi
-swiftc -O -whole-module-optimization "$work"/*.swift "$here/main.swift" -o "$work/evaluate"
+flags=(-O)
+if [[ ${MIC_TEST:-0} == 1 ]]; then
+    copy_source SpeakerCapture.swift
+    flags=(-O -D MICROPHONES)
+fi
+swiftc "${flags[@]}" -whole-module-optimization "$work"/*.swift "$here/main.swift" -o "$work/evaluate"
 "$work/evaluate" "$1" "${2:-dev}"

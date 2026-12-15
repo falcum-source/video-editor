@@ -64,6 +64,32 @@ private struct Window {
     }
 }
 
+#if MICROPHONES
+private extension Window {
+    // Simulate isolated inputs with a delayed, quieter copy on the other microphone.
+    init(_ a: [Float], _ b: [Float], speaker: Int, file: UUID, gain: Float = 1) {
+        let n = min(a.count, b.count)
+        func signal(_ samples: [Float]) -> [Float] {
+            let start = (samples.count - n) / 2
+            let crop = samples[start..<(start + n)]
+            let rms = sqrt(crop.reduce(0.0) { $0 + Double($1 * $1) } / Double(n))
+            return crop.map { $0 * Float(0.04 / max(rms, 1e-12)) }
+        }
+        let x = speaker == 1 ? [Float](repeating: 0, count: n) : signal(a)
+        let y = speaker == 0 ? [Float](repeating: 0, count: n) : signal(b).map { $0 * gain }
+        var capture = SpeakerCapture()
+        for (stream, direct, bleed) in [(0, x, y), (1, y, x)] {
+            let pcm = (0..<n).map { i in
+                max(-1, min(1, direct[i] + (i >= 240 ? bleed[i - 240] * 0.06 : 0)))
+            }
+            capture.add(pcm[...], stream: stream, complete: true)
+        }
+        self.speaker = speaker
+        reading = capture.resolve(mediaID: file, microphoneCount: 2)
+    }
+}
+#endif
+
 private struct Rate {
     var hits = 0, total = 0
 
@@ -129,14 +155,25 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
                 let file = directory.appendingPathComponent("\((i * 7) % 10)_\(name)_\(take).wav")
                 return try load(file)
             }
+            #if MICROPHONES
+            let source = UUID()
+            results.score(samples.map { Window($0, $0, speaker: 0, file: source) }, .solo)
+            #else
             results.score(samples.map { Window($0, 0) }, .solo)
+            #endif
             words.append(samples)
         }
         for (left, right) in [(0, 1), (0, 2), (1, 2)] {
             let a = words[left]
             // Rotate by three so the two voices never say the same digit in a mixture.
             let b = Array(words[right].dropFirst(3) + words[right].prefix(3))
+            #if MICROPHONES
+            let file = UUID()
+            let first = a.map { Window($0, $0, speaker: 0, file: file) }
+            let second = b.map { Window($0, $0, speaker: 1, file: file) }
+            #else
             let first = a.map { Window($0, 0) }, second = b.map { Window($0, 1) }
+            #endif
             for trial in [Trial.clean, .equal, .unequal] {
                 var windows: [Window] = []
                 for start in stride(from: 0, to: 50, by: 5) {
@@ -146,7 +183,11 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
                     if trial == .clean { continue }
                     for j in turn {
                         let gain: Float = trial == .equal ? 1 : (j.isMultiple(of: 2) ? 0.5 : 2)
+                        #if MICROPHONES
+                        windows.append(Window(a[j], b[j], speaker: 2, file: file, gain: gain))
+                        #else
                         windows.append(Window(mix(a[j], b[j], gain: gain), 2))
+                        #endif
                     }
                 }
                 results.score(windows, trial)
@@ -156,6 +197,9 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
     return results
 }
 
+#if MICROPHONES
+print("Simulated two microphones, 6% bleed delayed by 5 ms, one fixed input per person")
+#endif
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let mode = CommandLine.arguments[2]
 do {
