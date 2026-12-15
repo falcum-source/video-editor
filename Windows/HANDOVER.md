@@ -59,7 +59,7 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 21. Keyboard shortcut editor: search, conflicts warning, Premiere / Final Cut presets, import/export of a key map.
 22. Accessibility and scale: UI scale 90–150 % in Preferences, high-contrast option, every control keyboard-reachable.
 23. Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller.
-24. Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up.
+24. Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up [win-e2e].
 25. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel,
     AMD), the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
 
