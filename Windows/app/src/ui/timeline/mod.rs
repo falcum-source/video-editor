@@ -726,6 +726,10 @@ impl Timeline {
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                if item(ui, Action::GroupClips, !locked) { self.asks.push(Action::GroupClips); }
+                if item(ui, Action::UngroupClips, !locked) { self.asks.push(Action::UngroupClips); }
+                if item(ui, Action::PasteAttributes, !locked) { self.asks.push(Action::PasteAttributes); }
+                if item(ui, Action::RemoveAttributes, !locked) { self.asks.push(Action::RemoveAttributes); }
                 if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
                 if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();

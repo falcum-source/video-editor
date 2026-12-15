@@ -40,6 +40,8 @@ pub struct Scene {
     pub multicam_view: bool,
     /// "key-lines": the timeline shows keyframe lines over its clips.
     pub key_lines: bool,
+    /// "attributes": this clip is copied, and the Paste attributes window opens.
+    pub copy_clip: Option<Id>,
 }
 
 pub fn apply(editor: &mut Editor) -> Scene {
@@ -120,6 +122,19 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 if let Some(&second) = ids.get(1) { p.set_label(Some(MediaLabel::Cerulean), &[second]).map_err(|e| e.to_string())?; }
                 Ok(())
             });
+        }
+        "attributes" => {
+            // The first video clip has some settings; it is copied and the next video clip is selected.
+            let Some((clip, _)) = first_video else { return scene };
+            editor.edit("Demo", |p| {
+                looks::set_clip_value(p, ClipProperty::Opacity, clip, 0.6, Time::ZERO)?;
+                looks::set_clip_value(p, ClipProperty::Scale, clip, 1.3, Time::ZERO)?;
+                p.adjust(clip, |c| c.fade_in = Time::seconds(0.5))
+            });
+            scene.copy_clip = Some(clip);
+            let other = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
+                .find(|c| c.id != clip && c.title.is_none()).map(|c| c.id);
+            editor.selection = other;
         }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.

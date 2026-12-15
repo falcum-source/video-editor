@@ -64,6 +64,7 @@ pub struct EditorScreen {
     show_about: bool,
     /// Ctrl+C / Ctrl+X: the clip (and its linked clips) Ctrl+V puts in at the playhead.
     clipboard: super::clipboard::Clipboard,
+    attributes: super::attributes_dialog::AttributesDialog,
     /// J / L shuttling at more than normal speed or backwards: how many seconds of the timeline a second (0: not
     /// shuttling; normal-speed forward play is the editor's own, with sound).
     shuttle: f64,
@@ -94,7 +95,7 @@ impl EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project, markers_panel: Default::default(),
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
-            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
+            clipboard: Default::default(), attributes: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
             preferences: Default::default(),
             render_cache: Default::default(),
@@ -131,6 +132,10 @@ impl EditorScreen {
         }
         self.multicam_view = scene.multicam_view;
         self.timeline.key_lines = scene.key_lines;
+        if let Some(clip) = scene.copy_clip {
+            self.clipboard = super::clipboard::Clipboard::of(self.editor.project(), clip);
+            self.attributes.open(super::attributes_dialog::Mode::Paste, &self.editor, &self.clipboard);
+        }
     }
 
     /// Opens the Export window (also for the build's screenshot of it).
@@ -143,6 +148,7 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.attributes.ui(ctx, &mut self.editor, &self.clipboard);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.analysis.tab == Some(super::analysis_panels::Tab::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
@@ -547,6 +553,10 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
+            PasteAttributes => !self.clipboard.is_empty() && clip.is_some(),
+            RemoveAttributes => clip.is_some(),
+            GroupClips => self.editor.selected_ids().len() > 1,
+            UngroupClips => self.editor.selected_ids().iter().any(|&id| p.is_grouped(id)),
             Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
@@ -625,6 +635,10 @@ impl EditorScreen {
             RippleDelete => super::multi_select::delete(e, true),
             SelectAll => super::multi_select::select_all(e),
             Deselect => super::multi_select::clear(e),
+            PasteAttributes => self.attributes.open(super::attributes_dialog::Mode::Paste, e, &self.clipboard),
+            RemoveAttributes => self.attributes.open(super::attributes_dialog::Mode::Remove, e, &self.clipboard),
+            GroupClips => { let ids = e.selected_ids(); e.edit("Group", |p| p.group(&ids)); }
+            UngroupClips => { let ids = e.selected_ids(); e.edit("Ungroup", |p| p.ungroup(&ids)); }
             Split => e.split_at_playhead(),
             SplitAll => {
                 let cut = e.project().settings.frame_rate.snap(playhead);
