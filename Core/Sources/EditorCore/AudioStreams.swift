@@ -316,3 +316,30 @@ extension Project {
         return []
     }
 }
+
+extension Waveform {
+    /// The shapes of several streams of one file drawn as one (a clip playing them all): at each point the lowest
+    /// low and highest high of them (the outline of the mix, which can't be quieter than its loudest part). Streams
+    /// at another sample rate than the first are left out. nil for none.
+    public static func combined(_ waves: [Waveform]) -> Waveform? {
+        guard let first = waves.first else { return nil }
+        let same = waves.filter { $0.sampleRate == first.sampleRate }
+        guard same.count > 1 else { return first }
+        let levelCount = same.map(\.levels.count).min() ?? 0
+        var levels: [Level] = []
+        for l in 0..<levelCount {
+            let parts = same.map { $0.levels[l] }
+            guard parts.allSatisfy({ $0.samplesPerPeak == parts[0].samplesPerPeak }) else { break }
+            let count = parts.map(\.low.count).max() ?? 0
+            var low = [Int8](repeating: .max, count: count), high = [Int8](repeating: .min, count: count)
+            for part in parts {
+                for i in part.low.indices { low[i] = min(low[i], part.low[i]) }
+                for i in part.high.indices { high[i] = max(high[i], part.high[i]) }
+            }
+            for i in 0..<count where low[i] > high[i] { low[i] = 0; high[i] = 0 }
+            levels.append(Level(samplesPerPeak: parts[0].samplesPerPeak, low: low, high: high))
+        }
+        guard !levels.isEmpty else { return first }
+        return Waveform(sampleRate: first.sampleRate, sampleCount: same.map(\.sampleCount).max() ?? 0, levels: levels)
+    }
+}

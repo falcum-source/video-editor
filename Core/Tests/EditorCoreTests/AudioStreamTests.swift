@@ -327,3 +327,126 @@ enum StreamEdits {
         }
     }
 }
+
+final class CaptionListeningTests: XCTestCase {
+    func heard(_ p: Project) -> [(stream: Int, muted: Bool)] {
+        p.tracks.flatMap { track in
+            p.soundingClips(on: track).filter { p.mediaItem($0.mediaID)?.audioStreamCount ?? 0 > 1 }
+                .map { (stream: $0.audioStream ?? 0, muted: $0.muted || track.muted) }
+        }
+    }
+
+    func testAutomaticListensToTheVoiceStream() throws {
+        var (p, game, v1, _) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: v1, at: .zero)
+        XCTAssertTrue(p.captionsPreferVoiceStreams)
+        let listening = p.captionListening(.automatic)
+        let unmuted = heard(listening).filter { !$0.muted }.map(\.stream)
+        XCTAssertEqual(unmuted, [1], "only the microphone")
+        XCTAssertEqual(p.captionListening(.everything), p)
+    }
+
+    func testAutomaticFindsTheVoiceTheTimelineDoesntPlay() throws {
+        // Placed merged (or before streams were split): the clip plays them all; captions hear the mic alone.
+        var (p, game, v1, _) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: v1, at: .zero, streams: .merged)
+        XCTAssertEqual(heard(p.captionListening(.automatic)).filter { !$0.muted }.map(\.stream), [1])
+        // Two voice streams (no names, two mono tracks): the second on a track of its own.
+        var (q, game2, v, _) = makeGameProject()
+        let m = q.media.firstIndex { $0.id == game2 }!
+        q.media[m].audioStreams = q.media[m].audioStreams!.map { var s = $0; s.name = nil; return s }
+        let clip = try q.insert(media: game2, inTrack: v, at: .zero, linkSound: false)
+        XCTAssertEqual(clip.audioStream, Clip.allAudioStreams)
+        let listening = q.captionListening(.automatic)
+        XCTAssertEqual(heard(listening).filter { !$0.muted }.map(\.stream).sorted(), [1, 2])
+        XCTAssertEqual(listening.tracks.count, q.tracks.count + 1)
+    }
+
+    func testNothingChangesWithoutVoiceStreams() throws {
+        var (p, video, audio, _, v1, a1) = makeProject()
+        _ = try p.insert(media: video, inTrack: v1, at: .zero)
+        _ = try p.insert(media: audio, inTrack: a1, at: s(20))
+        XCTAssertFalse(p.captionsPreferVoiceStreams)
+        XCTAssertEqual(p.captionListening(.automatic), p)
+    }
+
+    func testChosenTracks() throws {
+        var (p, game, v1, a1) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: v1, at: .zero)
+        let sources = p.captionAudioSources()
+        XCTAssertEqual(sources.map(\.kind), [.audio, .audio, .audio])
+        XCTAssertEqual(sources.map(\.looksLikeVoice), [false, true, false])
+        XCTAssertEqual(sources[1].streams, ["Track 2 · Mic · mono"])
+        p.tracks[p.tracks.firstIndex { $0.id == sources[1].trackID }!].muted = true
+        let listening = p.captionListening(.tracks([sources[1].trackID]))
+        XCTAssertEqual(listening.tracks.filter { !$0.muted }.map(\.id), [sources[1].trackID])
+        XCTAssertEqual(sources[0].trackID, a1)
+    }
+}
+
+final class SpeechPresenceTests: XCTestCase {
+    let rate = 16_000.0
+
+    func signal(seconds: Double, _ value: (Double) -> Double) -> [Float] {
+        (0..<Int(seconds * rate)).map { Float(value(Double($0) / rate)) }
+    }
+
+    func testSilence() {
+        let quiet = SpeechPresence.analyze([Float](repeating: 0, count: 32_000), sampleRate: rate)
+        XCTAssertTrue(quiet.isSilent)
+        XCTAssertFalse(quiet.mayHaveSpeech)
+        XCTAssertEqual(quiet.seconds, 2, accuracy: 0.001)
+        XCTAssertTrue(SpeechPresence.analyze([], sampleRate: rate).isSilent)
+    }
+
+    func testSyllablesLookLikeSpeech() {
+        // A voice-like buzz (150 Hz and its harmonics up to 3 kHz) switched on and off four times a second.
+        let voice = signal(seconds: 4) { t in
+            let on = sin(2 * .pi * 4 * t) > 0 ? 1.0 : 0.0
+            return on * (1...20).reduce(0.0) { $0 + 0.02 * sin(2 * .pi * 150 * Double($1) * t) }
+        }
+        let found = SpeechPresence.analyze(voice, sampleRate: rate)
+        XCTAssertFalse(found.isSilent)
+        XCTAssertTrue(found.mayHaveSpeech, "\(found)")
+        XCTAssertGreaterThan(found.activeSeconds, 1.5)
+    }
+
+    func testSteadySoundIsNotSpeech() {
+        let hum = SpeechPresence.analyze(signal(seconds: 4) { 0.3 * sin(2 * .pi * 1000 * $0) }, sampleRate: rate)
+        XCTAssertFalse(hum.isSilent)
+        XCTAssertGreaterThan(hum.activeSeconds, 3)
+        XCTAssertFalse(hum.mayHaveSpeech, "\(hum)")
+        var dice = RandomEditTests.Dice(state: 7)
+        let noise = (0..<64_000).map { _ in Float.random(in: -0.2...0.2, using: &dice) }
+        XCTAssertFalse(SpeechPresence.analyze(noise, sampleRate: rate).mayHaveSpeech)
+        // Too low to hear in the speech band: a deep rumble.
+        let rumble = SpeechPresence.analyze(signal(seconds: 2) { 0.5 * sin(2 * .pi * 40 * $0) }, sampleRate: rate)
+        XCTAssertLessThan(rumble.activeSeconds, 0.5)
+    }
+
+    func testCombined() {
+        let a = SpeechPresence(loudestDB: -20, activeSeconds: 1, speechLikeSeconds: 0.5, seconds: 2)
+        let b = SpeechPresence(loudestDB: -10, activeSeconds: 2, speechLikeSeconds: 1, seconds: 3)
+        XCTAssertEqual(SpeechPresence.combined([a, b]), SpeechPresence(loudestDB: -10, activeSeconds: 3, speechLikeSeconds: 1.5, seconds: 5))
+    }
+}
+
+final class StreamWaveformTests: XCTestCase {
+    func testCombinedTakesTheOutline() {
+        var quiet = WaveformBuilder(sampleRate: 1000, channels: 1, samplesPerPeak: 4)
+        quiet.append([Float](repeating: 0.1, count: 8) + [Float](repeating: -0.1, count: 8))
+        var loud = WaveformBuilder(sampleRate: 1000, channels: 1, samplesPerPeak: 4)
+        loud.append([Float](repeating: 0.8, count: 4) + [Float](repeating: -0.5, count: 20))
+        let a = quiet.finish(), b = loud.finish()
+        let both = Waveform.combined([a, b])!
+        XCTAssertEqual(both.sampleCount, 24)
+        let peaks = both.peaks(in: TimeRange(start: .zero, duration: Time(seconds: 0.016)), count: 4)
+        XCTAssertGreaterThan(peaks.high[0], 0.7)
+        XCTAssertLessThan(peaks.low[2], -0.4)
+        XCTAssertEqual(Waveform.combined([a]), a)
+        XCTAssertNil(Waveform.combined([]))
+        var other = WaveformBuilder(sampleRate: 48_000, channels: 1)
+        other.append([0.5])
+        XCTAssertEqual(Waveform.combined([a, other.finish()]), a)
+    }
+}
