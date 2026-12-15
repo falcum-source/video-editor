@@ -48,7 +48,9 @@ enum CompositionBuilder {
                         laneOf[clip.id] = to.trackID
                     }
                 }
-                if !track.muted, !clip.muted, clip.volume > 0, let from = media.audio {
+                // A clip at volume 0 is left out, unless keyframes make it heard later.
+                if !track.muted, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                   let from = media.audio {
                     if audioLanes[lane] == nil {
                         audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                         let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }
@@ -176,26 +178,16 @@ private struct Handles {
     }
 }
 
-/// A clip's loudness over time: its volume, its fades, and the crossfades of its transitions.
+/// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades) as the
+/// mix's volume ramps.
 private enum Volume {
     static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
-        let volume = Float(clip.volume)
-        // Rising: over the transition in, else over the fade in.
-        var rise = into ?? (clip.fadeIn > .zero ? TimeRange(start: clip.start, duration: clip.fadeIn) : nil)
-        // Falling: over the transition out, else over the fade out; never before the rise is over.
-        var fall = outOf ?? (clip.fadeOut > .zero ? TimeRange(start: clip.end - clip.fadeOut, duration: clip.fadeOut) : nil)
-        if let r = rise, let f = fall, f.start < r.end {
-            let middle = r.end
-            if f.end > middle { fall = TimeRange(start: middle, end: f.end) } else { fall = nil }
-            if r.start >= middle { rise = nil }
-        }
-        if let rise {
-            mix.setVolumeRamp(fromStartVolume: 0, toEndVolume: volume, timeRange: rise.cm)
-        } else {
-            mix.setVolume(volume, at: clip.start.cm)
-        }
-        if let fall {
-            mix.setVolumeRamp(fromStartVolume: volume, toEndVolume: 0, timeRange: fall.cm)
+        let points = clip.loudness(rise: into, fall: outOf)
+        guard let first = points.first else { return }
+        mix.setVolume(Float(first.gain), at: first.time.cm)
+        for (a, b) in zip(points, points.dropFirst()) where b.time > a.time {
+            mix.setVolumeRamp(fromStartVolume: Float(a.gain), toEndVolume: Float(b.gain),
+                              timeRange: TimeRange(start: a.time, end: b.time).cm)
         }
     }
 }
