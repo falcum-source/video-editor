@@ -79,6 +79,8 @@ pub struct StudioApp {
     /// frames have been drawn.
     clicks: Vec<crate::DemoClick>,
     drawn: u32,
+    /// Frames drawn since the window opened (for measuring the start).
+    drawn_frames: u64,
     exit_code: Arc<AtomicI32>,
     keys: keys_window::KeysWindow,
     importer: project_import::ProjectImport,
@@ -98,6 +100,7 @@ const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args, exit_code: Arc<AtomicI32>) -> StudioApp {
+        crate::startup::mark("window made");
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
@@ -114,6 +117,7 @@ impl StudioApp {
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
             clicks: args.clicks.clone(),
             drawn: 0,
+            drawn_frames: 0,
             exit_code,
             keys: Default::default(),
             importer: Default::default(),
@@ -146,6 +150,7 @@ impl StudioApp {
                 }
             }
         }
+        crate::startup::mark("project open");
         app
     }
 
@@ -227,6 +232,8 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         timeline::note_whole_frame(frame.info().cpu_usage);
+        self.drawn_frames += 1;
+        crate::startup::frame_drawn(self.drawn_frames);
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);

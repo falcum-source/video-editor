@@ -24,6 +24,11 @@ pub struct CacheUi {
     /// The last project seen, to tell when it changes (compared once a frame).
     seen: Option<Project>,
     bar: Option<(Instant, Vec<BarSegment>)>,
+    /// Counts the project's changes, so units worked out for an older one are thrown away.
+    generation: u64,
+    /// Units being worked out on a thread of their own (hashing every clip takes tens of ms on a long project),
+    /// for the generation given.
+    working: Option<(u64, crossbeam_channel::Receiver<Vec<Unit>>)>,
 }
 
 impl CacheUi {
@@ -39,13 +44,36 @@ impl CacheUi {
             self.seen = Some(project.clone());
             self.fresh = false;
             self.bar = None;
+            self.generation += 1;
         }
         if self.fresh { return; }
+        if let Some((generation, rx)) = &self.working {
+            match rx.try_recv() {
+                Ok(units) => {
+                    let current = *generation == self.generation;
+                    self.working = None;
+                    if current {
+                        self.units = units;
+                        self.fresh = true;
+                        self.bar = None;
+                        return;
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => return,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.working = None,
+            }
+        }
         let settled = self.changed_at.is_none_or(|t| t.elapsed() >= SETTLE);
         if settled && !editor.is_dragging() {
-            self.units = self.cache.units(project);
-            self.fresh = true;
-            self.bar = None;
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let (p, ctx) = (project.clone(), ctx.clone());
+            let units = move || {
+                let _ = tx.send(crate::render_cache::plan::units(&p, &crate::render_cache::CacheSettings::for_project(&p), None));
+                ctx.request_repaint();
+            };
+            if std::thread::Builder::new().name("render-cache-units".into()).spawn(units).is_ok() {
+                self.working = Some((self.generation, rx));
+            }
         } else {
             ctx.request_repaint_after(SETTLE);
         }
