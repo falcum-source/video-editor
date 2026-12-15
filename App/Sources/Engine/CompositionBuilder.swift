@@ -26,8 +26,10 @@ enum CompositionBuilder {
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
         let frame = project.settings.frameRate.frame
+        // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
+        let flat = project.flattenedForPlayback()
 
-        for (trackIndex, track) in project.tracks.enumerated() {
+        for (trackIndex, track) in flat.tracks.enumerated() {
             // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
             // it, so both can play during the transition.
             var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
@@ -38,9 +40,9 @@ enum CompositionBuilder {
             /// The clips with audio effects on each audio lane, for its effects tap.
             var programs = [AudioLaneProgram(), AudioLaneProgram()]
             // The mixer: fader times master, 0 when muted or soloed out (Mixer.swift).
-            let trackGain = project.mixGain(of: track)
+            let trackGain = flat.mixGain(of: track)
             var lane = 0
-            let played = project.playedTransitions(trackIndex: trackIndex)
+            let played = flat.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
             let outgoing = Dictionary(played.map { ($0.outgoing.id, $0) }, uniquingKeysWith: { a, _ in a })
             for clip in track.clips {
@@ -68,7 +70,7 @@ enum CompositionBuilder {
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
                 if trackGain > 0, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   project.playsOwnSound(clip), let from = media.audio {
+                   flat.playsOwnSound(clip), let from = media.audio {
                     if audioLanes[lane] == nil {
                         audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                         let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }
@@ -124,27 +126,32 @@ enum CompositionBuilder {
             if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
         }
 
-        let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
-            let layers: [FrameLayer] = segment.layers.compactMap { layer in
-                let clip = layer.clip
-                guard let item = project.mediaItem(clip.mediaID) else { return nil }
-                let source: FrameLayer.Source
-                switch item.kind {
-                case .image: source = .still(library.url(item))
-                case .title:
-                    guard let title = clip.title else { return nil }
-                    source = .title(title)
-                case .video:
-                    guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
-                    source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
-                case .audio: return nil
-                }
-                // A title is drawn the frame's size; a file's own size against the project's, for `FitMode.original`.
-                let original = item.kind == .title ? 1
-                    : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
-                return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                                  blend: blendOf[clip.id])
+        func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
+            let clip = layer.clip
+            guard let item = project.mediaItem(clip.mediaID) else { return nil }
+            let source: FrameLayer.Source
+            switch item.kind {
+            case .image: source = .still(library.url(item))
+            case .title:
+                guard let title = clip.title else { return nil }
+                source = .title(title)
+            case .video:
+                guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
+                source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
+            case .audio: return nil
+            case .adjustment: source = .adjustment
+            case .sequence: source = .nested((layer.nested ?? []).compactMap(frameLayer))
             }
+            // A title, an adjustment layer and a nested sequence are drawn the frame's size; a file's own size
+            // against the project's, for `FitMode.original`.
+            let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
+                : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
+            return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
+                              blend: blendOf[clip.id])
+        }
+
+        let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
+            let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID)
         }

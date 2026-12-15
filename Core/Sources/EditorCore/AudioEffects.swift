@@ -117,7 +117,7 @@ extension Project {
     /// either kind of track). Pictures, titles and silent videos have none.
     public func hasSound(_ clip: Clip) -> Bool {
         guard let item = mediaItem(clip.mediaID), !clip.freeze else { return false }   // a still is silent
-        return item.kind == .audio || (item.kind == .video && item.hasAudio)
+        return item.kind == .audio || ((item.kind == .video || item.kind == .sequence) && item.hasAudio)
     }
 
     func locatedAudioEffect(_ effectID: UUID, in clipID: UUID) throws -> (track: Int, clip: Int, effect: Int) {

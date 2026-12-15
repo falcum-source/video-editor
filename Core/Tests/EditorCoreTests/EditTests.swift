@@ -423,7 +423,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<46, using: &dice) {
+                    switch Int.random(in: 0..<48, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -612,7 +612,8 @@ final class RandomEditTests: XCTestCase {
                                 try p.setLUTIntensity(Double.random(in: -1...2, using: &dice), of: clip.id, at: time)
                             }
                         }
-                    case 43:
+                    case 39...44: try NestEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // NestingTests.swift
+                    case 45:
                         // The mixer: faders, pan, master (sometimes not a number), mute and solo.
                         let track = p.tracks.randomElement(using: &dice)!
                         let v = Int.random(in: 0..<8, using: &dice) == 0 ? .nan : Double.random(in: -1...6, using: &dice)
@@ -623,10 +624,10 @@ final class RandomEditTests: XCTestCase {
                         case 3: try p.setTrackMuted(track.id, Bool.random(using: &dice))
                         default: try p.setTrackSolo(track.id, Bool.random(using: &dice), exclusive: Bool.random(using: &dice))
                         }
-                    case 44:
+                    case 46:
                         // Normalising a clip's loudness.
                         if let clip { try p.changeClipGain(clip.id, by: Double.random(in: -30...30, using: &dice)) }
-                    case 45:
+                    case 47:
                         // Noise reduction with a learned profile.
                         if let clip {
                             if let effect = clip.audioEffects.first(where: { $0.kind == .denoise }) {
@@ -654,6 +655,9 @@ final class RandomEditTests: XCTestCase {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 } catch is Project.LookError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                } catch is NestError {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 }

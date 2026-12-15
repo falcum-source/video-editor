@@ -479,4 +479,20 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(p.soundClip(for: clip.id)?.id, clip.id)
         XCTAssertNil(p.soundClip(for: UUID()))
     }
+
+    func testCompoundClipsPlayThroughTheirTracksMixer() throws {
+        var (p, _, song, _, _, a1) = makeProject()
+        let clip = try p.append(media: song, toTrack: a1)
+        let compound = try p.nest(clipIDs: [clip.id])
+        XCTAssertTrue(p.isCompoundClip(p.clip(compound)!))
+        try p.setTrackVolume(a1, to: 0.5)
+        try p.setTrackPan(a1, to: 0.3)
+        try p.setTrackSolo(a1, true)
+        let flat = p.flattenedForPlayback()
+        let inner = try XCTUnwrap(flat.audioTracks.first { $0.clips.contains { $0.mediaID == song } })
+        XCTAssertEqual(inner.volume, 0.5)
+        XCTAssertEqual(inner.pan, 0.3)
+        XCTAssertTrue(flat.isAudible(inner))
+        XCTAssertEqual(flat.mixGain(of: inner), 0.5)
+    }
 }
