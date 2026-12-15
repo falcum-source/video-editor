@@ -36,6 +36,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
+    private var zoomRequest: AnyCancellable?
     private weak var model: EditorModel?
     private var project: Project?
     private var opened = false
@@ -102,6 +103,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             self.model = model
             subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.followPlayer()
+            }
+            zoomRequest = model.interfaceRequests.sink { [weak self] request in
+                // A panel move can briefly leave the old surface alive.
+                guard let self, self.zoom?.surface === self, self.window != nil else { return }
+                switch request.actionID {
+                case "view.zoomIn": self.changeZoom(.wider)
+                case "view.zoomOut": self.changeZoom(.narrower)
+                case "view.zoomToFit": self.changeZoom(.fit)
+                default: break
+                }
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
