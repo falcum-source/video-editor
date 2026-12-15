@@ -13,19 +13,66 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: read
+  # Write: the claim tag (see the Claim step).
+  contents: write
 jobs:
   test:
     name: Build and test in the simulator
-    runs-on: macos-latest
+    # Waits for every kind of GitHub Mac at once (one kind can go without a free Mac for a long time, as the voice
+    # app found): the first that starts does the build (the Claim step), the others end in seconds.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-latest, macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 45
     steps:
+      # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
+      - name: Claim the build
+        id: claim
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -uo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag="mac-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-test"
+          if gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "won=true" >> "$GITHUB_OUTPUT"
+            echo "This Mac (${{ matrix.mac }}) does the build."
+          elif gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Another Mac is already doing the build: nothing to do here."
+            exit 0
+          else
+            echo "::error::Couldn't make the claim tag $tag."
+            exit 1
+          fi
+          # Tidy up the claim tags of runs that have finished.
+          for ref in $(gh api "repos/$repo/git/matching-refs/tags/mac-claim/" --jq '.[].ref' 2>/dev/null); do
+            run=${ref#refs/tags/mac-claim/}
+            run=${run%%-*}
+            [ "$run" = "$GITHUB_RUN_ID" ] && continue
+            if [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status 2>/dev/null)" = completed ]; then
+              gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1 || true
+            fi
+          done
       - uses: actions/checkout@v4
+        if: steps.claim.outputs.won == 'true'
+      # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
+      - name: Newest Xcode
+        if: steps.claim.outputs.won == 'true'
+        timeout-minutes: 15
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
       - name: Install xcodegen
+        if: steps.claim.outputs.won == 'true'
         run: brew install xcodegen
       - name: Make the Xcode project
+        if: steps.claim.outputs.won == 'true'
         run: cd App && xcodegen generate
       - name: Pick the newest iPhone simulator
+        if: steps.claim.outputs.won == 'true'
         run: |
           xcodebuild -version
           # A Mac can also hold an iOS that is newer than the selected Xcode can run: those are left out below.
@@ -63,6 +110,7 @@ jobs:
           PY
           echo "UDID=$(cat "$RUNNER_TEMP/udid.txt")" >> "$GITHUB_ENV"
       - name: Build, then test in the simulator
+        if: steps.claim.outputs.won == 'true'
         working-directory: App
         env:
           # So xcodebuild's lines arrive as they are written, not in bursts.
@@ -83,7 +131,7 @@ jobs:
             | { grep --line-buffered -E "$SHOW" || true; } \
             || { echo "xcodebuild failed. The last 200 lines of its log:"; tail -n 200 "$LOG"; exit 1; }
       - name: Take the screenshots out of the test result
-        if: always()
+        if: ${{ steps.claim.outputs.won == 'true' && always() }}
         # The screenshots are an extra: a problem here must not turn a good build red.
         continue-on-error: true
         run: |
@@ -115,14 +163,14 @@ jobs:
           PY
           ls -l build/screenshots || true
       - name: Keep the screenshots
-        if: always()
+        if: ${{ steps.claim.outputs.won == 'true' && always() }}
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
           path: build/screenshots
           if-no-files-found: ignore
       - name: Keep the build log
-        if: always()
+        if: ${{ steps.claim.outputs.won == 'true' && always() }}
         uses: actions/upload-artifact@v4
         with:
           name: xcodebuild-log

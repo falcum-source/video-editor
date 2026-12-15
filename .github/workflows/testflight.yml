@@ -9,13 +9,20 @@ name: TestFlight
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  # Write: the claim tag (see the Claim step).
+  contents: write
 concurrency:
   group: testflight
   cancel-in-progress: false
 jobs:
   upload:
-    runs-on: macos-latest
+    # Waits for every kind of GitHub Mac at once (one kind can go without a free Mac for a long time, as the voice
+    # app found): the first that starts does the build (the Claim step), the others end in seconds.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-latest, macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
     # A build that hangs stops here.
     timeout-minutes: 60
     env:
@@ -25,8 +32,37 @@ jobs:
       APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APPSTORE_KEY_ID }}
       APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
     steps:
+      # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
+      - name: Claim the build
+        id: claim
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -uo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag="mac-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-upload"
+          if gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "won=true" >> "$GITHUB_OUTPUT"
+            echo "This Mac (${{ matrix.mac }}) does the build."
+          elif gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Another Mac is already doing the build: nothing to do here."
+            exit 0
+          else
+            echo "::error::Couldn't make the claim tag $tag."
+            exit 1
+          fi
+          # Tidy up the claim tags of runs that have finished.
+          for ref in $(gh api "repos/$repo/git/matching-refs/tags/mac-claim/" --jq '.[].ref' 2>/dev/null); do
+            run=${ref#refs/tags/mac-claim/}
+            run=${run%%-*}
+            [ "$run" = "$GITHUB_RUN_ID" ] && continue
+            if [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status 2>/dev/null)" = completed ]; then
+              gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1 || true
+            fi
+          done
       - uses: actions/checkout@v4
+        if: steps.claim.outputs.won == 'true'
       - name: Check the Apple key is set
+        if: steps.claim.outputs.won == 'true'
         run: |
           if [ -z "$ASC_KEY_ID" ] || [ -z "$APP_STORE_CONNECT_ISSUER_ID" ] || [ -z "$APP_STORE_CONNECT_PRIVATE_KEY" ]; then
             echo "::error::The App Store Connect key isn't in this repository's secrets (APPSTORE_ISSUER_ID, APPSTORE_KEY_ID, APPSTORE_PRIVATE_KEY)."
@@ -34,6 +70,7 @@ jobs:
           fi
       # Apple only takes uploads built with a recent Xcode.
       - name: Newest Xcode
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 15
         run: |
           x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
@@ -41,6 +78,7 @@ jobs:
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
       - name: Make the Xcode project
+        if: steps.claim.outputs.won == 'true'
         run: |
           set -euo pipefail
           brew install xcodegen
@@ -52,6 +90,7 @@ jobs:
       # key) make a fresh signing key, get an App Store certificate and profile for it, and set the project to use
       # them. The certificate is revoked at the end so they don't pile up; uploaded builds aren't affected.
       - name: Get App Store signing files
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -69,6 +108,7 @@ jobs:
           keychain add-certificates
           xcode-project use-profiles --project App/Editor.xcodeproj
       - name: Build
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -79,6 +119,7 @@ jobs:
             || { tail -n 200 "$RUNNER_TEMP/build.log"; exit 1; }
           tail -n 5 "$RUNNER_TEMP/build.log"
       - name: Sign and upload to App Store Connect
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 20
         run: |
           set -euo pipefail
@@ -86,14 +127,14 @@ jobs:
             -exportOptionsPlist ~/export_options.plist -exportPath "$RUNNER_TEMP/export"
           app-store-connect publish --path "$RUNNER_TEMP"/export/*.ipa
       - name: Keep the build log
-        if: failure()
+        if: ${{ steps.claim.outputs.won == 'true' && failure() }}
         uses: actions/upload-artifact@v4
         with:
           name: testflight-build-log
           path: ${{ runner.temp }}/build.log
           if-no-files-found: ignore
       - name: Revoke the build's signing certificate
-        if: always()
+        if: ${{ steps.claim.outputs.won == 'true' && always() }}
         run: |
           [ -f "$RUNNER_TEMP/cert_key" ] && command -v app-store-connect >/dev/null || exit 0
           for id in $(app-store-connect certificates list --certificate-key "@file:$RUNNER_TEMP/cert_key" --json 2>/dev/null \

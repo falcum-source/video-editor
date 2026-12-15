@@ -78,8 +78,8 @@ final class EditorModel: ObservableObject {
         player = PlayerEngine()
         exporter = Exporter()
         thumbnails = ThumbnailCache(library: library)
-        waveforms = WaveformCache(library: library,
-                                  folder: store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true))
+        let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
+        waveforms = WaveformCache(library: library, folder: waveformFolder)
         history = History(project)
         // A project the store doesn't have yet is written by the first save.
         wasSaved = store.projects.contains { $0.id == project.id }
