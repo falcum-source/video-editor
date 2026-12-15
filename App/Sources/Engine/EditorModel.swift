@@ -65,6 +65,8 @@ final class EditorModel: ObservableObject {
     let loudnessProgress = LoudnessProgress()
     /// Beat detection, sync by sound and silence finding going on; see EditorModel+AudioAnalysis.swift.
     let audioAnalysis = AudioAnalysisProgress()
+    /// Reading a recording for highlights; see EditorModel+Highlights.swift.
+    let highlightProgress = HighlightProgress()
     /// The media's sound read for analysis, kept while the project is open.
     lazy var analysisAudio = AnalysisAudioCache(library: library)
     /// Dragged clips and edges also snap to the music's beats (`snapPoints(ignoring:extra:)`).
