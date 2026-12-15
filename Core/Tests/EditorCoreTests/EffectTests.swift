@@ -211,7 +211,7 @@ final class EffectTests: XCTestCase {
 
     func testClipKeyframes() throws {
         var (p, video, audio, _, v1, a1) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         try p.adjust(clip.id) { $0.opacity = 0.8; $0.transform.scale = 2 }
         var c: Clip { p.clip(clip.id)! }
         XCTAssertEqual(c.opacity(at: s(3)), 0.8)
@@ -310,7 +310,7 @@ final class EffectTests: XCTestCase {
 
     func testDuplicateAndDetachAudio() throws {
         var (p, video, _, _, v1, _) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         let e = try p.addEffect(.filmGrain, to: clip.id)
         try p.setKeyframe(.volume, of: clip.id, at: s(1), value: 0.2)
         try p.setKeyframe(.scale, of: clip.id, at: s(1), value: 3)

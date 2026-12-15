@@ -2,14 +2,28 @@ import Combine
 import EditorCore
 import Foundation
 
-/// The projects on this device: `root/<project id>/project.json` and `root/<project id>/Media/`.
+/// The projects on this device: `root/<project id>/` holds `project.json` (the project), `summary.json` (what the
+/// projects list shows, written with each save), `thumbnail.jpg` (its picture, `ProjectThumbnailer`) and `Media/`.
+/// Used from the main thread.
 final class ProjectStore: ObservableObject {
     /// The projects in the app's Documents/Projects folder.
     static let shared = ProjectStore(root: ProjectStore.documents.appendingPathComponent("Projects", isDirectory: true))
 
     let root: URL
-    /// Every project that could be read, the most recently saved first.
+    /// Every project that could be read, the most recently saved first. Read from each project's small
+    /// `summary.json`, so listing many projects stays quick.
+    @Published private(set) var summaries: [ProjectSummary] = []
+    /// The same projects, read in full. Only for screens that still list whole projects (the old projects screen);
+    /// it goes once they use `summaries`, and then `keepsFullProjects` is turned off.
     @Published private(set) var projects: [Project] = []
+    /// Whether `projects` is filled. Reading every project in full costs time with many projects.
+    var keepsFullProjects = true
+    /// Makes each project's picture after it is saved.
+    let thumbnailer = ProjectThumbnailer()
+
+    /// Each project as it is on disk, for the projects this store has read or written: an open project is only
+    /// written when it differs.
+    private var onDisk: [UUID: Project] = [:]
 
     enum Failure: LocalizedError {
         case noSuchProject, noName
@@ -28,32 +42,119 @@ final class ProjectStore: ObservableObject {
         reload()
     }
 
-    /// Reads the projects folder again.
-    func reload() {
-        let files = FileManager.default
-        let entries = (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
-                                                      options: [.skipsHiddenFiles])) ?? []
-        var found: [(project: Project, saved: Date)] = []
-        for entry in entries {
-            // A folder is a project only under the name this store gives it: the project's id. Anything else in
-            // there (a copy of a project made in the Files app, a project that can't be read) is left alone.
-            let name = entry.lastPathComponent
-            guard let id = UUID(uuidString: name), id.uuidString == name else { continue }
-            let file = self.file(id)
-            guard let data = try? Data(contentsOf: file), let project = try? ProjectFile.decode(data),
-                  project.id == id else { continue }
-            let saved = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            found.append((project, saved ?? .distantPast))
-        }
-        found.sort { $0.saved > $1.saved }
-        projects = found.map { $0.project }
-    }
+    // MARK: Places
 
     func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
 
     func mediaFolder(_ id: UUID) -> URL { folder(id).appendingPathComponent("Media", isDirectory: true) }
 
+    /// Where the project's picture is (there may be none yet).
+    func thumbnailURL(_ id: UUID) -> URL { folder(id).appendingPathComponent("thumbnail.jpg", isDirectory: false) }
+
     private func file(_ id: UUID) -> URL { folder(id).appendingPathComponent("project.json", isDirectory: false) }
+
+    private func summaryFile(_ id: UUID) -> URL { folder(id).appendingPathComponent("summary.json", isDirectory: false) }
+
+    // MARK: Reading
+
+    /// Reads the projects folder again.
+    func reload() {
+        let files = FileManager.default
+        let entries = (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                      options: [.skipsHiddenFiles])) ?? []
+        // Read afresh: something else (the Files app, a backup being put back) may have changed them.
+        onDisk = [:]
+        var found: [ProjectSummary] = []
+        for entry in entries {
+            // A folder is a project only under the name this store gives it: the project's id. Anything else in
+            // there (a copy of a project made in the Files app, a duplicate being made) is left alone.
+            let name = entry.lastPathComponent
+            guard let id = UUID(uuidString: name), id.uuidString == name,
+                  let summary = readSummary(id) else { continue }
+            found.append(summary)
+        }
+        found.sort { $0.modified > $1.modified }
+        summaries = found
+        if keepsFullProjects {
+            projects = found.compactMap { onDisk[$0.id] ?? readProject($0.id) }
+        } else if !projects.isEmpty {
+            projects = []
+        }
+    }
+
+    /// The summary of a project in the list.
+    func summary(_ id: UUID) -> ProjectSummary? { summaries.first { $0.id == id } }
+
+    /// Whether the project is in the list (it is on this device and can be opened).
+    func contains(_ id: UUID) -> Bool { summaries.contains { $0.id == id } }
+
+    /// Reads a whole project to open it.
+    func open(_ id: UUID) throws -> Project {
+        guard contains(id) else { throw Failure.noSuchProject }
+        let data: Data
+        do { data = try Data(contentsOf: file(id)) } catch { throw Failure.noSuchProject }
+        let project = try ProjectFile.decode(data)
+        guard project.id == id else { throw Failure.noSuchProject }
+        onDisk[id] = project
+        return project
+    }
+
+    /// The project as this store last read or wrote it, which is how it is on disk; nil if it isn't in the list.
+    func savedProject(_ id: UUID) -> Project? {
+        guard contains(id) else { return nil }
+        if let known = onDisk[id] { return known }
+        return readProject(id)
+    }
+
+    /// The summary from `summary.json`, or, when there is none or it is older than the project file (a project
+    /// saved before summaries existed), made from the project file and written for next time. nil when the
+    /// project can't be read or was saved by a newer app.
+    private func readSummary(_ id: UUID) -> ProjectSummary? {
+        let projectFile = file(id), summaryFile = self.summaryFile(id)
+        guard let projectDate = ProjectStore.modified(projectFile) else { return nil }
+        var summary: ProjectSummary?
+        var old: ProjectSummary?
+        if let data = try? Data(contentsOf: summaryFile), let read = try? SummaryFile.decode(data), read.id == id {
+            if let summaryDate = ProjectStore.modified(summaryFile), summaryDate >= projectDate {
+                summary = read
+            } else {
+                // The project was written after its summary (the app stopped between the two): only the creation
+                // date is still good.
+                old = read
+            }
+        }
+        if summary == nil {
+            guard let project = readProject(id) else { return nil }
+            let created = old?.created
+                ?? (try? folder(id).resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? projectDate
+            let made = ProjectSummary(project: project, created: min(created, projectDate), modified: projectDate)
+            try? ProjectStore.write(SummaryFile.encode(made), to: summaryFile)
+            summary = made
+        }
+        guard var summary, summary.projectFormat <= Project.currentFormat else { return nil }
+        withThumbnail(&summary)
+        return summary
+    }
+
+    private func readProject(_ id: UUID) -> Project? {
+        guard let data = try? Data(contentsOf: file(id)), let project = try? ProjectFile.decode(data),
+              project.id == id else { return nil }
+        onDisk[id] = project
+        return project
+    }
+
+    private func withThumbnail(_ summary: inout ProjectSummary) {
+        let url = thumbnailURL(summary.id)
+        if let date = ProjectStore.modified(url) {
+            summary.thumbnailURL = url
+            summary.thumbnailDate = date
+        } else {
+            summary.thumbnailURL = nil
+            summary.thumbnailDate = nil
+        }
+    }
+
+    // MARK: Changing
 
     /// Makes an empty project and saves it. A name of nothing but spaces becomes "Untitled".
     @discardableResult
@@ -71,33 +172,109 @@ final class ProjectStore: ObservableObject {
         return project
     }
 
+    /// Writes the project and its summary. Each file is written beside the old one and then swapped for it, so a
+    /// crash half-way through can't leave a damaged project behind.
     func save(_ project: Project) throws {
         let data = try ProjectFile.encode(project)
         try FileManager.default.createDirectory(at: folder(project.id), withIntermediateDirectories: true)
-        // Atomic: written beside the old file and then swapped for it, so a crash half-way through can't leave a
-        // damaged project behind.
-        try data.write(to: file(project.id), options: .atomic)
-        var list = projects
+        try ProjectStore.write(data, to: file(project.id))
+        onDisk[project.id] = project
+        let now = Date()
+        var fresh = ProjectSummary(project: project, created: summary(project.id)?.created ?? now, modified: now)
+        // The summary is only a quicker way to read the list: without it the next launch reads the project itself.
+        try? ProjectStore.write(SummaryFile.encode(fresh), to: summaryFile(project.id))
+        withThumbnail(&fresh)
+        var list = summaries
         list.removeAll { $0.id == project.id }
-        list.insert(project, at: 0)
-        projects = list
+        list.insert(fresh, at: 0)
+        summaries = list
+        if keepsFullProjects {
+            var full = projects
+            full.removeAll { $0.id == project.id }
+            full.insert(project, at: 0)
+            projects = full
+        }
     }
 
-    func delete(_ id: UUID) {
+    /// A copy of a saved project with all its media, named "<name> copy", listed first. Save the project first if
+    /// it is open (`AppSession.duplicateProject` does).
+    @discardableResult
+    func duplicate(_ id: UUID) throws -> ProjectSummary {
+        guard contains(id) else { throw Failure.noSuchProject }
+        let files = FileManager.default
+        let newID = UUID()
+        // Made in a hidden folder and then given its name: a copy that failed half-way is never listed.
+        let making = root.appendingPathComponent(".duplicate-" + newID.uuidString, isDirectory: true)
+        do {
+            try files.copyItem(at: folder(id), to: making)
+            let projectFile = making.appendingPathComponent("project.json", isDirectory: false)
+            var project = try ProjectFile.decode(Data(contentsOf: projectFile))
+            project.id = newID
+            project.name = ProjectStore.copyName(project.name)
+            try ProjectStore.write(ProjectFile.encode(project), to: projectFile)
+            let now = Date()
+            let summary = ProjectSummary(project: project, created: now, modified: now)
+            try ProjectStore.write(SummaryFile.encode(summary),
+                                   to: making.appendingPathComponent("summary.json", isDirectory: false))
+            try files.moveItem(at: making, to: folder(newID))
+            onDisk[newID] = project
+            guard let listed = readSummary(newID) else { throw Failure.noSuchProject }
+            summaries.insert(listed, at: 0)
+            if keepsFullProjects { projects.insert(project, at: 0) }
+            return listed
+        } catch {
+            try? files.removeItem(at: making)
+            throw error
+        }
+    }
+
+    /// Removes a project and its media for good. Ask the user first. False if it is still there afterwards.
+    @discardableResult
+    func delete(_ id: UUID) -> Bool {
         // Only what is in the list: a project this app couldn't read is never removed.
-        guard projects.contains(where: { $0.id == id }) else { return }
+        guard contains(id) else { return true }
+        thumbnailer.cancel(id)
         try? FileManager.default.removeItem(at: folder(id))
-        if !FileManager.default.fileExists(atPath: file(id).path) { projects.removeAll { $0.id == id } }
+        guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
+        summaries.removeAll { $0.id == id }
+        projects.removeAll { $0.id == id }
+        onDisk[id] = nil
+        return true
     }
 
+    /// Renames a project that isn't open (an open one is renamed through its model: `AppSession.renameProject`).
     /// Throws if the project isn't in the list or the new name is nothing but spaces.
     func rename(_ id: UUID, to name: String) throws {
-        guard var project = projects.first(where: { $0.id == id }) else { throw Failure.noSuchProject }
+        guard var project = savedProject(id) else { throw Failure.noSuchProject }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw Failure.noName }
         guard name != project.name else { return }
         project.name = name
         try save(project)
+    }
+
+    /// Called when the project's picture was written or removed, so the list shows the new one.
+    func thumbnailChanged(_ id: UUID) {
+        guard let i = summaries.firstIndex(where: { $0.id == id }) else { return }
+        var summary = summaries[i]
+        withThumbnail(&summary)
+        if summary != summaries[i] { summaries[i] = summary }
+    }
+
+    // MARK: Helpers
+
+    /// "Trip copy" for "Trip".
+    static func copyName(_ name: String) -> String { name + " copy" }
+
+    /// Written to a temporary file beside the old one, which is then replaced by it.
+    static func write(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            ?? .distantPast
     }
 
     private static var documents: URL {

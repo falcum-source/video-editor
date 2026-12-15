@@ -186,3 +186,101 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+
+## Linked clips: a video's picture and sound (Core: Links.swift, engine: EditorModel+Links.swift)
+
+A video with sound placed on a video track (`model.place`, imports, the gallery) goes on two tracks: its picture on
+the video track and its sound as a clip of its own on an audio track (A1, or the first free audio track, else a new
+one), linked by `Clip.linkID` (nil: not linked; old projects have no links and play a video clip's own sound).
+
+```swift
+public var linkID: UUID?                                    // on Clip; same id = one link group
+// Core (Project)
+public mutating func insert(media:inTrack:at:mode:linkSound: Bool = true) throws -> Clip   // gives the picture
+public func linkedClips(of clipID: UUID) -> [Clip]          // the clip first, then its linked clips
+public func linkedSound(of clip: Clip) -> Clip?             // a picture's linked sound clip
+public func playsOwnSound(_ clip: Clip) -> Bool             // false for a picture whose sound is a linked clip
+public mutating func unlink(_ clipID: UUID) throws          // the whole group; the picture becomes muted
+@discardableResult public mutating func link(_ clipIDs: [UUID]) throws -> UUID   // EditError.notLinkable
+// Engine (EditorModel)
+func linkedClips(of id: UUID) -> [Clip]
+var selectionIsLinked: Bool
+func soundClip(of id: UUID) -> Clip?                        // where volume, fades and audio effects belong
+func unlinkSelection()
+@discardableResult func linkSelection(_ ids: [UUID]) -> Bool
+```
+Move, trim (both edges), split, split-all, delete (and ripple delete), duplicate and speed act on the whole group,
+so its clips always start and end together. A ripple also moves the tracks of linked clips along. If any clip of
+the group is on a locked track the edit is refused (`trackLocked`); `EditError.linkedClipInTheWay` when a linked
+clip blocks it. `detachAudio` on a linked picture only unlinks. Audio effects can't go on a linked picture
+(`noSound`): put them on `soundClip(of:)`. `snapPoints(ignoring:)` ignores the linked clips too.
+
+For the timeline: draw the sound clip on its audio track; when one clip of a group is selected, show the whole
+group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
+"Unlink" / "Link" in the clip menu.
+
+## Preview (App engine: PreviewQuality.swift, PlayerEngine.swift, Compositor.swift)
+How large the preview draws and how smoothly it plays. Device settings, not saved in the project; export always
+draws at the project's size and full quality.
+```swift
+enum PreviewQuality: String, CaseIterable, Identifiable { case full, half, quarter, auto; var title: String }
+PreviewQuality.renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize   // even sides, ≥16, never above the project
+EditorModel.previewQuality: PreviewQuality       // get/set; saved in UserDefaults ("previewQuality"), default .auto
+EditorModel.playbackStats: PlaybackStats         // refreshed once a second while playing; observe `model.player`
+struct PlaybackStats { var framesPerSecond: Double; var averageRenderMilliseconds: Double
+                       var droppedFrames: Int; var framesDrawn: Int }   // dropped/drawn: since the timeline loaded
+```
+- `.auto` draws about as many pixels as the preview view shows (`model.editorPreview` reports its size itself).
+- Only the player's copy of the video composition gets the smaller `renderSize` (`PlayerEngine.previewQuality`,
+  `setViewPixelSize(_:)`); `BuiltTimeline.videoComposition` keeps the project's size for export.
+- The compositor prepares the next frame while the graphics chip draws the last one (up to
+  `Compositor.framesInFlight` at once), hands a frame of one plain, unmoved clip at the render size straight on as
+  decoded (`Compositor.plainLayer`, `passthroughFrame`; off with `Compositor.passesFramesThrough = false`), and only
+  scales one plain clip that isn't.
+- Frame timing per frame in the device log (category "frame-timing"): launch argument `-debugFrameTiming YES`.
+- The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
+  unset on purpose, so preview and export both run at the project's rate (the first video sets it).
+
+## Projects home screen (Core: ProjectSummary.swift, ProjectSettingsChange.swift; engine: AppSession.swift, ProjectStore.swift, ProjectThumbnailer.swift, EditorModel+Project.swift)
+The app starts on the projects list; the editor shows while a project is open. One object holds both:
+```swift
+final class AppSession: ObservableObject                      // main thread
+    static func launch(demo: Bool) async -> AppSession       // nothing open; with -demo the sample project is open
+    let store: ProjectStore
+    @Published private(set) var current: EditorModel?        // nil: show the list; else EditorView(model: current)
+    var lastProjectID: UUID?                                 // the project open last time (for "Continue"), never opened by itself
+    func openProject(_ id: UUID) throws -> EditorModel       // closes the one open before
+    func newProject(name: String, settings: ProjectSettings) throws -> EditorModel   // creates and opens
+    func closeProject()                                      // saves, stops playing, makes the picture, lets go of the player
+    func duplicateProject(_ id: UUID) throws -> ProjectSummary   // "<name> copy", media included, listed first
+    func renameProject(_ id: UUID, to name: String) throws   // ProjectStore.Failure.noName for a blank name
+    func deleteProject(_ id: UUID) -> Bool                   // for good: ask the user first; false if it is still there
+    func appDidEnterBackground()                             // called by the session itself; saves the open project
+
+ProjectStore
+    @Published private(set) var summaries: [ProjectSummary] // the list, newest first (by `modified`)
+    func summary(_ id: UUID) -> ProjectSummary?
+    func reload()
+    @Published private(set) var projects: [Project]         // old, full projects: goes once the screens use `summaries`
+
+public struct ProjectSummary: Identifiable, Hashable        // Core
+    id, name, created: Date, modified: Date, duration: Time, settings: ProjectSettings (width, height, frameRate),
+    clipCount: Int, thumbnailURL: URL?, thumbnailDate: Date?
+```
+- The picture is `thumbnailURL` (a JPEG about 480 pixels wide), nil while there is none (an empty project): draw a
+  placeholder then. It is made about 2 s after a save, from the frame at the playhead (1 s in when the playhead is
+  at the start), with effects; `thumbnailDate` changes when a new one is written, so key the image on it.
+  Load it off the main thread.
+- Saving is automatic: a second after the last edit (a drag saves at its end), on closing, and when the app goes to
+  the background. There is no save button.
+- Project settings after creation, one undo step: `model.setProjectSettings(width:height:frameRate:) -> Bool` (nil
+  keeps that value; false for a size that isn't positive). A new frame rate moves every clip and marker to its
+  frames (`Project.changeSettings(size:rate:)`), so an old 30 fps project can become 60. Rename the open project with
+  `model.renameProject(_:)` (one undo step) or `session.renameProject`.
+- Switching the screens over: the app's root holds `@State private var session: AppSession?`, set in its `.task`
+  from `await AppSession.launch(demo: ProcessInfo.processInfo.arguments.contains("-demo"))`, observes it (a child
+  view with `@ObservedObject var session`) and shows the list when
+  `session.current` is nil, else `EditorView(model: session.current!)`, whose "Projects" button calls
+  `session.closeProject()`. The list reads `session.store.summaries` and calls the session's methods above.
+  Until then the old way still works (`EditorModel.initialEditor(demo:)`, `model.store.projects`,
+  `EditorModel(project:store:)`).
