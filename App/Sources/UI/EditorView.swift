@@ -120,8 +120,6 @@ struct EditorView: View {
             CutPicker(model: model, clipID: cut.id)
         }
         .environment(\.editingMask, $activeMask)
-        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
-                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
@@ -131,6 +129,8 @@ struct EditorView: View {
                 model.close()
             }
         }
+        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .alert("Destinova Studio", isPresented: Binding(
             get: { model.message != nil },
             set: { if !$0 { model.message = nil } }
