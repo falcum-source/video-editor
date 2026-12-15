@@ -40,8 +40,10 @@ until their hair and shoulders touch (8 frames): IoU 0.94–0.97 on every frame;
 frames took both people (IoU 0.48).
 
 Speed on a 4-core CPU without a graphics card: about 18 s for the click frame, about 20 s a frame while following
-(SAM 2 plus two BEN2 passes). This is the full-quality path for export; a graphics card (DirectML / Windows ML)
-and a reduced preview path are next.
+(SAM 2 plus two BEN2 passes). This is the full-quality path for export. On Windows the models run on the
+graphics card through DirectML when ONNX Runtime's DirectML build is installed (src/runtime.rs), else on the
+processor; the Windows check proves that build loads and offers DirectML (GitHub's machine has no card, so the
+speed on a real card is still to be measured).
 
 Tried and dropped (Dec 15, 2026): one BEN2 pass a frame while following, with the crop taken from the previous
 frame's result. It's a third faster, but where the two people first touch, the crop cut the other person in half

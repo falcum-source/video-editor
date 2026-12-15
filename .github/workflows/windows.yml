@@ -105,6 +105,26 @@ jobs:
       - name: Test
         working-directory: Windows
         run: cargo test --locked --workspace --release
+      # The cutout's models on the graphics card: ONNX Runtime's DirectML build (MIT) and DirectML.dll (Microsoft's
+      # redistributable licence), from NuGet, then a tiny model through them (Windows/cutout/tests/runtime.rs). This
+      # machine has no graphics card, so it checks that the library loads and offers DirectML, not the speed.
+      - name: Cutout runtime with DirectML
+        working-directory: Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ort"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/ort.zip" https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg
+          curl -fsSL -o "$dir/dml.zip" https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg
+          7z e -y -bso0 "$dir/ort.zip" -o"$dir" runtimes/win-x64/native/onnxruntime.dll runtimes/win-x64/native/onnxruntime_providers_shared.dll
+          7z e -y -bso0 "$dir/dml.zip" -o"$dir" bin/x64-win/DirectML.dll
+          ls -l "$dir"
+          # Windows looks for DirectML.dll beside the program first; Windows' own copy is older.
+          cargo test --locked --release -p cutout --features onnx --test runtime --no-run
+          cp "$dir/DirectML.dll" target/release/deps/
+          CUTOUT_ORT="$dir/onnxruntime.dll" CUTOUT_EXPECT_DIRECTML=1 \
+            cargo test --locked --release -p cutout --features onnx --test runtime -- --nocapture
       - name: Build the app
         working-directory: Windows
         run: cargo build --locked --release -p destinova-studio
