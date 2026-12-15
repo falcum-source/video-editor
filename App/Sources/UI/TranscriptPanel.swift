@@ -21,6 +21,18 @@ struct TranscriptPanel: View {
     @State private var correcting = false
     @State private var speaker: Int?
     @State private var replacement = ""
+    @State private var speakerChange: SpeakerChange?
+
+    private struct SpeakerChange {
+        let documentID: UUID
+        let run: ClosedRange<Int>
+        let index: Int?
+        let newIn: Set<UUID>
+        let name: String?
+        let title: String
+
+        var asksForName: Bool { name == nil && !newIn.isEmpty }
+    }
 
     private struct Input: Equatable {
         let project: Project
@@ -80,6 +92,19 @@ struct TranscriptPanel: View {
         .confirmationDialog("Replace this transcript and its corrections?", isPresented: $confirmReplacement,
                             titleVisibility: .visible) {
             Button("Transcribe again", role: .destructive, action: transcribe)
+        }
+        .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
+            get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
+        ), presenting: speakerChange) { change in
+            if change.asksForName {
+                TextField("Speaker name", text: $replacement)
+            }
+            Button("Cancel", role: .cancel) {}
+            Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
+                .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { change in
+            let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
+            Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
         }
         .interactiveDismissDisabled(progress.isRunning)
         .tint(sky)
@@ -153,6 +178,7 @@ struct TranscriptPanel: View {
                 Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
                     .font(.headline)
                 Text("Choose a file or the timeline and select the spoken language. Apple may process the audio on its servers if on-device recognition is unavailable.")
+                Text("Select words, then choose Assign speaker in Word options to label the voices.")
                 if source == nil && model.untranscribedMedia.isEmpty {
                     Text("No words found. Add a clip with speech or choose a source file.")
                 }
@@ -172,6 +198,7 @@ struct TranscriptPanel: View {
         documentInput = nil
         selection = nil
         correcting = false
+        speakerChange = nil
         matches = []
         query = ""
         jumpToFirstMatch = false
@@ -198,7 +225,7 @@ struct TranscriptPanel: View {
 
     private func readerSelection(in doc: TranscriptDocument) -> Binding<ClosedRange<Int>?> {
         Binding(get: { selection }, set: { run in
-            guard document?.id == doc.id, !correcting else { return }
+            guard document?.id == doc.id, !correcting, speakerChange == nil else { return }
             // A selection made while search is running takes priority over its first result.
             jumpToFirstMatch = false
             selection = run
@@ -293,7 +320,25 @@ struct TranscriptPanel: View {
                     correcting = true
                 }
                 .disabled(run.count != 1)
-                if let index = word.speaker {
+                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all)
+                Menu("Assign speaker") {
+                    ForEach(options.shared, id: \.index) { choice in
+                        Button(choice.name) {
+                            prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
+                                           newIn: choice.newIn, name: choice.name)
+                        }
+                    }
+                    Button("New speaker") {
+                        guard let index = options.next else { return }
+                        prepareSpeaker(run, in: doc, index: index, title: "New speaker", newIn: options.media)
+                    }
+                    .disabled(options.next == nil)
+                    Button("Clear speaker", role: .destructive) {
+                        prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+                    }
+                    .disabled(!options.canClear)
+                }
+                if let index = word.speaker, options.canRename {
                     Button("Rename speaker") {
                         guard canEdit(run, in: doc) else { return }
                         speaker = index
@@ -316,7 +361,8 @@ struct TranscriptPanel: View {
             Button("Save") {
                 guard canEdit(run, in: doc) else { return }
                 if let speaker {
-                    model.renameSpeaker(mediaID: word.mediaID, speaker: speaker, to: replacement)
+                    model.renameSpeaker(mediaID: word.mediaID, speaker: speaker,
+                                        to: replacement.trimmingCharacters(in: .whitespacesAndNewlines))
                 } else {
                     model.correctTranscriptWord(mediaID: word.mediaID, index: word.index, to: replacement)
                 }
@@ -324,6 +370,35 @@ struct TranscriptPanel: View {
             .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
             Text("This changes the source transcript everywhere it appears and cannot be undone.")
+        }
+    }
+
+    private func prepareSpeaker(_ run: ClosedRange<Int>, in doc: TranscriptDocument, index: Int?,
+                                title: String, newIn: Set<UUID> = [], name: String? = nil) {
+        guard canEdit(run, in: doc) else { return }
+        model.player.pause()
+        replacement = ""
+        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn, name: name, title: title)
+    }
+
+    private func applySpeaker(_ change: SpeakerChange) {
+        guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
+        if let index = change.index, !change.newIn.isEmpty {
+            let name = change.name ?? replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            for id in change.newIn {
+                model.renameSpeaker(mediaID: id, speaker: index, to: name)
+                guard let names = model.transcript(of: id)?.speakers, names.indices.contains(index),
+                      names[index] == name else {
+                    error = "Couldn’t save the speaker name. Check the source transcripts."
+                    return
+                }
+            }
+        }
+        if let source {
+            model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index)
+        } else {
+            model.assignTimelineSpeaker(change.run, speaker: change.index)
         }
     }
 

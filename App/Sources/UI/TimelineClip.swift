@@ -8,6 +8,7 @@ final class TimelineClip: UIControl {
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
+    private var peakTask: Task<Void, Never>?
     private var title = ""
     private let slopes = CAShapeLayer()
     private let transitions = CAShapeLayer()
@@ -89,11 +90,30 @@ final class TimelineClip: UIControl {
         }
     }
 
-    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange) {
+    // A project refresh can change streams without changing the clip ID or its frame.
+    private func invalidateMedia() {
         request = UUID()
-        let token = request
-        images.removeAll()
+        peakTask?.cancel()
+        peakTask = nil
         peaks = nil
+        images.removeAll()
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if superview == nil { invalidateMedia() }
+    }
+
+    private func showPeaks(_ samples: (low: [Float], high: [Float]), token: UUID) {
+        guard token == request else { return }
+        peaks = samples
+        peakTask = nil
+        setNeedsDisplay()
+    }
+
+    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange) {
+        invalidateMedia()
+        let token = request
         cutTime = clip.start
         title = item.animation?.isAnimated == true ? "Animated · " + item.name : item.name
         audioOnly = track.kind == .audio
@@ -103,6 +123,10 @@ final class TimelineClip: UIControl {
             if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
         } else if words != nil { title = "Title" }
         hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
+        if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
+            let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
+            title = (clip.playsAllAudioStreams ? "All audio tracks" : stream) + " · " + title
+        }
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
@@ -130,20 +154,25 @@ final class TimelineClip: UIControl {
                 }
             }
         }
-        guard hasSound else { return }
+        // The cache defaults an unavailable stream to track one. Wait for the correct metadata instead.
+        guard hasSound, clip.audioStreamIndex < item.audioStreamCount else { return }
         let columns = max(1, Int(ceil(bounds.width)))
         let receive: (Waveform?) -> Void = { [weak self] waveform in
-            guard let waveform, self?.request == token else { return }
-            Task { @MainActor [weak self] in
-                let samples = await Task.detached(priority: .utility) {
-                    waveform.peaks(in: range, count: columns)
-                }.value
-                guard let self, self.request == token else { return }
-                self.peaks = samples
-                self.setNeedsDisplay()
+            guard let self, let waveform, self.request == token else { return }
+            self.peakTask = Task.detached(priority: .utility) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let reverse = range.end < range.start
+                let source = reverse ? TimeRange(start: range.end, end: range.start) : range
+                var samples = waveform.peaks(in: source, count: columns)
+                if reverse {
+                    samples.low.reverse()
+                    samples.high.reverse()
+                }
+                guard !Task.isCancelled else { return }
+                await self?.showPeaks(samples, token: token)
             }
         }
-        if let ready = model.waveforms.waveform(for: item, completion: receive) { receive(ready) }
+        if let ready = model.waveforms.waveform(for: clip, of: item, completion: receive) { receive(ready) }
     }
 
     // A still has one cached picture. At high zoom several consecutive video tiles also

@@ -19,6 +19,8 @@ pub struct Scene<'a> {
     pub snap_line: Option<Time>,
     pub frames: &'a FrameServer,
     pub waveforms: &'a Waveforms,
+    /// "Show clip keyframes": the value the lines over the clips show.
+    pub key_lines: Option<crate::editor::looks::ClipProperty>,
 }
 
 pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
@@ -102,6 +104,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             if let Some(t) = clip.transition_in { transition_mark(&lanes, s, rect, t.duration); }
             if selected == Some(clip.id) && !track.locked { fade_handles(&lanes, s, clip, rect); }
             if selected == Some(clip.id) { keyframe_marks(&lanes, s, clip, rect); }
+            if let Some(chosen) = s.key_lines { super::key_lines::paint(&lanes, &s.view, clip, track.kind, chosen, rect, track.locked); }
         }
     }
     // The line between headers and lanes, and the ruler.
