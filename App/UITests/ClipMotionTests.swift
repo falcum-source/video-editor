@@ -20,6 +20,7 @@ final class ClipMotionTests: XCTestCase {
         let preview = app.descendants(matching: .any)["motion.preview"]
         XCTAssertTrue(preview.waitForExistence(timeout: 4))
         app.buttons["Effect Controls"].tap()
+        app.buttons["Motion settings"].tap()
         let scale = app.textFields["Scale value"]
         XCTAssertTrue(scale.waitForExistence(timeout: 4))
         scale.tap()
