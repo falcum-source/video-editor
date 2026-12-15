@@ -30,10 +30,10 @@ enum HDRRenderer {
         return transfer == .sdr ? nil : transfer
     }
 
-    /// A decoded frame as a picture in the context's working space. An HLG or PQ frame is decoded by the app's
-    /// kernel (1.0 reference white, highlights above); any other is left to Core Image's colour management.
-    static func sourceImage(_ buffer: CVPixelBuffer, transfer: TransferFunction? = nil) -> CIImage {
-        guard let transfer = transfer ?? self.transfer(of: buffer), let kernel = decodeKernel else {
+    /// A decoded frame as a picture in the context's working space. `transfer` HLG or PQ (`transfer(of:)`): decoded
+    /// by the app's kernel (1.0 reference white, highlights above); nil: left to Core Image's colour management.
+    static func sourceImage(_ buffer: CVPixelBuffer, transfer: TransferFunction?) -> CIImage {
+        guard let transfer, let kernel = decodeKernel else {
             return CIImage(cvPixelBuffer: buffer)
         }
         // No colour space: the HLG / PQ values as they are (Core Image still turns 4:2:0 into RGB by the frame's

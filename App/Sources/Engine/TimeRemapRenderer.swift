@@ -138,7 +138,7 @@ enum SlowMotion {
         guard let mix = clip.slowMotionMix(at: time, mediaFrame: blend.mediaFrame, mediaLength: blend.mediaLength),
               mix > 0.01, let buffer = request.sourceFrame(byTrackID: blend.track) else { return picture }
         // Decoded as the frame before it was (an HLG or PQ frame in the pipelines that take HDR sources).
-        let next = HDRRenderer.sourceImage(buffer).oriented(orientation)
+        let next = HDRRenderer.sourceImage(buffer, transfer: HDRRenderer.transfer(of: buffer)).oriented(orientation)
         guard next.extent == picture.extent else { return picture }
         if clip.slowMotionQuality == .opticalFlow,
            let warped = flow(picture, next, mix: CGFloat(mix), context: context) { return warped }
