@@ -41,7 +41,8 @@ extension EditorModel {
             return false
         }
         guard !progress.isCancelled else { return false }
-        let captions = Project.captionLines(words, style: style, frameRate: rate)
+        // With the heard words' timing, so word-by-word styles follow the speech.
+        let captions = Project.timedCaptionLines(words, style: style, frameRate: rate)
         guard !captions.isEmpty else {
             message = "No speech was found on the timeline."
             return false
@@ -49,9 +50,29 @@ extension EditorModel {
         // A drag takes every change into its own undo step: this waits for its end.
         while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
         guard !isGone, !progress.isCancelled else { return false }
-        let added = edit("Add captions") { try $0.addCaptions(captions, style: style) }
+        let added = edit("Add captions") { try $0.addCaptions(timed: captions, style: style) }
         if !added { message = "Couldn't put the captions on the timeline." }
         return added
+    }
+
+    /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's
+    /// `style` to `generateCaptions(style:)` or `restyleCaptions(trackID:style:)`.
+    static var captionPresets: [CaptionPreset] { CaptionStyle.presets }
+
+    /// Gives every caption on a track another look at once (one undo step, "Caption style"): the style's `title`
+    /// look and `verticalPosition`; the words and their timing stay. False, with `message`, when the track has no
+    /// captions or is locked.
+    @discardableResult
+    func restyleCaptions(trackID: UUID, style: CaptionStyle) -> Bool {
+        let done = edit("Caption style") { try $0.restyleCaptions(trackID: trackID, style: style) }
+        if !done { message = "Couldn't change the captions' style." }
+        return done
+    }
+
+    /// The selected title (or caption) with another look, keeping its words and their timing. One undo step.
+    func setSelectedTitleLook(_ look: TitleContent) {
+        guard let id = selection, let title = project.clip(id)?.title else { return }
+        edit("Title style") { try $0.setTitle(id, title.withLook(of: look)) }
     }
 
     /// Stops making captions; `generateCaptions` then returns false and nothing is added.

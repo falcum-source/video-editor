@@ -133,7 +133,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                         if t.role == .incoming { wipe = CGRect(x: 0, y: 0, width: size.width * p, height: size.height) }
                     }
                 }
-                guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size) else { continue }
+                guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size, at: time) else { continue }
                 // Effects and their keyframes run on the media's own time.
                 let sourceTime = clip.sourceTime(at: time)
                 if clip.effects.contains(where: \.enabled) {
@@ -185,7 +185,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         if DispatchQueue.getSpecific(key: Compositor.onQueue) == nil { queue.sync {} }
     }
 
-    private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize) -> CIImage? {
+    private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
+                         at time: Time) -> CIImage? {
         switch layer.source {
         case .track(let id, let orientation):
             guard let buffer = request.sourceFrame(byTrackID: id) else { return nil }
@@ -193,7 +194,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         case .still(let url):
             return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):
-            return TitleRenderer.shared.image(content, size: size)
+            // Its animation runs on the clip's own clock (see `TitleContent.layout`).
+            let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
+                                       wordClockOffset: layer.clip.sourceStart)
+            return TitleRenderer.shared.image(content, size: size, state: state)
         }
     }
 
@@ -299,69 +303,6 @@ final class StillCache {
     }
 
     func clear() { images.removeAllObjects() }
-}
-
-/// Titles drawn as pictures the size of the frame, kept while they are used.
-final class TitleRenderer {
-    static let shared = TitleRenderer()
-
-    private final class Entry {
-        let image: CIImage
-        init(_ image: CIImage) { self.image = image }
-    }
-    private let images = NSCache<NSString, Entry>()
-
-    init() { images.countLimit = 32 }
-
-    func image(_ content: TitleContent, size: CGSize) -> CIImage? {
-        guard size.width >= 1, size.height >= 1 else { return nil }
-        let key = "\(content.hashValue)|\(Int(size.width))x\(Int(size.height))" as NSString
-        if let made = images.object(forKey: key) { return made.image }
-        guard let cg = TitleRenderer.draw(content, size: size) else { return nil }
-        let image = CIImage(cgImage: cg)
-        images.setObject(Entry(image), forKey: key)
-        return image
-    }
-
-    static func draw(_ content: TitleContent, size: CGSize) -> CGImage? {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
-        let fontSize = max(4, size.height * CGFloat(content.size))
-        let font = UIFont(name: content.fontName, size: fontSize) ?? .boldSystemFont(ofSize: fontSize)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = switch content.alignment {
-        case .leading: .left
-        case .center: .center
-        case .trailing: .right
-        }
-        let text = NSAttributedString(string: content.text, attributes: [
-            .font: font,
-            .foregroundColor: UIColor(content.color),
-            .paragraphStyle: paragraph,
-        ])
-        let margin = size.width * 0.06
-        let room = CGSize(width: size.width - margin * 2, height: size.height - margin * 2)
-        let needed = text.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let box = CGRect(x: margin, y: (size.height - needed.height) / 2, width: room.width, height: needed.height)
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            if content.background.alpha > 0 {
-                // Behind the lines only, not the whole width.
-                let width = min(room.width, needed.width)
-                let x: CGFloat = switch content.alignment {
-                case .leading: margin
-                case .center: (size.width - width) / 2
-                case .trailing: size.width - margin - width
-                }
-                let pad = fontSize * 0.3
-                let back = CGRect(x: x - pad, y: box.minY - pad, width: width + pad * 2, height: box.height + pad * 2)
-                UIColor(content.background).setFill()
-                UIBezierPath(roundedRect: back, cornerRadius: pad).fill()
-            }
-            text.draw(with: box, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        }
-        return image.cgImage
-    }
 }
 
 extension UIColor {
