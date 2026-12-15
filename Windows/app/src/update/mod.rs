@@ -14,6 +14,9 @@
 //! The screens use [`Updater`] and the two helpers in [`ui`]; `main.rs` calls [`startup`] first thing and
 //! [`relaunch_if_pending`] last thing.
 
+// Until the menu and status bar call it (src/ui), parts of this are unused in the app.
+#![allow(dead_code)]
+
 mod install;
 mod net;
 mod release;
