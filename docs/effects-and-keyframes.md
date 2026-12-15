@@ -214,8 +214,8 @@ public var outline: RGBA?; public var outlineWidth: Double          // 0…0.5, 
 public var shadow: RGBA?; public var shadowRadius: Double           // 0…2, default 0.15
 public var shadowOffsetX, shadowOffsetY: Double                     // −1…1, right and down (default 0, 0.06)
 public var uppercase: Bool                                          // shown in capitals; `displayText`
-public var highlight: RGBA?                                         // colour of the word being said
-public var highlightBackground: RGBA?                               // box behind the word being said
+public var highlight: RGBA?                                         // colour of the word being said (crossfades)
+public var highlightBackground: RGBA?                               // box behind the word being said (glides)
 public var emphasisColor: RGBA?                                     // colour (and a little bigger) for emphasised words
 public var animation: TitleAnimation
 public var words: [TitleWord]                                       // timing per word; empty = spread over the clip
@@ -234,6 +234,25 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+```swift
+TitleWordState { opacity, scale, offsetX, offsetY, rotation, emphasis, isCurrent
+                 highlight: Double                 // 0…1, the colour's blend towards `highlight` (`highlighted`: ≥ 0.5)
+                 visibleCharacters: Int?; nextCharacterOpacity: Double }   // typewriter: the next letter fading in
+TitleFrameState { opacity, scale, offsetX, offsetY, words, box: TitleHighlightBox? }
+TitleHighlightBox { from: Int?; to: Int; progress: Double }   // eased; from nil: grows in on the first word
+func forDrawing(_ content: TitleContent) -> TitleFrameState   // drops what the look doesn't draw, rounds blends
+RGBA.mixed(with:amount:)
+```
+Everything is worked out from the time alone and moves smoothly (no value leaps from one frame to the next, tested at
+60 fps and finer for every caption look, also with words of 45 ms): no linear ramps. The highlight colour crossfades
+between words (sine in-out, 0.1 s, 0.06 s at least, less for quick words so a word said in 120 ms still fully lights);
+the box behind the word being said glides from the word before with an ease-out (0.15 s, at most 0.8 of the word's
+time, so it lands before the next), fading across a line break instead and growing in on the first word; it follows
+the word's own pop. Karaoke: the word being said grows with a pop and settles back eased as the next starts; a page
+comes in with a quick fade and rise (0.16 s, at most a quarter of the clip) rather than cutting. Word pop and punch:
+eased fades (opacity in the first 40% / 50% of the pop), punch's shake dies away squared. Typewriter: each letter
+fades in (without timing, the whole text types with a sine in-out over the in-time; with timing, at an even speed
+while each word is said). Whole-title pop and bounce fade in eased.
 
 ## Linked clips: a video's picture and sound (Core: Links.swift, engine: EditorModel+Links.swift)
 
@@ -446,7 +465,10 @@ How it behaves:
   `Cache/Reversed` folder (picture as video, sound as plain samples). Until it is ready the preview steps
   backwards in held frames and is silent; an export waits for it.
 - Slow motion below 1×: frame sampling repeats frames; frame blending mixes each media frame with the next by
-  how near each is; optical flow moves both along their motion before mixing (slower to draw).
+  how near each is; optical flow moves both along their motion before mixing (slower to draw). A slowed clip
+  shows each pair of media frames for several frames, and the next pair starts with this one's second frame, so
+  optical flow keeps the last few small copies of source frames and motion fields (`SlowMotion.flowCache`, keyed
+  by media, frame of the file played, picture size and drawing context) and makes each once.
 
 Suggested screen (interface side): a speed graph under the selected clip, as Premiere's time remapping or
 LumaFusion's speed keyframes. Draw `clip.speed(atClipTime:)` across the clip (a log scale 0.05…20 reads well,
@@ -1022,6 +1044,9 @@ model.setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool   // the keyframe 
 ```
 Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
 keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
+Drawing: each look's cube (64³ at most, about 4 MB) and each colour match's are made once and kept (`LUTLibrary`
+by look id, 64 MB in all; `CubeCache` by the match's value), each with one CIColorCube filter set up with it
+(`ColorCube`), used under a lock from every compositor thread, so no frame rebuilds or hands over the table.
 
 ### Grade
 ```swift
@@ -1088,7 +1113,8 @@ graphics sit at reference white (203 nits, BT.2408) and HDR highlights go above 
 // Core
 enum TransferFunction { case sdr, hlg, pq }
 struct MediaColorInfo { transfer, primaries (.rec709/.p3/.rec2020), dolbyVision: Bool, bitDepth: Int?; isHDR; title }
-MediaItem.color: MediaColorInfo?    // read at import (videos); nil for older projects (taken as SDR); MediaItem.isHDR
+MediaItem.color: MediaColorInfo?    // read at import (videos); for older projects read on open, no undo step
+                                    // (fillMediaDetails); nil until then (taken as SDR); MediaItem.isHDR
 enum ProjectDynamicRange { case sdr, hlg, pq; title; isHDR }
 ProjectSettings.dynamicRange (default .sdr), .dynamicRangeChosen   // written to the file only when set
 Project.suggestedDynamicRange: ProjectDynamicRange?   // HDR to offer; nil once picked, or when the first video is SDR
@@ -1242,6 +1268,12 @@ model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Doubl
   Rec. 709, every frame at its original time (same frame rate, variable or not, same start), ending where the
   original's picture ends. It holds no sound: the preview plays the original's sound track with it, so the sound
   is the very same.
+- HDR files (HLG or PQ, `VideoTraits.transfer` / `isHDR`) get an HDR proxy instead: HEVC Main10, tagged with the
+  file's own transfer function, primaries and matrix, holding the same HLG / PQ values only scaled (no colour
+  conversion), so in an HDR project (or with tone mapping) a proxied HDR clip looks as the original does. Named
+  apart (`ProxyCacheKey.fileName(hdr: true)`, `…-v1-hdr-1280.mov`): 8-bit proxies made of HDR files before are
+  made anew and removed once the new one is done. Where HEVC can't be written the HDR proxy fails and the preview
+  plays the original.
 - One proxy is made at a time, in the background; progress per item in `proxyStatuses`. Removing a media item
   from the project (or changing its file) cancels its proxy.
 - Cache: `Library/Caches/Proxies/` for the whole app, never in the project's folder, so `ProjectStore.duplicate`
@@ -1820,7 +1852,8 @@ name; a moving picture with a "GIF" badge.
 ### Scene edit detection (like Premiere's)
 
 Finds the cuts between shots inside one video (a stream recording, a download, a finished edit) and splits the clip
-there, marks them, or lists the shots of a media item for the source viewer.
+there, marks them, makes a subclip of each shot in a new bin, or lists the shots of a media item for the source
+viewer.
 
 ```swift
 // Core
@@ -1837,12 +1870,15 @@ extension Project {
 }
 
 // EditorModel
-model.detectScenes(in: clipID, settings: .standard, split: true, markers: false) async -> Bool   // one undo step
+model.detectScenes(in: clipID, settings: .standard, split: true, markers: false, subclips: false) async -> Bool   // one undo step
 model.analyseScenes(in: clipID) async -> Bool          // read only, for a dialog that previews the cuts first
 model.sceneCuts(in: clipID, settings:) -> [Time]?      // timeline times, instantly, once read (nil: not read yet)
 model.detectScenes(inMedia: mediaID, settings:) async -> [TimeRange]?   // the shots of a whole media item
 model.sceneShots(inMedia: mediaID, settings:) -> [TimeRange]?           // instantly, once read
 model.markShot(_ shot: TimeRange, of: mediaID) -> Bool // source in/out = the shot, then edit.insert / edit.overwrite
+model.makeShotSubclips(of: mediaID, settings:) async -> (bin: UUID?, subclips: [UUID])?  // reads, then a subclip per shot
+model.makeShotSubclips(of: mediaID, shots: [TimeRange]) -> (bin: UUID?, subclips: [UUID])?  // shots already found/picked
+EditorModel.shotBinName(mediaName) -> String           // "<media> shots"
 model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the media item's); model.cancelAnalysis()
 ```
 
@@ -1856,15 +1892,19 @@ model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the 
   slider afterwards is instant (`sceneCuts`, `sceneShots`), and so is detecting again on another clip of the same
   file.
 - Splitting is one undo step and cuts the linked sound clip too; effects, keyframes and everything else stay on
-  each piece. Premiere's "subclips in a bin": there are no bins or subclips in the project yet; `markShot` sets the
-  media item's in and out marks to one shot instead, so it can be inserted on its own.
+  each piece. Premiere's "subclips in a bin": `subclips: true` (a clip: the shots it plays) or `makeShotSubclips`
+  (a whole media item) makes a subclip of each shot, "<media> shot 1", "… shot 2", in a new bin "<media> shots"
+  next to the media in the Project panel (`Project.makeSubclips(of:ranges:names:inNewBin:addedAt:)`, Bins.swift),
+  in the same undo step ("Make subclips from shots" when it is the only thing done). A video of one shot makes
+  none. `markShot` still sets the media item's in and out marks to one shot, to insert it without a subclip.
 
 Suggested interface (ChatGPT's side): "Scene Edit Detection…" in the clip's menu opens a sheet with a sensitivity
-slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change" and "Add
-markers". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
-cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:)`
+slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change", "Add
+markers" and "Make subclips in a new bin". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
+cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:subclips:)`
 (no new reading). In the source viewer, a "Scenes" button lists `detectScenes(inMedia:)` as thumbnails; tapping
-one calls `markShot` and seeks there.
+one calls `markShot` and seeks there; "Make subclips" there calls `makeShotSubclips(of:shots:)`. The Project
+panel's item menu can offer "Make subclips from scenes" (`makeShotSubclips(of:settings:)`).
 
 ### Replace with clip (like Premiere's)
 

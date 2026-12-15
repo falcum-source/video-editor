@@ -14,6 +14,8 @@ enum MediaDetailsReader {
         var width: Int?
         var height: Int?
         var frameRate: FrameRate?
+        /// Only for videos brought in before HDR was read (`MediaItem.color` nil).
+        var color: MediaColorInfo?
     }
 
     static func read(_ item: MediaItem, at url: URL) async -> Result? {
@@ -60,6 +62,11 @@ enum MediaDetailsReader {
                 result.height = Int(abs(upright.height).rounded())
             }
             if item.frameRate == nil, rate > 0 { result.frameRate = MediaLibrary.frameRate(rate) }
+        }
+        // HDR or not, for videos from before it was read (HDR.swift). A track whose format can't be read counts as
+        // SDR, as nil did, so it isn't read again at every open.
+        if item.kind == .video, item.color == nil, let video {
+            result.color = await MediaLibrary.colorInfo(of: video) ?? .sdr
         }
         return result
     }

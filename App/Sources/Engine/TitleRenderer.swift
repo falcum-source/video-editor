@@ -8,8 +8,9 @@ import UIKit
 ///
 /// Three steps, each kept while it is used, so a title that isn't moving costs almost nothing per frame:
 /// - the layout: where every word sits, as glyph outlines (per text, font, size and frame size);
-/// - the pictures: the box behind the text, and the words in their colours with their outline (per look and per
-///   word state, so only word-by-word animation draws again, and only while a word moves);
+/// - the pictures: the box behind the text, and the words in their colours with their outline, over the box that
+///   glides behind the word being said (per look and per word state, so only word-by-word animation, a highlight
+///   crossfading or the box gliding draws again, and only while it moves);
 /// - the whole title's fade, scale and slide, and its shadow, are done by Core Image on the graphics chip.
 final class TitleRenderer {
     static let shared = TitleRenderer()
@@ -31,6 +32,9 @@ final class TitleRenderer {
     /// The title as drawn at one moment, the size of the frame.
     func image(_ content: TitleContent, size: CGSize, state: TitleFrameState) -> CIImage? {
         guard size.width >= 1, size.height >= 1 else { return nil }
+        // Only what this look draws, with blends in fine steps: the same picture is used again while nothing
+        // visible changes.
+        let state = state.forDrawing(content)
         let frame = CGRect(origin: .zero, size: size)
         let clear = CIImage(color: .clear).cropped(to: frame)
         let layout = self.layout(content, size: size)
@@ -110,7 +114,7 @@ final class TitleRenderer {
     /// The words in their colours and outline, each moved as its state says.
     private func words(_ content: TitleContent, layout: TitleLayout, state: TitleFrameState, size: CGSize) -> CIImage? {
         let look = TitleRenderer.wordLook(content)
-        let key = "words|\(look.hashValue)|\(state.words.hashValue)|\(layout.id)" as NSString
+        let key = "words|\(look.hashValue)|\(state.words.hashValue)|\(state.box.hashValue)|\(layout.id)" as NSString
         if let made = pictures.object(forKey: key) { return made.image }
 
         let f = layout.fontSize
@@ -130,9 +134,13 @@ final class TitleRenderer {
         let image = TitleRenderer.raster(region, in: size) { cg in
             cg.setLineJoin(.round)
             cg.setLineCap(.round)
+            if let box = state.box, let back = content.highlightBackground, back.alpha > 0 {
+                TitleRenderer.drawBox(box, back, layout: layout, state: state, in: cg)
+            }
             for (w, rect) in layout.wordRects.enumerated() {
                 let ws = w < state.words.count ? state.words[w] : TitleWordState()
-                guard !rect.isNull, ws.opacity > 0.001, ws.scale > 0.001, ws.visibleCharacters != 0 else { continue }
+                guard !rect.isNull, ws.opacity > 0.001, ws.scale > 0.001,
+                      ws.visibleCharacters != 0 || ws.nextCharacterOpacity > 0.001 else { continue }
                 cg.saveGState()
                 cg.setAlpha(CGFloat(min(ws.opacity, 1)))
                 // Around the word's middle: offset, turn (clockwise, as y points down here) and scale.
@@ -142,17 +150,13 @@ final class TitleRenderer {
                 cg.translateBy(x: -rect.midX, y: -rect.midY)
                 // One see-through layer per word, so its outline and fill fade together.
                 cg.beginTransparencyLayer(auxiliaryInfo: nil)
-                if ws.isCurrent, let back = content.highlightBackground, back.alpha > 0 {
-                    let r = rect.insetBy(dx: -f * 0.18, dy: -f * 0.08)
-                    UIColor(back).setFill()
-                    UIBezierPath(roundedRect: r, cornerRadius: f * 0.18).fill()
-                }
+                // Its colour, blended towards the highlight colour as much as it is highlighted (a crossfade).
                 var color = content.color
                 if ws.emphasis, let e = content.emphasisColor { color = e }
-                if ws.highlighted, let h = content.highlight { color = h }
+                if let h = content.highlight, ws.highlight > 0 { color = color.mixed(with: h, amount: ws.highlight) }
                 for piece in layout.pieces where piece.word == w {
-                    TitleRenderer.draw(piece, visible: ws.visibleCharacters, in: cg, fill: color, outline: outline,
-                                       lineWidth: lineWidth)
+                    TitleRenderer.draw(piece, visible: ws.visibleCharacters, next: ws.nextCharacterOpacity, in: cg,
+                                       fill: color, outline: outline, lineWidth: lineWidth)
                 }
                 cg.endTransparencyLayer()
                 cg.restoreGState()
@@ -169,18 +173,106 @@ final class TitleRenderer {
         [c.color, c.outline, c.outlineWidth, c.highlight, c.highlightBackground, c.emphasisColor]
     }
 
-    /// One piece of a word: its outline first (half of it is then covered by the fill, so it doesn't eat into the
-    /// letters), then the fill.
-    private static func draw(_ piece: TitleLayout.Piece, visible: Int?, in cg: CGContext, fill: RGBA, outline: RGBA?,
-                             lineWidth: CGFloat) {
-        var shown = piece.characterCount
-        if let visible { shown = min(max(visible - piece.characterOffset, 0), piece.characterCount) }
-        guard shown > 0 else { return }
-        let cut = shown == piece.characterCount ? Int.max : String(piece.text.prefix(shown)).utf16.count
+    /// Where the box behind a word sits, as the word is moved (its offset, size and turn), and how strongly it shows.
+    private struct BoxPlace {
+        var center: CGPoint, size: CGSize, rotation: CGFloat, alpha: CGFloat, corner: CGFloat
 
+        func mixed(with other: BoxPlace, _ t: CGFloat) -> BoxPlace {
+            func m(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+            return BoxPlace(center: CGPoint(x: m(center.x, other.center.x), y: m(center.y, other.center.y)),
+                            size: CGSize(width: m(size.width, other.size.width), height: m(size.height, other.size.height)),
+                            rotation: m(rotation, other.rotation), alpha: m(alpha, other.alpha),
+                            corner: m(corner, other.corner))
+        }
+    }
+
+    private static func boxPlace(_ w: Int, layout: TitleLayout, state: TitleFrameState) -> BoxPlace? {
+        guard w >= 0, w < layout.wordRects.count, !layout.wordRects[w].isNull else { return nil }
+        let f = layout.fontSize
+        let ws = w < state.words.count ? state.words[w] : TitleWordState()
+        let r = layout.wordRects[w].insetBy(dx: -f * 0.18, dy: -f * 0.08)
+        let scale = CGFloat(max(ws.scale, 0))
+        // A word still being typed shows its box as its first letter comes.
+        let shows = ws.visibleCharacters == 0 ? ws.opacity * ws.nextCharacterOpacity : ws.opacity
+        return BoxPlace(center: CGPoint(x: r.midX + CGFloat(ws.offsetX) * f, y: r.midY + CGFloat(ws.offsetY) * f),
+                        size: CGSize(width: r.width * scale, height: r.height * scale),
+                        rotation: CGFloat(ws.rotation) * .pi / 180, alpha: CGFloat(min(max(shows, 0), 1)),
+                        corner: f * 0.18 * scale)
+    }
+
+    /// The box behind the word being said: sliding from the word before along a line, fading from one to the other
+    /// across a line break, or growing in on the first word.
+    private static func drawBox(_ box: TitleHighlightBox, _ color: RGBA, layout: TitleLayout, state: TitleFrameState,
+                                in cg: CGContext) {
+        guard let to = boxPlace(box.to, layout: layout, state: state) else { return }
+        let p = CGFloat(min(max(box.progress, 0), 1))
+        var places: [BoxPlace] = []
+        if let f = box.from, let from = boxPlace(f, layout: layout, state: state) {
+            let a = layout.wordRects[f], b = layout.wordRects[box.to]
+            if abs(a.midY - b.midY) < max(a.height, b.height) / 2 {
+                places = [from.mixed(with: to, p)]
+            } else {
+                var out = from; out.alpha *= 1 - p
+                var into = to; into.alpha *= p
+                places = [out, into]
+            }
+        } else {
+            var grown = to
+            grown.size = CGSize(width: to.size.width * (0.7 + 0.3 * p), height: to.size.height * (0.7 + 0.3 * p))
+            grown.corner *= 0.7 + 0.3 * p
+            grown.alpha *= p
+            places = [grown]
+        }
+        for place in places where place.alpha > 0.001 && place.size.width > 0.5 && place.size.height > 0.5 {
+            cg.saveGState()
+            cg.setAlpha(place.alpha)
+            cg.translateBy(x: place.center.x, y: place.center.y)
+            cg.rotate(by: place.rotation)
+            let r = CGRect(x: -place.size.width / 2, y: -place.size.height / 2,
+                           width: place.size.width, height: place.size.height)
+            UIColor(color).setFill()
+            UIBezierPath(roundedRect: r, cornerRadius: min(place.corner, r.height / 2)).fill()
+            cg.restoreGState()
+        }
+    }
+
+    /// One piece of a word: the characters `visible` says (all when nil), and the one after them at `next`'s
+    /// strength (typewriter: each letter fades in).
+    private static func draw(_ piece: TitleLayout.Piece, visible: Int?, next: Double, in cg: CGContext, fill: RGBA,
+                             outline: RGBA?, lineWidth: CGFloat) {
+        var shown = piece.characterCount
+        var fading: Int?
+        if let visible {
+            let local = visible - piece.characterOffset
+            shown = min(max(local, 0), piece.characterCount)
+            if next > 0.001, local >= 0, local < piece.characterCount { fading = local }
+        }
+        if piece.glyphs == nil, let k = fading {
+            // Letters drawn by Core Text come whole: the fading one shows from halfway.
+            if next >= 0.5 { shown = k + 1 }
+            fading = nil
+        }
+        if shown > 0 {
+            draw(piece, characters: 0..<shown, in: cg, fill: fill, outline: outline, lineWidth: lineWidth)
+        }
+        if let k = fading {
+            cg.saveGState()
+            cg.setAlpha(CGFloat(min(next, 1)))
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            draw(piece, characters: k..<(k + 1), in: cg, fill: fill, outline: outline, lineWidth: lineWidth)
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+        }
+    }
+
+    /// Some characters of a piece: their outline first (half of it is then covered by the fill, so it doesn't eat
+    /// into the letters), then the fill.
+    private static func draw(_ piece: TitleLayout.Piece, characters: Range<Int>, in cg: CGContext, fill: RGBA,
+                             outline: RGBA?, lineWidth: CGFloat) {
+        let all = characters.lowerBound == 0 && characters.upperBound >= piece.characterCount
         guard let glyphs = piece.glyphs else {
-            // Letters with no outline (emoji): drawn by Core Text, without the outline.
-            let text = cut == Int.max ? piece.text : String(piece.text.prefix(shown))
+            // Letters with no outline (emoji): drawn by Core Text, without the outline (from the start only).
+            let text = all ? piece.text : String(piece.text.prefix(characters.upperBound))
             let line = CTLineCreateWithAttributedString(TitleLayout.attributed(text, font: piece.font))
             cg.saveGState()
             cg.setFillColor(UIColor(fill).cgColor)
@@ -192,11 +284,15 @@ final class TitleRenderer {
             return
         }
         let path: CGPath
-        if cut == Int.max {
+        if all {
             path = piece.path
         } else {
+            // Glyphs by where their character starts, in UTF-16 units.
+            let from = String(piece.text.prefix(characters.lowerBound)).utf16.count
+            let to = characters.upperBound >= piece.characterCount
+                ? Int.max : String(piece.text.prefix(characters.upperBound)).utf16.count
             let partial = CGMutablePath()
-            for g in glyphs where g.offset < cut { partial.addPath(g.path) }
+            for g in glyphs where g.offset >= from && g.offset < to { partial.addPath(g.path) }
             path = partial
         }
         cg.saveGState()
