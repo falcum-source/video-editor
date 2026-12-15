@@ -329,6 +329,13 @@ fn run_checks(_: &Path, report: &mut Report) {
 fn run_checks(folder: &Path, report: &mut Report) { win::run_checks(folder, report) }
 
 #[cfg(windows)]
+#[path = "self_test_more.rs"]
+mod more;
+#[cfg(windows)]
+#[path = "self_test_extra.rs"]
+mod extra;
+
+#[cfg(windows)]
 mod win {
     use super::*;
     use crate::export::{ExportJob, ExportSettings};
@@ -341,10 +348,10 @@ mod win {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
-    struct Files {
-        video: PathBuf,
-        still: PathBuf,
-        wav: PathBuf,
+    pub(super) struct Files {
+        pub(super) video: PathBuf,
+        pub(super) still: PathBuf,
+        pub(super) wav: PathBuf,
     }
 
     pub fn run_checks(folder: &Path, report: &mut Report) {
@@ -473,14 +480,20 @@ mod win {
 
         report.group("playing sound (WASAPI)");
         report.step("playback", |r| { playback_check(r, &project, &media); Ok(()) });
+
+        super::more::run_checks(folder, report, &super::more::Made { media, files, video: vp, still: sp, project });
     }
 
     // MARK: Writing the test video
 
-    fn pack(hi: u32, lo: u32) -> u64 { ((hi as u64) << 32) | lo as u64 }
+    pub(super) fn pack(hi: u32, lo: u32) -> u64 { ((hi as u64) << 32) | lo as u64 }
 
     /// The pattern and the tone as an H.264/AAC .mp4, through Media Foundation's sink writer.
-    unsafe fn write_pattern_mp4(path: &Path) -> windows::core::Result<()> {
+    pub(super) unsafe fn write_pattern_mp4(path: &Path) -> windows::core::Result<()> { write_pattern_with_silence(path, 0.0) }
+
+    /// The pattern picture with its tone silent until `silent_until` seconds: the tone's start is then a mark in
+    /// the sound to line up with the picture's frame counter.
+    pub(super) unsafe fn write_pattern_with_silence(path: &Path, silent_until: f64) -> windows::core::Result<()> {
         let _ = std::fs::remove_file(path);
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
@@ -533,14 +546,16 @@ mod win {
             let (t0, t1) = (hns(n as u64, SRC_FPS as u64), hns(n as u64 + 1, SRC_FPS as u64));
             write(&sink, video, &pattern_nv12(n), t0, t1 - t0)?;
             let (s0, s1) = (n as u64 * per_frame, (n as u64 + 1) * per_frame);
-            let pcm: Vec<u8> = tone_pcm16(s0, s1, TONE_HZ, TONE_LEVEL).iter().flat_map(|s| s.to_le_bytes()).collect();
+            let silent = (silent_until * SAMPLE_RATE as f64) as u64;
+            let pcm: Vec<u8> = tone_pcm16(s0, s1, TONE_HZ, TONE_LEVEL).iter().enumerate()
+                .flat_map(|(i, s)| (if s0 + (i as u64 / 2) < silent { 0i16 } else { *s }).to_le_bytes()).collect();
             let (a0, a1) = (hns(s0, SAMPLE_RATE as u64), hns(s1, SAMPLE_RATE as u64));
             write(&sink, audio, &pcm, a0, a1 - a0)?;
         }
         sink.Finalize()
     }
 
-    unsafe fn write(sink: &IMFSinkWriter, stream: u32, bytes: &[u8], time: i64, duration: i64) -> windows::core::Result<()> {
+    pub(super) unsafe fn write(sink: &IMFSinkWriter, stream: u32, bytes: &[u8], time: i64, duration: i64) -> windows::core::Result<()> {
         let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
         let mut data = std::ptr::null_mut::<u8>();
         buffer.Lock(&mut data, None, None)?;
@@ -556,15 +571,15 @@ mod win {
 
     // MARK: Probing
 
-    struct ProbeWant { kind: MediaKind, seconds: f64, size: (u32, u32), audio: bool }
+    pub(super) struct ProbeWant { pub(super) kind: MediaKind, pub(super) seconds: f64, pub(super) size: (u32, u32), pub(super) audio: bool }
 
     impl ProbeWant {
-        fn video(seconds: f64, w: u32, h: u32, audio: bool) -> ProbeWant { ProbeWant { kind: MediaKind::Video, seconds, size: (w, h), audio } }
-        fn image(w: u32, h: u32) -> ProbeWant { ProbeWant { kind: MediaKind::Image, seconds: 0.0, size: (w, h), audio: false } }
-        fn audio(seconds: f64) -> ProbeWant { ProbeWant { kind: MediaKind::Audio, seconds, size: (0, 0), audio: true } }
+        pub(super) fn video(seconds: f64, w: u32, h: u32, audio: bool) -> ProbeWant { ProbeWant { kind: MediaKind::Video, seconds, size: (w, h), audio } }
+        pub(super) fn image(w: u32, h: u32) -> ProbeWant { ProbeWant { kind: MediaKind::Image, seconds: 0.0, size: (w, h), audio: false } }
+        pub(super) fn audio(seconds: f64) -> ProbeWant { ProbeWant { kind: MediaKind::Audio, seconds, size: (0, 0), audio: true } }
     }
 
-    fn probe_check(report: &mut Report, path: &Path, want: ProbeWant) -> Option<Probe> {
+    pub(super) fn probe_check(report: &mut Report, path: &Path, want: ProbeWant) -> Option<Probe> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         report.step(&format!("probe {name}"), |r| {
             let p = media::probe(path)?;
@@ -586,7 +601,7 @@ mod win {
     // MARK: Pictures
 
     /// Asks until it gives something, for at most `limit`.
-    fn wait_for<T>(limit: Duration, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
+    pub(super) fn wait_for<T>(limit: Duration, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
         let t = Instant::now();
         loop {
             if let Some(v) = ask() { return Some(v); }
@@ -597,7 +612,7 @@ mod win {
 
     /// The frame showing at `t`, waiting until the server has exactly that one (it hands out the nearest it has
     /// while it decodes). Err with what it had when it never came.
-    fn exact_frame(server: &FrameServer, path: &Path, t: f64, max_width: u32, fps: u32) -> Result<Arc<media::Frame>, String> {
+    pub(super) fn exact_frame(server: &FrameServer, path: &Path, t: f64, max_width: u32, fps: u32) -> Result<Arc<media::Frame>, String> {
         let want = FrameRate::new(fps as i64, 1).floor(Time::seconds(t));
         let started = Instant::now();
         let mut last = None;
@@ -611,7 +626,7 @@ mod win {
         Err(format!("the frame at {:.4} s never came in 20 s (last given: {:?})", want.as_seconds(), last.map(|t| t.as_seconds())))
     }
 
-    fn source_frame_check(r: &mut Report, server: &FrameServer, path: &Path, t: f64, max_width: u32) {
+    pub(super) fn source_frame_check(r: &mut Report, server: &FrameServer, path: &Path, t: f64, max_width: u32) {
         let name = format!("source {t} s @{max_width}");
         let started = Instant::now();
         let f = match exact_frame(server, path, t, max_width, SRC_FPS) {
@@ -626,7 +641,7 @@ mod win {
 
     /// Checks a picture against pattern frame `n`: its second's colour, its frame counter (±`slack` frames) and
     /// where the square is.
-    fn check_pattern(r: &mut Report, name: &str, f: &media::Frame, n: u32, slack: f64, tolerance: f64) {
+    pub(super) fn check_pattern(r: &mut Report, name: &str, f: &media::Frame, n: u32, slack: f64, tolerance: f64) {
         let want = SECOND_COLOURS[(n / SRC_FPS).min(3) as usize];
         let c = patch(f.width, f.height, &f.rgba, 160.0, 90.0);
         r.check(&format!("{name}: colour"), near(c, want, tolerance), format!("{} (want {want:?})", show(c)));
@@ -642,7 +657,7 @@ mod win {
 
     // MARK: Waveforms
 
-    fn waveform_check(r: &mut Report, waves: &media::waveform::Waveforms, path: &Path, seconds: f64, level: f64) {
+    pub(super) fn waveform_check(r: &mut Report, waves: &media::waveform::Waveforms, path: &Path, seconds: f64, level: f64) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(w) = wait_for(Duration::from_secs(30), || waves.waveform(path)) else {
             r.check(&format!("{name}: waveform made"), false, "nothing within 30 s");
@@ -660,7 +675,7 @@ mod win {
 
     // MARK: The project
 
-    fn item(name: &str, file: &Path, p: &Probe) -> MediaItem {
+    pub(super) fn item(name: &str, file: &Path, p: &Probe) -> MediaItem {
         MediaItem {
             id: Id::new(), name: name.into(), kind: p.kind,
             file_name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -669,7 +684,7 @@ mod win {
         }
     }
 
-    fn secs(s: f64) -> Time { Time::seconds(s) }
+    pub(super) fn secs(s: f64) -> Time { Time::seconds(s) }
 
     /// The project the export is checked against (30 fps, 640×360):
     /// - V1 0–1 s: the video's 0–1 s (red), fading in over 0.5 s, its sound fading in too;
@@ -677,7 +692,7 @@ mod win {
     /// - V1 2–3 s: the PNG; 3–3.5 s nothing;
     /// - V2 0–1 s: a title;
     /// - A1: the video's sound under its pictures (0–2 s), and tone.wav at 3.5–5.5 s.
-    fn build_project(r: &mut Report, _media: &Path, files: &Files, vp: &Probe, sp: &Probe, wp: &Probe) -> Result<Project, String> {
+    pub(super) fn build_project(r: &mut Report, _media: &Path, files: &Files, vp: &Probe, sp: &Probe, wp: &Probe) -> Result<Project, String> {
         let e = |what: &str| { let what = what.to_string(); move |err: editor_core::EditError| format!("{what}: {err:?}") };
         let mut p = Project::new("Self-test");
         p.settings.width = SRC_W as i64;
@@ -733,7 +748,7 @@ mod win {
 
     // MARK: The export
 
-    fn export_frames_check(r: &mut Report, server: &FrameServer, path: &Path) {
+    pub(super) fn export_frames_check(r: &mut Report, server: &FrameServer, path: &Path) {
         // (time, what should be there)
         let pattern_at = |r: &mut Report, t: f64, n: u32| {
             let name = format!("export {t} s");
@@ -802,7 +817,7 @@ mod win {
         }
     }
 
-    fn export_sound_check(r: &mut Report, path: &Path) -> Result<(), String> {
+    pub(super) fn export_sound_check(r: &mut Report, path: &Path) -> Result<(), String> {
         let mut source = media::open_sound_source(path, Time::ZERO)?;
         let rate = source.rate();
         r.check("export sound: rate", rate == SAMPLE_RATE, format!("{rate} Hz"));
@@ -848,7 +863,7 @@ mod win {
 
     // MARK: Playing
 
-    fn has_output_device() -> Result<(), String> {
+    pub(super) fn has_output_device() -> Result<(), String> {
         // SAFETY: COM was started on this thread in `run_checks`.
         unsafe {
             let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.message())?;
@@ -856,7 +871,7 @@ mod win {
         }
     }
 
-    fn playback_check(r: &mut Report, project: &Project, media_folder: &Path) {
+    pub(super) fn playback_check(r: &mut Report, project: &Project, media_folder: &Path) {
         let device = has_output_device();
         let clips = media::sound_clips(project, media_folder);
         r.check("sound clips for the player", clips.len() >= 3, format!("{} clips", clips.len()));

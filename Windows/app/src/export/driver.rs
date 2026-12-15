@@ -26,6 +26,9 @@ pub trait VideoSource {
     fn advance(&mut self, source_time: Time);
     /// The current frame, upright. None before anything could be decoded.
     fn picture(&self) -> Option<&Picture>;
+    /// The current frame when it stays on the graphics card (zero-copy decoding): drawn by the GPU renderer in
+    /// preference to `picture`, which may then be None.
+    fn card(&self) -> Option<&crate::media::CardFrame> { None }
 }
 
 /// Opens what the export reads.
@@ -38,6 +41,9 @@ pub trait Media {
     fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String>;
     /// A file's sound from `from` on.
     fn sound(&mut self, path: &Path, from: Time) -> Result<Box<dyn SoundSource>, String>;
+    /// From now on, decode video so that it stays on the graphics card, as `VideoSource::card` pictures on
+    /// `device`, where it can. False (and nothing changes) where it can't.
+    fn use_card(&mut self, _device: &wgpu::Device) -> bool { false }
 }
 
 /// Writes the file. Times and lengths are in 100 ns steps.
@@ -330,6 +336,7 @@ impl<'a> Drawer<'a> {
         match self.visuals.get_mut(&clip.id)? {
             Visual::Video(v) => {
                 v.advance(clip.source_time(t));
+                if let Some(c) = v.card() { return Some((GpuPicture::Video(clip.id), (c.texture.width(), c.texture.height()))); }
                 let p = v.picture()?;
                 Some((GpuPicture::Video(clip.id), (p.width, p.height)))
             }
@@ -360,8 +367,12 @@ impl<'a> Drawer<'a> {
             let source = match &p.picture {
                 GpuPicture::Video(id) => match self.visuals.get(id) {
                     Some(Visual::Video(v)) => {
-                        let pic = v.picture()?;
-                        LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                        if let Some(c) = v.card() {
+                            LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
+                        } else {
+                            let pic = v.picture()?;
+                            LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                        }
                     }
                     _ => return None,
                 },
@@ -388,10 +399,12 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
 }
 
 /// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
-/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor.
+/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor. `DESTINOVA_RENDERER=software-card` accepts a
+/// software card too: slow, but it lets the self-test run the card's shaders on a machine without a card.
 fn export_gpu() -> Option<GpuRenderer> {
-    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return None; }
-    crate::render::gpu::headless(false).ok()
+    let choice = std::env::var("DESTINOVA_RENDERER").unwrap_or_default();
+    if choice.eq_ignore_ascii_case("cpu") { return None; }
+    crate::render::gpu::headless(choice.eq_ignore_ascii_case("software-card")).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
@@ -442,8 +455,11 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
+#[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
             shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
+    // 10 bits need the float picture, which only the processor's path keeps.
+    if deep { gpu = None; }
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
@@ -497,6 +513,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             encoder.finish()
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
+        // Video decoded on the graphics chip goes to the renderer without a copy through memory, where it can.
+        if let Some(g) = &gpu { media.borrow_mut().use_card(g.device()); }
         let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
         // The processor's pictures, only needed without the card.
         let (cw, ch) = if gpu.is_some() { (0, 0) } else { (width, height) };

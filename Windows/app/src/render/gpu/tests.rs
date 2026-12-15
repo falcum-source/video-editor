@@ -503,6 +503,30 @@ fn nv12_in_and_out() {
 }
 
 #[test]
+fn one_nv12_texture_in() {
+    let Some(r) = renderer() else { return };
+    let mut r = r.lock();
+    if !r.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+        eprintln!("skipped: this adapter has no NV12 textures");
+        return;
+    }
+    // wgpu can't write into an NV12 texture (only a decoder can), so this checks that its two planes are read
+    // without validation errors; the conversion itself is `in_nv12`, checked with planes in memory above.
+    let luts = LutLibrary::new(None);
+    let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    let (w, h) = (32u32, 16u32);
+    let texture = r.device().create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1,
+        sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::NV12,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+    });
+    let tmp = Image::new(w as usize, h as usize);
+    let mut a = layer(&tmp, &plain, &luts, (w, h));
+    a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
+    assert_eq!(gpu_frame(&mut r, &[a], (w, h)).len(), (w * h * 4) as usize);
+}
+
+#[test]
 fn effects_without_a_shader_are_drawn_on_the_processor() {
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 15);

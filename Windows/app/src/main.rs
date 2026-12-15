@@ -1,12 +1,13 @@
 //! Destinova Studio for Windows.
 //!
 //! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
-//! `DestinovaStudio.exe [--demo] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
+//! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
 //! `--export-dialog` opens the demo's Export window, for the build's screenshot of it; `--click X,Y` and
 //! `--right-click X,Y` press the mouse there (one press every few frames, in order) before the screenshot, to show
-//! a menu open.
+//! a menu open. `--demo-large` opens a long demo (500 clips on 12 tracks); with DESTINOVA_PROFILE_TIMELINE=<frames>
+//! set, the timeline scrolls and zooms by itself, prints how long its drawing took, and the app quits.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
@@ -30,6 +31,8 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub demo: bool,
+    /// `--demo-large`: the demo is a long project (500 clips on 12 tracks), for measuring the timeline.
+    pub large: bool,
     pub export_dialog: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (f32, f32),
@@ -42,11 +45,12 @@ pub struct DemoClick { pub x: f32, pub y: f32, pub right: bool, pub frame: u32 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] };
+        let mut out = Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--demo" => out.demo = true,
+                "--demo-large" => { out.demo = true; out.large = true; }
                 "--export-dialog" => out.export_dialog = true,
                 "--screenshot" => out.screenshot = Some(args.next().ok_or("--screenshot needs a file name")?.into()),
                 "--size" => {
@@ -147,6 +151,14 @@ fn graphics_setup() -> WgpuConfiguration {
             .cloned()
             .ok_or_else(|| "No graphics adapter can draw this window.".to_string())
     }));
+    // egui's own device settings, plus NV12 textures where the card has them: decoded video can then be drawn
+    // without a copy through memory (media/windows/card.rs).
+    let egui_descriptor = create.device_descriptor.clone();
+    create.device_descriptor = Arc::new(move |adapter| {
+        let mut d = egui_descriptor(adapter);
+        d.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+        d
+    });
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }
 }
 
@@ -177,7 +189,7 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse("").unwrap();
-        assert_eq!(a, Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] });
+        assert_eq!(a, Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] });
         let a = parse("--demo --click 10,20 --right-click 30.5,40").unwrap();
         assert_eq!(a.clicks, vec![DemoClick { x: 10.0, y: 20.0, right: false, frame: 4 }, DemoClick { x: 30.5, y: 40.0, right: true, frame: 8 }]);
         assert!(parse("--click 10").is_err());

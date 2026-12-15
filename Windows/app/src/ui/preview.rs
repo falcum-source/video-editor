@@ -37,6 +37,8 @@ pub struct Preview {
     placed: Option<(Rect, f32)>,
     /// The texture holds a full frame (from `program`), not one clip's picture.
     texture_is_full: bool,
+    /// The last full frame, kept while it is on screen (a frame on the graphics card is shown from there).
+    full: Option<Arc<super::program::Drawn>>,
     /// The picture asked for and since when, while it hasn't come.
     waiting: Option<(PathBuf, Time, Instant)>,
     files: widgets::FileCheck,
@@ -46,6 +48,8 @@ pub struct Preview {
     stats: PlaybackStats,
     /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
+    /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
+    pub cached: Option<crate::render_cache::Cached>,
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -163,6 +167,17 @@ impl Preview {
         }
         let playing = editor.is_playing();
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
+        if let Some(cached) = self.cached.clone() {
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+                self.waiting = None;
+                self.show_whole(ui, painter, area, frame);
+                if !cfg!(windows) {
+                    for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+                }
+                return;
+            }
+        }
         let (copy, timeline, change) = self.project_copy.of(project);
         let folder = editor.media_folder();
         // Titles are drawn into the picture by Windows' text engine; elsewhere the window draws them on top.
@@ -207,16 +222,21 @@ impl Preview {
         let ctx = ui.ctx().clone();
         let program = self.program.get_or_insert_with(|| Program::new(Arc::new(move || ctx.request_repaint())));
         let folder = editor.media_folder();
-        let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t });
-        if let Shown::Ready(frame) = shown {
-            if !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &frame)) {
-                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
-                match &mut self.texture {
-                    Some(tex) => tex.set(image, TextureOptions::LINEAR),
-                    None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+        let read_back = !editor.is_playing();
+        let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        if let Shown::Ready(drawn) = shown {
+            if !self.full.as_ref().is_some_and(|d| Arc::ptr_eq(d, &drawn)) {
+                // Drawn on the window's graphics card: shown from there. Otherwise uploaded.
+                if let (None, Some(frame)) = (&drawn.card, &drawn.frame) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+                    match &mut self.texture {
+                        Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                        None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+                    }
+                    self.drawn = Some(frame.clone());
                 }
-                self.drawn = Some(frame.clone());
-                self.shown = Some(frame);
+                if let Some(frame) = &drawn.frame { self.shown = Some(frame.clone()); }
+                self.full = Some(drawn);
                 self.texture_is_full = true;
             }
             self.placed = Some((area, 1.0));
@@ -224,11 +244,29 @@ impl Preview {
         self.draw_texture(painter, area);
     }
 
+    /// A picture that is the whole frame (a rendered file's), uploaded and drawn over the frame's area.
+    fn show_whole(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, frame: Arc<Frame>) {
+        if !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &frame)) || self.texture_is_full {
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            match &mut self.texture {
+                Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+            }
+            self.drawn = Some(frame.clone());
+            self.texture_is_full = false;
+        }
+        self.shown = Some(frame);
+        self.placed = Some((area, 1.0));
+        self.draw_texture(painter, area);
+    }
+
     /// The texture where it was last placed.
     fn draw_texture(&self, painter: &egui::Painter, area: Rect) {
-        let (Some(tex), Some((rect, alpha))) = (&self.texture, self.placed) else { return };
+        let Some((rect, alpha)) = self.placed else { return };
+        let card = self.full.as_ref().filter(|_| self.texture_is_full).and_then(|d| d.card.as_ref()).map(|c| c.id);
+        let Some(id) = card.or(self.texture.as_ref().map(|t| t.id())) else { return };
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        painter.with_clip_rect(area).image(tex.id(), rect, uv, Color32::WHITE.gamma_multiply(alpha));
+        painter.with_clip_rect(area).image(id, rect, uv, Color32::WHITE.gamma_multiply(alpha));
     }
 
     #[allow(clippy::too_many_arguments)]

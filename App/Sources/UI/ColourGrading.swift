@@ -1,0 +1,185 @@
+import EditorCore
+import SwiftUI
+
+struct ColourGrading: View {
+    private enum Tool: String, CaseIterable {
+        case wheels = "Wheels", curves = "Curves", secondary = "HSL secondary", match = "Match colour"
+    }
+
+    @ObservedObject var model: EditorModel
+    let clip: Clip
+    @State private var tool = Tool.wheels
+    @State private var measuring = false
+
+    private var grade: Binding<ColorGrade> {
+        Binding(get: { model.project.clip(clip.id)?.color.grade ?? clip.color.grade }, set: { value in
+            guard model.selection == clip.id else { return }
+            model.adjustGrade(tool.rawValue) { $0 = value }
+        })
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(spacing: 3) {
+                if clip.title == nil {
+                    Button { analyse() } label: {
+                        Label("Auto colour", systemImage: "wand.and.stars")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color(red: 0.58, green: 0.81, blue: 1))
+                }
+                if measuring { ProgressView("Measuring colour…") }
+                GradeScopes(model: model)
+                Picker("Tool", selection: $tool) {
+                    ForEach(Tool.allCases, id: \.self) { item in
+                        if item != .match || clip.title == nil { Text(item.rawValue).tag(item) }
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Grading tool")
+                switch tool {
+                case .wheels: GradeWheel(model: model, grade: grade)
+                case .curves: GradeCurve(model: model, curves: grade.curves)
+                case .secondary: secondary
+                case .match: match
+                }
+                Divider()
+                Button("Reset grade") { model.resetGrade() }
+                    .disabled(clip.color.grade == .identity)
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Keeps the basic correction and look.")
+            }
+            .font(.footnote.monospacedDigit())
+            .padding(.horizontal, 8)
+            .background(Color(red: 35 / 255, green: 39 / 255, blue: 50 / 255), in: .rect(cornerRadius: 4))
+            .disabled(measuring)
+        } label: {
+            Label("Colour grading", systemImage: "circle.hexagongrid")
+                .font(.headline).frame(minHeight: 44)
+        }
+        .tint(Color(red: 0.58, green: 0.81, blue: 1))
+        if clip.color.grade.secondary?.showMask == true {
+            Button("Hide HSL mask") { grade.wrappedValue.secondary?.showMask = false }
+                .frame(minHeight: 44)
+            Text("The HSL mask is visible in exports until you hide it.")
+                .font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private func analyse(reference: UUID? = nil) {
+        guard !measuring, model.selection == clip.id, !model.isDragging else { return }
+        measuring = true
+        model.player.pause()
+        Task { @MainActor in
+            defer { measuring = false }
+            guard model.selection == clip.id else { return }
+            if let reference {
+                await model.matchColor(to: reference)
+            } else {
+                await model.autoColor()
+            }
+        }
+    }
+
+    @ViewBuilder private var match: some View {
+        let references = model.project.videoTracks.flatMap(\.clips).filter {
+            $0.id != clip.id && $0.title == nil && model.project.mediaItem($0.mediaID) != nil
+        }
+        if references.isEmpty {
+            Text("Add another video or photo to match its colour.").foregroundStyle(.secondary)
+        } else {
+            Menu {
+                ForEach(references) { other in
+                    let name = model.project.mediaItem(other.mediaID)?.name ?? "Clip"
+                    let time = model.project.settings.frameRate.timecode(other.start)
+                    Button("\(name) · \(time)") { analyse(reference: other.id) }
+                }
+            } label: {
+                Label("Match to clip", systemImage: "eyedropper").frame(minHeight: 44)
+            }
+            Text("Uses the frame at the playhead. For clips away from the playhead it uses the middle frame.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let match = clip.color.grade.match {
+            GradeSlider(model: model, label: "Match strength", value: Binding(
+                get: { match.strength }, set: { value in grade.wrappedValue.match?.strength = value }
+            ))
+            Button("Remove match") { model.removeColorMatch() }.frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var secondary: some View {
+        let key = Binding<HSLSecondary>(
+            get: { grade.wrappedValue.secondary ?? HSLSecondary() },
+            set: { grade.wrappedValue.secondary = $0 }
+        )
+        Toggle("Show HSL mask", isOn: key.showMask).frame(minHeight: 44)
+        if key.wrappedValue.showMask {
+            Text("Selected colours stay visible. Hide the mask before exporting.")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        Toggle("Invert selection", isOn: key.invert).frame(minHeight: 44)
+        GradeSlider(model: model, label: "Hue", value: key.hue, limits: 0...359, degrees: true)
+        GradeSlider(model: model, label: "Hue range", value: key.hueRange, limits: 0...180, degrees: true)
+        GradeSlider(model: model, label: "Hue softness", value: key.hueSoftness, limits: 0...180, degrees: true)
+        thresholds("Saturation", low: key.saturationLow, high: key.saturationHigh, softness: key.saturationSoftness)
+        thresholds("Luma", low: key.lumaLow, high: key.lumaHigh, softness: key.lumaSoftness)
+        Divider()
+        Text("Adjust selected colours").font(.headline)
+        GradeSlider(model: model, label: "Hue shift", value: key.hueShift, limits: -180...180, degrees: true)
+        GradeSlider(model: model, label: "Saturation scale", value: key.saturation, limits: 0...2)
+        GradeSlider(model: model, label: "Brightness", value: key.brightness, limits: -1...1)
+        Button("Reset HSL") { grade.wrappedValue.secondary = nil }
+            .frame(minHeight: 44).disabled(clip.color.grade.secondary == nil)
+    }
+
+    private func thresholds(_ name: String, low: Binding<Double>, high: Binding<Double>,
+                            softness: Binding<Double>) -> some View {
+        DisclosureGroup {
+            GradeSlider(model: model, label: "\(name) minimum", value: Binding(
+                get: { low.wrappedValue }, set: { low.wrappedValue = min($0, high.wrappedValue) }
+            ))
+            GradeSlider(model: model, label: "\(name) maximum", value: Binding(
+                get: { high.wrappedValue }, set: { high.wrappedValue = max($0, low.wrappedValue) }
+            ))
+            GradeSlider(model: model, label: "\(name) softness", value: softness)
+        } label: {
+            Text("\(name) range").frame(minHeight: 44)
+        }
+    }
+}
+
+struct GradeSlider: View {
+    let model: EditorModel
+    let label: String
+    let value: Binding<Double>
+    var limits: ClosedRange<Double> = 0...1
+    var degrees = false
+    @State private var editing = false
+
+    var body: some View {
+        let reading = degrees ? "\(Int(value.wrappedValue.rounded()))°" : value.wrappedValue.formatted(.percent)
+        VStack(spacing: 0) {
+            LabeledContent(label, value: reading).font(.caption.monospacedDigit())
+            Slider(value: value, in: limits, step: degrees ? 1 : 0.01) { active in
+                if active && !model.isDragging {
+                    editing = true
+                    model.player.pause()
+                    model.beginDrag()
+                } else if !active { finish() }
+            }
+            .frame(minHeight: 44)
+            .accessibilityLabel(label)
+            .accessibilityValue(reading)
+        }
+        .onDisappear { finish() }
+    }
+
+    private func finish() {
+        guard editing else { return }
+        editing = false
+        model.endDrag(label)
+    }
+}

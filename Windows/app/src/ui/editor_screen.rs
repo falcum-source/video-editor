@@ -77,6 +77,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Rendered stretches of the timeline: the bar, the files the preview plays, the Render commands.
+    render_cache: super::render_cache_ui::CacheUi,
 }
 
 impl EditorScreen {
@@ -91,6 +93,7 @@ impl EditorScreen {
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
+            render_cache: Default::default(),
         }
     }
 
@@ -135,6 +138,9 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.preview.proxies = self.analysis.preview_files(&self.editor);
+        self.render_cache.tick(&self.editor, ctx);
+        self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
+        self.timeline.render_bar = self.render_cache.bar(&self.editor);
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
@@ -440,6 +446,11 @@ impl EditorScreen {
                 ui.spinner();
                 ui.label(RichText::new(work).size(theme::SMALL_SIZE));
             }
+            if let Some(work) = self.render_cache.status() {
+                ui.spinner();
+                ui.label(RichText::new(work).size(theme::SMALL_SIZE));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     crate::update::update_banner(ui, &mut crate::update::updater());
@@ -621,6 +632,11 @@ impl EditorScreen {
             ZoomIn => self.timeline.zoom_around_playhead(1.5, playhead),
             ZoomOut => self.timeline.zoom_around_playhead(1.0 / 1.5, playhead),
             ZoomFit => self.timeline.zoom_to_fit(e.project().duration()),
+            RenderInToOut | RenderAll => {
+                let said = self.render_cache.render(e, a == RenderInToOut);
+                e.show_message(said);
+            }
+            DeleteRenderFiles => { let said = self.render_cache.delete_all(); e.show_message(said); }
             PlayPause => { self.shuttle = 0.0; e.toggle_play(); }
             ShuttleBack | ShuttleForward | Stop => self.shuttle_key(a, ctx),
             FrameBack => e.step_frames(-1),

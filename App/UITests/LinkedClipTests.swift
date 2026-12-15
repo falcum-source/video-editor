@@ -32,6 +32,8 @@ final class LinkedClipTests: XCTestCase {
         link.tap()
         let tone = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'link.choice.' AND label CONTAINS 'Tone'")).firstMatch
         XCTAssertTrue(tone.waitForExistence(timeout: 3))
+        let confirm = app.buttons["Link"]
+        XCTAssertFalse(confirm.isEnabled)
         tone.tap()
         XCTAssertTrue(tone.isSelected)
         let picker = XCTAttachment(screenshot: app.screenshot())
@@ -39,7 +41,8 @@ final class LinkedClipTests: XCTestCase {
         picker.lifetime = .keepAlways
         add(picker)
 
-        app.navigationBars.buttons["Link"].tap()
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.tap()
         let linked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Unlink clips'"), object: link)
         XCTAssertEqual(XCTWaiter.wait(for: [linked], timeout: 5), .completed)
         let pair = XCTAttachment(screenshot: app.screenshot())

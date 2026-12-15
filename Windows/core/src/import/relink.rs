@@ -3,7 +3,6 @@
 use crate::edits::EditError;
 use crate::model::*;
 use crate::time::Time;
-use std::collections::{HashMap, HashSet};
 
 impl Project {
     /// Media items an import left without a file (`file_name` ""), which the user still has to point at a file.
@@ -64,7 +63,7 @@ impl Project {
             self.tracks[t].clips = kept;
         }
         // Clips shortened or taken out one by one: a link that no longer matches comes apart.
-        self.repair_links_after_relink();
+        self.repair_links();
         let mut notes = vec![];
         if shortened > 0 {
             notes.push(format!("{shortened} clip{} shortened to fit {}.", if shortened == 1 { " was" } else { "s were" }, item.name));
@@ -74,31 +73,5 @@ impl Project {
                                item.name, if removed == 1 { "it needs" } else { "they need" }));
         }
         Ok(notes)
-    }
-
-    /// Takes away links that no longer hold (a group of one, clips that no longer match), as `repairLinks` in
-    /// Links.swift. A video clip whose linked sound clip goes on playing its sound is silenced.
-    fn repair_links_after_relink(&mut self) {
-        let mut groups: HashMap<Id, Vec<&Clip>> = HashMap::new();
-        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
-            if let Some(l) = clip.link_id { groups.entry(l).or_default().push(clip); }
-        }
-        let broken: Vec<Id> = groups.iter().filter(|(_, clips)| {
-            let first = clips[0];
-            clips.len() < 2
-                || clips.iter().any(|c| c.start != first.start || c.duration != first.duration)
-                || clips.iter().any(|a| clips.iter().any(|b| a.media_id == b.media_id && !b.plays_same_time(a)))
-        }).map(|(l, _)| *l).collect();
-        for link in broken {
-            let sounds: HashSet<Id> = self.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
-                .filter(|c| c.link_id == Some(link)).map(|c| c.media_id).collect();
-            for track in self.tracks.iter_mut() {
-                let video = track.kind == TrackKind::Video;
-                for clip in track.clips.iter_mut().filter(|c| c.link_id == Some(link)) {
-                    if video && sounds.contains(&clip.media_id) { clip.muted = true; }
-                    clip.link_id = None;
-                }
-            }
-        }
     }
 }

@@ -11,6 +11,8 @@ mod draw;
 mod key_lines;
 pub use draw::marker_colour;
 pub mod geometry;
+mod profile;
+pub use profile::note_whole_frame;
 mod thumbs;
 
 use super::media_bin::MediaDrag;
@@ -138,6 +140,10 @@ pub struct Timeline {
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
     pub key_lines: bool,
     key_property: ClipProperty,
+    /// Measuring the drawing (profile.rs).
+    profile: Option<profile::Profile>,
+    /// The render cache's bar over the ruler (set by the editor screen each frame).
+    pub render_bar: Vec<crate::render_cache::BarSegment>,
 }
 
 impl Default for Timeline {
@@ -147,6 +153,7 @@ impl Default for Timeline {
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], wants_controls: false, key_lines: false, key_property: ClipProperty::Opacity,
+            profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
 }
@@ -238,6 +245,8 @@ impl Timeline {
         }
         response.context_menu(|ui| self.menu_ui(ui, editor));
 
+        if let Some(p) = &self.profile { p.move_view(&mut self.view); ui.ctx().request_repaint(); }
+        let drawing = std::time::Instant::now();
         self.thumbs.begin_frame();
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
@@ -245,6 +254,7 @@ impl Timeline {
             snap_line: self.snap_line, frames, waveforms, key_lines: self.key_lines.then_some(self.key_property),
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
+        draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
         if let (Some(Drag::Box(b)), Some(pos)) = (&self.drag, ui.input(|i| i.pointer.latest_pos())) {
             let r = b.rect(&self.view, areas.tracks.min.y, self.scroll_y, pos).intersect(areas.lanes);
             let p = painter.with_clip_rect(areas.lanes);
@@ -260,6 +270,7 @@ impl Timeline {
         self.last_view = now;
         self.last_areas = Some(areas);
         self.last_rows = rows;
+        if self.profile.as_mut().is_some_and(|p| p.note(drawing.elapsed())) { std::process::exit(0); }
     }
 
     /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms

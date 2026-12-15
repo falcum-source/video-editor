@@ -118,6 +118,11 @@ extension EditorAction {
                 return m.applyEffectPreset(preset, to: clip.id)
             }
         }
+        if let mood = id.dropPrefix("audio.mood.").flatMap(SoundMood.init(rawValue:)) {
+            return now({ m, a in m.targetClip(a).flatMap { m.soundClip(of: $0.id) } != nil }) { m, a in
+                m.addSoundMood(mood, to: m.targetClip(a)?.id)
+            }
+        }
         if let ramp = id.dropPrefix("speed.ramp.").flatMap(SpeedRampPreset.init(rawValue:)) {
             return now(selectedTimed) { m, _ in m.applySpeedRampPreset(ramp) }
         }
@@ -319,10 +324,29 @@ extension EditorAction {
                 guard let clip = m.targetClip(a) else { return false }
                 return await m.detectScenes(in: clip.id, split: false, markers: true)
             }
+        case "markers.addHighlightMarkers":
+            return later({ m, a in
+                m.targetClip(a).map { !$0.freeze && m.highlightMedia(.id($0.mediaID)) != nil } ?? false
+                    && !m.highlightProgress.isRunning
+            }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.markHighlights(inClip: clip.id)
+            }
         case "markers.remove":
             return now({ m, a in m.markerTarget(a) != nil }) { m, a in
                 guard let marker = m.markerTarget(a) else { return false }
                 return m.changedProject { m.removeMarker(marker.id) }
+            }
+
+        case "media.highlightSubclips":
+            return later({ m, a in m.highlightMedia(a) != nil && !m.highlightProgress.isRunning }) { m, a in
+                guard let media = m.highlightMedia(a) else { return false }
+                return await m.makeHighlightSubclips(ofMedia: media)
+            }
+        case "sequence.assembleHighlights":
+            return later({ m, a in m.highlightMedia(a) != nil && !m.highlightProgress.isRunning }) { m, a in
+                guard let media = m.highlightMedia(a) else { return false }
+                return await m.assembleHighlights(ofMedia: media) != nil
             }
 
         // Clip

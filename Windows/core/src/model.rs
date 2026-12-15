@@ -1,6 +1,7 @@
 //! The project, as in Core/Sources/EditorCore/Model.swift. It reads and writes the same project file as the iPhone
-//! and iPad app. Parts this app doesn't edit yet (effects, keyframes, masks, colour, titles' look) are kept as they
-//! are read, so a project made on an iPad loses nothing when it is saved here.
+//! and iPad app. A clip's look (effects, keyframes, masks, colour, a title's words) is kept as the JSON Swift writes
+//! and read and changed through its types (effects.rs, keyframes.rs, masks.rs, color.rs, title.rs); fields a newer
+//! iPad app adds are kept as they are read, so a project made there loses nothing when it is saved here.
 
 use crate::easing::Easing;
 use crate::time::{FrameRate, Time, TimeRange};
@@ -105,8 +106,8 @@ impl Default for ClipTransform {
 
 pub use crate::transitions::{Transition, TransitionDirection, TransitionKind};
 
-fn identity_color() -> Value { json!({"exposure": 0, "contrast": 1, "saturation": 1, "temperature": 0, "tint": 0}) }
-fn no_keyframes() -> Value { json!({"opacity": [], "volume": [], "scale": [], "x": [], "y": [], "rotation": []}) }
+fn identity_color() -> Value { crate::color::ColorAdjustment::default().to_value() }
+fn no_keyframes() -> Value { serde_json::to_value(crate::keyframes::ClipKeyframes::default()).expect("keyframes always encode") }
 fn normal_blend() -> Value { json!("normal") }
 fn one() -> f64 { 1.0 }
 
@@ -136,7 +137,7 @@ pub struct Clip {
     pub color: Value,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub transition_in: Option<Transition>,
-    /// A title's words and look (TitleContent); only `text` is read here.
+    /// A title's words and look (`TitleContent`, title.rs).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub title: Option<Value>,
     #[serde(default)]
@@ -196,7 +197,6 @@ impl Clip {
     pub fn source_time(&self, t: Time) -> Time {
         if self.is_remapped() { self.remapped_source_time(t) } else { self.source_start + (t - self.start).scaled(self.speed) }
     }
-    pub fn title_text(&self) -> Option<&str> { self.title.as_ref()?.get("text")?.as_str() }
 
     /// New ids for its effects, masks and sound effects (a copy of a clip must not share them).
     pub(crate) fn renew_effect_ids(&mut self) {
@@ -212,9 +212,8 @@ impl Clip {
         self.color = identity_color();
         self.title = None;
         self.effects.clear();
-        let volume = self.keyframes.get("volume").cloned().unwrap_or(json!([]));
-        self.keyframes = no_keyframes();
-        self.keyframes["volume"] = volume;
+        let volume = self.keys_of(crate::keyframes::ClipProperty::Volume);
+        self.set_clip_keyframes(&crate::keyframes::ClipKeyframes { volume, ..Default::default() });
         self.blend_mode = normal_blend();
         self.masks.clear();
     }

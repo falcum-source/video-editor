@@ -1,5 +1,33 @@
+import Combine
 import EditorCore
 import SwiftUI
+
+// Values change once per project frame. A diamond with no keys only needs
+// to refresh when the playhead enters or leaves the clip.
+struct AnimatedReadout<Content: View>: View {
+    let clock: PlayheadClock
+    let rate: FrameRate
+    let clip: Clip
+    let animated: Bool
+    var followEdges = false
+    @ViewBuilder let content: (Time) -> Content
+    @State private var displayed: Time?
+
+    var body: some View {
+        let start = clip.start, end = clip.end
+        let ticks = animated || followEdges ? clock.$time.eraseToAnyPublisher() : Empty<Time, Never>().eraseToAnyPublisher()
+        let frames = ticks.map { [rate, animated] time -> Time in
+            let now = rate.snap(time)
+            if now < start { return start - rate.frame }
+            if now > end { return end + rate.frame }
+            return animated ? now : start
+        }.removeDuplicates()
+        content(displayed ?? rate.snap(clock.time))
+            .onReceive(frames) { frame in
+                if displayed != frame { displayed = frame }
+            }
+    }
+}
 
 struct EffectKeyframes: View {
     let model: EditorModel
@@ -14,7 +42,7 @@ struct EffectKeyframes: View {
 
 struct ClipAdjustment: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let property: ClipProperty
     let name: String
@@ -24,17 +52,24 @@ struct ClipAdjustment: View {
 
     @FocusState private var focused: Bool
     @State private var draft = ""
+    @State private var focusedAt: Time?
 
     var body: some View {
         let track = KeyframeTrack.property(property)
-        let time = model.project.settings.frameRate.snap(player.time)
-        let value = track.value(in: clip, at: player.time)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: focused || !track.keys(in: clip).isEmpty) { frame in
+            controls(track, at: frame)
+        }
+    }
+
+    private func controls(_ track: KeyframeTrack, at time: Time) -> some View {
+        let value = track.value(in: clip, at: time)
         let disabled = !track.keys(in: clip).isEmpty && !(clip.start...clip.end).contains(time)
         let slider = Binding<Double>(get: { min(max(value, limits.lowerBound), limits.upperBound) }, set: { updated in
             focused = false
             ClipValues.apply([property: updated], to: clip.id, at: time, name: name, model: model)
         })
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if property == .volume {
                 LabeledContent(name, value: value.formatted(.percent.precision(.fractionLength(0))))
             } else {
@@ -47,7 +82,9 @@ struct ClipAdjustment: View {
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: name)
         }
         .onChange(of: clip.id) { _, _ in focused = false }
-        .onChange(of: time) { _, _ in focused = false }
+        .onChange(of: time) { _, _ in
+            if let focusedAt, focusedAt != model.project.settings.frameRate.snap(player.time) { focused = false }
+        }
     }
 
     private func numberField(_ value: Double, at time: Time) -> some View {
@@ -73,12 +110,13 @@ struct ClipAdjustment: View {
                 .multilineTextAlignment(.trailing)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 62, maxWidth: focused ? .infinity : 80, minHeight: 44)
-                .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+                .background(Studio.card, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("\(property.title) value")
                 .accessibilityHint(percent ? "Enter a percentage" : "Enter degrees")
                 .onChange(of: focused) { _, active in
                     draft = ""
                     if active { model.player.pause() }
+                    focusedAt = active ? model.project.settings.frameRate.snap(player.time) : nil
                 }
                 .onSubmit { commit() }
             Text(percent ? "%" : "°")
@@ -95,17 +133,23 @@ struct ClipAdjustment: View {
 
 struct KeyframeControls: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let track: KeyframeTrack
+    @State private var showingGraph = false
     let name: String
 
     var body: some View {
-        let rate = model.project.settings.frameRate
-        let now = rate.snap(player.time)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: !track.keys(in: clip).isEmpty, followEdges: true) { now in
+            controls(at: now)
+        }
+    }
+
+    private func controls(at now: Time) -> some View {
         let keys = track.keys(in: clip)
         let (previous, current, next) = track.neighbours(in: clip, at: now, project: model.project)
-        ViewThatFits(in: .horizontal) {
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 navigation(previous, next, now: now, filled: current != nil)
                 if !keys.isEmpty { options(now, current: current) }
@@ -115,15 +159,20 @@ struct KeyframeControls: View {
                 if !keys.isEmpty { options(now, current: current) }
             }
         }
+        .sheet(isPresented: $showingGraph) {
+            KeyframeGraphSheet(model: model, clipID: clip.id, property: track.graphProperty, name: name)
+        }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(Studio.sky)
     }
 
     private func navigation(_ previous: Time?, _ next: Time?, now: Time, filled: Bool) -> some View {
         HStack(spacing: 0) {
             arrow(previous, forward: false)
             Button { toggle(now, filled: filled) } label: {
-                Image(systemName: filled ? "diamond.fill" : "diamond").frame(width: 44, height: 44)
+                Image(systemName: filled ? "diamond.fill" : "diamond")
+                    .foregroundStyle(filled ? Studio.gold : Studio.sky)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel("\(filled ? "Remove" : "Add") \(name) keyframe")
             .disabled(!(clip.start...clip.end).contains(now))
@@ -146,10 +195,18 @@ struct KeyframeControls: View {
 
     private func options(_ time: Time, current: EditorCore.Keyframe?) -> some View {
         Menu {
+            Button {
+                model.player.pause()
+                showingGraph = true
+            } label: {
+                Label("Open keyframe graph", systemImage: "chart.xyaxis.line")
+            }
+            .accessibilityIdentifier("keyframe.graph")
             if let current {
                 let easing = Binding<Easing>(get: { current.easing }, set: { setEasing($0, at: time, value: current.value) })
                 Picker("Easing", selection: easing) {
-                    ForEach(Easing.allCases, id: \.self) { style in
+                    if current.easing.isCustom { Text("Custom").tag(current.easing) }
+                    ForEach(Easing.presets, id: \.self) { style in
                         Text(style.title).tag(style)
                     }
                 }
@@ -159,6 +216,7 @@ struct KeyframeControls: View {
                 model.player.pause()
                 model.edit("Clear keyframes") {
                     switch track {
+                    case .lookIntensity: try $0.setLUTIntensityKeyframing(false, of: clip.id, at: time)
                     case let .property(property): try $0.clearKeyframes(property, of: clip.id)
                     case let .mask(mask, parameter):
                         try $0.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
@@ -168,16 +226,32 @@ struct KeyframeControls: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            HStack(spacing: 4) {
+                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                Text("Curve").font(.caption2)
+            }
+            .foregroundStyle(current == nil ? Studio.muted : Studio.gold)
+            .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("\(name) keyframe options")
     }
 
-    private func toggle(_ time: Time, filled: Bool) {
+    private func toggle(_ displayed: Time, filled: Bool) {
         model.player.pause()
+        // The unanimated diamond represents the whole clip. Read the actual frame on tap.
+        let time = track.keys(in: clip).isEmpty ? model.project.settings.frameRate.snap(player.time) : displayed
+        guard (clip.start...clip.end).contains(time) else { return }
         let value = track.value(in: clip, at: time)
         model.edit(filled ? "Remove keyframe" : "Add keyframe") {
             switch track {
+            case .lookIntensity:
+                if filled {
+                    try $0.removeLUTIntensityKeyframe(of: clip.id, at: time)
+                } else if track.keys(in: clip).isEmpty {
+                    try $0.setLUTIntensityKeyframing(true, of: clip.id, at: time)
+                } else {
+                    try $0.setLUTIntensity(value, of: clip.id, at: time)
+                }
             case let .property(property):
                 if filled { try $0.removeKeyframe(property, of: clip.id, at: time) }
                 else { try $0.setKeyframe(property, of: clip.id, at: time, value: value) }
@@ -203,6 +277,8 @@ struct KeyframeControls: View {
         model.player.pause()
         model.edit("Keyframe easing") {
             switch track {
+            case .lookIntensity:
+                try $0.setLUTIntensityKeyframeEasing(easing, of: clip.id, at: time)
             case let .property(property):
                 try $0.setKeyframe(property, of: clip.id, at: time, value: value, easing: easing)
             case let .mask(mask, parameter):
