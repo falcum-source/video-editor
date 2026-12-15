@@ -143,7 +143,8 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
-        self.timeline.cut_preview = self.analysis.detect.cut_preview().to_vec();
+        self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
+            .chain(if self.analysis.tab == Some(super::analysis_panels::Tab::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
         self.render_cache.tick(&self.editor, ctx);
         self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
@@ -245,14 +246,15 @@ impl EditorScreen {
                     let active = match self.analysis.tab {
                         Some(Tab::Captions) => 3,
                         Some(Tab::Proxies) => 4,
+                        Some(Tab::Transcript) => 5,
                         None => if self.mixer_tab { 2 } else { self.color.active as usize },
                     };
-                    let tabs = [("", "Effect Controls"), ("", "Color"), ("", "Audio Track Mixer"), ("", "Captions"), ("", "Proxies")];
+                    let tabs = [("", "Effect Controls"), ("", "Color"), ("", "Audio Track Mixer"), ("", "Captions"), ("", "Proxies"), ("", "Transcript")];
                     let (tab, close) = widgets::panel_header(ui, &tabs, active, |ui| {
                         widgets::icon_button(ui, icons::CLOSE, "Close Effect Controls", true).clicked()
                     });
                     if let Some(t) = tab {
-                        self.analysis.tab = match t { 3 => Some(Tab::Captions), 4 => Some(Tab::Proxies), _ => None };
+                        self.analysis.tab = match t { 3 => Some(Tab::Captions), 4 => Some(Tab::Proxies), 5 => Some(Tab::Transcript), _ => None };
                         if t < 3 {
                             self.color.active = t == 1;
                             self.mixer_tab = t == 2;
