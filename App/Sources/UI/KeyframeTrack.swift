@@ -4,10 +4,12 @@ import Foundation
 enum KeyframeTrack {
     case property(ClipProperty)
     case parameter(Effect, EffectParameter)
+    case mask(Mask, MaskParameter)
 
     func keys(in clip: Clip) -> [Keyframe] {
         switch self {
         case let .property(property): return clip.keyframes[property]
+        case let .mask(mask, parameter): return mask[parameter].keyframes
         case let .parameter(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
         }
     }
@@ -15,6 +17,7 @@ enum KeyframeTrack {
     func value(in clip: Clip, at time: Time) -> Double {
         switch self {
         case let .property(property): return clip.value(of: property, at: time)
+        case let .mask(mask, parameter): return mask.value(parameter, at: clip.sourceTime(at: time))
         case let .parameter(effect, parameter):
             return effect.value(parameter.key, at: clip.sourceTime(at: time))
         }
@@ -63,6 +66,13 @@ enum KeyframeTrack {
         for effect in clip.effects {
             for parameter in effect.parameters.values {
                 for key in parameter.keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
+        }
+        for mask in clip.masks {
+            for parameter in MaskParameter.allCases {
+                for key in mask[parameter].keyframes {
                     if let time = position(key, in: clip) { times.insert(time) }
                 }
             }

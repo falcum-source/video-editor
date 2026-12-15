@@ -16,6 +16,7 @@ struct EditorView: View {
         case browser, monitor, sequence
     }
 
+    @State private var activeMask: UUID?
     @State private var tab = Tab.project
     @State private var cut: TransitionCut?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
@@ -117,6 +118,8 @@ struct EditorView: View {
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
         }
+        .environment(\.editingMask, $activeMask)
+        .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -354,6 +357,11 @@ struct EditorView: View {
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .accessibilityLabel("Video preview")
+                    .overlay {
+                        if let activeMask {
+                            MaskOverlay(model: model, player: model.player, maskID: activeMask)
+                        }
+                    }
             }
         }
         .clipped()
