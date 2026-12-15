@@ -774,7 +774,10 @@ fn paste_attributes_check(r: &mut Report, folder: &Path, made: &Made) -> Result<
     let spread = c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0);
     r.check("attributes: the pasted colour is in the picture (saturation 0)", spread < 25, format!("centre {c:?}"));
     let (corner_got, corner_src) = (px(&got, 6, 6), px(&src, 6, 6));
-    r.check("attributes: the pasted vignette darkens the corner", corner_got.iter().sum::<i32>() < corner_src.iter().sum::<i32>() - 60, format!("{corner_got:?} against {corner_src:?}"));
+    // Desaturated, the source corner would be grey at its brightness; the vignette makes it clearly darker.
+    let luma = 0.2126 * corner_src[0] as f64 + 0.7152 * corner_src[1] as f64 + 0.0722 * corner_src[2] as f64;
+    let seen = corner_got.iter().sum::<i32>() as f64 / 3.0;
+    r.check("attributes: the pasted vignette darkens the corner", seen < luma * 0.75, format!("corner {corner_got:?}, its colour from the file grey would be {luma:.0}"));
     p.remove_attributes(ClipAttributes::EFFECTS, &[b]).map_err(|e| format!("{e:?}"))?;
     r.check("attributes: remove takes the effects away again", p.clip(b).is_some_and(|c| c.effects.is_empty() && c.color == ca.color), "");
     Ok(())
