@@ -68,14 +68,14 @@ impl MaskParameter {
         MaskParameter::CenterX, MaskParameter::CenterY, MaskParameter::Width, MaskParameter::Height,
         MaskParameter::Rotation, MaskParameter::Feather, MaskParameter::Roundness, MaskParameter::Opacity,
     ];
-    pub fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         match self {
             MaskParameter::CenterX => "centerX", MaskParameter::CenterY => "centerY", MaskParameter::Width => "width",
             MaskParameter::Height => "height", MaskParameter::Rotation => "rotation", MaskParameter::Feather => "feather",
             MaskParameter::Roundness => "roundness", MaskParameter::Opacity => "opacity",
         }
     }
-    pub fn title(self) -> &'static str {
+    pub const fn title(self) -> &'static str {
         match self {
             MaskParameter::CenterX => "Position X", MaskParameter::CenterY => "Position Y", MaskParameter::Width => "Width",
             MaskParameter::Height => "Height", MaskParameter::Rotation => "Rotation", MaskParameter::Feather => "Feather",
@@ -83,7 +83,7 @@ impl MaskParameter {
         }
     }
     /// The values it can hold.
-    pub fn range(self) -> (f64, f64) {
+    pub const fn range(self) -> (f64, f64) {
         match self {
             MaskParameter::CenterX | MaskParameter::CenterY => (-2.0, 2.0),
             MaskParameter::Width | MaskParameter::Height => (0.0, 4.0),
@@ -92,7 +92,7 @@ impl MaskParameter {
             MaskParameter::Roundness | MaskParameter::Opacity => (0.0, 1.0),
         }
     }
-    pub fn default_value(self) -> f64 {
+    pub const fn default_value(self) -> f64 {
         match self {
             MaskParameter::CenterX | MaskParameter::CenterY | MaskParameter::Rotation | MaskParameter::Roundness => 0.0,
             MaskParameter::Width | MaskParameter::Height => 0.5,
@@ -101,7 +101,7 @@ impl MaskParameter {
         }
     }
     /// "px" (pixels at a 1080-high frame, like effects), "°", or "" for a plain number.
-    pub fn unit(self) -> &'static str {
+    pub const fn unit(self) -> &'static str {
         match self { MaskParameter::Feather => "px", MaskParameter::Rotation => "°", _ => "" }
     }
     pub fn clamp(self, v: f64) -> f64 { let (a, b) = self.range(); clamp(v, a, b) }
