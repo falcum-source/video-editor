@@ -28,6 +28,19 @@ final class RenderSettingsTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
+        let proxies = app.buttons["Proxies and storage"]
+        XCTAssertTrue(proxies.isHittable)
+        proxies.tap()
+        let measure = app.buttons["Refresh storage"]
+        XCTAssertTrue(measure.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Make all proxies"].exists)
+        let proxyShot = XCTAttachment(screenshot: app.screenshot())
+        proxyShot.name = "Proxy mode and storage"
+        proxyShot.lifetime = .keepAlways
+        add(proxyShot)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(limit.waitForExistence(timeout: 5))
+
         limit.tap()
         XCTAssertTrue(app.buttons["5 GB"].waitForExistence(timeout: 4))
         let choices = XCTAttachment(screenshot: app.screenshot())

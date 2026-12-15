@@ -32,7 +32,7 @@ mod windows_media;
 mod windows_writer;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
-pub(crate) use driver::{draw_frame, draw_frame_gpu, Media, VideoSource};
+pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Media, VideoSource};
 pub(crate) use picture::Picture;
 pub(crate) use title::TitleLook;
 
@@ -244,7 +244,7 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
     let deep = plan.attempts.first().is_some_and(|a| a.ten_bit);
     let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
-    driver::run(project, folder, &settings, &mut media, encoder, shared, deep)
+    driver::run_hdr(project, folder, &settings, &mut media, encoder, shared, deep, options.colour.range())
 }
 
 #[cfg(not(windows))]
