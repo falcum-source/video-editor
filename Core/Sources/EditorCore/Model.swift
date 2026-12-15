@@ -36,6 +36,11 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     /// for videos brought in before HDR was read (taken as SDR). Optional, so older files decode without it.
     public var color: MediaColorInfo? = nil
 
+    /// For a video or sound file: each of its sound tracks, in the file's order (AudioStreams.swift). nil for files
+    /// brought in before they were noted (they count as one stream, the first track). Optional, so older files
+    /// decode without it.
+    public var audioStreams: [MediaAudioStream]? = nil
+
     public init(id: UUID = UUID(), name: String, kind: MediaKind, fileName: String, duration: Time,
                 width: Int = 0, height: Int = 0, frameRate: FrameRate? = nil, hasAudio: Bool = false) {
         self.id = id; self.name = name; self.kind = kind; self.fileName = fileName; self.duration = duration
@@ -155,6 +160,9 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// group's outer edges, deleting and copying one acts on all of them (Groups.swift). Unlike a link, the clips of
     /// a group may be anywhere. nil: not grouped; a group id that only one clip has counts as none.
     public var groupID: UUID? = nil
+    /// Which sound track of its media it plays, for media with several (AudioStreams.swift): nil the first (as
+    /// before streams existed), `Clip.allAudioStreams` all of them mixed.
+    public var audioStream: Int? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -184,6 +192,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case graphic
         case toneMapping
         case groupID
+        case audioStream
     }
 
     public init(from decoder: Decoder) throws {
@@ -218,6 +227,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         graphic = try c.decodeIfPresent(GraphicContent.self, forKey: .graphic)
         toneMapping = try c.decodeIfPresent(HDRToneMapping.self, forKey: .toneMapping)
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
+        audioStream = try c.decodeIfPresent(Int.self, forKey: .audioStream)
     }
 
     public var end: Time { start + duration }
@@ -293,6 +303,8 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
     /// False until the user picks the dynamic range: until then an HDR first video makes the engine suggest HDR
     /// (`Project.suggestedDynamicRange`).
     public var dynamicRangeChosen: Bool = false
+    /// How a file with several sound tracks is placed (AudioStreams.swift). Older files: each on its own.
+    public var audioStreamLayout: AudioStreamLayout = .separate
 
     /// `sizeChosen` left out: chosen unless the size is the default 1920 × 1080, which the first video may change.
     public init(width: Int = ProjectSettings.defaultWidth, height: Int = ProjectSettings.defaultHeight,
@@ -304,6 +316,7 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case width, height, frameRate, sizeChosen, defaultFit, dynamicRange, dynamicRangeChosen
+        case audioStreamLayout
     }
 
     public init(from decoder: Decoder) throws {
@@ -315,6 +328,7 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
         defaultFit = try c.decodeIfPresent(FitMode.self, forKey: .defaultFit) ?? .fit
         dynamicRange = try c.decodeIfPresent(ProjectDynamicRange.self, forKey: .dynamicRange) ?? .sdr
         dynamicRangeChosen = try c.decodeIfPresent(Bool.self, forKey: .dynamicRangeChosen) ?? false
+        audioStreamLayout = try c.decodeIfPresent(AudioStreamLayout.self, forKey: .audioStreamLayout) ?? .separate
     }
 
     // The HDR keys are written only when set, so an SDR project's file is as it was (and as the Windows app writes).
@@ -327,6 +341,7 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
         try c.encode(defaultFit, forKey: .defaultFit)
         if dynamicRange != .sdr { try c.encode(dynamicRange, forKey: .dynamicRange) }
         if dynamicRangeChosen { try c.encode(dynamicRangeChosen, forKey: .dynamicRangeChosen) }
+        if audioStreamLayout != .separate { try c.encode(audioStreamLayout, forKey: .audioStreamLayout) }
     }
 }
 

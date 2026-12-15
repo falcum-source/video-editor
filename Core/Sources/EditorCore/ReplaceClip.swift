@@ -103,6 +103,8 @@ extension Project {
         // Sound effects only on media with sound.
         let sounds = item.kind == .audio || ((item.kind == .video || item.kind == .sequence) && item.hasAudio)
         if !sounds || clip.freeze { out.audioEffects = [] }
+        // A sound track the new media doesn't have: its first.
+        if let stream = clip.audioStream, stream > 0, stream >= item.audioStreamCount { out.audioStream = nil }
         if item.hasNoLength {
             // A picture: normal speed from its start; keyframes stay where they were in the clip.
             out.speed = 1; out.speedRamp = nil; out.reversed = false; out.freeze = false
@@ -163,7 +165,11 @@ extension Project {
                 let member = p.tracks[at.track].clips[at.clip]
                 guard member.mediaID == main.mediaID else { continue }
                 let kind = p.tracks[at.track].kind
-                if Project.fits(item, on: kind) {
+                if kind == .audio, member.id != main.id, !member.playsAllAudioStreams,
+                   member.audioStreamIndex > 0, member.audioStreamIndex >= item.audioStreamCount {
+                    // The sound clip of a stream the new media doesn't have goes.
+                    gone.insert(member.id)
+                } else if Project.fits(item, on: kind) {
                     // Members play the same part of the same media, so they get the same start and stay in sync.
                     p.tracks[at.track].clips[at.clip] = try p.replaced(member, on: kind, with: item, alignment: alignment)
                     done.append(member.id)

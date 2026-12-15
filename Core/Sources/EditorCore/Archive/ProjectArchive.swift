@@ -263,6 +263,13 @@ extension Project {
             guard let trim = trims[p.media[i].id] else { continue }
             p.media[i].fileName = trim.fileName
             p.media[i].duration = trim.range.duration
+            if let streams = p.media[i].audioStreams {
+                p.media[i].audioStreams = streams.map { stream in
+                    var cut = stream
+                    cut.duration = min(max(.zero, stream.duration - trim.range.start), trim.range.duration)
+                    return cut
+                }
+            }
         }
         func shift(_ clip: inout Clip) {
             guard let trim = trims[clip.mediaID] else { return }
