@@ -350,7 +350,8 @@ struct EditorView: View {
 
     private var preview: some View {
         ZStack {
-            Color.black
+            // Keep the area outside the exported frame distinct from black in the picture.
+            Color(red: 0.145, green: 0.165, blue: 0.20)
             if !model.isOpen {
                 ProgressView("Opening project…")
             } else if model.project.isEmpty {
@@ -360,6 +361,7 @@ struct EditorView: View {
                 model.editorPreview
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
+                    .background(Color.black)
                     .accessibilityLabel("Video preview")
                     .overlay {
                         if let activeMask {
@@ -368,6 +370,14 @@ struct EditorView: View {
                             MotionOverlay(model: model, player: model.player)
                         }
                     }
+                    .overlay {
+                        Rectangle()
+                            .strokeBorder(Color(red: 0.62, green: 0.68, blue: 0.76), lineWidth: 1)
+                            .padding(-1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(6)
             }
         }
         .clipped()

@@ -19,6 +19,10 @@ final class ClipMotionTests: XCTestCase {
         if !red.isSelected { red.tap() }
         let preview = app.descendants(matching: .any)["motion.preview"]
         XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        let projectFrame = preview.frame
+        XCTAssertEqual(projectFrame.width, projectFrame.height * 16 / 9, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(projectFrame.minX, app.windows.firstMatch.frame.minX + 5)
+        XCTAssertLessThanOrEqual(projectFrame.maxX, app.windows.firstMatch.frame.maxX - 5)
         app.buttons["Effect Controls"].tap()
         let scale = app.textFields["Scale value"]
         XCTAssertTrue(scale.waitForExistence(timeout: 4))
@@ -28,6 +32,8 @@ final class ClipMotionTests: XCTestCase {
         XCTAssertEqual(scale.value as? String, "60")
         let start = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 40, dy: 0)))
+        // The clip can move and shrink inside the project without moving the export boundary.
+        XCTAssertEqual(preview.frame, projectFrame)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Moved clip and motion fields"
         shot.lifetime = .keepAlways
