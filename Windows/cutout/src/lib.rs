@@ -29,7 +29,14 @@ pub mod matte;
 pub mod resample;
 #[cfg(feature = "onnx")]
 pub mod sam2;
+#[cfg(feature = "onnx")]
+pub mod runtime;
+#[cfg(feature = "onnx")]
+pub mod ben2;
+#[cfg(feature = "onnx")]
+pub mod stacked;
 pub mod sha256;
+pub mod stack;
 pub mod store;
 pub mod timing;
 

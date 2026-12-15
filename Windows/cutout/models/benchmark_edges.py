@@ -100,6 +100,35 @@ def scene(name, seed=1):
     return img.astype(np.uint8), alpha, other_a, click
 
 
+def walk(i, n):
+    """Frame i of n: the subject walks right, towards a second person who stays put (for following over frames)."""
+    bg = background("light", np.random.default_rng(7))
+    img = bg.copy()
+    m = np.zeros((H * SS, W * SS), bool)
+    other = np.zeros_like(m)
+    person(img, other, 980, 320, 1.0, (180, 130, 100), (30, 110, 60), (60, 40, 25), np.random.default_rng(3))
+    x = 300 + 320 * i / max(n - 1, 1)
+    person(img, m, x, 300 + 10 * np.sin(i), 1.0, (205, 160, 130), (40, 70, 120), (35, 25, 20), np.random.default_rng(5))
+    other &= ~m
+    img = cv2.resize(np.clip(img, 0, 255), (W, H), interpolation=cv2.INTER_AREA)
+    alpha = cv2.resize(m.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    other_a = cv2.resize(other.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    return img.astype(np.uint8), alpha, other_a, (300, 420)
+
+
+def dump_walk(folder, n=8):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "frames.rgba"), "wb") as fr, open(os.path.join(folder, "truth.f32"), "wb") as ft, \
+            open(os.path.join(folder, "other.f32"), "wb") as fo:
+        for i in range(n):
+            rgb, truth, other, click = walk(i, n)
+            np.concatenate([rgb, np.full(rgb.shape[:2] + (1,), 255, np.uint8)], 2).tofile(fr)
+            truth.astype("<f4").tofile(ft)
+            other.astype("<f4").tofile(fo)
+    with open(os.path.join(folder, "walk.txt"), "w") as f:
+        f.write(f"{W} {H} {n} {click[0]} {click[1]}\n")
+
+
 def ben2_alpha(session, rgb):
     from PIL import Image
 
@@ -178,7 +207,7 @@ def crop_box(sam_prob, pad=0.15):
     return x0, y0, x0 + int(side), y0 + int(side)
 
 
-def stack(sam_prob, edge_alpha):
+def stack(sam_prob, edge_alpha, split=False):
     """SAM 2 decides which subject; the edge model draws it. The edge model's foreground falls into separate pieces
     (one per person or object). A piece is the subject's when SAM's mask covers a good part of it, or it covers a
     good part of SAM's mask; other pieces (a neighbour) are dropped whole. Thin strands outside the pieces' solid
@@ -203,9 +232,22 @@ def stack(sam_prob, edge_alpha):
     _, (iy, ix) = ndimage.distance_transform_edt(~big_px, return_indices=True)
     nearest_kept = keep[labels[iy, ix]]
     kept = keep[labels]
+    band = max(8, int(0.06 * np.sqrt(kept.sum())))
+    # Two people touching are one piece to the edge model. While following (`split`, where SAM's mask is the whole
+    # subject; on the click frame it may be only part), a solid lump of a kept piece well outside SAM's subject (a
+    # body, not hair strands, which an opening removes) is someone else: each pixel goes to whichever is nearer.
+    outside = split & kept & (ndimage.distance_transform_cdt(~binary, metric="taxicab") > band)
+    lumps, nl = ndimage.label(ndimage.binary_opening(outside, iterations=4))
+    if nl:
+        lump_size = ndimage.sum(np.ones_like(binary), lumps, range(1, nl + 1))
+        seed = np.isin(lumps, 1 + np.flatnonzero(lump_size >= 0.05 * sam_area))
+        if seed.any():
+            _, (sy, sx) = ndimage.distance_transform_edt(~(binary | seed), return_indices=True)
+            theirs = seed[sy, sx]
+            kept &= ~theirs
+            nearest_kept &= ~theirs
     # Faint parts (hair strands, a blur trail) are kept when the nearest big piece is the subject's and they're
     # joined to it through faint foreground, or lie close to it.
-    band = max(8, int(0.06 * np.sqrt(kept.sum())))
     faint, _ = ndimage.label(edge_alpha > 0.02)
     touching = np.unique(faint[kept])
     joined = np.isin(faint, touching[touching > 0])
@@ -239,7 +281,11 @@ def main():
     p.add_argument("--onnx", required=True)
     p.add_argument("--ben2", required=True)
     p.add_argument("--save")
+    p.add_argument("--dump", help="folder for the Rust check (tests/stack_quality.rs): scenes, truths and scores")
+    p.add_argument("--walk", help="only write the walking video for tests/stack_quality.rs to this folder")
     a = p.parse_args()
+    if a.walk:
+        return dump_walk(a.walk)
     sam = Sam2Onnx(a.onnx)
     ben = ort.InferenceSession(a.ben2, providers=["CPUExecutionProvider"])
     rows = []
@@ -265,6 +311,15 @@ def main():
             if a.save:
                 os.makedirs(a.save, exist_ok=True)
                 cv2.imwrite(os.path.join(a.save, f"{name}-{method.replace(' ', '_')}.png"), (alpha * 255).astype(np.uint8))
+        if a.dump:
+            os.makedirs(a.dump, exist_ok=True)
+            rgba = np.concatenate([rgb, np.full(rgb.shape[:2] + (1,), 255, np.uint8)], 2)
+            rgba.tofile(os.path.join(a.dump, f"{name}.rgba"))
+            truth.astype("<f4").tofile(os.path.join(a.dump, f"{name}.truth.f32"))
+            (other if other is not None else np.zeros_like(truth)).astype("<f4").tofile(os.path.join(a.dump, f"{name}.other.f32"))
+            s_stack, s_ben = scores(results["stack (crop)"], truth, other), scores(whole, truth, other)
+            with open(os.path.join(a.dump, "scenes.txt"), "a") as f:
+                f.write(f"{name} {W} {H} {click[0]} {click[1]} {s_stack['SAD']:.3f} {s_ben['SAD']:.3f}\n")
         if a.save:
             cv2.imwrite(os.path.join(a.save, f"{name}-picture.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
             cv2.imwrite(os.path.join(a.save, f"{name}-truth.png"), (truth * 255).astype(np.uint8))

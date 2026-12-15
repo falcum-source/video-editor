@@ -7,6 +7,7 @@ use crate::backend::{BackendError, CancelToken, Prompt, Segmentation, Segmentati
 use crate::image::RgbaImage;
 use crate::matte::{Matte, Precision};
 use crate::resample;
+use crate::runtime::Runtime;
 use editor_core::Time;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -39,6 +40,8 @@ struct Graphs {
     mask_pointer: Session,
     memory_encoder: Session,
     attention: Session,
+    /// Optional: older model folders don't have it, and a click then takes SAM's own choice.
+    candidates: Option<Session>,
 }
 
 pub struct Sam2 {
@@ -74,26 +77,39 @@ fn i64t(shape: &[usize], data: Vec<i64>) -> Result<ort::value::DynValue, Backend
 }
 
 impl Sam2 {
-    /// Loads the graphs from `folder`, with ONNX Runtime from `runtime` (onnxruntime.dll / libonnxruntime.so).
-    pub fn load(runtime: &Path, folder: &Path) -> Result<Sam2, BackendError> {
-        let environment = ort::init_from(runtime)
-            .map_err(|e| BackendError::Unavailable(format!("ONNX Runtime couldn't be loaded: {e}")))?
-            .with_name("cutout")
-            .build()
-            .map_err(err)?;
-        let open = |name: &str| -> Result<Session, BackendError> {
-            let path = folder.join(format!("{name}.onnx"));
-            if !path.is_file() {
-                return Err(BackendError::Unavailable(format!("the cutout model {name} isn't installed")));
-            }
-            Session::builder(&environment).map_err(err)?.commit_from_file(&path).map_err(err)
-        };
+    /// Loads the graphs from `folder`.
+    pub fn load(runtime: &Runtime, folder: &Path) -> Result<Sam2, BackendError> {
+        let open = |name: &str| runtime.open(&folder.join(format!("{name}.onnx")), name);
         let graphs = Graphs {
             encoder: open("sam2_encoder")?, no_memory: open("sam2_no_memory")?, multi: open("sam2_decoder_multi")?,
             single: open("sam2_decoder_single")?, mask_pointer: open("sam2_mask_pointer")?,
             memory_encoder: open("sam2_memory_encoder")?, attention: open("sam2_memory_attention")?,
+            candidates: open("sam2_decoder_candidates").ok(),
         };
         Ok(Sam2 { graphs: Arc::new(Lock::new(graphs)) })
+    }
+
+    /// A click's three candidate masks (SAM's part / larger part / whole) at the frame's size, as probabilities,
+    /// with SAM's predicted IoU for each. `point` is a fraction of the frame.
+    pub fn candidates(&self, frame: &RgbaImage, point: (f32, f32)) -> Result<(Vec<Vec<f32>>, Vec<f32>), BackendError> {
+        let mut g = self.graphs.get();
+        if g.candidates.is_none() { return Err(BackendError::Unavailable("the cutout model sam2_decoder_candidates isn't installed".into())); }
+        let f = encode(&mut g, frame)?;
+        let pix = run(&mut g.no_memory, vec![("vision", f32t(&[1, 256, 64, 64], f.vision.clone())?)])?.remove(0).1;
+        let session = g.candidates.as_mut().unwrap();
+        let o = run(session, vec![
+            ("pix_feat", f32t(&[1, 256, 64, 64], pix)?),
+            ("feat0", f32t(&[1, 32, 256, 256], f.feat0.clone())?),
+            ("feat1", f32t(&[1, 64, 128, 128], f.feat1.clone())?),
+            ("points", f32t(&[1, 1, 2], vec![point.0 * SIZE as f32, point.1 * SIZE as f32])?),
+            ("labels", i32t(&[1, 1], vec![1])?),
+        ])?;
+        let plane = 256 * 256;
+        let masks = (0..3).map(|k| {
+            resample::bilinear(&o[0].1[k * plane..(k + 1) * plane], 256, 256, frame.width as usize, frame.height as usize)
+                .into_iter().map(|l| 1.0 / (1.0 + (-l.clamp(-32.0, 32.0)).exp())).collect()
+        }).collect();
+        Ok((masks, o[1].1.clone()))
     }
 }
 

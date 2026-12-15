@@ -4,6 +4,7 @@
 #![cfg(feature = "onnx")]
 
 use cutout::backend::{CancelToken, Prompt, SegmentationBackend};
+use cutout::runtime::Runtime;
 use cutout::sam2::Sam2;
 use cutout::RgbaImage;
 use editor_core::Time;
@@ -29,7 +30,7 @@ fn follows_the_subject_as_the_official_predictor_does() {
         logits[i * plane * 4..(i + 1) * plane * 4].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) > 0.0).collect()
     };
 
-    let sam = Sam2::load(&PathBuf::from(ort), &PathBuf::from(models)).unwrap();
+    let sam = Sam2::load(&Runtime::load(&PathBuf::from(ort)).unwrap(), &PathBuf::from(models)).unwrap();
     let prompt = Prompt { include: vec![(px / w as f32, py / h as f32)], ..Default::default() };
     let cancel = CancelToken::new();
     let started = std::time::Instant::now();
