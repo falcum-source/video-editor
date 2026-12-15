@@ -1,6 +1,10 @@
 import CoreImage
 import EditorCore
 import Foundation
+import os
+
+/// Where the effects say what went wrong (a kernel that didn't load): nothing on screen does.
+let effectsLog = Logger(subsystem: "Destinova", category: "effects")
 
 /// Draws a clip's effects onto its picture, in the clip's order, before the picture is placed in the frame. Safe
 /// from any thread: it keeps no state of its own beyond the kernels, which are loaded once.
@@ -12,12 +16,26 @@ enum EffectRenderer {
         var sourceTime: Time
         /// How the picture's content moves over one frame, when known (for motion blur).
         var motion: MotionField? = nil
+        /// Drawing for export (or another final picture) rather than the preview: Remove background uses Vision's
+        /// accurate level then.
+        var finalQuality: Bool = false
+        /// Tells pictures apart for kept work (`MaskCache`): the clip and what was drawn on it before the effect
+        /// being drawn (`apply` mixes in each effect it has drawn). 0: nothing is kept for this picture.
+        var cacheKey: Int = 0
     }
 
     static func apply(_ effects: [Effect], to image: CIImage, _ context: Context) -> CIImage {
         var out = image
+        var context = context
         for effect in effects where effect.enabled {
             out = apply(effect, to: out, context)
+            // Only worth the hashing when a later effect keeps work by picture.
+            if context.cacheKey != 0, effects.contains(where: { $0.kind == .removeBackground }) {
+                var hasher = Hasher()
+                hasher.combine(context.cacheKey)
+                hasher.combine(effect)
+                context.cacheKey = hasher.finalize()
+            }
         }
         return out
     }
@@ -26,6 +44,14 @@ enum EffectRenderer {
     static func shutterAngle(_ effects: [Effect], at sourceTime: Time) -> Double {
         guard let blur = effects.first(where: { $0.enabled && $0.kind == .motionBlur }) else { return 0 }
         return blur.value("shutterAngle", at: sourceTime)
+    }
+
+    /// Whether the clip's motion blur may measure movement in its picture somewhere (quality 2 or 3, keyframes
+    /// included): such a clip gets a track that plays it a frame behind (`TimeRemapRenderer.previousFrameTrack`).
+    static func measuresFlow(_ effects: [Effect]) -> Bool {
+        guard let blur = effects.first(where: { $0.enabled && $0.kind == .motionBlur }) else { return false }
+        guard let quality = blur.parameters["quality"] else { return true }   // the default, 2
+        return quality.value.rounded() >= 2 || quality.keyframes.contains { $0.value.rounded() >= 2 }
     }
 
     /// The optical-flow quality the clip's motion blur wants (2 or 3), or nil when it blurs only the clip's own
@@ -48,7 +74,7 @@ enum EffectRenderer {
             // The clip's own movement is blurred where it is placed (MotionBlur.place); here only its content.
             guard let field = c.motion else { return image }
             let quality = Int(v("quality").rounded())
-            return flowBlur(image, field, shutter: v("shutterAngle"), maxTaps: quality >= 3 ? 24 : 12)
+            return flowBlur(image, field, shutter: v("shutterAngle"), maxTaps: quality >= 3 ? 32 : 16)
 
         case .gaussianBlur:
             let r = px("radius")
@@ -108,6 +134,13 @@ enum EffectRenderer {
                 // Blocks start at the picture's corner rather than its centre.
                 kCIInputCenterKey: CIVector(x: extent.minX, y: extent.minY),
             ]).cropped(to: extent)
+
+        case .unsupported:
+            // Saved by a newer version: kept, but this one can't draw it.
+            return image
+
+        default:
+            return GamingEffectRenderer.apply(effect, to: image, c)
         }
     }
 
@@ -115,21 +148,44 @@ enum EffectRenderer {
 
     /// The app's compiled Metal kernels (EffectKernels.metal).
     static let library: Data? = {
-        guard let url = Bundle(for: Compositor.self).url(forResource: "default", withExtension: "metallib") else { return nil }
-        return try? Data(contentsOf: url)
+        guard let url = Bundle(for: Compositor.self).url(forResource: "default", withExtension: "metallib") else {
+            effectsLog.fault("The app's default.metallib is missing: effects made by its own kernels are skipped")
+            return nil
+        }
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            effectsLog.fault("default.metallib can't be read: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }()
 
-    private static let chromaKernel: CIColorKernel? = library.flatMap {
-        try? CIColorKernel(functionName: "chromaKey", fromMetalLibraryData: $0)
+    /// A kernel from the app's library. A kernel that doesn't load leaves its effect undrawn, so it is said in the log
+    /// (motion blur's own under "motion-blur").
+    static func kernel<K>(_ name: String, log: Logger = effectsLog, _ make: (String, Data) throws -> K) -> K? {
+        guard let data = library else {
+            log.fault("Kernel \(name, privacy: .public) not loaded: no default.metallib")
+            return nil
+        }
+        do {
+            return try make(name, data)
+        } catch {
+            log.fault("Kernel \(name, privacy: .public) not loaded: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
-    private static let flowKernel: CIKernel? = library.flatMap {
-        try? CIKernel(functionName: "flowBlur", fromMetalLibraryData: $0)
+    private static let chromaKernel: CIColorKernel? = kernel("chromaKey") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+
+    private static let flowKernel: CIKernel? = kernel("flowBlur", log: motionBlurLog) {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
     }
 
     /// Blurs the picture along its optical flow, over the shutter's share of a frame.
     private static func flowBlur(_ image: CIImage, _ field: MotionField, shutter: Double, maxTaps: Int) -> CIImage {
-        guard shutter > 0, let kernel = flowKernel else { return image }
+        guard shutter > 0, let kernel = flowKernel else { return image }   // a kernel that didn't load is logged once
         let extent = image.extent
         // A limit on how far one pixel is smeared, so the area read around each tile stays bounded.
         let maxLength = max(extent.width, extent.height) * 0.15
@@ -138,7 +194,11 @@ enum EffectRenderer {
         let blurred = kernel.apply(extent: extent, roiCallback: { index, rect in
             index == 0 ? rect.insetBy(dx: -reach, dy: -reach) : rect.insetBy(dx: -2, dy: -2)
         }, arguments: [image.clampedToExtent(), field.image, scale, maxLength, Double(maxTaps)])
-        return blurred?.cropped(to: extent) ?? image
+        guard let blurred else {
+            motionBlurLog.error("The flowBlur kernel made no picture")
+            return image
+        }
+        return blurred.cropped(to: extent)
     }
 
     // MARK: - Film grain

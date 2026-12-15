@@ -36,6 +36,10 @@ final class EditorModel: ObservableObject {
     let voiceOver = VoiceOverRecorder()
     /// How far making captions has got; see EditorModel+Captions.swift.
     let captionProgress = CaptionProgress()
+    /// How far transcribing media files has got; see EditorModel+Transcripts.swift.
+    let transcriptProgress = CaptionProgress()
+    /// The media files' transcripts, kept beside the project; see EditorModel+Transcripts.swift.
+    let transcripts: TranscriptStore
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
     /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
@@ -49,6 +53,8 @@ final class EditorModel: ObservableObject {
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
     let audioMeters = AudioMeters()
     let loudnessProgress = LoudnessProgress()
+    /// The project's saved versions (automatic, before risky operations, and named); see EditorModel+Versions.swift.
+    let versionKeeper: VersionKeeper
 
     /// The nested sequences opened for editing, outermost first; empty on the main timeline. Changed only by
     /// `openSequence` / `closeSequence` (EditorModel+Nesting.swift).
@@ -127,7 +133,9 @@ final class EditorModel: ObservableObject {
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
+        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true))
         history = History(project)
+        versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.
         StabilizationLibrary.shared.register(folder: store.folder(project.id)
             .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
@@ -586,6 +594,7 @@ final class EditorModel: ObservableObject {
             if isGone { throw ProjectStore.Failure.noSuchProject }
             try store.save(rootProject)
             wasSaved = true
+            versionKeeper.projectSaved(rootProject)
             store.thumbnailer.schedule(self)
         } catch {
             message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."

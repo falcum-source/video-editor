@@ -1,0 +1,241 @@
+import EditorCore
+import Foundation
+
+// Text-based editing (as Premiere's Text panel). Each media file is transcribed once (`transcribe(mediaID:)`), its
+// words kept beside the project in the file's own time (`transcripts`); the timeline's words
+// (`timelineTranscript`) follow every edit. Deleting or lifting a run of words cuts the timeline there; words chosen
+// in a file's transcript go on the timeline as an insert. Screens observe `model.transcripts` (a transcript
+// arrived) and `model.transcriptProgress` (`fraction` 0…1, `isRunning`) for a bar. Word runs are index ranges into
+// `timelineTranscript` as it is when the call is made.
+extension EditorModel {
+    // MARK: Transcripts
+
+    /// A media file's transcript, if it has been made.
+    func transcript(of mediaID: UUID) -> Transcript? { transcripts.transcript(mediaID) }
+
+    /// Every transcribed word on the timeline being edited, in the order heard, with its clip and its time on the
+    /// timeline: for a scrolling text view. Media not transcribed yet gives no words (`untranscribedMedia`).
+    var timelineTranscript: [TimelineWord] { project.timelineWords(transcripts.all) }
+
+    /// The files on the timeline with sound that have no transcript yet.
+    var untranscribedMedia: [UUID] { project.untranscribedMedia(transcripts.all) }
+
+    /// Listens to a media file's speech and keeps its transcript (replacing an older one). Asks for speech
+    /// recognition the first time. False, with `message` saying why, when no transcript was made (also when
+    /// cancelled, then without a message). Not an undo step: nothing on the timeline changes.
+    @MainActor
+    @discardableResult
+    func transcribe(mediaID: UUID, locale: Locale = .current) async -> Bool {
+        await transcribeAll([mediaID], locale: locale)
+    }
+
+    /// Transcribes every file on the timeline that has no transcript yet, one after the other, on one bar.
+    @MainActor
+    @discardableResult
+    func transcribeTimeline(locale: Locale = .current) async -> Bool {
+        let ids = untranscribedMedia
+        guard !ids.isEmpty else { return true }
+        return await transcribeAll(ids, locale: locale)
+    }
+
+    /// Stops transcribing; the files already done keep their transcripts.
+    func cancelTranscription() { transcriptProgress.cancel() }
+
+    @MainActor
+    private func transcribeAll(_ ids: [UUID], locale: Locale) async -> Bool {
+        let progress = transcriptProgress
+        guard progress.begin() else { return false }
+        defer { progress.end() }
+        guard await TimelineTranscriber.requestPermission() else {
+            message = TimelineTranscriber.Failure.notAllowed.errorDescription
+            return false
+        }
+        await open()
+        let report = progress.reporter()
+        var made = 0
+        for (k, id) in ids.enumerated() {
+            guard !progress.isCancelled else { return false }
+            guard let item = rootProject.mediaItem(id), item.kind == .video || item.kind == .audio, item.hasAudio,
+                  let entry = library.entry(id) else {
+                if ids.count == 1 { message = TimelineTranscriber.Failure.noSound.errorDescription }
+                continue
+            }
+            let share = 1 / Double(ids.count), done = Double(k) * share
+            let job = Task { try await MediaTranscriber.transcribe(entry, locale: locale) { report(done + share * $0) } }
+            progress.attach(job)
+            do {
+                let words = try await job.value
+                guard !progress.isCancelled else { return false }
+                try transcripts.save(Transcript(mediaID: id, locale: locale.identifier, heard: words))
+                made += 1
+            } catch is CancellationError {
+                return false
+            } catch {
+                if progress.isCancelled { return false }
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? TimelineTranscriber.Failure.recognitionFailed.errorDescription
+                if ids.count == 1 { return false }
+            }
+        }
+        return made > 0
+    }
+
+    /// Corrects a misheard word in a file's transcript (not an undo step; the words' timing stays).
+    func correctTranscriptWord(mediaID: UUID, index: Int, to text: String) {
+        guard var t = transcripts.transcript(mediaID), t.words.indices.contains(index) else { return }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        t.words[index].text = cleaned
+        try? transcripts.save(t)
+    }
+
+    /// Names a speaker of a file's transcript (`TranscriptWord.speaker` is an index into its names).
+    func renameSpeaker(mediaID: UUID, speaker: Int, to name: String) {
+        guard var t = transcripts.transcript(mediaID), speaker >= 0, speaker < 64 else { return }
+        while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
+        t.speakers[speaker] = name
+        try? transcripts.save(t)
+    }
+
+    /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
+    func transcriptWordIndex(at time: Time, in words: [TimelineWord]) -> Int? {
+        var low = 0, high = words.count - 1, found: Int?
+        while low <= high {
+            let mid = (low + high) / 2
+            if words[mid].start <= time { found = mid; low = mid + 1 } else { high = mid - 1 }
+        }
+        return found
+    }
+
+    // MARK: Editing from the text
+
+    /// Marks in and out around a run of words (one undo step, "Mark words"), as selecting text in Premiere's Text
+    /// panel does, so lift, extract and export of in to out work on it.
+    func markTranscriptRange(_ selection: ClosedRange<Int>) {
+        guard let range = project.timelineRange(of: timelineTranscript, selection) else { return }
+        edit("Mark words") { p in
+            p.setInPoint(range.start)
+            p.setOutPoint(range.end)
+        }
+    }
+
+    /// Deletes a run of words: the timeline there is cut out on every unlocked track (and the tracks of clips
+    /// linked to it) and what follows moves up (one undo step, "Delete words"). The playhead stays on the same
+    /// moment. False, with `message`, when a locked track stops it.
+    @discardableResult
+    func deleteTranscriptRange(_ selection: ClosedRange<Int>, tracks: [UUID]? = nil) -> Bool {
+        deleteTranscriptRanges([selection], tracks: tracks)
+    }
+
+    /// The same for several runs at once (one undo step).
+    @discardableResult
+    func deleteTranscriptRanges(_ selections: [ClosedRange<Int>], tracks: [UUID]? = nil) -> Bool {
+        let words = timelineTranscript
+        let ranges = selections.compactMap { project.timelineRange(of: words, $0) }
+        return cutTimeline(ranges, name: "Delete words", ripple: true, tracks: tracks)
+    }
+
+    /// Lifts a run of words: the timeline there is cleared and a gap is left (one undo step, "Lift words").
+    @discardableResult
+    func liftTranscriptRange(_ selection: ClosedRange<Int>, tracks: [UUID]? = nil) -> Bool {
+        guard let range = project.timelineRange(of: timelineTranscript, selection) else { return false }
+        return cutTimeline([range], name: "Lift words", ripple: false, tracks: tracks)
+    }
+
+    /// Puts words chosen in a media file's transcript (indices into its `Transcript.words`) on the timeline as an
+    /// insert (or overwrite): at the timeline's in mark, else at `time`, else at the playhead, on the default
+    /// source tracks (`defaultSourceTargets`). One undo step ("Insert words"); the new clip is selected and the
+    /// playhead goes to its end.
+    @discardableResult
+    func insertSourceWords(_ wordRange: ClosedRange<Int>, of mediaID: UUID, at time: Time? = nil,
+                           mode: SourceEditMode = .insert) -> Bool {
+        guard let transcript = transcripts.transcript(mediaID), let item = project.mediaItem(mediaID),
+              let range = transcript.sourceRange(words: wordRange, frameRate: project.settings.frameRate,
+                                                 mediaLength: item.duration) else { return false }
+        let targets = defaultSourceTargets(for: mediaID)
+        let playhead = time ?? player.time
+        var placed: [Clip] = []
+        let done = proEdit(mode == .insert ? "Insert words" : "Overwrite words") { p in
+            _ = p.matchFirstVideo(item)
+            placed = try p.insertSourceRange(media: mediaID, range: range, mode: mode, at: playhead,
+                                             videoTrack: targets.video, audioTrack: targets.audio)
+        }
+        if done, let first = placed.first {
+            selection = first.id
+            player.seek(to: first.end)
+        }
+        return done
+    }
+
+    // MARK: Fillers and pauses
+
+    /// What "remove fillers and pauses" would cut, for a preview the user can untick: filler words of the
+    /// settings' language, and pauses at least `minPause` long between words, only where the sound is also quiet
+    /// (from the waveforms; a file whose waveform can't be read is judged by its words alone).
+    @MainActor
+    func fillerPreview(settings: FillerSettings) async -> [TranscriptCut] {
+        let words = timelineTranscript
+        var quietByMedia: [UUID: [TimeRange]] = [:]
+        let ids = Set(project.transcribedClips().map { $0.clip.mediaID })
+        for id in ids {
+            guard let item = project.mediaItem(id) else { continue }
+            if let wave = await waveform(of: item) {
+                quietByMedia[id] = wave.quietStretches(below: settings.quietLevel, minLength: settings.minPause)
+            } else {
+                quietByMedia[id] = [TimeRange(start: .zero, duration: max(item.duration, project.duration))]
+            }
+        }
+        return project.findFillers(in: words, settings: settings, quiet: ids.isEmpty ? nil : project.quietTimeline(quietByMedia))
+    }
+
+    /// Cuts out what a preview found (all of it, or the ones left ticked) and closes the gaps: one undo step
+    /// ("Remove fillers"). Use the preview right away: after another edit its times are stale.
+    @discardableResult
+    func removeFillers(_ cuts: [TranscriptCut]) -> Bool {
+        cutTimeline(cuts.map(\.range), name: "Remove fillers", ripple: true, tracks: nil)
+    }
+
+    /// Finds and removes fillers and pauses in one go (one undo step). False when there were none.
+    @MainActor
+    @discardableResult
+    func removeFillers(settings: FillerSettings) async -> Bool {
+        let cuts = await fillerPreview(settings: settings)
+        guard !cuts.isEmpty else { return false }
+        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return removeFillers(cuts)
+    }
+
+    // MARK: Search
+
+    /// Where a word or phrase is said on the timeline (case, accents and punctuation ignored).
+    func searchTranscript(_ query: String) -> [TimeRange] {
+        project.searchTranscript(query, in: timelineTranscript)
+    }
+
+    /// The same as runs of `timelineTranscript` indices, for highlighting them in the text.
+    func transcriptMatches(_ query: String) -> [ClosedRange<Int>] {
+        TranscriptSearch.matches(query, in: timelineTranscript.map(\.text))
+    }
+
+    // MARK: Helpers
+
+    private func cutTimeline(_ ranges: [TimeRange], name: String, ripple: Bool, tracks: [UUID]?) -> Bool {
+        guard !ranges.isEmpty else { return false }
+        let playhead = player.time
+        var removed: [TimeRange] = []
+        let done = proEdit(name) { p in
+            removed = try ripple ? p.extract(ranges: ranges, tracks: tracks) : p.lift(ranges: ranges, tracks: tracks)
+        }
+        if done, ripple { player.seek(to: Project.timeAfterCuts(playhead, removed)) }
+        return done
+    }
+
+    @MainActor
+    private func waveform(of item: MediaItem) async -> Waveform? {
+        await withCheckedContinuation { (done: CheckedContinuation<Waveform?, Never>) in
+            if let ready = waveforms.waveform(for: item, completion: { done.resume(returning: $0) }) {
+                done.resume(returning: ready)
+            }
+        }
+    }
+}

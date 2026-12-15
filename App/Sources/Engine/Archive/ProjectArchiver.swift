@@ -1,0 +1,323 @@
+import EditorCore
+import Foundation
+import UniformTypeIdentifiers
+
+/// What goes in an archive (`AppSession.exportArchive`, `model.exportArchive`).
+struct ArchiveOptions: Hashable {
+    /// All media, only the used parts (`handle` either side), or none.
+    var media: ArchiveMediaMode = .all
+    var handle: Time = Time(seconds: 1)
+
+    init(media: ArchiveMediaMode = .all, handle: Time = Time(seconds: 1)) {
+        self.media = media
+        self.handle = handle
+    }
+}
+
+/// A finished archive: the file (in the app's temporary folder, to share or move), what it holds, and notes for
+/// the user (files that were missing, media kept whole because it couldn't be trimmed).
+struct ArchiveExport {
+    let url: URL
+    let manifest: ArchiveManifest
+    let notes: [String]
+}
+
+/// An archive opened as a new project.
+struct ArchiveImport {
+    let projectID: UUID
+    let name: String
+    /// Media whose files weren't in the archive: relink them (`model.relinkMatchingFiles`, `model.relink`).
+    let unlinked: [MediaItem]
+    let notes: [String]
+}
+
+enum ArchiveFailure: LocalizedError, Equatable {
+    case notAnArchive
+    case newerApp
+    case damaged
+    case notEnoughSpace(needed: Int64)
+    case nothingToShare
+
+    var errorDescription: String? {
+        switch self {
+        case .notAnArchive: return "This isn't a Destinova Studio project file."
+        case .newerApp: return "This project was made with a newer version of Destinova Studio. Update the app to open it."
+        case .damaged: return "This project file is damaged and can't be opened."
+        case .notEnoughSpace(let needed):
+            let size = ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)
+            return "There isn't enough free space: about \(size) is needed."
+        case .nothingToShare: return "That project is no longer on this device."
+        }
+    }
+}
+
+/// Packs a project folder into a `.destinova` file and unpacks one as a new project (EditorCore's
+/// ProjectArchive.swift has the format). Runs off the main thread; nothing here touches the screens.
+enum ProjectArchiver {
+    /// The archive's file type, as App/project.yml exports it: for share sheets, `fileImporter` and drops.
+    static let contentType = UTType(exportedAs: ProjectArchive.typeIdentifier, conformingTo: .data)
+
+    static var creator: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        return "Destinova Studio \(version) (iOS)"
+    }
+
+    // MARK: Export
+
+    /// Writes `project` (as saved in `folder`) into a new archive at `url`, replacing what is there. `progress`
+    /// gets 0…1, from any thread.
+    static func export(_ project: Project, from folder: URL, to url: URL, options: ArchiveOptions,
+                       progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExport {
+        let files = FileManager.default
+        let mediaFolder = folder.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true)
+        let scratch = files.temporaryDirectory.appendingPathComponent("Archive-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: scratch) }
+        var notes: [String] = []
+
+        // 1. Which files, and for a trimmed archive the trimmed copies.
+        var archived = project
+        var trimmedFiles: [UUID: URL] = [:]
+        var trims: [UUID: MediaTrim] = [:]
+        if options.media == .trimmed {
+            let wanted = project.usedMediaRanges(handle: options.handle)
+            let used = project.usedMediaRanges(handle: .zero)
+            var done = 0
+            for (id, range) in wanted.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+                try Task.checkCancellation()
+                defer { done += 1; progress(0.3 * Double(done) / Double(max(1, wanted.count))) }
+                guard let item = project.mediaItem(id), !item.fileName.isEmpty else { continue }
+                let source = mediaFolder.appendingPathComponent(item.fileName)
+                guard files.fileExists(atPath: source.path) else { continue }
+                let reach = (used[id]?.end ?? range.end) - range.start
+                if let cut = await MediaTrimmer.trim(source, kind: item.kind, range: range, mustReach: reach,
+                                                     into: scratch, baseName: id.uuidString + "-trim") {
+                    trims[id] = MediaTrim(range: TimeRange(start: range.start, duration: cut.duration),
+                                          fileName: cut.url.lastPathComponent)
+                    trimmedFiles[id] = cut.url
+                } else {
+                    notes.append("\(item.name) couldn't be trimmed without re-encoding, so all of it is included.")
+                }
+            }
+            archived = project.trimmingMedia(trims)
+        }
+
+        // 2. The media files, with their manifest entries.
+        var mediaFiles: [(path: String, url: URL)] = []
+        var manifestMedia: [ArchivedMedia] = []
+        for item in archived.media where item.hasFile {
+            var entry = ArchivedMedia(mediaID: item.id, fileName: "",
+                                      originalFileName: project.mediaItem(item.id)?.fileName ?? item.fileName,
+                                      sourceOffset: trims[item.id]?.range.start ?? .zero, duration: item.duration,
+                                      byteCount: 0)
+            defer { manifestMedia.append(entry) }
+            guard options.media != .none, !item.fileName.isEmpty else { continue }
+            let file = trimmedFiles[item.id] ?? mediaFolder.appendingPathComponent(item.fileName)
+            let path = ProjectArchive.mediaPath(item.fileName)
+            guard ZipPath.isSafe(path), files.fileExists(atPath: file.path),
+                  !mediaFiles.contains(where: { $0.path == path }) else {
+                if !files.fileExists(atPath: file.path) { notes.append("The file of \(item.name) is missing; it is left out.") }
+                continue
+            }
+            entry.fileName = item.fileName
+            entry.byteCount = byteCount(of: file)
+            mediaFiles.append((path, file))
+        }
+
+        // 3. The side files (thumbnail, LUTs, transcripts, analyses), fitted to trimmed media.
+        let side = try sideFiles(of: folder, project: project, archived: archived, trims: trims)
+
+        let manifest = ArchiveManifest(creator: creator, project: archived, mediaMode: options.media,
+                                       handle: options.media == .trimmed ? options.handle : .zero, media: manifestMedia)
+        var total: Int64 = 0
+        for file in mediaFiles { total += byteCount(of: file.url) }
+        for file in side {
+            if let data = file.data { total += Int64(data.count) }
+            if let url = file.url { total += byteCount(of: url) }
+        }
+        try checkSpace(total + (1 << 20), at: url.deletingLastPathComponent())
+
+        // 4. The zip: written beside its place and moved there when whole.
+        let partial = url.deletingLastPathComponent().appendingPathComponent(".partial-" + UUID().uuidString)
+        let start = options.media == .trimmed ? 0.3 : 0
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let writer = try ZipWriter(url: partial, codec: CompressionZipCodec())
+                writer.progress = { written in
+                    progress(start + (1 - start) * min(1, Double(written) / Double(max(1, total))))
+                }
+                try writer.add(path: ProjectArchive.manifestPath, data: manifest.encoded())
+                try writer.add(path: ProjectArchive.projectPath, data: ProjectFile.encode(archived))
+                for file in side {
+                    try Task.checkCancellation()
+                    if let data = file.data {
+                        try writer.add(path: file.path, data: data)
+                    } else if let source = file.url {
+                        // Small text files (LUTs, transcripts) deflate well; pictures don't, and it costs nothing to try.
+                        try writer.add(path: file.path, data: Data(contentsOf: source))
+                    }
+                }
+                for file in mediaFiles {
+                    try Task.checkCancellation()
+                    try writer.add(path: file.path, file: file.url)
+                }
+                try writer.finish()
+            }.value
+            try? files.removeItem(at: url)
+            try files.moveItem(at: partial, to: url)
+        } catch {
+            try? files.removeItem(at: partial)
+            throw error
+        }
+        progress(1)
+        return ArchiveExport(url: url, manifest: manifest, notes: notes)
+    }
+
+    /// A place in the temporary folder for a project's archive, named after it. The folder holds the last one
+    /// only (archives can be large).
+    static func temporaryURL(for projectName: String) throws -> URL {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("Archives", isDirectory: true)
+        try? files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(ProjectArchive.fileName(for: projectName), isDirectory: false)
+    }
+
+    private struct SideFile {
+        var path: String
+        var url: URL?
+        var data: Data?
+    }
+
+    private static func sideFiles(of folder: URL, project: Project, archived: Project,
+                                  trims: [UUID: MediaTrim]) throws -> [SideFile] {
+        let files = FileManager.default
+        let kept = Set(archived.media.map(\.id))
+        var out: [SideFile] = []
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
+        guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
+        for case let url as URL in walker {
+            let full = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard full.hasPrefix(root + "/") else { continue }
+            let relative = String(full.dropFirst(root.count + 1))
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isDirectory == true {
+                // Media is chosen by the project, and caches and versions stay: not even walked through.
+                if !relative.contains("/"), !ProjectArchive.sideFolders.contains(relative) { walker.skipDescendants() }
+                continue
+            }
+            guard values?.isRegularFile == true else { continue }
+            guard ProjectArchive.includes(relative) else { continue }
+            let folderName = relative.split(separator: "/").first.map(String.init) ?? ""
+            // Transcripts and analyses are in their file's time: moved for trimmed files, left out for media that
+            // isn't in the archive's project.
+            if folderName == "Transcripts", url.pathExtension == "json", let data = try? Data(contentsOf: url),
+               let transcript = Transcript.decode(data) {
+                guard kept.contains(transcript.mediaID) else { continue }
+                if let trim = trims[transcript.mediaID] {
+                    out.append(SideFile(path: relative, data: try transcript.trimmed(to: trim.range).encoded()))
+                    continue
+                }
+            } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "motion",
+                      let data = try? Data(contentsOf: url), let analysis = try? MotionAnalysis.decode(data) {
+                guard kept.contains(analysis.mediaID) else { continue }
+                if let trim = trims[analysis.mediaID] {
+                    guard let cut = analysis.trimmed(to: trim.range) else { continue }
+                    out.append(SideFile(path: relative, data: try cut.encoded()))
+                    continue
+                }
+            }
+            out.append(SideFile(path: relative, url: url))
+        }
+        return out.sorted { $0.path < $1.path }
+    }
+
+    // MARK: Import
+
+    /// Only the manifest: what an archive holds, without unpacking it.
+    static func readManifest(_ url: URL) throws -> ArchiveManifest {
+        do {
+            let reader = try ZipReader(url: url, codec: CompressionZipCodec())
+            guard let entry = reader.entry(ProjectArchive.manifestPath) else { throw ArchiveFailure.notAnArchive }
+            return try ArchiveManifest.decode(reader.data(entry))
+        } catch {
+            throw failure(error)
+        }
+    }
+
+    /// Unpacks an archive as a new project folder in `root` (the store's projects folder), with a new id. Made in
+    /// a hidden folder and then given its name, so a half-unpacked project is never listed. Slow: call it off the
+    /// main thread. The caller reloads the store.
+    static func unpack(_ url: URL, intoProjectsFolder root: URL, newID: UUID = UUID(),
+                       progress: @escaping @Sendable (Double) -> Void = { _ in }) throws -> ArchiveImport {
+        let files = FileManager.default
+        let making = root.appendingPathComponent(".import-" + newID.uuidString, isDirectory: true)
+        do {
+            let reader = try ZipReader(url: url, codec: CompressionZipCodec())
+            guard let manifestEntry = reader.entry(ProjectArchive.manifestPath),
+                  let projectEntry = reader.entry(ProjectArchive.projectPath) else { throw ArchiveFailure.notAnArchive }
+            _ = try ArchiveManifest.decode(reader.data(manifestEntry))
+            let project = try ProjectFile.decode(reader.data(projectEntry))
+
+            let wanted = reader.entries.filter { entry in
+                guard !entry.isDirectory, let parts = try? ZipPath.components(entry.path) else { return false }
+                if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { return !parts[1].hasPrefix(".") }
+                return ProjectArchive.includes(entry.path)
+            }
+            let total = wanted.reduce(UInt64(0)) { $0 + $1.uncompressedSize }
+            try checkSpace(Int64(clamping: total) + (1 << 20), at: root)
+            try files.createDirectory(at: making.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true),
+                                      withIntermediateDirectories: true)
+            var done: UInt64 = 0
+            var present: Set<String> = []
+            for entry in wanted {
+                let parts = try ZipPath.components(entry.path)
+                let target = parts.reduce(making) { $0.appendingPathComponent($1) }
+                try reader.extract(entry, to: target) { progress(Double(done + $0) / Double(max(1, total))) }
+                done += entry.uncompressedSize
+                if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
+            }
+            let (prepared, unlinked) = ProjectArchive.prepareImport(project, newID: newID, present: present)
+            try ProjectStore.write(ProjectFile.encode(prepared),
+                                   to: making.appendingPathComponent("project.json", isDirectory: false))
+            try files.moveItem(at: making, to: root.appendingPathComponent(newID.uuidString, isDirectory: true))
+            progress(1)
+            var notes: [String] = []
+            if !unlinked.isEmpty {
+                notes.append(unlinked.count == 1 ? "1 media file wasn't in the archive: relink it to use it."
+                             : "\(unlinked.count) media files weren't in the archive: relink them to use them.")
+            }
+            return ArchiveImport(projectID: newID, name: prepared.name, unlinked: unlinked, notes: notes)
+        } catch {
+            try? files.removeItem(at: making)
+            throw failure(error)
+        }
+    }
+
+    // MARK: Helpers
+
+    /// Errors as the user can read them; cancellation and disk errors as they are.
+    static func failure(_ error: Error) -> Error {
+        switch error {
+        case is ArchiveFailure, is CancellationError, is CocoaError: return error
+        case ArchiveManifest.Failure.notAnArchive: return ArchiveFailure.notAnArchive
+        case ArchiveManifest.Failure.newerFormat, ProjectFile.Failure.newerFormat: return ArchiveFailure.newerApp
+        case ZipError.notAZip: return ArchiveFailure.notAnArchive
+        case is ZipError, is DecodingError: return ArchiveFailure.damaged
+        default: return error
+        }
+    }
+
+    /// The file's exact size (not the disk space it takes).
+    private static func byteCount(of url: URL) -> Int64 {
+        Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+    }
+
+    private static func checkSpace(_ needed: Int64, at folder: URL) throws {
+        let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        if let free = values?.volumeAvailableCapacityForImportantUsage, free > 0, free < needed {
+            throw ArchiveFailure.notEnoughSpace(needed: needed)
+        }
+    }
+}

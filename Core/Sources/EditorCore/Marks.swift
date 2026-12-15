@@ -230,6 +230,7 @@ extension Project {
         clip.transform.fit = settings.defaultFit
         if item.kind == .title {
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
+            clip.graphic = placedGraphic(of: mediaID)
         }
         var items: [(clip: Clip, track: Int)] = []
         if let v {

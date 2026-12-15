@@ -35,6 +35,7 @@ extension EditorModel {
         let ids = clipIDs.isEmpty ? selection.map { [$0] } ?? [] : clipIDs
         guard !ids.isEmpty else { return false }
         var made: UUID?
+        snapshotBefore("Nest")
         let done = edit("Nest") { made = try $0.nest(clipIDs: ids, name: name) }
         if done, let made { selection = made }
         if !done { message = "Couldn't nest these clips: is a track locked?" }
