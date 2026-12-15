@@ -20,6 +20,7 @@ struct EditorView: View {
     @State private var activeMask: UUID?
     @State private var tab = Tab.project
     @State private var cut: TransitionCut?
+    @State private var duckingTrack: Track?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
@@ -122,6 +123,9 @@ struct EditorView: View {
         }
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
+        }
+        .sheet(item: $duckingTrack) { track in
+            AutoDuckSheet(model: model, music: track)
         }
         .environment(\.editingMask, $activeMask)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
@@ -308,7 +312,7 @@ struct EditorView: View {
                 EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
-                EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
+                EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
         }
     }
