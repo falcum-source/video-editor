@@ -96,7 +96,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         headers.rect_filled(head, 5, theme::SURFACE);
         headers.rect_stroke(head, 5, Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
         let stripe = Rect::from_min_max(head.min + egui::vec2(1.0, 4.0), egui::pos2(head.min.x + 3.0, head.max.y - 4.0));
-        headers.rect_filled(stripe, 1, badge_colour(track.kind, audio).gamma_multiply(if track.hidden || track.muted { 0.4 } else { 1.0 }));
+        headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if track.hidden || track.muted { 0.4 } else { 1.0 }));
 
         let range = geometry::visible_clips(&track.clips, s.view.start(), s.view.end());
         for clip in &track.clips[range] {
@@ -137,6 +137,12 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         let x = s.view.x(t);
         painter.with_clip_rect(a.lanes.union(a.ruler)).line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)],
             Stroke::new(1.0_f32, theme::AMBER));
+        // Two small triangles on the ruler mark the snap, as in Premiere.
+        let y = a.ruler.max.y;
+        painter.with_clip_rect(a.ruler).add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x - 5.0, y - 7.0), egui::pos2(x + 5.0, y - 7.0), egui::pos2(x, y)], theme::AMBER, Stroke::NONE));
+        painter.with_clip_rect(a.ruler).add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x - 5.0, a.ruler.min.y), egui::pos2(x + 5.0, a.ruler.min.y), egui::pos2(x, a.ruler.min.y + 7.0)], theme::AMBER, Stroke::NONE));
     }
     playhead(painter, s);
 }
