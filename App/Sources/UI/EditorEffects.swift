@@ -169,18 +169,8 @@ struct EditorEffects: View {
             clipActions(clip)
         }
         if tool.wrappedValue == .timing && !item.hasNoLength {
-            Menu {
-                ForEach([0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 12, 16, 20], id: \.self) { speed in
-                    Button("\(speed.formatted())×") { model.setSpeed(speed) }
-                }
-            } label: {
-                LabeledContent("Speed", value: "\(clip.speed.formatted())×")
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .disabled(item.kind == .title)
-            .accessibilityLabel("Clip speed")
-            .accessibilityValue("\(clip.speed.formatted()) times")
+            ClipTimingControls(model: model, clip: clip, video: track.kind == .video && item.kind == .video)
+                .id(clip.id)
         }
 
         if tool.wrappedValue == .audio, let sound = model.soundClip(of: clip.id), let location = model.project.locate(sound.id) {
