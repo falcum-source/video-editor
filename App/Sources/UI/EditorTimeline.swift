@@ -6,11 +6,19 @@ import UIKit
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
 
+    let openCut: (UUID) -> Void
+
     func makeUIView(context: Context) -> TimelineSurface { TimelineSurface(frame: .zero) }
-    func updateUIView(_ view: TimelineSurface, context: Context) { view.update(model) }
+    func updateUIView(_ view: TimelineSurface, context: Context) {
+        view.openCut = openCut
+        view.update(model)
+    }
 }
 
 final class TimelineSurface: UIView, UIScrollViewDelegate {
+    var openCut: ((UUID) -> Void)?
+    private var cuts: [UUID: UIButton] = [:]
+    private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
     private let headers = UIView()
     private let ruler = TimelineRuler()
@@ -87,7 +95,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             position = model.player.time.clamped(.zero, scale.duration)
             recycle(Set(visible.keys))
             headers.subviews.forEach { $0.removeFromSuperview() }
-            for track in rows { headers.addSubview(header(track)) }
+            windows.removeAll(keepingCapacity: true)
+            for track in rows {
+                headers.addSubview(header(track))
+                for transition in model.playedTransitions(onTrack: track.id) {
+                    windows[transition.outgoing.id, default: []].append(transition.window)
+                    windows[transition.incoming.id, default: []].append(transition.window)
+                }
+            }
             setNeedsLayout()
         }
         for (id, clip) in visible { clip.isSelected = model.selection == id }
@@ -213,6 +228,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func recycle(_ ids: Set<UUID>) {
         for id in ids {
             guard let view = visible.removeValue(forKey: id) else { continue }
+            cuts.removeValue(forKey: id)?.removeFromSuperview()
             view.removeFromSuperview()
             if pool.count < 64 { pool.append(view) }
         }
@@ -241,12 +257,18 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if view.superview != nil && view.frame == frame { continue }
                 if view.superview == nil {
                     visible[clip.id] = view
-                    scroll.addSubview(view)
+                    scroll.insertSubview(view, belowSubview: ghost)
+                    if model.canHaveTransition(clip.id) {
+                        let button = cutButton(clip, name: item.name, audio: row.kind == .audio)
+                        cuts[clip.id] = button
+                        scroll.addSubview(button)
+                    }
                     view.removeTarget(nil, action: nil, for: .touchUpInside)
                     view.addTarget(self, action: #selector(selectClip(_:)), for: .touchUpInside)
                 }
                 view.frame = frame
                 view.showFades(clip, scale: scale, left: start)
+                view.showTransitions(windows[clip.id] ?? [], scale: scale, left: start)
                 view.isSelected = model.selection == clip.id
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
@@ -259,7 +281,46 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         positionHandles()
     }
 
+    private func cutButton(_ clip: Clip, name: String, audio: Bool) -> UIButton {
+        let button = UIButton(type: .system)
+        let id = clip.id
+        let current = clip.transitionIn
+        button.setImage(UIImage(systemName: current == nil ? "plus.circle.fill" : "arrow.left.arrow.right.circle.fill"), for: .normal)
+        button.tintColor = current == nil ? .white : .systemOrange
+        button.layer.shadowOpacity = 0.85
+        button.layer.shadowRadius = 2
+        button.accessibilityLabel = "Transition into " + name
+        button.accessibilityIdentifier = "timeline.cut.\(id)"
+        if let current {
+            button.accessibilityValue = (audio ? "Crossfade" : current.kind.title) + ", " + scale.rate.timecode(current.duration)
+        }
+        button.addAction(UIAction { [weak self] _ in
+            guard let self, let model = self.model, model.canHaveTransition(id) else { return }
+            model.player.pause()
+            self.openCut?(id)
+        }, for: .touchUpInside)
+        return button
+    }
+
+    private func positionCuts() {
+        for (id, button) in cuts {
+            guard let view = visible[id] else { continue }
+            // A long clip's cached view may start many screens after its actual cut.
+            let x = scroll.bounds.width / 2 + scale.x(view.cutTime)
+            var rect = CGRect(x: x - 22, y: view.frame.minY, width: 44, height: 44)
+            for grip in [fadeIn, fadeOut] where !grip.isHidden {
+                let gripRect = scroll.convert(grip.frame, from: self)
+                if rect.intersects(gripRect) {
+                    rect.origin.x = grip === fadeIn ? gripRect.minX - 44 : gripRect.maxX
+                }
+            }
+            button.frame = rect
+            button.isHidden = zoomStart != nil || !scroll.bounds.intersects(rect)
+        }
+    }
+
     private func positionHandles() {
+        defer { positionCuts() }
         startHandle.isHidden = true
         endHandle.isHidden = true
         fadeIn.isHidden = true

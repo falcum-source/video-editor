@@ -5,6 +5,7 @@ struct EditorEffects: View {
     @ObservedObject var model: EditorModel
     let controls: Bool
     let revealControls: () -> Void
+    @State private var cut: TransitionCut?
     @State private var activeAdjustment: String?
 
     var body: some View {
@@ -17,6 +18,16 @@ struct EditorEffects: View {
                     if track.locked {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
+                        if model.canHaveTransition(clip.id) {
+                            Button {
+                                model.player.pause()
+                                cut = TransitionCut(id: clip.id)
+                            } label: {
+                                Label("Incoming transition", systemImage: "arrow.left.arrow.right")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         if controls {
                             clipControls(clip, item: item, track: track)
                         } else if track.kind == .video {
@@ -42,6 +53,9 @@ struct EditorEffects: View {
             .font(.subheadline.monospacedDigit())
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
+        }
+        .sheet(item: $cut) { cut in
+            CutPicker(model: model, clipID: cut.id)
         }
         .onDisappear { finishAdjustment() }
         .onChange(of: controls) { _, _ in finishAdjustment() }

@@ -15,6 +15,7 @@ struct EditorView: View {
     }
 
     @State private var tab = Tab.project
+    @State private var cut: TransitionCut?
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
@@ -71,6 +72,9 @@ struct EditorView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .sheet(item: $cut) { cut in
+            CutPicker(model: model, clipID: cut.id)
+        }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -173,7 +177,7 @@ struct EditorView: View {
                 EditorTools(model: model, showsTitles: !compact)
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
-                EditorTimeline(model: model)
+                EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
             }
         }
     }
