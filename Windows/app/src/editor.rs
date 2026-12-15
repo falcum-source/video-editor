@@ -621,58 +621,9 @@ pub mod looks {
         pub fn value_at(&self, source: Time) -> f64 { keyframe_value(&self.keyframes, source, self.value) }
     }
 
-    /// The share of the way from one keyframe's value to the next at a share `x` of the time between them
-    /// (`Easing.progress`).
-    pub fn progress(easing: Easing, x: f64) -> f64 {
-        if x <= 0.0 { return 0.0; }
-        if x >= 1.0 { return 1.0; }
-        match easing {
-            Easing::Linear => x,
-            Easing::Hold => 0.0,
-            Easing::EaseInOut => x * x * (3.0 - 2.0 * x),
-            _ => match easing.normalized().control_points() {
-                Some(c) => UnitBezier::new(c.x1, c.y1, c.x2, c.y2).y_at_x(x),
-                None => x,
-            },
-        }
-    }
-
-    /// A cubic Bézier from (0, 0) to (1, 1), solved for y at an x as WebKit does for CSS (`UnitBezier` in Swift).
-    struct UnitBezier { ax: f64, bx: f64, cx: f64, ay: f64, by: f64, cy: f64 }
-
-    impl UnitBezier {
-        fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> UnitBezier {
-            let cx = 3.0 * x1;
-            let bx = 3.0 * (x2 - x1) - cx;
-            let cy = 3.0 * y1;
-            let by = 3.0 * (y2 - y1) - cy;
-            UnitBezier { ax: 1.0 - cx - bx, bx, cx, ay: 1.0 - cy - by, by, cy }
-        }
-        fn x(&self, t: f64) -> f64 { ((self.ax * t + self.bx) * t + self.cx) * t }
-        fn y(&self, t: f64) -> f64 { ((self.ay * t + self.by) * t + self.cy) * t }
-        fn dx(&self, t: f64) -> f64 { (3.0 * self.ax * t + 2.0 * self.bx) * t + self.cx }
-        fn t_at_x(&self, x: f64) -> f64 {
-            let epsilon = 1e-12;
-            let mut t = x;
-            for _ in 0..8 {
-                let error = self.x(t) - x;
-                if error.abs() < epsilon { return t; }
-                let slope = self.dx(t);
-                if slope.abs() < 1e-9 { break; }
-                t -= error / slope;
-            }
-            let (mut low, mut high) = (0.0, 1.0);
-            t = t.max(low).min(high);
-            for _ in 0..64 {
-                let value = self.x(t);
-                if (value - x).abs() < epsilon { return t; }
-                if value < x { low = t } else { high = t }
-                t = (low + high) / 2.0;
-            }
-            t
-        }
-        fn y_at_x(&self, x: f64) -> f64 { self.y(self.t_at_x(x)) }
-    }
+    /// The share of the way from one keyframe's value to the next at a share `x` of the time between them: the
+    /// core's `Easing::progress`, which the renderer and the sound use too.
+    pub fn progress(easing: Easing, x: f64) -> f64 { easing.progress(x) }
 
     /// The value at a source time: before the first keyframe its value, after the last its value, in between by
     /// the earlier one's easing; `fallback` when there are none.
@@ -1065,9 +1016,8 @@ pub mod looks {
         Ok(())
     }
 
-    /// Every timeline time a clip has a keyframe at (its settings, effects and masks), for the diamonds drawn on
-    /// it, in order.
-    pub fn keyframe_times(clip: &Clip) -> Vec<Time> {
+    /// Every keyframe of a clip: its settings', its effects' and its masks' (for the marks drawn on it).
+    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
         let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip_keys(clip, p)).collect();
         for effect in effects(clip).into_iter().flatten() {
             keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
@@ -1081,7 +1031,13 @@ pub mod looks {
                 }
             }
         }
-        let mut times: Vec<Time> = keys.iter().filter_map(|k| key_position(k, clip)).collect();
+        keys
+    }
+
+    /// Every timeline time a clip has a keyframe at, in order (the timeline draws `ui::keyframes::timeline_marks`).
+    #[cfg(test)]
+    pub fn keyframe_times(clip: &Clip) -> Vec<Time> {
+        let mut times: Vec<Time> = all_keyframes(clip).iter().filter_map(|k| key_position(k, clip)).collect();
         times.sort();
         times.dedup();
         times

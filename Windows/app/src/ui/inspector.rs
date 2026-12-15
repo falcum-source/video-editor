@@ -245,6 +245,10 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
     let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
     dragged(editor, &r, name, |p| change(p, s));
+    if let Some((clip, target)) = anim {
+        let factor = target.display_factor();
+        super::value_graph::ui(ui, editor, clip, target, name, |v| show(v * factor));
+    }
     ui.add_space(3.0);
 }
 

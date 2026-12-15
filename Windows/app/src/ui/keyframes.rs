@@ -1,16 +1,21 @@
 //! The keyframe controls beside each value that can be animated in Effect Controls, as on the iPad
 //! (KeyframeControls.swift): ◀ jumps to the previous keyframe, the diamond adds a keyframe at the playhead (filled
 //! when there is one there, and then removes it), ▶ jumps to the next one. A right-click on the diamond chooses how
-//! the value goes on from that keyframe (its easing) or clears the value's keyframes. Each change is one undo step.
+//! the value goes on from that keyframe (its easing) or clears the value's keyframes. Beside them, the curve button
+//! opens the curve editor (curve_editor.rs) and the graph button shows the value over the clip (value_graph.rs).
+//! Each change is one undo step.
+//!
+//! A keyframe is drawn by its easing, as Premiere draws them: a diamond for linear, a diamond with a flat back for
+//! hold, an hourglass for an eased curve and a circle for a custom one.
 
-use super::{icons, theme};
+use super::{curve_editor, icons, theme, value_graph};
 use crate::editor::looks::{self, ClipProperty, Keyframe};
 use crate::editor::Editor;
-use editor_core::{Clip, Easing, Id, Time};
+use editor_core::{Clip, EditError, Easing, Id, Project, Time};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 
 /// Which value the controls animate.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// One of the clip's own settings (scale, position, rotation, opacity, volume).
     Property(ClipProperty),
@@ -34,6 +39,39 @@ impl Target {
             Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
                 .map(|e| e.value(key, clip.source_time(time))).unwrap_or(0.0),
         }
+    }
+
+    /// The values a keyframe can hold, as the model keeps them.
+    pub fn range(self, clip: &Clip) -> (f64, f64) {
+        match self {
+            Target::Property(p) => p.range(),
+            Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
+                .and_then(|e| e.info().and_then(|k| k.param(key))).map_or((0.0, 1.0), |p| (p.min, p.max)),
+        }
+    }
+
+    /// The value with no keyframes, which the graph draws flat.
+    pub fn plain_value(self, clip: &Clip) -> f64 {
+        match self {
+            Target::Property(p) => looks::static_value(clip, p),
+            Target::Effect { .. } => self.value(clip, clip.start),
+        }
+    }
+
+    /// How many shown units one model unit is: Effect Controls shows scale, position, opacity and volume in percent.
+    pub fn display_factor(self) -> f64 {
+        match self {
+            Target::Property(ClipProperty::Rotation) | Target::Effect { .. } => 1.0,
+            Target::Property(_) => 100.0,
+        }
+    }
+}
+
+/// The change that gives the keyframe at a timeline time another easing (nothing when there is none there).
+pub fn easing_change(target: Target, clip_id: Id, at: Time, easing: Easing) -> impl FnOnce(&mut Project) -> Result<(), EditError> {
+    move |p| match target {
+        Target::Property(prop) => looks::set_keyframe_easing(p, prop, clip_id, at, easing),
+        Target::Effect { effect, key } => looks::set_effect_keyframe_easing(p, easing, key, effect, clip_id, at),
     }
 }
 
@@ -89,6 +127,8 @@ pub fn controls(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Tar
     if arrow(ui, icons::RIGHT, &format!("Next {name} keyframe"), near.next.is_some(), size).clicked() {
         if let Some(t) = near.next { editor.pause(); editor.seek(t); }
     }
+    curve_editor::button(ui, editor, clip, target, name, size);
+    value_graph::toggle(ui, clip, target, name, size);
 }
 
 fn arrow(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, size: f32) -> egui::Response {
@@ -135,11 +175,7 @@ fn toggle(editor: &mut Editor, clip: &Clip, target: Target, now: Time, filled: b
 
 fn set_easing(editor: &mut Editor, clip: &Clip, target: Target, now: Time, easing: Easing) {
     editor.pause();
-    let id = clip.id;
-    editor.edit("Keyframe easing", |p| match target {
-        Target::Property(prop) => looks::set_keyframe_easing(p, prop, id, now, easing),
-        Target::Effect { effect, key } => looks::set_effect_keyframe_easing(p, easing, key, effect, id, now),
-    });
+    editor.edit("Keyframe easing", easing_change(target, clip.id, now, easing));
 }
 
 /// No more animation: a clip setting goes back to its plain value, an effect setting keeps its value at the
@@ -151,4 +187,81 @@ fn clear(editor: &mut Editor, clip: &Clip, target: Target, now: Time) {
         Target::Property(prop) => looks::clear_keyframes(p, prop, id),
         Target::Effect { effect, key } => looks::set_effect_keyframing(p, false, key, effect, id, now),
     });
+}
+
+// MARK: Keyframes drawn by their easing
+
+/// How a keyframe is drawn, by how the value goes on from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyShape {
+    /// A diamond.
+    Linear,
+    /// A diamond with a flat back: the value stays, then jumps.
+    Hold,
+    /// An hourglass: a named ease.
+    Eased,
+    /// A circle: a curve with handles of its own.
+    Custom,
+}
+
+impl KeyShape {
+    pub fn of(easing: Easing) -> KeyShape {
+        match easing {
+            Easing::Linear => KeyShape::Linear,
+            Easing::Hold => KeyShape::Hold,
+            Easing::EaseIn | Easing::EaseOut | Easing::EaseInOut => KeyShape::Eased,
+            Easing::CubicBezier { .. } => KeyShape::Custom,
+        }
+    }
+}
+
+/// Draws a keyframe `r` from its centre `c` in the shape of its easing.
+pub fn paint_key(p: &egui::Painter, c: Pos2, r: f32, shape: KeyShape, fill: Color32, stroke: Stroke) {
+    use egui::{pos2, Shape};
+    match shape {
+        KeyShape::Linear => { p.add(Shape::convex_polygon(diamond_points(c, r), fill, stroke)); }
+        KeyShape::Hold => {
+            let w = r * 0.8;
+            let points = vec![pos2(c.x, c.y - r), pos2(c.x + w, c.y - r), pos2(c.x + w, c.y + r), pos2(c.x, c.y + r), pos2(c.x - r, c.y)];
+            p.add(Shape::convex_polygon(points, fill, stroke));
+        }
+        KeyShape::Eased => {
+            let w = r * 0.8;
+            let (a, b, d, e) = (pos2(c.x - w, c.y - r), pos2(c.x + w, c.y - r), pos2(c.x + w, c.y + r), pos2(c.x - w, c.y + r));
+            p.add(Shape::convex_polygon(vec![a, b, c], fill, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![c, d, e], fill, Stroke::NONE));
+            p.add(Shape::closed_line(vec![a, b, c, d, e, c], stroke));
+        }
+        KeyShape::Custom => { p.circle(c, r * 0.82, fill, stroke); }
+    }
+}
+
+/// Every keyframe of a clip (its settings, effects and masks) where it is on the timeline, with the shape to draw
+/// it in, in order. Several at one time with different easings are drawn as a plain diamond.
+pub fn timeline_marks(clip: &Clip) -> Vec<(Time, KeyShape)> {
+    let keys = looks::all_keyframes(clip);
+    let mut marks: Vec<(Time, KeyShape)> = keys.iter()
+        .filter_map(|k| looks::key_position(k, clip).map(|t| (t, KeyShape::of(k.easing)))).collect();
+    marks.sort_by_key(|m| m.0);
+    let mut merged: Vec<(Time, KeyShape)> = Vec::with_capacity(marks.len());
+    for (t, shape) in marks {
+        match merged.last_mut() {
+            Some(last) if last.0 == t => if last.1 != shape { last.1 = KeyShape::Linear },
+            _ => merged.push((t, shape)),
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_follow_the_easing() {
+        assert_eq!(KeyShape::of(Easing::Linear), KeyShape::Linear);
+        assert_eq!(KeyShape::of(Easing::Hold), KeyShape::Hold);
+        for e in [Easing::EaseIn, Easing::EaseOut, Easing::EaseInOut] { assert_eq!(KeyShape::of(e), KeyShape::Eased); }
+        assert_eq!(KeyShape::of(Easing::CubicBezier { x1: 0.2, y1: 1.5, x2: 0.4, y2: 1.0 }), KeyShape::Custom);
+    }
 }
