@@ -10,7 +10,7 @@ use crate::analysis::transcripts;
 use crate::editor::Editor;
 use editor_core::transcript::{FillerSettings, Transcript, TimelineWord, TranscriptCut};
 use editor_core::{Id, TimeRange};
-use egui::{Color32, RichText, Sense};
+use egui::{Color32, RichText};
 use std::collections::HashMap;
 
 /// Words to a line of the list (the list draws only the lines on screen).
@@ -68,7 +68,6 @@ impl TranscriptPanel {
         self.fillers = Some(FillerSettings::default());
     }
 
-    pub fn is_busy(&self) -> bool { self.job.is_running() }
     pub fn progress(&self) -> Option<f64> { self.job.progress() }
 
     /// What "Remove fillers" would cut (the timeline shades it), when its section is open.
