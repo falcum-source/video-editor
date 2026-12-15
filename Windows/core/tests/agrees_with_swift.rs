@@ -1243,3 +1243,13 @@ fn a_project_file_reads_and_writes_back_the_same() {
     let b: Value = serde_json::from_str(&again).unwrap();
     assert_eq!(a, b);
 }
+
+#[test]
+fn the_action_list_is_swifts() {
+    let Some(mut swift) = Swift::start() else { return };
+    let answer = swift.send(&json!({"op": "actions"}));
+    let mine = serde_json::to_value(editor_core::actions::ActionCatalog::standard()).unwrap();
+    let (mut a, mut b) = (HashMap::new(), HashMap::new());
+    assert!(canonical(&answer["actions"], &mut a) == canonical(&mine, &mut b),
+            "ActionList.swift changed: write Windows/core/src/actions.json again (how: the top of actions.rs)");
+}

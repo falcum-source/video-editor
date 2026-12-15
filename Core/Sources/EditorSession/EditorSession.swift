@@ -242,6 +242,8 @@ public final class EditorSession {
         var ranges: [TimeRange]?
         /// What `analyze` found.
         var analysis: AnalysisAnswer?
+        /// What `actions` gives: every action of the editor (ActionList.swift), for the Windows app's copy.
+        var actions: ActionCatalog?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -938,6 +940,9 @@ public final class EditorSession {
             changes = false
         case "analyze":
             out.analysis = try analysis(try need(r.analysis))
+            changes = false
+        case "actions":
+            out.actions = .standard
             changes = false
         case "problems":
             // For checks: what the core finds wrong with the project, in `error`; ok when nothing.

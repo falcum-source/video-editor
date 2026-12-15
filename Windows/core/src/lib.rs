@@ -2,6 +2,7 @@
 //! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and those of a
 //! clip's look: effects, keyframes, masks, colour and titles. Stabilising is kept as read (the iPad does it).
 
+pub mod actions;
 pub mod archive;
 pub mod attributes;
 pub mod audio_effects;
