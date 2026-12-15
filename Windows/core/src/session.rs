@@ -3,7 +3,7 @@
 
 use crate::model::*;
 use crate::time::Time;
-use crate::{EditError, History, PlaceMode};
+use crate::{EditError, History, PlaceMode, SourceEditMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -38,6 +38,20 @@ struct Request {
     by: Option<i64>,
     color: Option<MarkerColor>,
     transition: Option<Transition>,
+    keys: Option<Vec<SpeedKey>>,
+    preset: Option<SpeedRampPreset>,
+    reversed: Option<bool>,
+    quality: Option<SlowMotionQuality>,
+    duration: Option<Time>,
+    offset: Option<Time>,
+    source_start: Option<Time>,
+    #[serde(rename = "trackIDs")]
+    track_ids: Option<Vec<Id>>,
+    #[serde(rename = "videoTrackID")]
+    video_track_id: Option<Id>,
+    #[serde(rename = "audioTrackID")]
+    audio_track_id: Option<Id>,
+    fit_to_fill: Option<bool>,
 }
 
 pub struct Session { history: History }
@@ -179,6 +193,81 @@ impl Session {
                 }).ok();
             }
             "removeMarker" => { let id = need(r.marker_id)?; h.perform::<_, EditError>("Delete marker", |p| { p.remove_marker(id); Ok(()) }).ok(); }
+
+            // Time remapping.
+            "setSpeedRamp" => {
+                let (c, keys) = (need(r.clip_id)?, need(r.keys)?);
+                edit(h.perform(if keys.is_empty() { "Remove speed ramp" } else { "Speed ramp" }, |p| p.set_speed_ramp(c, &keys)))?;
+            }
+            "clearSpeedRamp" => { let c = need(r.clip_id)?; edit(h.perform("Remove speed ramp", |p| p.clear_speed_ramp(c)))?; }
+            "speedRampPreset" => {
+                let (c, preset) = (need(r.clip_id)?, need(r.preset)?);
+                edit(h.perform(preset.title(), |p| p.apply_speed_ramp_preset(preset, c, r.time)))?;
+            }
+            "setReversed" => {
+                let (c, on) = (need(r.clip_id)?, need(r.reversed)?);
+                edit(h.perform(if on { "Reverse" } else { "Play forwards" }, |p| p.set_reversed(c, on)))?;
+            }
+            "setSlowMotionQuality" => {
+                let (c, q) = (need(r.clip_id)?, need(r.quality)?);
+                edit(h.perform("Slow motion", |p| p.set_slow_motion_quality(c, q)))?;
+            }
+            "freezeFrame" => {
+                let (time, duration) = (need(r.time)?, need(r.duration)?);
+                out["clipID"] = json!(edit(h.perform("Freeze frame", |p| p.freeze_frame(time, duration, r.clip_id)))?.id);
+            }
+
+            // Trim tools.
+            "roll" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(h.perform("Roll edit", |p| p.roll(c, t)))?; }
+            "slip" => {
+                let c = need(r.clip_id)?;
+                match (r.offset, r.source_start) {
+                    (Some(o), _) => edit(h.perform("Slip", |p| p.slip(c, o)))?,
+                    (None, s) => { let s = need(s)?; edit(h.perform("Slip", |p| p.slip_to_source_start(c, s)))? }
+                };
+            }
+            "slide" => {
+                let c = need(r.clip_id)?;
+                match (r.offset, r.start) {
+                    (Some(o), _) => edit(h.perform("Slide", |p| p.slide(c, o)))?,
+                    (None, s) => { let s = need(s)?; edit(h.perform("Slide", |p| p.slide_to_start(c, s)))? }
+                };
+            }
+            "rippleTrimStart" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(h.perform("Ripple trim", |p| p.ripple_trim_start(c, t)))?; }
+            "rippleTrimEnd" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(h.perform("Ripple trim", |p| p.ripple_trim_end(c, t)))?; }
+
+            // In and out marks.
+            "setInPoint" => { h.perform::<_, EditError>("Mark in", |p| { p.set_in_point(r.time); Ok(()) }).ok(); }
+            "setOutPoint" => { h.perform::<_, EditError>("Mark out", |p| { p.set_out_point(r.time); Ok(()) }).ok(); }
+            "clearInOut" => { h.perform::<_, EditError>("Clear in and out", |p| { p.clear_in_out(); Ok(()) }).ok(); }
+            "markClip" => { let c = need(r.clip_id)?; edit(h.perform("Mark clip", |p| p.mark_clip(c)))?; }
+            "lift" => { let ts = r.track_ids; edit(h.perform("Lift", |p| p.lift(ts.as_deref())))?; }
+            "extract" => { let ts = r.track_ids; edit(h.perform("Extract", |p| p.extract(ts.as_deref())))?; }
+            "setSourceIn" => { let m = need(r.media_id)?; edit(h.perform("Mark source in", |p| p.set_source_in(m, r.time)))?; }
+            "setSourceOut" => { let m = need(r.media_id)?; edit(h.perform("Mark source out", |p| p.set_source_out(m, r.time)))?; }
+            "clearSourceMarks" => {
+                let m = need(r.media_id)?;
+                h.perform::<_, EditError>("Clear source marks", |p| { p.clear_source_marks(m); Ok(()) }).ok();
+            }
+            "sourceEdit" => {
+                // A three-point edit: insert, overwrite or fit to fill. An empty project takes the video's rate and
+                // size first, as when media is placed.
+                let m = need(r.media_id)?;
+                let mode = match r.mode.as_deref() {
+                    None | Some("insert") => SourceEditMode::Insert,
+                    Some("overwrite") => SourceEditMode::Overwrite,
+                    Some(other) => return Err(format!("Unknown request: mode {other}")),
+                };
+                let fit = r.fit_to_fill.unwrap_or(false);
+                let playhead = r.time.unwrap_or(Time::ZERO);
+                let name = if fit { "Fit to fill" } else { mode.title() };
+                let placed = edit(h.perform(name, |p| {
+                    if let Some(item) = p.media_item(m).cloned() { p.match_first_video(&item); }
+                    p.source_edit(m, mode, playhead, r.video_track_id, r.audio_track_id, fit)
+                }))?;
+                if let Some(first) = placed.first() { out["clipID"] = json!(first.id); }
+            }
+
             "beginDrag" => h.begin_drag(),
             "endDrag" => h.end_drag(r.name.as_deref().unwrap_or("Edit")),
             "cancelDrag" => h.cancel_drag(),

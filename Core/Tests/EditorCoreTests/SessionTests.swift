@@ -146,6 +146,96 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try send(["op": "open", "file": "{\"format\": 99}"])["ok"] as? Bool, false)
     }
 
+    func testSpeedRampsReverseAndFreezeFrames() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let id = firstClip.id.uuidString
+        // A ramp from 1× to 2×: the same piece of the media in less time, the linked sound with it.
+        let keys: [[String: Any]] = [["time": 0, "speed": 1, "easing": "linear"],
+                                     ["time": 4 * second, "speed": 2, "easing": ["cubicBezier": ["x1": 0.3, "y1": 0, "x2": 0.6, "y2": 1]]]]
+        let ramped = try ok(["op": "setSpeedRamp", "clipID": id, "keys": keys])
+        XCTAssertEqual((ramped["state"] as? [String: Any])?["undoName"] as? String, "Speed ramp")
+        XCTAssertNotNil(firstClip.speedRamp)
+        XCTAssertLessThan(firstClip.duration, Time(seconds: 10))
+        XCTAssertEqual(session.project.audioTracks[0].clips[0].speedRamp, firstClip.speedRamp)
+        try ok(["op": "clearSpeedRamp", "clipID": id])
+        XCTAssertNil(firstClip.speedRamp)
+        let preset = try ok(["op": "speedRampPreset", "clipID": id, "preset": "slowMoHit", "time": 3 * second])
+        XCTAssertEqual((preset["state"] as? [String: Any])?["undoName"] as? String, "Slow-mo hit")
+        try ok(["op": "setReversed", "clipID": id, "reversed": true])
+        XCTAssertTrue(firstClip.reversed)
+        try ok(["op": "setSlowMotionQuality", "clipID": id, "quality": "frameBlending"])
+        XCTAssertEqual(firstClip.slowMotionQuality, .frameBlending)
+        let frozen = try ok(["op": "freezeFrame", "time": second, "duration": 2 * second])
+        let still = try XCTUnwrap(session.project.clip(UUID(uuidString: try XCTUnwrap(frozen["clipID"] as? String))!))
+        XCTAssertTrue(still.freeze)
+        XCTAssertEqual(still.duration, Time(seconds: 2))
+        XCTAssertEqual(try send(["op": "speedRampPreset", "clipID": id, "preset": "sideways"])["ok"] as? Bool, false)
+    }
+
+    func testTrimTools() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10, sound: false)], "time": 0])
+        let left = firstClip.id.uuidString
+        let right = try XCTUnwrap(try ok(["op": "split", "clipID": left, "time": 4 * second])["clipID"] as? String)
+        try ok(["op": "roll", "clipID": left, "time": 5 * second])
+        XCTAssertEqual(firstClip.end, Time(seconds: 5))
+        XCTAssertEqual(try send(["op": "roll", "clipID": right, "time": 9 * second])["error"] as? String,
+                       "A roll needs a clip that touches the next one.")
+        try ok(["op": "slide", "clipID": right, "offset": -second])
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 4))
+        try ok(["op": "slide", "clipID": right, "start": 5 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 5))
+        // The left clip starts at the start of the media: it can't slip earlier.
+        XCTAssertEqual(try send(["op": "slip", "clipID": left, "offset": -second])["error"] as? String,
+                       "There's no room to go further that way.")
+        try ok(["op": "slip", "clipID": right, "sourceStart": 4 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].sourceStart, Time(seconds: 4))
+        try ok(["op": "rippleTrimStart", "clipID": right, "time": 6 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 5))
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].sourceStart, Time(seconds: 5))
+        try ok(["op": "rippleTrimEnd", "clipID": left, "time": 4 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 4))
+    }
+
+    func testMarksLiftExtractAndThreePointEdits() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let media = session.project.media[0].id.uuidString
+        XCTAssertEqual(try send(["op": "lift"])["error"] as? String, "Set in and out marks on the timeline first.")
+        try ok(["op": "setInPoint", "time": 2 * second])
+        try ok(["op": "setOutPoint", "time": 4 * second])
+        XCTAssertEqual(session.project.markedRange, TimeRange(start: Time(seconds: 2), end: Time(seconds: 4)))
+        try ok(["op": "lift"])
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 2)
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 4))
+        try ok(["op": "extract", "trackIDs": [v1.uuidString]])
+        // The sound clips linked to the pictures moved along.
+        XCTAssertEqual(session.project.videoTracks[0].clips[1].start, Time(seconds: 2))
+        XCTAssertEqual(session.project.audioTracks[0].clips[1].start, Time(seconds: 2))
+        try ok(["op": "setSourceIn", "mediaID": media, "time": second])
+        try ok(["op": "setSourceOut", "mediaID": media, "time": 3 * second])
+        let inserted = try ok(["op": "sourceEdit", "mediaID": media, "mode": "insert", "time": 0,
+                                "videoTrackID": v1.uuidString, "audioTrackID": session.project.audioTracks[0].id.uuidString])
+        let clip = try XCTUnwrap(session.project.clip(UUID(uuidString: try XCTUnwrap(inserted["clipID"] as? String))!))
+        XCTAssertEqual(clip.start, Time(seconds: 2))   // at the in mark
+        XCTAssertEqual(clip.sourceStart, Time(seconds: 1))
+        XCTAssertEqual(clip.duration, Time(seconds: 2))
+        XCTAssertNotNil(clip.linkID)
+        try ok(["op": "setSourceOut", "mediaID": media, "time": 5 * second])
+        let filled = try ok(["op": "sourceEdit", "mediaID": media, "mode": "overwrite", "fitToFill": true,
+                             "videoTrackID": v1.uuidString])
+        let fitted = try XCTUnwrap(session.project.clip(UUID(uuidString: try XCTUnwrap(filled["clipID"] as? String))!))
+        XCTAssertEqual(fitted.speed, 2)   // four seconds of media in the two marked
+        XCTAssertEqual(fitted.duration, Time(seconds: 2))
+        try ok(["op": "clearSourceMarks", "mediaID": media])
+        XCTAssertTrue(session.project.sourceMarks.isEmpty)
+        try ok(["op": "markClip", "clipID": firstClip.id.uuidString])
+        XCTAssertEqual(session.project.inPoint, .zero)
+        try ok(["op": "clearInOut"])
+        XCTAssertNil(session.project.inPoint)
+    }
+
     func testTracksAndMarkers() throws {
         try ok(["op": "new"])
         try ok(["op": "addTrack", "kind": "video"])

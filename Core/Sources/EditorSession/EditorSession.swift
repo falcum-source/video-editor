@@ -69,6 +69,21 @@ public final class EditorSession {
         var color: MarkerColor?
         var transition: Transition?
         var settings: ProjectSettings?
+        /// Speed ramp keys, for `setSpeedRamp` (none clears the ramp).
+        var keys: [SpeedKey]?
+        var preset: SpeedRampPreset?
+        var reversed: Bool?
+        var quality: SlowMotionQuality?
+        var duration: Time?
+        /// For `slip` and `slide`: how far, in timeline time.
+        var offset: Time?
+        var sourceStart: Time?
+        /// The tracks a lift or extract works on (every unlocked track when missing).
+        var trackIDs: [UUID]?
+        /// The tracks a three-point edit puts the picture and the sound on.
+        var videoTrackID: UUID?
+        var audioTrackID: UUID?
+        var fitToFill: Bool?
     }
 
     struct State: Encodable {
@@ -205,6 +220,83 @@ public final class EditorSession {
             let id = try need(r.markerID)
             history.perform("Delete marker") { $0.removeMarker(id) }
 
+
+        // Time remapping (TimeRemap.swift).
+        case "setSpeedRamp":
+            let keys = try need(r.keys)
+            try history.perform(keys.isEmpty ? "Remove speed ramp" : "Speed ramp") { _ = try $0.setSpeedRamp(try need(r.clipID), keys) }
+        case "clearSpeedRamp":
+            try history.perform("Remove speed ramp") { _ = try $0.clearSpeedRamp(try need(r.clipID)) }
+        case "speedRampPreset":
+            let preset = try need(r.preset)
+            try history.perform(preset.title) { _ = try $0.applySpeedRampPreset(preset, to: try need(r.clipID), at: r.time) }
+        case "setReversed":
+            let on = try need(r.reversed)
+            try history.perform(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(try need(r.clipID), on) }
+        case "setSlowMotionQuality":
+            let quality = try need(r.quality)
+            try history.perform("Slow motion") { try $0.setSlowMotionQuality(try need(r.clipID), quality) }
+        case "freezeFrame":
+            let time = try need(r.time), duration = try need(r.duration)
+            out.clipID = try history.perform("Freeze frame") { try $0.freezeFrame(at: time, duration: duration, in: r.clipID).id }
+
+        // Trim tools (TrimTools.swift).
+        case "roll":
+            try history.perform("Roll edit") { _ = try $0.roll(try need(r.clipID), to: try need(r.time)) }
+        case "slip":
+            let id = try need(r.clipID)
+            if let offset = r.offset {
+                try history.perform("Slip") { _ = try $0.slip(id, by: offset) }
+            } else {
+                let sourceStart = try need(r.sourceStart)
+                try history.perform("Slip") { _ = try $0.slip(id, toSourceStart: sourceStart) }
+            }
+        case "slide":
+            let id = try need(r.clipID)
+            if let offset = r.offset {
+                try history.perform("Slide") { _ = try $0.slide(id, by: offset) }
+            } else {
+                let start = try need(r.start)
+                try history.perform("Slide") { _ = try $0.slide(id, toStart: start) }
+            }
+        case "rippleTrimStart":
+            try history.perform("Ripple trim") { _ = try $0.rippleTrimStart(try need(r.clipID), to: try need(r.time)) }
+        case "rippleTrimEnd":
+            try history.perform("Ripple trim") { _ = try $0.rippleTrimEnd(try need(r.clipID), to: try need(r.time)) }
+
+        // In and out marks, lift, extract and three-point edits (Marks.swift).
+        case "setInPoint":
+            history.perform("Mark in") { $0.setInPoint(r.time) }
+        case "setOutPoint":
+            history.perform("Mark out") { $0.setOutPoint(r.time) }
+        case "clearInOut":
+            history.perform("Clear in and out") { $0.clearInOut() }
+        case "markClip":
+            try history.perform("Mark clip") { try $0.markClip(try need(r.clipID)) }
+        case "lift":
+            try history.perform("Lift") { _ = try $0.lift(tracks: r.trackIDs) }
+        case "extract":
+            try history.perform("Extract") { _ = try $0.extract(tracks: r.trackIDs) }
+        case "setSourceIn":
+            try history.perform("Mark source in") { try $0.setSourceIn(try need(r.mediaID), r.time) }
+        case "setSourceOut":
+            try history.perform("Mark source out") { try $0.setSourceOut(try need(r.mediaID), r.time) }
+        case "clearSourceMarks":
+            let id = try need(r.mediaID)
+            history.perform("Clear source marks") { $0.clearSourceMarks(id) }
+        case "sourceEdit":
+            // Insert, overwrite or fit to fill. An empty project takes the video's rate and size first, as when
+            // media is placed.
+            let id = try need(r.mediaID)
+            let mode = try sourceEditMode(r.mode)
+            let fit = r.fitToFill ?? false
+            let playhead = r.time ?? .zero
+            out.clipID = try history.perform(fit ? "Fit to fill" : mode.title) { project -> UUID? in
+                if let item = project.mediaItem(id) { _ = project.matchFirstVideo(item) }
+                return try project.sourceEdit(media: id, mode: mode, at: playhead, videoTrack: r.videoTrackID,
+                                              audioTrack: r.audioTrackID, fitToFill: fit).first?.id
+            }
+
         case "beginDrag":
             history.beginDrag()
             dragging = true
@@ -261,6 +353,14 @@ public final class EditorSession {
         switch name {
         case nil, "nearestFree": return .nearestFree
         case "ripple": return .ripple
+        case "overwrite": return .overwrite
+        default: throw Unknown.op("mode \(name!)")
+        }
+    }
+
+    private func sourceEditMode(_ name: String?) throws -> SourceEditMode {
+        switch name {
+        case nil, "insert": return .insert
         case "overwrite": return .overwrite
         default: throw Unknown.op("mode \(name!)")
         }
