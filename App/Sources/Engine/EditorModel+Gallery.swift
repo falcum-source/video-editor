@@ -1,6 +1,8 @@
+import Combine
 import EditorCore
 import Foundation
 import Photos
+import os
 
 /// How far bringing items in from the photo gallery (`model.galleryImport`), or pasting or dropping them from other
 /// apps (`model.pasteProgress`), has got. Used from the main thread.

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // Only the overlay observes pointer updates. The player, timeline and saved layout
