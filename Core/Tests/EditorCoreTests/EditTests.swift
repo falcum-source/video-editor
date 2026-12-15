@@ -433,7 +433,7 @@ final class RandomEditTests: XCTestCase {
                                 let keys = (0..<Int.random(in: 0...4, using: &dice)).map { _ in
                                     SpeedKey(time: Time(seconds: Double.random(in: -2...12, using: &dice)),
                                              speed: Double.random(in: 0.01...30, using: &dice),
-                                             easing: SpeedEasing.allCases.randomElement(using: &dice)!)
+                                             easing: Easing.allCases.randomElement(using: &dice)!)
                                 }
                                 try p.setSpeedRamp(clip.id, keys)
                             }

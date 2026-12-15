@@ -32,10 +32,14 @@ final class TimeRemapTests: XCTestCase {
         XCTAssertEqual(linear.sourceOffset(atClipTime: s(-1)).seconds, -1, accuracy: 1e-6)
         XCTAssertEqual(linear.sourceDuration.seconds, 4 + 2 * 3, accuracy: 1e-6)
 
-        for easing in SpeedEasing.allCases {
+        let hold = rampClip([SpeedKey(time: .zero, speed: 2, easing: .hold), SpeedKey(time: s(1), speed: 0.5)])
+        XCTAssertEqual(hold.sourceOffset(atClipTime: s(1)).seconds, 2, accuracy: 1e-9)
+        XCTAssertEqual(hold.sourceOffset(atClipTime: s(3)).seconds, 3, accuracy: 1e-9)
+        for easing in Easing.allCases {
             let clip = rampClip([SpeedKey(time: s(0.5), speed: 0.25, easing: easing), SpeedKey(time: s(1.5), speed: 6, easing: easing),
                                  SpeedKey(time: s(3), speed: 1)])
-            for t in [s(0.3), s(0.9), s(1.5), s(2.2), s(4)] {
+            // A hold jumps: checked exactly below rather than against the numeric sum.
+            for t in [s(0.3), s(0.9), s(1.5), s(2.2), s(4)] where easing != .hold {
                 XCTAssertEqual(Double(clip.sourceOffset(atClipTime: t).flicks), numericOffset(clip, to: t),
                                accuracy: 2000, "\(easing) at \(t.seconds)")
             }
@@ -48,8 +52,8 @@ final class TimeRemapTests: XCTestCase {
     }
 
     func testInverse() {
-        for easing in SpeedEasing.allCases {
-            let clip = rampClip([SpeedKey(time: s(0.4), speed: 0.1, easing: easing), SpeedKey(time: s(1), speed: 20, easing: .smooth),
+        for easing in Easing.allCases {
+            let clip = rampClip([SpeedKey(time: s(0.4), speed: 0.1, easing: easing), SpeedKey(time: s(1), speed: 20, easing: .easeInOut),
                                  SpeedKey(time: s(2.5), speed: 0.5)])
             for i in -20...60 {
                 let t = Time(seconds: Double(i) / 10)
@@ -66,7 +70,7 @@ final class TimeRemapTests: XCTestCase {
     }
 
     func testTimelineTimeOfAMediaMoment() {
-        var clip = rampClip([SpeedKey(time: .zero, speed: 0.5, easing: .smooth), SpeedKey(time: s(2), speed: 4)])
+        var clip = rampClip([SpeedKey(time: .zero, speed: 0.5, easing: .easeInOut), SpeedKey(time: s(2), speed: 4)])
         for reversed in [false, true] {
             clip.reversed = reversed
             for i in 0..<40 {
@@ -118,7 +122,7 @@ final class TimeRemapTests: XCTestCase {
             var p = p0
             let clip = try p.insert(media: video, inTrack: v1, at: .zero)
             try p.setReversed(clip.id, reversed)
-            try p.setSpeedRamp(clip.id, [SpeedKey(time: s(1), speed: 0.5, easing: .smooth), SpeedKey(time: s(3), speed: 3, easing: .easeIn),
+            try p.setSpeedRamp(clip.id, [SpeedKey(time: s(1), speed: 0.5, easing: .easeInOut), SpeedKey(time: s(3), speed: 3, easing: .linear),
                                          SpeedKey(time: s(4), speed: 1)])
             let ramped = p.clip(clip.id)!
             XCTAssertEqual(p.problems(), [])
@@ -145,7 +149,7 @@ final class TimeRemapTests: XCTestCase {
         var p = p0
         let clip = try p.insert(media: video, inTrack: v1, at: .zero)
         let shownAt3 = clip.sourceTime(at: s(3))
-        let done = try p.setSpeedRamp(clip.id, [SpeedKey(time: .zero, speed: 2, easing: .smooth), SpeedKey(time: s(3), speed: 0.25, easing: .linear)])
+        let done = try p.setSpeedRamp(clip.id, [SpeedKey(time: .zero, speed: 2, easing: .easeInOut), SpeedKey(time: s(3), speed: 0.25, easing: .linear)])
         // Same piece of the media.
         XCTAssertEqual(done.sourceStart, .zero)
         XCTAssertEqual(done.sourceDuration.seconds, 10, accuracy: 0.05)
@@ -324,10 +328,26 @@ final class TimeRemapTests: XCTestCase {
         XCTAssertNoThrow(try p.link([picture.id, sound.id]))
     }
 
+    func testSlowMotionMix() {
+        let frame = FrameRate.fps30.frame
+        var clip = Clip(mediaID: UUID(), start: .zero, duration: s(4), speed: 0.25)
+        XCTAssertNil(clip.slowMotionMix(at: s(1), mediaFrame: frame, mediaLength: s(10)))
+        clip.slowMotionQuality = .frameBlending
+        // At 0.25× each media frame lasts four timeline frames: a quarter of the way on each.
+        XCTAssertEqual(clip.slowMotionMix(at: .zero, mediaFrame: frame, mediaLength: s(10))!, 0, accuracy: 1e-9)
+        XCTAssertEqual(clip.slowMotionMix(at: frame, mediaFrame: frame, mediaLength: s(10))!, 0.25, accuracy: 1e-6)
+        XCTAssertEqual(clip.slowMotionMix(at: frame.scaled(by: 3), mediaFrame: frame, mediaLength: s(10))!, 0.75, accuracy: 1e-6)
+        clip.reversed = true
+        XCTAssertEqual(clip.slowMotionMix(at: frame, mediaFrame: frame, mediaLength: s(10))!, 0.25, accuracy: 1e-6)
+        // Not at 1× or faster.
+        clip.speed = 2
+        XCTAssertNil(clip.slowMotionMix(at: frame, mediaFrame: frame, mediaLength: s(10)))
+    }
+
     func testPiecesForTheEngine() {
         let frame = FrameRate.fps30.frame
         var clip = Clip(mediaID: UUID(), start: s(2), duration: s(4), sourceStart: s(1))
-        clip.speedRamp = [SpeedKey(time: s(1), speed: 0.5, easing: .smooth), SpeedKey(time: s(3), speed: 2)]
+        clip.speedRamp = [SpeedKey(time: s(1), speed: 0.5, easing: .easeInOut), SpeedKey(time: s(3), speed: 2)]
         let length = s(10)
         for reversed in [false, true] {
             clip.reversed = reversed

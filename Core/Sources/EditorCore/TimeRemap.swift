@@ -20,43 +20,29 @@ import Foundation
 // its keys along by the same amount: the curve stays on the same picture. Keys outside the clip are kept, as
 // keyframes are: they still shape the curve inside it, and bring it back when the clip is trimmed out again.
 
-/// How the speed goes from one ramp key to the next.
-public enum SpeedEasing: String, Codable, CaseIterable, Sendable {
-    /// A straight line.
-    case linear
-    /// Starts changing slowly, then faster (gentle at this key).
-    case easeIn
-    /// Changes fast at first, then settles gently into the next key.
-    case easeOut
-    /// Gentle at both keys (an S-curve, as a Bézier with flat handles).
-    case smooth
-
-    public var title: String {
-        switch self {
-        case .linear: return "Linear"
-        case .easeIn: return "Ease in"
-        case .easeOut: return "Ease out"
-        case .smooth: return "Smooth"
-        }
-    }
-
-    /// The shape between two keys, 0…1 over the stretch, as a share of the change of speed.
-    func shape(_ u: Double) -> Double {
+// Ramp keys use the keyframes' `Easing` (Keyframes.swift), read for speed:
+// - linear: a straight line to the next key's speed;
+// - hold: this key's speed until the next key, then a jump;
+// - easeInOut: gentle at both keys (smoothstep, an S-curve as a Bézier with flat handles).
+// The integral of each shape is closed-form, so the media time of any moment is exact.
+extension Easing {
+    /// The shape between two ramp keys, 0…1 over the stretch, as a share of the change of speed.
+    func rampShape(_ u: Double) -> Double {
         switch self {
         case .linear: return u
-        case .easeIn: return u * u
-        case .easeOut: return u * (2 - u)
-        case .smooth: return u * u * (3 - 2 * u)
+        case .hold: return 0
+        case .easeInOut: return u * u * (3 - 2 * u)
+        // When easeIn / easeOut / cubicBezier join `Easing`: u * u, u * (2 - u), and the Bézier's y at x = u.
         }
     }
 
-    /// The integral of `shape` from 0 to u.
-    func area(_ u: Double) -> Double {
+    /// The integral of `rampShape` from 0 to u.
+    func rampArea(_ u: Double) -> Double {
         switch self {
         case .linear: return u * u / 2
-        case .easeIn: return u * u * u / 3
-        case .easeOut: return u * u - u * u * u / 3
-        case .smooth: return u * u * u - u * u * u * u / 2
+        case .hold: return 0
+        case .easeInOut: return u * u * u - u * u * u * u / 2
+        // easeIn: u³ / 3; easeOut: u² − u³ / 3; cubicBezier: integrate rampShape numerically (Simpson, 64 steps).
         }
     }
 }
@@ -68,9 +54,9 @@ public struct SpeedKey: Hashable, Codable, Sendable {
     /// Times the media's own speed (Project.speedRange).
     public var speed: Double
     /// How the speed goes on to the next key.
-    public var easing: SpeedEasing
+    public var easing: Easing
 
-    public init(time: Time, speed: Double, easing: SpeedEasing = .smooth) {
+    public init(time: Time, speed: Double, easing: Easing = .easeInOut) {
         self.time = time; self.speed = speed; self.easing = easing
     }
 }
@@ -147,7 +133,7 @@ extension Clip {
         let i = Clip.segment(keys, containing: Double(t.flicks))
         let a = keys[i], b = keys[i + 1]
         let u = Double((t - a.time).flicks) / Double((b.time - a.time).flicks)
-        return a.speed + (b.speed - a.speed) * a.easing.shape(u)
+        return a.speed + (b.speed - a.speed) * a.easing.rampShape(u)
     }
 
     /// The fastest and slowest speed the clip plays at inside itself.
@@ -253,9 +239,9 @@ extension Clip {
             let length = tb - ta
             if t <= tb {
                 let u = (t - ta) / length
-                return sum + length * (a.speed * u + (b.speed - a.speed) * a.easing.area(u))
+                return sum + length * (a.speed * u + (b.speed - a.speed) * a.easing.rampArea(u))
             }
-            sum += length * (a.speed + (b.speed - a.speed) * a.easing.area(1))
+            sum += length * (a.speed + (b.speed - a.speed) * a.easing.rampArea(1))
         }
         return sum + (t - Double(keys[keys.count - 1].time.flicks)) * keys[keys.count - 1].speed
     }
@@ -270,14 +256,14 @@ extension Clip {
         for i in 0..<(keys.count - 1) {
             let a = keys[i], b = keys[i + 1]
             let ta = Double(a.time.flicks), length = Double(b.time.flicks) - ta
-            let area = length * (a.speed + (b.speed - a.speed) * a.easing.area(1))
+            let area = length * (a.speed + (b.speed - a.speed) * a.easing.rampArea(1))
             if value <= sum + area {
                 // The integral rises steadily (every speed is above zero): halve the stretch until it is found.
                 let want = value - sum
                 var low = 0.0, high = 1.0
                 for _ in 0..<64 {
                     let mid = (low + high) / 2
-                    let got = length * (a.speed * mid + (b.speed - a.speed) * a.easing.area(mid))
+                    let got = length * (a.speed * mid + (b.speed - a.speed) * a.easing.rampArea(mid))
                     if got < want { low = mid } else { high = mid }
                 }
                 return ta + length * (low + high) / 2
@@ -289,11 +275,11 @@ extension Clip {
     }
 
     /// Mean speed over a stretch between two keys (its integral over its length).
-    static func meanSpeed(_ a: Double, _ b: Double, _ easing: SpeedEasing) -> Double { a + (b - a) * easing.area(1) }
+    static func meanSpeed(_ a: Double, _ b: Double, _ easing: Easing) -> Double { a + (b - a) * easing.rampArea(1) }
 
     /// Keys made from points on the media (playback offsets from the clip's start) with their speeds: each key is
     /// put at the clip time where the curve the keys make reaches its point. Points sorted, strictly increasing.
-    static func keys(anchoredAt points: [(offset: Time, speed: Double, easing: SpeedEasing)]) -> [SpeedKey] {
+    static func keys(anchoredAt points: [(offset: Time, speed: Double, easing: Easing)]) -> [SpeedKey] {
         guard let first = points.first else { return [] }
         var t = Double(first.offset.flicks) / first.speed   // the first key's speed holds before it
         var out = [SpeedKey(time: Time(flicks: Int64(t.rounded())), speed: first.speed, easing: first.easing)]
@@ -302,6 +288,19 @@ extension Clip {
             out.append(SpeedKey(time: Time(flicks: Int64(t.rounded())), speed: b.speed, easing: b.easing))
         }
         return out
+    }
+
+    /// For smooth slow motion: how far the clip is at a timeline time from the media frame on screen towards the
+    /// next one played (0…1), or nil where frames aren't mixed (frame sampling, a freeze frame, or 1× or faster
+    /// there). Frames are taken as `mediaFrame` apart from the file's start; a reversed clip counts in the
+    /// reversed copy (`mediaLength - time`), whose next frame is the original's previous one.
+    public func slowMotionMix(at time: Time, mediaFrame: Time, mediaLength: Time) -> Double? {
+        guard slowMotionQuality != .frameSampling, !freeze, mediaFrame > .zero,
+              speed(atClipTime: time - start) < 1 else { return nil }
+        let shown = sourceTime(at: time)
+        let file = reversed ? mediaLength - shown : shown
+        let f = Double(file.flicks) / Double(mediaFrame.flicks)
+        return min(max(f - f.rounded(.down), 0), 1)
     }
 
     // MARK: Pieces for the engine
@@ -498,20 +497,20 @@ extension Project {
         func v(_ x: Double) -> Double { min(max(base * x, Project.speedRange.lowerBound), Project.speedRange.upperBound) }
         let total = clip.sourceDuration
         func share(_ x: Double) -> Time { total.scaled(by: x) }
-        let points: [(offset: Time, speed: Double, easing: SpeedEasing)]
+        let points: [(offset: Time, speed: Double, easing: Easing)]
         switch preset {
-        case .rampUp: points = [(.zero, v(1), .smooth), (total, v(3), .smooth)]
-        case .rampDown: points = [(.zero, v(3), .smooth), (total, v(1), .smooth)]
+        case .rampUp: points = [(.zero, v(1), .easeInOut), (total, v(3), .easeInOut)]
+        case .rampDown: points = [(.zero, v(3), .easeInOut), (total, v(1), .easeInOut)]
         case .speedUpMiddle:
-            points = [(.zero, v(1), .smooth), (share(0.3), v(4), .linear), (share(0.7), v(4), .smooth), (total, v(1), .smooth)]
+            points = [(.zero, v(1), .easeInOut), (share(0.3), v(4), .linear), (share(0.7), v(4), .easeInOut), (total, v(1), .easeInOut)]
         case .slowMoHit:
             let inside = time.map { $0 > clip.start && $0 < clip.end } ?? false
             let hit = inside ? clip.sourceOffset(atClipTime: settings.frameRate.snap(time!) - clip.start) : share(0.5)
             // Media seconds: about half a second of easing each way, a quarter second of media (a second of
             // timeline at 0.25×) slow around the hit. Keys may fall outside the clip: they still shape the curve.
             let ease = Time(seconds: 0.6 * base), slow = Time(seconds: 0.125 * base)
-            points = [(hit - slow - ease, v(2.5), .smooth), (hit - slow, v(0.25), .linear),
-                      (hit + slow, v(0.25), .smooth), (hit + slow + ease, v(2.5), .smooth)]
+            points = [(hit - slow - ease, v(2.5), .easeInOut), (hit - slow, v(0.25), .linear),
+                      (hit + slow, v(0.25), .easeInOut), (hit + slow + ease, v(2.5), .easeInOut)]
         }
         return try retime(clipID) { clip in
             clip.speedRamp = Clip.keys(anchoredAt: points)
