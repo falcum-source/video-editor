@@ -10,7 +10,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: 26.6 # not "latest" (27.x): its machines were busy for hours (Dec 2026)
     scripts:
       - name: Make the Xcode project
         script: |
@@ -47,7 +47,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 90
     environment:
-      xcode: latest
+      xcode: 26.6 # not "latest" (27.x): its machines were busy for hours (Dec 2026)
       # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "app_store":
       # APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY (the same values
       # as GitHub's APPSTORE_* secrets).
