@@ -49,6 +49,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private lazy var fadeOut = makeFadeHandle(false)
     private var fading: (clip: Clip, incoming: Bool)?
     private let ghost = UIView()
+    private let trimMenu = UIButton(type: .system)
+    private let trimReadout = TrimReadout()
+    private var tool = TimelineTool.select
+    private lazy var bodyHandle = makeHandle(false, body: true)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -84,12 +88,45 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             UIAccessibility.post(notification: .announcement, argument: "Marker added at \(code)")
         }, for: .touchUpInside)
         addSubview(addMarker)
+        trimMenu.showsMenuAsPrimaryAction = true
+        trimMenu.accessibilityLabel = "Trim tool"
+        addSubview(trimMenu)
+        chooseTool(.select)
         playhead.backgroundColor = .systemBlue
         playhead.isUserInteractionEnabled = false
-        [scroll, headers, ruler, playhead, startHandle, endHandle, fadeIn, fadeOut].forEach { addSubview($0) }
+        [scroll, headers, ruler, playhead, startHandle, endHandle, bodyHandle, fadeIn, fadeOut, trimReadout]
+            .forEach { addSubview($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func chooseTool(_ choice: TimelineTool) {
+        guard gesture == nil, fading == nil else { return }
+        tool = choice
+        var style = UIButton.Configuration.plain()
+        style.image = UIImage(systemName: choice.symbol)
+        style.imagePlacement = .top
+        style.title = choice.rawValue
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var values = attributes
+            values.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+            return values
+        }
+        style.contentInsets = .zero
+        style.baseForegroundColor = choice == .select ? .label : .systemYellow
+        trimMenu.configuration = style
+        trimMenu.accessibilityValue = choice.rawValue
+        trimMenu.accessibilityHint = choice.instruction
+        trimMenu.menu = UIMenu(title: "Select a clip, then drag its handle", children: TimelineTool.allCases.map { option in
+            let action = UIAction(title: option.rawValue, image: UIImage(systemName: option.symbol),
+                                  state: option == choice ? .on : .off) { [weak self] _ in
+                self?.chooseTool(option)
+            }
+            action.subtitle = option.instruction
+            return action
+        })
+        positionHandles()
+    }
 
     func update(_ model: EditorModel) {
         // The drag preview follows the finger without rebuilding media views at every frame.
@@ -175,9 +212,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         updating = true
-        let gutter: CGFloat = bounds.width < 460 ? 64 : 94
+        let gutter: CGFloat = bounds.width < 460 ? 88 : 94
         let height = max(0, bounds.height - 44)
-        addMarker.frame = CGRect(x: 0, y: 0, width: gutter, height: 44)
+        trimMenu.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        addMarker.frame = CGRect(x: 44, y: 0, width: gutter - 44, height: 44)
+        trimReadout.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 44)
         headers.frame = CGRect(x: 0, y: 44, width: gutter, height: height)
         scroll.frame = CGRect(x: gutter, y: 44, width: max(0, bounds.width - gutter), height: height)
         ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 44)
@@ -342,25 +381,38 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
             button.frame = rect
-            button.isHidden = zoomStart != nil || !scroll.bounds.intersects(rect)
+            button.isHidden = tool != .select || zoomStart != nil || !scroll.bounds.intersects(rect)
         }
     }
 
     private func positionHandles() {
         defer { positionCuts() }
+        bodyHandle.isHidden = true
         startHandle.isHidden = true
         endHandle.isHidden = true
         fadeIn.isHidden = true
         fadeOut.isHidden = true
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
+        if tool.usesBody {
+            let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
+            guard !frame.isNull, frame.height >= 44 else { return }
+            bodyHandle.center = CGPoint(x: min(max(frame.midX, scroll.frame.minX + 22), scroll.frame.maxX - 22),
+                                        y: frame.midY)
+            bodyHandle.accessibilityIdentifier = "timeline.bodyTrim"
+            bodyHandle.accessibilityLabel = "\(tool.rawValue) clip"
+            bodyHandle.accessibilityHint = tool.instruction
+            bodyHandle.accessibilityValue = scale.rate.timecode(tool == .slip ? clip.sourceStart : clip.start)
+            bodyHandle.isHidden = false
+            return
+        }
         let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
         let right = scroll.frame.midX + scale.x(clip.end) - scroll.contentOffset.x
         let y = scroll.convert(view.center, to: self).y
         let first = left + scale.x(clip.fadeIn)
         let last = right - scale.x(clip.fadeOut)
         let offset = max(0, (44 - (last - first)) / 2)
-        for (handle, x) in [(fadeIn, first - offset), (fadeOut, last + offset)] {
+        for (handle, x) in [(fadeIn, first - offset), (fadeOut, last + offset)] where tool == .select {
             let center = CGPoint(x: x, y: y - 22)
             guard scroll.frame.insetBy(dx: 0, dy: 22).contains(center) else { continue }
             handle.center = center
@@ -372,6 +424,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let spread = max(0, (44 - (right - left)) / 2)
         for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
             guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
+            let start = handle === startHandle
+            let edge = start ? "start" : "end"
+            handle.accessibilityLabel = tool == .select ? "Trim \(edge)" : "\(tool.rawValue) \(edge)"
+            handle.accessibilityHint = tool.instruction
+            handle.accessibilityValue = tool == .ripple ? "Duration " + scale.rate.timecode(clip.duration)
+                : scale.rate.timecode(start ? clip.start : clip.end)
             handle.center = CGPoint(x: x, y: y + 22)
             handle.isHidden = false
         }
@@ -438,19 +496,41 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if let model { update(model) }
     }
 
-    private func makeHandle(_ start: Bool) -> UIView {
+    private func makeHandle(_ start: Bool, body: Bool = false) -> UIView {
         let handle = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
-        let bar = UIView(frame: CGRect(x: 16, y: 0, width: 12, height: 44))
-        bar.layer.cornerRadius = 4
-        bar.backgroundColor = .systemYellow
-        handle.addSubview(bar)
+        if body {
+            let icon = UIImageView(image: UIImage(systemName: "arrow.left.and.right.circle.fill"))
+            icon.frame = handle.bounds.insetBy(dx: 4, dy: 4)
+            icon.backgroundColor = .black
+            icon.layer.cornerRadius = 18
+            icon.tintColor = .systemYellow
+            handle.addSubview(icon)
+        } else {
+            let bar = UIView(frame: CGRect(x: 16, y: 0, width: 12, height: 44))
+            bar.layer.cornerRadius = 4
+            bar.backgroundColor = .systemYellow
+            handle.addSubview(bar)
+        }
         handle.accessibilityIdentifier = start ? "timeline.trimStart" : "timeline.trimEnd"
         handle.accessibilityLabel = start ? "Trim start" : "Trim end"
         handle.isAccessibilityElement = true
         handle.accessibilityCustomActions = [-1, 1].map { frames in
             UIAccessibilityCustomAction(name: frames < 0 ? "One frame earlier" : "One frame later") { [weak self] _ in
-                guard let model = self?.model, let clip = model.selectedClip else { return false }
+                guard let self, let model = self.model, !model.isDragging, let clip = model.selectedClip else { return false }
                 let delta = model.project.settings.frameRate.time(ofFrame: Int64(frames))
+                model.player.pause()
+                switch self.tool {
+                case .slip: return model.slip(clip.id, by: delta)
+                case .slide: return model.slide(clip.id, by: delta)
+                case .ripple:
+                    return start ? model.rippleTrimStart(clip.id, to: clip.start + delta)
+                        : model.rippleTrimEnd(clip.id, to: clip.end + delta)
+                case .roll:
+                    guard let drag = self.drag(start ? .start : .end, id: clip.id, origin: .zero),
+                          let left = drag.rollLeft else { return false }
+                    return model.rollEdit(left, to: (start ? clip.start : clip.end) + delta)
+                case .select: break
+                }
                 return model.edit(start ? "Trim start" : "Trim end") {
                     if start { try $0.trimStart(clip.id, to: clip.start + delta) }
                     else { try $0.trimEnd(clip.id, to: clip.end + delta) }
@@ -461,27 +541,36 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         return handle
     }
 
+    private func drag(_ mode: TimelineDrag.Mode, id: UUID, origin: CGPoint) -> TimelineDrag? {
+        guard let model else { return nil }
+        let result = TimelineDrag(mode: mode, id: id, origin: origin, project: model.project,
+                                  scale: scale, playhead: model.player.time, tool: tool)
+        if result == nil && tool == .roll { model.message = "Roll needs two clips that touch." }
+        return result
+    }
+
     @objc private func editGesture(_ sender: UIGestureRecognizer) {
         guard let model else { return }
         let point = sender.location(in: self)
         switch sender.state {
         case .began:
-            guard gesture == nil, fading == nil, model.isOpen, zoomStart == nil else { return }
+            guard gesture == nil, fading == nil, !model.isDragging, model.isOpen, zoomStart == nil else { return }
             let mode: TimelineDrag.Mode
             let id: UUID?
             if let pan = sender as? UIPanGestureRecognizer {
-                mode = pan.view === startHandle ? .start : .end
+                mode = tool.usesBody ? .move : (pan.view === startHandle ? .start : .end)
                 id = model.selection
             } else {
-                mode = .move
-                let hit = scroll.hitTest(sender.location(in: scroll), with: nil)
-                id = visible.first(where: { $0.value === hit })?.key
+                let location = sender.location(in: scroll)
+                let hit = scroll.hitTest(location, with: nil)
+                guard let entry = visible.first(where: { $0.value === hit }), entry.value.isEnabled else { return }
+                id = entry.key
+                mode = tool.usesBody || tool == .select ? .move : (location.x < entry.value.frame.midX ? .start : .end)
             }
             guard let id else { return }
             let offset = (sender as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero
             let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
-            guard let drag = TimelineDrag(mode: mode, id: id, origin: origin, project: model.project,
-                                          scale: scale, playhead: model.player.time) else { return }
+            guard let drag = drag(mode, id: id, origin: origin) else { return }
             model.player.pause()
             gesture = drag
             activeRecognizer = sender
@@ -495,14 +584,21 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard activeRecognizer === sender, let drag = gesture else { return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
-            let valid = drag.mode != .move || destination.map(drag.accepts) == true
-            let applied = valid && model.edit(drag.mode.rawValue) { project in
-                try drag.apply(to: &project, track: destination?.id ?? drag.originalTrack, x: point.x)
+            guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
+            let valid = tool != .select || drag.mode != .move || destination.map(drag.accepts) == true
+            var failure: Error?
+            let applied = valid && model.proEdit(drag.name) { project in
+                do { try drag.apply(to: &project, track: destination?.id ?? drag.originalTrack, x: point.x) }
+                catch { failure = error; throw error }
             }
             if sender.state == .ended {
                 finishEdit(cancel: !applied)
+                if tool != .select, let failure { model.message = EditorModel.describe(failure) }
             } else {
                 previewSelection(in: model.project, valid: applied)
+                if tool != .select, let clip = model.selectedClip {
+                    trimReadout.show(clip, drag: drag, model: model, valid: applied)
+                }
             }
         case .cancelled, .failed:
             if activeRecognizer === sender { finishEdit(cancel: true) }
@@ -518,17 +614,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scroll.bringSubviewToFront(ghost)
         for bar in ghost.subviews { bar.isHidden = true }
         var index = 0
-        for id in selectedIDs {
-            guard let location = project.locate(id) else { continue }
-            let track = project.tracks[location.track]
-            guard let row = rows.firstIndex(where: { $0.id == track.id }) else { continue }
-            let clip = track.clips[location.clip]
-            visible[id]?.alpha = 0.25
+        func highlight(_ clip: Clip, row: Int, tint: UIColor) {
+            visible[clip.id]?.alpha = 0.25
             let span = CGRect(x: scroll.bounds.width / 2 + scale.x(clip.start),
                               y: CGFloat(row) * rowHeight + 2,
                               width: max(1, scale.x(clip.duration)), height: rowHeight - 4)
             let preview = span.intersection(scroll.bounds)
-            guard !preview.isNull else { continue }
+            guard !preview.isNull else { return }
             if index == ghost.subviews.count {
                 let bar = UIView()
                 bar.layer.cornerRadius = 4
@@ -536,9 +628,35 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
             let bar = ghost.subviews[index]
             bar.frame = preview
-            bar.backgroundColor = (valid ? UIColor.systemYellow : UIColor.systemRed).withAlphaComponent(0.55)
+            bar.backgroundColor = tint.withAlphaComponent(0.55)
             bar.isHidden = false
             index += 1
+        }
+        for id in selectedIDs {
+            guard let at = project.locate(id) else { continue }
+            let track = project.tracks[at.track]
+            guard let row = rows.firstIndex(where: { $0.id == track.id }) else { continue }
+            highlight(track.clips[at.clip], row: row, tint: valid ? .systemYellow : .systemRed)
+        }
+        // Pro trims keep track order and clip IDs. Show moving neighbours in blue.
+        guard tool == .roll || tool == .slide || tool == .ripple else { return }
+        let left = scroll.bounds.minX - scroll.bounds.width / 2
+        let window = left..<(left + scroll.bounds.width)
+        for (row, old) in rows.enumerated() {
+            let y = CGFloat(row) * rowHeight
+            guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
+                  let track = project.track(old.id) else { continue }
+            let before = scale.visible(old.clips, in: window).indices
+            let after = scale.visible(track.clips, in: window).indices
+            for i in Set(before).union(after) where old.clips.indices.contains(i) && track.clips.indices.contains(i) {
+                let clip = track.clips[i]
+                guard !selectedIDs.contains(clip.id) else { continue }
+                if clip.start != old.clips[i].start || clip.end != old.clips[i].end {
+                    highlight(clip, row: row, tint: .systemBlue)
+                } else {
+                    visible[clip.id]?.alpha = old.hidden || old.locked ? 0.55 : 1
+                }
+            }
         }
     }
 
@@ -547,7 +665,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         gesture = nil
         activeRecognizer = nil
         ghost.isHidden = true
-        if cancel { model?.cancelDrag() } else { model?.endDrag(drag.mode.rawValue) }
+        trimReadout.isHidden = true
+        if cancel { model?.cancelDrag() } else { model?.endDrag(drag.name) }
         project = nil
         if let model { update(model) }
     }
