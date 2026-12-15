@@ -13,6 +13,7 @@ use crate::media::{self, FrameServer, Probe};
 use crate::render::{self, blend, look::BlendMode, Image, LutLibrary};
 use editor_core::{Easing, FrameRate, MediaKind, PlaceMode, Project, Time, TimeRange, TrackKind};
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What the first part made and read.
@@ -162,9 +163,21 @@ fn read_back(r: &mut Report, out: &Path, seconds: f64, codec: Codec) {
     }
 }
 
-/// The boxes of an MP4 or MOV file, nested ones as "moov/trak/…".
-fn boxes(data: &[u8]) -> Vec<String> {
-    fn walk(data: &[u8], prefix: &str, out: &mut Vec<String>) {
+/// A ctts box's offsets, one per sample (version 0 and 1 alike: read as signed).
+fn ctts_offsets(body: &[u8]) -> Vec<i64> {
+    let word = |at: usize| body.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let count = word(4).unwrap_or(0) as usize;
+    let mut out = vec![];
+    for i in 0..count.min(1 << 20) {
+        let (Some(n), Some(o)) = (word(8 + i * 8), word(12 + i * 8)) else { break };
+        out.extend(std::iter::repeat_n(o as i32 as i64, n.min(1 << 20) as usize));
+    }
+    out
+}
+
+/// The boxes of an MP4 or MOV file, nested ones as "moov/trak/…", with their contents.
+fn boxes(data: &[u8]) -> Vec<(String, &[u8])> {
+    fn walk<'a>(data: &'a [u8], prefix: &str, out: &mut Vec<(String, &'a [u8])>) {
         let mut at = 0usize;
         while at + 8 <= data.len() {
             let size32 = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
@@ -176,7 +189,7 @@ fn boxes(data: &[u8]) -> Vec<String> {
             };
             if size < header || at + size > data.len() { break; }
             let path = if prefix.is_empty() { kind.clone() } else { format!("{prefix}/{kind}") };
-            out.push(path.clone());
+            out.push((path.clone(), &data[at + header..at + size]));
             if matches!(kind.as_str(), "moov" | "trak" | "mdia" | "minf" | "stbl" | "edts") {
                 walk(&data[at + header..at + size], &path, out);
             }
@@ -195,9 +208,12 @@ fn no_b_frames(r: &mut Report, path: &Path) {
     match std::fs::read(path) {
         Ok(data) => {
             let all = boxes(&data);
-            let ctts = all.iter().filter(|b| b.ends_with("/ctts")).count();
-            let elst = all.iter().filter(|b| b.ends_with("/elst")).count();
-            r.check(&format!("{name}: no B-frames"), ctts == 0, format!("{ctts} ctts boxes, {elst} edit lists, {} boxes", all.len()));
+            // A ctts box of zero offsets (the AAC track has one) is harmless; any other offset is a reordered frame.
+            let offsets: Vec<i64> = all.iter().filter(|(b, _)| b.ends_with("/ctts")).flat_map(|(_, body)| ctts_offsets(body)).collect();
+            let moved = offsets.iter().filter(|&&o| o != 0).count();
+            let elst = all.iter().filter(|(b, _)| b.ends_with("/elst")).count();
+            r.check(&format!("{name}: no B-frames"), moved == 0,
+                    format!("{moved} of {} composition offsets not zero, {elst} edit lists", offsets.len()));
         }
         Err(e) => { r.check(&format!("{name}: no B-frames"), false, e.to_string()); }
     }
@@ -407,7 +423,8 @@ fn proxy_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String>
     maker.make(&made.files.video, &traits, 320, &out, &analysis::job::Cancel::new(), &mut |_| {}).map_err(|e| format!("{e:?}"))?;
     r.check("proxy made", out.is_file(), format!("in {:.1} s", t.elapsed().as_secs_f64()));
     no_b_frames(r, &out);
-    if probe_check(r, &out, ProbeWant { kind: MediaKind::Video, seconds: 4.0, size: (320, 180), audio: made.video.has_audio }).is_some() {
+    // No sound: the preview plays the original's sound with a proxy.
+    if probe_check(r, &out, ProbeWant { kind: MediaKind::Video, seconds: 4.0, size: (320, 180), audio: false }).is_some() {
         let server = FrameServer::new();
         for t in [0.5, 2.5] {
             match exact_frame(&server, &out, t, 320, SRC_FPS) {
@@ -426,15 +443,21 @@ fn reverse_check(r: &mut Report, made: &Made) -> Result<(), String> {
     r.check("reversed copies made", copies.video.is_some() && copies.audio.is_some(), format!("{copies:?} in {:.1} s", t.elapsed().as_secs_f64()));
     if let Some(video) = &copies.video {
         no_b_frames(r, video);
-        if probe_check(r, video, ProbeWant::video(4.0, SRC_W, SRC_H, false)).is_some() {
-            let server = FrameServer::new();
-            // Frame k of the reversed copy is frame 119 − k of the original.
-            for t in [0.5, 3.5] {
-                let k = (t * 30.0) as u32;
-                match exact_frame(&server, video, t, SRC_W, SRC_FPS) {
-                    Ok(f) => check_pattern(r, &format!("reversed {t} s"), &f, SRC_FRAMES - 1 - k, 0.0, 30.0),
-                    Err(e) => { r.check(&format!("reversed {t} s"), false, e); }
-                }
+        // The copy is timed against the file's whole length (its sound runs 10.7 ms past its picture), so that a
+        // reversed clip reads it at `length − t`: its frames start that much after 0, on a 30 fps step.
+        let length = made.video.duration.as_seconds();
+        let shift = length - 4.0;
+        let p = media::probe(video)?;
+        r.check("reversed copy: probe", p.kind == MediaKind::Video && (p.width, p.height) == (SRC_W as i64, SRC_H as i64)
+                && (p.duration.as_seconds() - length).abs() < 0.05,
+                format!("{:?} {}×{}, {:.4} s, {:?} fps", p.kind, p.width, p.height, p.duration.as_seconds(), p.frame_rate.map(|f| f.per_second())));
+        let server = FrameServer::new();
+        for t in [0.5, 2.0, 3.5] {
+            // The copy's frame j (from `shift + j/30`) is the original's frame 119 − j.
+            let j = ((t - shift) * 30.0).floor() as u32;
+            match settled_frame(&server, video, t) {
+                Ok(f) => check_pattern(r, &format!("reversed {t} s"), &f, SRC_FRAMES - 1 - j, 0.0, 30.0),
+                Err(e) => { r.check(&format!("reversed {t} s"), false, e); }
             }
         }
     }
@@ -449,6 +472,22 @@ fn reverse_check(r: &mut Report, made: &Made) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The frame showing at `t` in a file whose frames aren't on the project's 30 fps grid: one that starts at or
+/// before `t`, less than a frame before it.
+fn settled_frame(server: &FrameServer, path: &Path, t: f64) -> Result<Arc<media::Frame>, String> {
+    let started = Instant::now();
+    let mut last = None;
+    while started.elapsed() < Duration::from_secs(20) {
+        if let Some(f) = server.frame(path, secs(t), false, SRC_W) {
+            let at = f.time.as_seconds();
+            if at <= t + 1e-6 && t - at < 1.0 / 30.0 { return Ok(f); }
+            last = Some(at);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(format!("no frame covering {t} s came in 20 s (last given: {last:?})"))
 }
 
 // MARK: Subtitles and a recording
