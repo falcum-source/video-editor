@@ -132,3 +132,71 @@ final class AutoCensorTests: XCTestCase {
         XCTAssertEqual(edit.gains(elapsed: 0.2, duration: 0.5).original, 0)
     }
 }
+
+extension AutoCensorTests {
+    func testConfirmedRouteOverridesHeuristicAndPreservesOtherMergedEdits() throws {
+        var (p, game, video, _) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: video, at: .zero, streams: .merged)
+        var files = [game: everySecond(game, ["secret"])]
+        let hit = try XCTUnwrap(p.censorHits(files, cleanup: rules).first)
+        let clip = try XCTUnwrap(p.clip(hit.clipID))
+        let route = [game: [2, 0]]
+        XCTAssertEqual(p.censorStreams(clip, sourceStreams: [UUID(): [2]]), [1])
+        XCTAssertEqual(p.censorStreams(clip, sourceStreams: route), [0, 2])
+        try p.autoCensor(files, choices: [hit.id: .mute], cleanup: rules, pitch: 880, level: 1)
+        let untouched = try XCTUnwrap(p.clip(hit.clipID)?.censors)
+        try p.autoCensor(files, choices: [hit.id: .bleep], cleanup: rules, pitch: 880, level: 1,
+                         sourceStreams: route)
+        let edits = try XCTUnwrap(p.clip(hit.clipID)?.censors)
+        XCTAssertEqual(edits.filter { $0.stream == 1 }, untouched)
+        XCTAssertEqual(edits.filter { $0.sound == .bleep }.map(\.stream), [0, 2])
+
+        files[game]?.words[0].text = "allowed"
+        let previous = p.previousCensors(files, cleanup: rules, sourceStreams: route)
+        XCTAssertEqual(Set(previous.map(\.stream)), [0, 2])
+        let old = try XCTUnwrap(p.previousCensors(files, cleanup: rules).first)
+        let before = p
+        XCTAssertThrowsError(try p.autoCensor(files, choices: [:], cleanup: rules, pitch: 880, level: 1,
+                                              removing: [old], sourceStreams: route))
+        XCTAssertEqual(p, before)
+        try p.autoCensor(files, choices: [:], cleanup: rules, pitch: 880, level: 1,
+                         removing: Set(previous), sourceStreams: route)
+        XCTAssertEqual(p.clip(hit.clipID)?.censors, untouched)
+    }
+
+    func testConfirmedRouteLimitsSeparateClipsToSelectedMicrophone() throws {
+        var (p, game, video, _) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: video, at: .zero, streams: .separate)
+        let files = [game: everySecond(game, ["secret"])]
+        let route = [game: [2]]
+        let defaultHit = try XCTUnwrap(p.censorHits(files, cleanup: rules).first)
+        XCTAssertTrue(p.censorHits(files, cleanup: rules, clipID: defaultHit.clipID, sourceStreams: route).isEmpty)
+        let hits = p.censorHits(files, cleanup: rules, sourceStreams: route)
+        XCTAssertEqual(hits.count, 1)
+        let hit = try XCTUnwrap(hits.first)
+        XCTAssertEqual(p.clip(hit.clipID)?.audioStreamIndex, 2)
+        let pcm = WordCensor.encode([0, 0.25, 0.5], reverse: true)
+        try p.autoCensor(files, choices: [hit.id: .reverse], cleanup: rules, pitch: 880, level: 1,
+                         replacements: [hit.id: [2: pcm]], sourceStreams: route)
+        XCTAssertEqual(p.clip(hit.clipID)?.censors?.first?.replacement, pcm)
+        XCTAssertTrue(p.tracks.flatMap(\.clips).filter { $0.id != hit.clipID }.allSatisfy { $0.censors == nil })
+    }
+
+    func testInvalidConfirmedRouteNeverFallsBackToLikelyVoice() throws {
+        var (p, game, video, _) = makeGameProject()
+        _ = try p.insert(media: game, inTrack: video, at: .zero, streams: .merged)
+        let files = [game: everySecond(game, ["secret"])]
+        let hit = try XCTUnwrap(p.censorHits(files, cleanup: rules).first)
+        let clip = try XCTUnwrap(p.clip(hit.clipID))
+        let before = p
+        let invalid: [[Int]] = [[], [1, 1], [1, -1], [1, 3]]
+        for indices in invalid {
+            let route = [game: indices]
+            XCTAssertEqual(p.censorStreams(clip, sourceStreams: route), [])
+            XCTAssertTrue(p.censorHits(files, cleanup: rules, sourceStreams: route).isEmpty)
+            XCTAssertThrowsError(try p.autoCensor(files, choices: [hit.id: .bleep], cleanup: rules,
+                                                  pitch: 880, level: 1, sourceStreams: route))
+            XCTAssertEqual(p, before)
+        }
+    }
+}

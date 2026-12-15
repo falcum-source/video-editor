@@ -7,11 +7,16 @@ struct TranscriptPanel: View {
     @ObservedObject var progress: CaptionProgress
     @Environment(\.dismiss) private var dismiss
     @State private var source: UUID?
-    @State private var language = Locale.current.identifier
+    @AppStorage(CaptionSpeechPrivacy.key) private var onDeviceOnly = CaptionSpeechPrivacy.initial
+    @State private var language = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+    @State private var languages: [RecognitionLanguage] = []
+    @State private var checkingLanguages = true
+    @State private var refreshLanguages = UUID()
     @State private var cleanup = false
     @State private var censor = false
     @State private var changedCensoredAudio = false
-    @State private var confirmReplacement = false
+    @State private var confirmReplacement: TranscriptRequest?
+    @State private var starting = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
     @State private var documentInput: Input?
@@ -79,6 +84,7 @@ struct TranscriptPanel: View {
                     if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
                 }
             }
+            .disabled(starting && !progress.isRunning)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(red: 0.106, green: 0.118, blue: 0.149))
@@ -86,7 +92,7 @@ struct TranscriptPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(progress.isRunning)
+                    Button("Close") { dismiss() }.disabled(starting || progress.isRunning)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -114,9 +120,10 @@ struct TranscriptPanel: View {
                 }
             }
         }
-        .confirmationDialog("Replace this transcript and its corrections?", isPresented: $confirmReplacement,
-                            titleVisibility: .visible) {
-            Button("Transcribe again", role: .destructive, action: transcribe)
+        .confirmationDialog("Replace this transcript and its corrections?", isPresented: Binding(
+            get: { confirmReplacement != nil }, set: { if !$0 { confirmReplacement = nil } }
+        ), titleVisibility: .visible, presenting: confirmReplacement) { request in
+            Button("Transcribe again", role: .destructive) { transcribe(request) }
         }
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
@@ -129,9 +136,11 @@ struct TranscriptPanel: View {
                 .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
             let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
-            Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
+            let extra = change.name != nil && !change.newIn.isEmpty
+                ? " The name also applies to other words with that speaker number in the selected recordings." : ""
+            Text("This changes the speaker for \(scope) everywhere the source audio is used." + extra + " It cannot be undone.")
         }
-        .interactiveDismissDisabled(progress.isRunning)
+        .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
         .onChange(of: store.all) { old, new in
@@ -160,59 +169,155 @@ struct TranscriptPanel: View {
         .onDisappear { model.player.pause() }
     }
 
-    private var options: some View {
-        HStack(spacing: 6) {
-            Picker("Transcript source", selection: $source) {
-                Text("Timeline").tag(nil as UUID?)
-                ForEach(model.project.media.filter { $0.hasAudio && ($0.kind == .video || $0.kind == .audio) }) { item in
-                    Text(item.name).tag(Optional(item.id))
-                }
-            }
-            .accessibilityLabel("Transcript source")
-            .accessibilityIdentifier("Transcript source")
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-            .background(card, in: .rect(cornerRadius: 5))
-            if source != nil || !model.untranscribedMedia.isEmpty {
-                Picker("Speech language", selection: $language) {
-                    ForEach(languages, id: \.self) { id in
-                        Text(Locale.current.localizedString(forIdentifier: id) ?? id).tag(id)
-                    }
-                }
-                .accessibilityLabel("Speech language")
-                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                let exists = source.flatMap { store.all[$0] } != nil
-                Button(exists ? "Retranscribe" : "Transcribe") {
-                    if exists { confirmReplacement = true } else { transcribe() }
-                }
-                .padding(.horizontal, 8)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(sky.opacity(0.18), in: .rect(cornerRadius: 5))
-            }
-        }
-        .lineLimit(1)
-        .font(.footnote.weight(.medium))
-        .pickerStyle(.menu)
+    private var savedStreams: [Int] {
+        source.flatMap { store.sourceStreams($0) } ?? []
     }
 
-    private func transcribe() {
+    private var localOnly: Bool { onDeviceOnly || !savedStreams.isEmpty }
+
+    private var speechLanguage: RecognitionLanguage? {
+        languages.first { $0.id == language }
+    }
+
+    private var languageProblem: String? {
+        guard !checkingLanguages else { return nil }
+        guard !languages.isEmpty else { return "No speech languages are available. Check the device’s language settings." }
+        if localOnly && !languages.contains(where: { $0.onDevice }) {
+            return savedStreams.isEmpty
+                ? "No local languages available. Check language settings or turn off On-device only."
+                : "This recording requires local recognition. Check language settings or edit the saved words."
+        }
+        guard let speechLanguage else { return "Choose the spoken language." }
+        if localOnly && !speechLanguage.onDevice {
+            return savedStreams.isEmpty
+                ? "Choose a language marked On device or turn off On-device only."
+                : "Choose a language marked On device to reuse the saved audio tracks."
+        }
+        return nil
+    }
+
+    private var options: some View {
+        let canListen = source != nil || !model.untranscribedMedia.isEmpty
+        return VStack(spacing: 2) {
+            HStack(spacing: 6) {
+                Picker("Transcript source", selection: $source) {
+                    Text("Timeline").tag(nil as UUID?)
+                    ForEach(model.project.media.filter { $0.hasAudio && ($0.kind == .video || $0.kind == .audio) }) { item in
+                        Text(item.name).tag(Optional(item.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityLabel("Transcript source")
+                .accessibilityIdentifier("Transcript source")
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .background(card, in: .rect(cornerRadius: 5))
+                if canListen {
+                    let exists = source.flatMap { store.all[$0] } != nil
+                    Button(exists ? "Retranscribe" : "Transcribe") {
+                        guard !starting, !checkingLanguages, languageProblem == nil,
+                              let locale = speechLanguage?.locale else { return }
+                        let request = model.transcriptRequest(source: source, locale: locale, localOnly: localOnly)
+                        if request.replacesWords { confirmReplacement = request } else { transcribe(request) }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(sky.opacity(0.18), in: .rect(cornerRadius: 5))
+                    .disabled(checkingLanguages || languageProblem != nil)
+                }
+            }
+            .lineLimit(1)
+            if canListen {
+                speechOptions
+                if !localOnly {
+                    Text(source == nil ? "Apple may process full source files, including trimmed portions and muted tracks."
+                                       : "Apple may process the full recording, including parts outside the timeline.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let languageProblem {
+                    Text(languageProblem).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .font(.footnote.weight(.medium))
+    }
+
+    private var speechOptions: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(languages) { option in
+                    Button {
+                        language = option.id
+                    } label: {
+                        let name = option.name + (option.onDevice ? " · On device" : " · Server")
+                        if option.id == language { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                    .disabled(localOnly && !option.onDevice)
+                }
+                Button("Refresh languages", systemImage: "arrow.clockwise") {
+                    checkingLanguages = true
+                    refreshLanguages = UUID()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(checkingLanguages ? "Checking…" : speechLanguage?.name ?? "Choose language")
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .background(card, in: .rect(cornerRadius: 5))
+            }
+            .disabled(checkingLanguages)
+            .accessibilityLabel("Speech language")
+            .accessibilityValue(speechLanguage?.name ?? "Choose language")
+            if savedStreams.isEmpty {
+                Toggle(isOn: $onDeviceOnly) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("On-device only")
+                        Text(onDeviceOnly ? "Shared with Auto captions" : "Apple may process audio online")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch).controlSize(.small)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("transcript.onDeviceOnly")
+                .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("On-device only", systemImage: "lock.fill")
+                    Text(savedStreams.count == 1 ? "Using saved audio track" : "Using \(savedStreams.count) saved tracks")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("transcript.savedTracks")
+            }
+        }
+        .task(id: refreshLanguages) {
+            guard checkingLanguages else { return }
+            let available = await Task.detached(priority: .userInitiated) {
+                EditorModel.captionLanguages()
+            }.value
+            guard !Task.isCancelled else { return }
+            languages = available
+            if let closest = CaptionGenerationReview.language(for: language, available: available) {
+                language = closest.id
+            }
+            checkingLanguages = false
+        }
+    }
+
+    private func transcribe(_ request: TranscriptRequest) {
+        guard !starting, !progress.isRunning, !checkingLanguages, languageProblem == nil,
+              request.source == source, request.locale == speechLanguage?.locale else { return }
+        starting = true
         model.player.pause()
         error = nil
         Task { @MainActor in
-            let locale = Locale(identifier: language)
-            if let source {
-                await model.transcribe(mediaID: source, locale: locale)
-            } else {
-                await model.transcribeTimeline(locale: locale)
-            }
+            defer { starting = false }
+            await model.transcribe(request)
             showError()
         }
-    }
-
-    private var languages: [String] {
-        let current = Locale.current.identifier
-        let options = ["en-US", "en-GB", "es-ES", "es-MX", "de-DE", "fr-FR", "it-IT", "pt-BR",
-                       "nl-NL", "ar-SA", "hi-IN", "zh-CN", "ja-JP", "ko-KR"]
-        return [current] + options.filter { $0 != current.replacingOccurrences(of: "_", with: "-") }
     }
 
     private var instructions: some View {
@@ -221,7 +326,12 @@ struct TranscriptPanel: View {
                 Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
                 Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
                     .font(.headline)
-                Text("Choose a file or the timeline and select the spoken language. Apple may process the audio on its servers if on-device recognition is unavailable.")
+                Text("Choose a file or the timeline and select the spoken language.")
+                if source != nil || !model.untranscribedMedia.isEmpty {
+                    Text(localOnly ? "Speech stays on this device."
+                                   : "Apple may process audio on its servers. This setting also applies to Auto captions.")
+                        .accessibilityIdentifier("transcript.privacy")
+                }
                 Text("Select words, then choose Assign speaker in Word options to label the voices.")
                 if source == nil && model.untranscribedMedia.isEmpty {
                     Text("No words found. Add a clip with speech or choose a source file.")
@@ -529,27 +639,22 @@ struct TranscriptPanel: View {
 
     private func applySpeaker(_ change: SpeakerChange) {
         guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
-        if let index = change.index, !change.newIn.isEmpty {
-            let name = change.name ?? replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return }
-            for id in change.newIn {
-                model.renameSpeaker(mediaID: id, speaker: index, to: name)
-                guard let names = model.transcript(of: id)?.speakers, names.indices.contains(index),
-                      names[index] == name else {
-                    error = "Couldn’t save the speaker name. Check the source transcripts."
-                    return
-                }
-            }
-        }
+        let name = change.asksForName ? replacement : change.name
+        let saved: Bool
         if let source {
-            model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index)
+            saved = model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index,
+                                                  name: change.newIn.contains(source) ? name : nil)
         } else {
-            model.assignTimelineSpeaker(change.run, speaker: change.index)
+            saved = model.assignTimelineSpeaker(change.run, speaker: change.index, name: name, naming: change.newIn)
         }
+        guard saved else {
+            showError()
+            return
+        }
+        error = nil
         if reviewingSpeakers && documentInput != input {
             resumeReview = (input, change.run)
         }
-        showError()
     }
 
     // The engine resolves word indices against the live timeline, even for an already open menu.

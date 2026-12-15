@@ -9,6 +9,7 @@ final class NearbyTransferTests: XCTestCase {
         private let outgoing: AsyncStream<Data>.Continuation
         private var incoming: AsyncStream<Data>.Iterator
         var sent = 0
+        var failAfterForwarding = false
 
         init(_ output: AsyncStream<Data>.Continuation, _ input: AsyncStream<Data>) {
             outgoing = output
@@ -26,6 +27,7 @@ final class NearbyTransferTests: XCTestCase {
             guard case .enqueued = outgoing.yield(Data(bytes.prefix(2))),
                   case .enqueued = outgoing.yield(Data(bytes.dropFirst(2))) else { throw CancellationError() }
             sent += bytes.count
+            if failAfterForwarding { throw CocoaError(.fileWriteUnknown) }
         }
 
         func read() async throws -> Data { await incoming.next() ?? Data() }
@@ -153,5 +155,60 @@ final class NearbyTransferTests: XCTestCase {
             }
             try handle.close()
         }
+    }
+
+    func testFinalWriteCanFailAfterReceiverGetsDone() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "notes.txt"].map { root.appendingPathComponent($0) }
+        for url in urls { try Data([42]).write(to: url) }
+
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let receipt = receive(receiver, codes, root, drop: .none)
+        let link = NearbyLink(sender) { sender.failAfterForwarding = true }
+        try await link.pair(sending: true) { await codes.check($0) }
+        do {
+            try await link.upload(urls) { _, _ in }
+            XCTFail("The final send reported a failure")
+        } catch NearbyError.unconfirmed {
+            // No safe automatic retry. The other end can already own a verified copy.
+        }
+        let saved = try await receipt
+        XCTAssertEqual(saved.files.count, 2)
+        for file in saved.files { XCTAssertEqual(try Data(contentsOf: file), Data([42])) }
+    }
+
+    @MainActor
+    func testStopDuringFinalizationKeepsReceipt() async throws {
+        let transfer = NearbyTransfer()
+        transfer.busy = true
+        try transfer.beginFinalization()
+        transfer.stop()
+        XCTAssertTrue(transfer.busy)
+        XCTAssertFalse(transfer.status.contains("resume"))
+        let file = URL(fileURLWithPath: "/Documents/Received/clip.mov")
+        transfer.finishReceiving(.init(files: [file], confirmed: false))
+        XCTAssertEqual(transfer.received, [file])
+        XCTAssertFalse(transfer.busy)
+        XCTAssertTrue(transfer.status.contains("Saved in Files"))
+    }
+
+    @MainActor
+    func testUnansweredPromptExpiresAndCannotBeConfirmedLater() async throws {
+        let transfer = NearbyTransfer()
+        transfer.busy = true
+        do {
+            try await transfer.ask("Accept transfer?", timeout: .milliseconds(5))
+            XCTFail("Expired prompt was accepted")
+        } catch is CancellationError {}
+        XCTAssertFalse(transfer.busy)
+        XCTAssertNil(transfer.question)
+        let message = transfer.status
+        transfer.confirm()
+        XCTAssertEqual(transfer.status, message)
+        XCTAssertTrue(message.contains("timed out"))
     }
 }
