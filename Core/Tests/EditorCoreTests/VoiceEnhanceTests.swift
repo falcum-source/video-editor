@@ -465,4 +465,3 @@ class VoiceEnhanceTests: XCTestCase {
                        .number(VoiceLevel.defaultTarget))
     }
 }
-
