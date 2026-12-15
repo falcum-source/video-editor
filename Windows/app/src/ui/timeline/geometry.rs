@@ -4,10 +4,10 @@
 use editor_core::{Clip, FrameRate, Project, Time, TrackKind};
 use std::ops::Range;
 
-pub const HEADER_WIDTH: f32 = 156.0;
-pub const RULER_HEIGHT: f32 = 30.0;
-pub const VIDEO_ROW: f32 = 64.0;
-pub const AUDIO_ROW: f32 = 48.0;
+pub const HEADER_WIDTH: f32 = 150.0;
+pub const RULER_HEIGHT: f32 = 42.0;
+pub const VIDEO_ROW: f32 = 58.0;
+pub const AUDIO_ROW: f32 = 54.0;
 /// Space between the video tracks and the audio tracks.
 pub const SECTION_GAP: f32 = 6.0;
 /// Pixels per second, from a whole hour on a wide screen to single frames several pixels wide.
@@ -82,11 +82,11 @@ pub fn ruler_step(zoom: f64, rate: FrameRate, min_px: f64) -> (Time, u32) {
     (Time(7200 * Time::PER_SECOND), 2)
 }
 
-/// A ruler label: minutes and seconds, with frames when the steps are shorter than a second, hours when needed.
+/// A ruler label: minutes and seconds ("00:02"), with frames when the steps are shorter than a second, hours when needed.
 pub fn ruler_label(t: Time, step: Time, rate: FrameRate) -> String {
     let secs_total = (t.0.max(0) + Time::PER_SECOND / 1000) / Time::PER_SECOND;
     let (h, m, s) = (secs_total / 3600, secs_total / 60 % 60, secs_total % 60);
-    let clock = if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") };
+    let clock = if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") };
     if step.0 < Time::PER_SECOND {
         let fps = rate.per_second().round().max(1.0) as i64;
         let f = rate.frame_index(t + Time(rate.frame().0 / 2)).rem_euclid(fps);
@@ -210,10 +210,10 @@ mod tests {
     #[test]
     fn ruler_labels() {
         let rate = FrameRate::FPS30;
-        assert_eq!(ruler_label(secs(75.0), secs(5.0), rate), "1:15");
+        assert_eq!(ruler_label(secs(75.0), secs(5.0), rate), "01:15");
         assert_eq!(ruler_label(secs(3725.0), secs(60.0), rate), "1:02:05");
         assert_eq!(ruler_label(Time(rate.frame().0 * 35), rate.frame(), rate), "5f");
-        assert_eq!(ruler_label(secs(2.0), rate.frame(), rate), "0:02");
+        assert_eq!(ruler_label(secs(2.0), rate.frame(), rate), "00:02");
     }
 
     #[test]

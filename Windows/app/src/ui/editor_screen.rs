@@ -1,17 +1,22 @@
-//! The editor: toolbar on top, media on the left, the preview in the middle, the inspector on the right and the
-//! timeline along the bottom, as in Premiere or DaVinci Resolve.
+//! The editor, laid out as cards like the iPad app: the header on top, the Project and Effects panel on the left,
+//! the program monitor in the middle, Effect Controls on the right, the sequence (tools and timeline) along the
+//! bottom and a line of hints under it.
+//!
+//! It fits windows from about 900×560 points up to 4K: the side panels shrink first, and below a width the left one
+//! folds into a narrow strip (either can be folded or opened by hand; "Layout" puts everything back). The tools
+//! lose their words, then move into a "…" menu, when there is no room for them; Export always stays.
 
-use super::export_dialog::{self, ExportDialog};
+use super::export_dialog::ExportDialog;
 use super::inspector::Inspector;
 use super::media_bin::MediaBin;
 use super::preview::Preview;
 use super::timeline::Timeline;
-use super::{theme, widgets, Go};
+use super::{effects, icons, theme, widgets, Go};
 use crate::editor::{Editor, Waker};
 use crate::media::{AudioPlayer, FrameServer};
 use crossbeam_channel::Receiver;
 use editor_core::{Time, TrackKind};
-use egui::{Key, Modifiers, RichText};
+use egui::{Key, Margin, Modifiers, RichText};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,6 +25,50 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "m4v", "mkv", "avi", "wmv", "mts", "m2ts", "webm", "3gp", "mp3", "m4a", "aac", "wav", "wma",
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
+
+/// Below this window width (in points) the left panel starts folded into a strip.
+const FOLD_LEFT_BELOW: f32 = 1180.0;
+/// Below this window height the sequence's header and its tools share one row.
+const ONE_ROW_BELOW: f32 = 820.0;
+const STRIP_WIDTH: f32 = 56.0;
+const COMING_SOON: &str = "Coming soon on Windows";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftTab { Project, Effects }
+
+/// The sequence's tools, in the order they leave the bar for the "…" menu when it is too narrow (first the last).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool { Media, Split, Delete, Ripple, Track, Title, Voice }
+
+impl Tool {
+    const BY_IMPORTANCE: [Tool; 7] = [Tool::Media, Tool::Split, Tool::Delete, Tool::Ripple, Tool::Track, Tool::Title, Tool::Voice];
+    /// The order in the bar.
+    const IN_BAR: [Tool; 7] = [Tool::Media, Tool::Title, Tool::Split, Tool::Delete, Tool::Ripple, Tool::Track, Tool::Voice];
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tool::Media => icons::SQUARE_PLUS, Tool::Title => icons::TYPE, Tool::Split => icons::SCISSORS,
+            Tool::Delete => icons::TRASH, Tool::Ripple => icons::RIPPLE, Tool::Track => icons::LAYERS, Tool::Voice => icons::MIC,
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Tool::Media => "Media", Tool::Title => "Title", Tool::Split => "Split", Tool::Delete => "Delete",
+            Tool::Ripple => "Ripple", Tool::Track => "Track", Tool::Voice => "Voice",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Tool::Media => "Import media (Ctrl+I)",
+            Tool::Title => "Add a title",
+            Tool::Split => "Split at the playhead (S)",
+            Tool::Delete => "Delete the selected clip (Delete)",
+            Tool::Ripple => "Delete the selected clip and close the gap (Shift+Delete)",
+            Tool::Track => "Add a track",
+            Tool::Voice => "Record a voice-over",
+        }
+    }
+}
 
 pub struct EditorScreen {
     pub editor: Editor,
@@ -31,6 +80,12 @@ pub struct EditorScreen {
     /// Files chosen in the import dialog, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Vec<PathBuf>>>,
     export: ExportDialog,
+    left_tab: LeftTab,
+    /// Opened or folded by hand; None follows the window's width.
+    left_open: Option<bool>,
+    right_open: Option<bool>,
+    /// Changed by "Layout": the panels get new ids, so their remembered sizes are forgotten.
+    layout: u32,
 }
 
 impl EditorScreen {
@@ -38,7 +93,8 @@ impl EditorScreen {
         let name = editor.project().name.clone();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector, name, picked: None, export: ExportDialog::default(),
+            inspector: Inspector, name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            left_open: None, right_open: None, layout: 0,
         }
     }
 
@@ -75,91 +131,291 @@ impl EditorScreen {
             self.name = self.editor.project().name.clone();
         }
 
+        let screen = ctx.content_rect();
+        let (w, h) = (screen.width(), screen.height());
+        let half = (theme::GAP / 2.0) as i8;
+        let edge = theme::GAP as i8;
+        let gen = self.layout;
+
         egui::TopBottomPanel::top("editor-top")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10, 6)))
-            .show(ctx, |ui| { if self.toolbar(ui, ctx) { go = Go::BackToProjects; } });
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 4 }))
+            .show_separator_line(false)
+            .show(ctx, |ui| { if self.header(ui) { go = Go::BackToProjects; } });
         egui::TopBottomPanel::bottom("editor-status")
-            .exact_height(26.0)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(12, 4)))
+            .exact_height(30.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(14, 4)))
             .show(ctx, |ui| self.status(ui));
-        let full = ctx.content_rect().height();
-        egui::TopBottomPanel::bottom("editor-timeline")
+        let one_row = h < ONE_ROW_BELOW;
+        egui::TopBottomPanel::bottom(egui::Id::new(("editor-sequence", gen)))
             .resizable(true)
-            .default_height((full * 0.42).max(220.0))
-            .height_range(160.0..=(full * 0.75).max(200.0))
-            .frame(egui::Frame::new().fill(theme::BG))
-            .show(ctx, |ui| self.timeline.ui(ui, &mut self.editor, frames));
-        egui::SidePanel::left("editor-bin")
-            .resizable(true)
-            .default_width(250.0)
-            .width_range(180.0..=420.0)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(10))
-            .show(ctx, |ui| {
-                if self.bin.ui(ui, &mut self.editor) { self.ask_for_files(ctx); }
-            });
-        egui::SidePanel::right("editor-inspector")
-            .resizable(true)
-            .default_width(300.0)
-            .width_range(240.0..=440.0)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12))
-            .show(ctx, |ui| self.inspector.ui(ui, &mut self.editor));
+            .show_separator_line(false)
+            // Short windows give the picture a little more of the height.
+            .default_height((h * if h < 720.0 { 0.40 } else { 0.44 }).max(210.0))
+            .height_range(190.0..=(h * 0.7).max(240.0))
+            .frame(widgets::panel_frame(Margin { left: edge, right: edge, top: half, bottom: half }).inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 4 }))
+            .show(ctx, |ui| self.sequence(ui, ctx, frames, one_row));
+
+        let left_open = self.left_open.unwrap_or(w >= FOLD_LEFT_BELOW);
+        let left_frame = widgets::panel_frame(Margin { left: edge, right: half, top: half, bottom: half });
+        if left_open {
+            egui::SidePanel::left(egui::Id::new(("editor-left", gen)))
+                .resizable(true)
+                .show_separator_line(false)
+                .default_width((w * 0.24).clamp(230.0, 380.0))
+                .width_range(200.0..=(w * 0.28).clamp(240.0, 460.0))
+                .frame(left_frame.inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 8 }))
+                .show(ctx, |ui| self.left_panel(ui, ctx));
+        } else {
+            egui::SidePanel::left(egui::Id::new(("editor-left-strip", gen)))
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_width(STRIP_WIDTH)
+                .frame(left_frame.inner_margin(Margin::symmetric(2, 6)))
+                .show(ctx, |ui| self.left_strip(ui, ctx));
+        }
+        let right_open = self.right_open.unwrap_or(true);
+        let right_frame = widgets::panel_frame(Margin { left: half, right: edge, top: half, bottom: half });
+        if right_open {
+            egui::SidePanel::right(egui::Id::new(("editor-right", gen)))
+                .resizable(true)
+                .show_separator_line(false)
+                .default_width((w * 0.24).clamp(260.0, 400.0))
+                .width_range(240.0..=(w * 0.3).clamp(280.0, 480.0))
+                .frame(right_frame.inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 8 }))
+                .show(ctx, |ui| {
+                    let (_, close) = widgets::panel_header(ui, &[("", "Effect Controls")], 0, |ui| {
+                        widgets::sized_icon_button(ui, icons::CLOSE, "Close Effect Controls", true, 32.0, 16.0).clicked()
+                    });
+                    if close { self.right_open = Some(false); }
+                    self.inspector.ui(ui, &mut self.editor);
+                });
+        } else {
+            egui::SidePanel::right(egui::Id::new(("editor-right-strip", gen)))
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_width(STRIP_WIDTH)
+                .frame(right_frame.inner_margin(Margin::symmetric(2, 6)))
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if widgets::sized_icon_button(ui, icons::PANEL_RIGHT_OPEN, "Show Effect Controls", true, theme::TOUCH, 18.0).clicked() {
+                            self.right_open = Some(true);
+                        }
+                    });
+                });
+        }
+        let title = format!("Program · {}", self.editor.project().name);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(8))
-            .show(ctx, |ui| self.preview.ui(ui, &mut self.editor, frames));
+            .frame(widgets::panel_frame(Margin::same(half)).inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 4 }))
+            .show(ctx, |ui| {
+                widgets::panel_header(ui, &[("", &title)], 0, |_| {});
+                self.preview.ui(ui, &mut self.editor, frames);
+            });
 
         self.export.ui(ctx, &mut self.editor);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !exporting { drop_hint(ctx); }
         go
     }
 
-    /// True when "back to projects" was pressed.
-    fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+    /// The app's name and the project's (which can be renamed in place), then Projects and Layout. True when
+    /// "Projects" was pressed.
+    fn header(&mut self, ui: &mut egui::Ui) -> bool {
         let mut back = false;
-        // Export stays at the right end; the other tools scroll if the window is too narrow for them all.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let empty = self.editor.project().is_empty();
-            let export = export_dialog::accent_button(ui, "⬆  Export", "Export the video (Ctrl+E)", !empty)
-                .on_hover_text("Export the video (Ctrl+E)")
-                .on_disabled_hover_text("Put something on the timeline to export it");
-            if export.clicked() { self.open_export(); }
-            ui.separator();
-            egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    back = widgets::tool_button(ui, "⬅", "Projects", "Back to the projects", true).clicked();
-                    let name = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0).font(egui::TextStyle::Heading)
-                        .hint_text("Project name").margin(egui::vec2(8.0, 10.0)));
-                    name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
-                    if name.lost_focus() {
-                        self.editor.rename_project(&self.name);
-                        self.name = self.editor.project().name.clone();
-                    }
-                    ui.separator();
-                    if widgets::tool_button(ui, "⬇", "Import", "Import media (Ctrl+I)", true).on_hover_text("Import media (Ctrl+I)").clicked() {
-                        self.ask_for_files(ctx);
-                    }
-                    ui.separator();
-                    let undo_tip = self.editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
-                    if widgets::icon_button(ui, "⟲", &undo_tip, self.editor.can_undo()).clicked() { self.editor.undo(); }
-                    let redo_tip = self.editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
-                    if widgets::icon_button(ui, "⟳", &redo_tip, self.editor.can_redo()).clicked() { self.editor.redo(); }
-                    ui.separator();
-                    if widgets::tool_button(ui, "✂", "Split", "Split at the playhead (S)", true).on_hover_text("Split at the playhead (S)").clicked() {
-                        self.editor.split_at_playhead();
-                    }
-                    let has = self.editor.selection.is_some();
-                    if widgets::tool_button(ui, "🗑", "Delete", "Delete the selected clip (Delete)", has).on_hover_text("Delete the selected clip (Delete)").clicked() {
-                        self.editor.delete_selection(false);
-                    }
-                    if widgets::tool_button(ui, "⚑", "Marker", "Add a marker at the playhead (M)", true).on_hover_text("Add a marker at the playhead (M)").clicked() {
-                        self.editor.add_marker();
-                    }
-                    ui.separator();
-                    if widgets::tool_button(ui, "+", "Video track", "Add a video track", true).clicked() { self.editor.add_track(TrackKind::Video); }
-                    if widgets::tool_button(ui, "+", "Audio track", "Add an audio track", true).clicked() { self.editor.add_track(TrackKind::Audio); }
-                });
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::TOUCH);
+            app_tile(ui);
+            let right_width = 2.0 * 96.0;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(2.0);
+                ui.label(RichText::new("Destinova Studio").font(theme::bold(17.0)).color(egui::Color32::WHITE));
+                let width = (ui.available_width() - right_width).clamp(80.0, 360.0);
+                let name = ui.add(egui::TextEdit::singleline(&mut self.name).frame(false).desired_width(width)
+                    .font(egui::FontId::proportional(13.0)).text_color(theme::TEXT_DIM).margin(egui::vec2(0.0, 1.0))
+                    .hint_text("Project name"));
+                name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
+                let name = name.on_hover_text("Click to rename the project");
+                if name.lost_focus() {
+                    self.editor.rename_project(&self.name);
+                    self.name = self.editor.project().name.clone();
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let layout = widgets::plain_button(ui, &format!("{}  Layout", icons::LAYOUT), "Put the panels back to their usual sizes", true)
+                    .on_hover_text("Put the panels back to their usual sizes");
+                if layout.clicked() {
+                    self.layout += 1;
+                    self.left_open = None;
+                    self.right_open = None;
+                }
+                back = widgets::plain_button(ui, &format!("{}  Projects", icons::FOLDER), "Back to the projects", true).clicked();
             });
         });
         back
+    }
+
+    fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1 };
+        let (clicked, fold) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects")], active, |ui| {
+            widgets::sized_icon_button(ui, icons::PANEL_LEFT_CLOSE, "Fold this panel", true, 32.0, 16.0).clicked()
+        });
+        match clicked {
+            Some(0) => self.left_tab = LeftTab::Project,
+            Some(_) => self.left_tab = LeftTab::Effects,
+            None => {}
+        }
+        if fold { self.left_open = Some(false); }
+        match self.left_tab {
+            LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_files(ctx); },
+            LeftTab::Effects => effects::ui(ui, &mut self.editor),
+        }
+    }
+
+    /// The left panel folded: buttons to open it on either tab, and Import.
+    fn left_strip(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.vertical_centered(|ui| {
+            let b = |ui: &mut egui::Ui, icon, label| widgets::sized_icon_button(ui, icon, label, true, theme::TOUCH, 18.0).clicked();
+            if b(ui, icons::PANEL_LEFT_OPEN, "Show the Project and Effects panel") { self.left_open = Some(true); }
+            if b(ui, icons::FILM, "Project media") { self.left_open = Some(true); self.left_tab = LeftTab::Project; }
+            if b(ui, icons::SPARKLES, "Effects and transitions") { self.left_open = Some(true); self.left_tab = LeftTab::Effects; }
+            if b(ui, icons::DOWNLOAD, "Import media (Ctrl+I)") { self.ask_for_files(ctx); }
+        });
+    }
+
+    /// The sequence panel: its header (with Marker and the zoom), the tools, and the timeline.
+    fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer, one_row: bool) {
+        let full = ui.max_rect();
+        let row = ui.horizontal(|ui| {
+            ui.set_min_height(widgets::HEADER_HEIGHT);
+            ui.label(RichText::new(icons::GRIP).size(16.0).color(theme::TEXT_DIM));
+            ui.add_space(4.0);
+            sequence_tab(ui);
+            let marker = widgets::flat_tool(ui, icons::BOOKMARK_PLUS, "Marker", "Add a marker at the playhead (M)", true, true, Some(theme::AMBER));
+            if marker.clicked() { self.editor.add_marker(); }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if one_row { self.export_button(ui); }
+                self.zoom(ui);
+                if one_row {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        self.tools(ui, ctx);
+                    });
+                }
+            });
+        });
+        let y = row.response.rect.max.y;
+        ui.painter().hline(full.x_range(), y, egui::Stroke::new(1.0_f32, theme::LINE));
+        if !one_row {
+            let row = ui.horizontal(|ui| {
+                ui.set_min_height(theme::TOUCH);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.export_button(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.tools(ui, ctx));
+                });
+            });
+            ui.painter().hline(full.x_range(), row.response.rect.max.y, egui::Stroke::new(1.0_f32, theme::LINE));
+        }
+        ui.add_space(1.0);
+        // The timeline reaches the panel's sides.
+        let mut rect = ui.available_rect_before_wrap();
+        rect.min.x = full.min.x - 9.0;
+        rect.max.x = full.max.x + 9.0;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.timeline.ui(&mut child, &mut self.editor, frames);
+        ui.advance_cursor_after_rect(rect);
+    }
+
+    fn export_button(&mut self, ui: &mut egui::Ui) {
+        let empty = self.editor.project().is_empty();
+        let r = widgets::flat_tool(ui, icons::SHARE, "Export", "Export the video (Ctrl+E)", !empty, true, Some(theme::ACCENT))
+            .on_hover_text("Export the video (Ctrl+E)")
+            .on_disabled_hover_text("Put something on the timeline to export it");
+        if r.clicked() { self.open_export(); }
+    }
+
+    /// − 50% +: the zoom, 100% showing the whole project.
+    fn zoom(&mut self, ui: &mut egui::Ui) {
+        let playhead = self.editor.playhead();
+        if widgets::sized_icon_button(ui, icons::PLUS, "Zoom in (+)", true, 36.0, 16.0).clicked() { self.timeline.zoom_around_playhead(1.5, playhead); }
+        let percent = self.timeline.zoom_percent();
+        ui.label(RichText::new(format!("{percent:.0}%")).size(13.0).color(theme::TEXT_DIM))
+            .on_hover_text("How far the timeline is zoomed in: 100% shows the whole project");
+        if widgets::sized_icon_button(ui, icons::MINUS, "Zoom out (−)", true, 36.0, 16.0).clicked() { self.timeline.zoom_around_playhead(1.0 / 1.5, playhead); }
+    }
+
+    /// The tools, as many with words as fit, then as icons, then the rest in a "…" menu.
+    fn tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let room = ui.available_width() - 8.0;
+        let gap = ui.spacing().item_spacing.x;
+        let width = |ui: &egui::Ui, tools: &[Tool], words: bool, more: bool| -> f32 {
+            let w: f32 = tools.iter().map(|t| widgets::flat_tool_width(ui, t.icon(), t.word(), words) + gap).sum();
+            w + if more { theme::ROW + gap } else { 0.0 }
+        };
+        // Try every tool with words, then as icons; then leave out the least important, one at a time.
+        let mut fit = (Tool::BY_IMPORTANCE.len(), false);
+        'search: for n in (0..=Tool::BY_IMPORTANCE.len()).rev() {
+            let kept: Vec<Tool> = Tool::IN_BAR.iter().copied().filter(|t| Tool::BY_IMPORTANCE[..n].contains(t)).collect();
+            for words in [true, false] {
+                if width(ui, &kept, words, n < Tool::BY_IMPORTANCE.len()) <= room { fit = (n, words); break 'search; }
+            }
+            fit = (n, false);
+        }
+        let (n, words) = fit;
+        let mut pressed: Option<(Tool, Option<TrackKind>)> = None;
+        for tool in Tool::IN_BAR.iter().copied().filter(|t| Tool::BY_IMPORTANCE[..n].contains(t)) {
+            let (enabled, why) = self.tool_state(tool);
+            if tool == Tool::Track {
+                let caption = if words { format!("{}  {}", tool.icon(), tool.word()) } else { tool.icon().to_string() };
+                let button = egui::Button::new(RichText::new(caption).size(14.0)).frame_when_inactive(false).min_size(egui::vec2(theme::ROW, theme::ROW));
+                let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                    if let Some(kind) = track_menu(ui) { pressed = Some((Tool::Track, Some(kind))); }
+                });
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tool.label()));
+                r.on_hover_text(tool.label());
+                continue;
+            }
+            let r = widgets::flat_tool(ui, tool.icon(), tool.word(), tool.label(), enabled, words, None);
+            let r = if let Some(why) = why { r.on_disabled_hover_text(why) } else { r };
+            if r.clicked() { pressed = Some((tool, None)); }
+        }
+        if n < Tool::BY_IMPORTANCE.len() {
+            let more = egui::Button::new(RichText::new(icons::MORE).size(16.0)).frame_when_inactive(false).min_size(egui::vec2(theme::ROW, theme::ROW));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                for tool in Tool::IN_BAR.iter().copied().filter(|t| !Tool::BY_IMPORTANCE[..n].contains(t)) {
+                    if tool == Tool::Track {
+                        if let Some(kind) = track_menu(ui) { pressed = Some((Tool::Track, Some(kind))); }
+                        continue;
+                    }
+                    let (enabled, why) = self.tool_state(tool);
+                    let r = ui.add_enabled(enabled, egui::Button::new(format!("{}  {}", tool.icon(), tool.label())));
+                    let r = if let Some(why) = why { r.on_disabled_hover_text(why) } else { r };
+                    if r.clicked() { pressed = Some((tool, None)); }
+                }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "More tools"));
+            r.on_hover_text("More tools");
+        }
+        match pressed {
+            Some((Tool::Media, _)) => self.ask_for_files(ctx),
+            Some((Tool::Split, _)) => self.editor.split_at_playhead(),
+            Some((Tool::Delete, _)) => self.editor.delete_selection(false),
+            Some((Tool::Ripple, _)) => self.editor.delete_selection(true),
+            Some((Tool::Track, Some(kind))) => self.editor.add_track(kind),
+            _ => {}
+        }
+    }
+
+    /// Whether a tool can be used now, and why not.
+    fn tool_state(&self, tool: Tool) -> (bool, Option<&'static str>) {
+        let has = self.editor.selection.is_some();
+        match tool {
+            Tool::Delete | Tool::Ripple if !has => (false, Some("Select a clip first")),
+            // Titles can't be added here yet, and voice-overs need the sound recorder.
+            Tool::Title | Tool::Voice => (false, Some(COMING_SOON)),
+            _ => (true, None),
+        }
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
@@ -169,8 +425,16 @@ impl EditorScreen {
                 let n = self.editor.importing();
                 ui.label(format!("Importing {n} file{}…", if n == 1 { "" } else { "s" }));
             }
-            if let Some(m) = self.editor.message() {
-                ui.label(RichText::new(&m.text).color(egui::Color32::from_rgb(255, 196, 92)));
+            match self.editor.message() {
+                Some(m) => { ui.add(egui::Label::new(RichText::new(&m.text).color(theme::AMBER)).truncate()); }
+                None => {
+                    let hint = if self.editor.project().is_empty() {
+                        "Import videos, sounds and pictures, or drop them on the window."
+                    } else {
+                        "Press Space to play. Drag clips to move them, their edges to trim."
+                    };
+                    ui.add(egui::Label::new(RichText::new(hint).color(theme::TEXT_DIM).size(13.0)).truncate());
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let s = &self.editor.project().settings;
@@ -239,6 +503,34 @@ impl EditorScreen {
         if export { self.open_export(); }
         if zoom != 0.0 { self.timeline.zoom_around_playhead(zoom, self.editor.playhead()); }
     }
+}
+
+/// The app's icon: a film strip on a small rounded tile.
+pub fn app_tile(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect(rect, 10, theme::RAISED, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(60, 80, 110)), egui::StrokeKind::Inside);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(20.0), theme::ACCENT);
+}
+
+/// "Main sequence": the one tab of the sequence panel, underlined.
+fn sequence_tab(ui: &mut egui::Ui) {
+    let font = theme::bold(14.0);
+    let galley = ui.painter().layout_no_wrap("Main sequence".into(), font, egui::Color32::WHITE);
+    let size = egui::vec2(galley.size().x + 26.0 + 20.0, widgets::HEADER_HEIGHT);
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter();
+    p.text(egui::pos2(rect.min.x + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, icons::FILM, egui::FontId::proportional(17.0), theme::ACCENT);
+    p.galley(egui::pos2(rect.min.x + 36.0, rect.center().y - galley.size().y / 2.0), galley, egui::Color32::WHITE);
+    p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - 2.0), rect.max), 1, theme::ACCENT);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, true, "Main sequence"));
+}
+
+fn track_menu(ui: &mut egui::Ui) -> Option<TrackKind> {
+    let mut kind = None;
+    if ui.button(format!("{}  Add a video track", icons::FILM)).clicked() { kind = Some(TrackKind::Video); }
+    if ui.button(format!("{}  Add an audio track", icons::WAVEFORM)).clicked() { kind = Some(TrackKind::Audio); }
+    kind
 }
 
 /// While files are dragged over the window.

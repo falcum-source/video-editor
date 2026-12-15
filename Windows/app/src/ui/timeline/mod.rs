@@ -7,7 +7,7 @@ pub mod geometry;
 mod thumbs;
 
 use super::media_bin::MediaDrag;
-use super::{theme, widgets};
+use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::FrameServer;
 use editor_core::{Id, MarkerColor, PlaceMode, Project, Time, TrackKind};
@@ -20,6 +20,8 @@ enum Drag {
     Scrub,
     Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time> },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
+    /// One of the selected clip's fade handles: the fade out when `out`, else the fade in.
+    Fade { clip: Id, out: bool },
     /// Pressed where nothing can be dragged.
     Nothing,
 }
@@ -52,13 +54,15 @@ pub struct Timeline {
     last_playhead: Time,
     /// The zoom is fitted to the project the first time it's shown.
     fitted: bool,
+    /// The zoom that shows the whole project: 100%.
+    fit_zoom: f64,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, snap_line: None, menu: None, marker_name: String::new(),
-            thumbs: Default::default(), files: Default::default(), last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false,
+            thumbs: Default::default(), files: Default::default(), last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0,
         }
     }
 }
@@ -91,12 +95,18 @@ impl Timeline {
         self.view.zoom_around(factor as f64, x);
     }
 
+    /// How far in the timeline is zoomed, 100 showing the whole project.
+    pub fn zoom_percent(&self) -> f64 { self.view.zoom / self.fit_zoom.max(1e-9) * 100.0 }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
         let whole = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(whole, Sense::click_and_drag());
         let areas = Areas::of(whole);
         self.view.x0 = areas.lanes.min.x;
         self.view.width = areas.lanes.width().max(1.0);
+        let mut fit = self.view;
+        fit.fit(editor.project().duration());
+        self.fit_zoom = fit.zoom;
         if !self.fitted && !editor.project().is_empty() {
             self.view.fit(editor.project().duration());
             self.fitted = true;
@@ -201,7 +211,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        if matches!(self.drag, Some(Drag::Move { .. }) | Some(Drag::Trim { .. })) && !editor.is_dragging() {
+        if matches!(self.drag, Some(Drag::Move { .. }) | Some(Drag::Trim { .. }) | Some(Drag::Fade { .. })) && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
         }
@@ -215,6 +225,7 @@ impl Timeline {
             match self.drag.take() {
                 Some(Drag::Move { .. }) => editor.end_drag("Move"),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
+                Some(Drag::Fade { .. }) => editor.end_drag("Fade"),
                 _ => {}
             }
             self.snap_line = None;
@@ -225,6 +236,10 @@ impl Timeline {
         let project = editor.project();
         let mut extra: Vec<Time> = project.markers.iter().map(|m| m.time).collect();
         extra.push(editor.playhead());
+        if let Some((clip, out)) = self.fade_handle_at(project, editor.selection, rows, areas, origin) {
+            editor.begin_drag();
+            return Drag::Fade { clip, out };
+        }
         match self.hit(project, rows, areas, origin) {
             Hit::Ruler { .. } => {
                 editor.pause();
@@ -285,8 +300,31 @@ impl Timeline {
                     editor.drag_update(|p| p.trim_end(clip, t, ripple).map(|_| ()))
                 };
             }
+            Drag::Fade { clip, out } => {
+                let Some(c) = editor.project().clip(*clip).cloned() else { return };
+                let t = rate.snap(at);
+                let (id, out) = (*clip, *out);
+                let fade = if out { c.end() - t } else { t - c.start };
+                let fade = Time(fade.0.clamp(0, c.duration.0));
+                let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
+            }
             Drag::Nothing => {}
         }
+    }
+
+    /// The selected clip's fade handle under the pointer, if any: (the clip, whether it is the fade out).
+    fn fade_handle_at(&self, project: &Project, selected: Option<Id>, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, bool)> {
+        let id = selected?;
+        let (t, _) = project.locate(id)?;
+        if project.tracks[t].locked { return None; }
+        let clip = project.clip(id)?;
+        let row = rows.iter().find(|r| r.track == t)?;
+        let top = areas.tracks.min.y + row.top - self.scroll_y;
+        let rect = Rect::from_min_max(egui::pos2(self.view.x(clip.start), top + 3.0), egui::pos2(self.view.x(clip.end()), top + row.height - 3.0));
+        if rect.width() < 40.0 || !areas.lanes.contains(pos) { return None; }
+        let (a, b) = draw::fade_handle_centres(&self.view, clip, rect);
+        let near = |c: Pos2| c.distance(pos) <= 10.0;
+        if near(b) { Some((id, true)) } else if near(a) { Some((id, false)) } else { None }
     }
 
     /// Dragging near the left or right edge scrolls the timeline along.
@@ -323,16 +361,16 @@ impl Timeline {
         match menu {
             MenuFor::Clip(id) => {
                 let Some(clip) = editor.project().clip(id).cloned() else { ui.close(); return };
-                if ui.button("✂  Split at the playhead").clicked() { editor.selection = Some(id); editor.split_at_playhead(); ui.close(); }
-                if ui.button("⎘  Duplicate").clicked() { editor.selection = Some(id); editor.duplicate_selection(); ui.close(); }
-                let detach = if clip.link_id.is_some() { Some("⛓  Unlink") } else if editor.project().plays_own_sound(&clip)
-                    && editor.project().locate(id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video) { Some("🔈  Detach audio") } else { None };
+                if ui.button(format!("{}  Split at the playhead", icons::SCISSORS)).clicked() { editor.selection = Some(id); editor.split_at_playhead(); ui.close(); }
+                if ui.button(format!("{}  Duplicate", icons::COPY)).clicked() { editor.selection = Some(id); editor.duplicate_selection(); ui.close(); }
+                let detach = if clip.link_id.is_some() { Some(format!("{}  Unlink", icons::UNLINK)) } else if editor.project().plays_own_sound(&clip)
+                    && editor.project().locate(id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video) { Some(format!("{}  Detach audio", icons::WAVEFORM)) } else { None };
                 if let Some(label) = detach {
                     if ui.button(label).clicked() { editor.selection = Some(id); editor.detach_or_unlink_selection(); ui.close(); }
                 }
                 ui.separator();
-                if ui.button("🗑  Delete").clicked() { editor.selection = Some(id); editor.delete_selection(false); ui.close(); }
-                if ui.button("⬅  Ripple delete").clicked() { editor.selection = Some(id); editor.delete_selection(true); ui.close(); }
+                if ui.button(format!("{}  Delete", icons::TRASH)).clicked() { editor.selection = Some(id); editor.delete_selection(false); ui.close(); }
+                if ui.button(format!("{}  Ripple delete", icons::RIPPLE)).clicked() { editor.selection = Some(id); editor.delete_selection(true); ui.close(); }
             }
             MenuFor::Marker(id) => {
                 let Some(marker) = editor.project().markers.iter().find(|m| m.id == id).cloned() else { ui.close(); return };
@@ -355,25 +393,26 @@ impl Timeline {
                     }
                 });
                 ui.separator();
-                if ui.button("🗑  Delete marker").clicked() { editor.remove_marker(id); ui.close(); }
+                if ui.button(format!("{}  Delete marker", icons::TRASH)).clicked() { editor.remove_marker(id); ui.close(); }
             }
             MenuFor::Track(id) => {
                 let Some(track) = editor.project().track(id).cloned() else { ui.close(); return };
                 ui.label(egui::RichText::new(&track.name).strong());
-                if ui.button("⬆  Move up").clicked() { editor.move_track(id, if track.kind == TrackKind::Video { 1 } else { -1 }); ui.close(); }
-                if ui.button("⬇  Move down").clicked() { editor.move_track(id, if track.kind == TrackKind::Video { -1 } else { 1 }); ui.close(); }
+                if ui.button(format!("{}  Move up", icons::ARROW_UP)).clicked() { editor.move_track(id, if track.kind == TrackKind::Video { 1 } else { -1 }); ui.close(); }
+                if ui.button(format!("{}  Move down", icons::ARROW_DOWN)).clicked() { editor.move_track(id, if track.kind == TrackKind::Video { -1 } else { 1 }); ui.close(); }
                 ui.separator();
-                if ui.button("🗑  Delete track").clicked() { editor.remove_track(id); ui.close(); }
+                if ui.button(format!("{}  Delete track", icons::TRASH)).clicked() { editor.remove_track(id); ui.close(); }
             }
             MenuFor::Empty => {
-                if ui.button("⚑  Add marker at the playhead").clicked() { editor.add_marker(); ui.close(); }
-                if ui.button("+  Add video track").clicked() { editor.add_track(TrackKind::Video); ui.close(); }
-                if ui.button("+  Add audio track").clicked() { editor.add_track(TrackKind::Audio); ui.close(); }
+                if ui.button(format!("{}  Add marker at the playhead", icons::BOOKMARK_PLUS)).clicked() { editor.add_marker(); ui.close(); }
+                if ui.button(format!("{}  Add video track", icons::FILM)).clicked() { editor.add_track(TrackKind::Video); ui.close(); }
+                if ui.button(format!("{}  Add audio track", icons::WAVEFORM)).clicked() { editor.add_track(TrackKind::Audio); ui.close(); }
             }
         }
     }
 
-    /// The track headers: name, hide or mute, lock. Real buttons over the painted timeline.
+    /// The track headers: the kind's icon, the track's name on a small badge, and its hide or mute and lock
+    /// buttons. Real buttons over the painted timeline.
     fn headers(&mut self, ui: &mut egui::Ui, editor: &mut Editor, rows: &[Row], areas: Areas) {
         let clip = areas.headers;
         for row in rows {
@@ -381,22 +420,40 @@ impl Timeline {
             let rect = Rect::from_min_size(egui::pos2(areas.whole.min.x, top), egui::vec2(geometry::HEADER_WIDTH, row.height));
             if !rect.intersects(clip) { continue; }
             let track = editor.project().tracks[row.track].clone();
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let audio = draw::audio_index(editor.project(), row.track);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.add(egui::Label::new(egui::RichText::new(&track.name).strong().size(13.0)).truncate());
+            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
+            child.label(egui::RichText::new(icon).size(17.0).color(theme::TEXT_DIM));
+            badge(&mut child, &track.name, draw::badge_colour(track.kind, audio));
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let size = 28.0;
-                if widgets::toggle(ui, "🔒", &format!("Lock {}", track.name), track.locked, size).clicked() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let size = 26.0;
+                let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
+                if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
                 }
                 if track.kind == TrackKind::Video {
-                    let (icon, label) = if track.hidden { ("🚫", format!("Show {}", track.name)) } else { ("👁", format!("Hide {}", track.name)) };
+                    let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.hidden, size).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
                 } else {
-                    let (icon, label) = if track.muted { ("🔇", format!("Unmute {}", track.name)) } else { ("🔈", format!("Mute {}", track.name)) };
+                    let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
                 }
             });
         }
     }
+}
+
+/// A track's name on a small coloured badge, in monospace ("V1", "A2").
+fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) {
+    let font = egui::FontId::monospace(12.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(44.0);
+    let galley = ui.painter().layout_job(job);
+    let size = egui::vec2(galley.size().x + 12.0, 22.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 4, colour);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
 }

@@ -2,7 +2,9 @@
 //! build uses.
 
 mod editor_screen;
+mod effects;
 mod export_dialog;
+mod icons;
 mod inspector;
 mod media_bin;
 mod preview;

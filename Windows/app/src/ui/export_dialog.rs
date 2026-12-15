@@ -1,7 +1,7 @@
 //! The Export window: size, frame rate, quality and format, then where to save; then the progress of the export,
 //! and what came of it. The export itself runs on a thread of its own (`crate::export`); this only shows it.
 
-use super::{theme, widgets};
+use super::{icons, theme, widgets};
 use crate::editor::{Editor, Waker};
 use crate::export::{Codec, ExportJob, ExportSettings, Quality};
 use crossbeam_channel::Receiver;
@@ -146,7 +146,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     let p = editor.project();
     let enabled = busy.is_none();
     let mut next = None;
-    ui.label(RichText::new("Export video").size(18.0).strong());
+    ui.label(RichText::new("Export video").font(theme::bold(19.0)).color(Color32::WHITE));
     ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(p.duration().as_seconds()))).color(theme::TEXT_DIM));
     ui.add_space(6.0);
 
@@ -189,7 +189,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let empty = p.is_empty();
-            let go = accent_button(ui, "Export…", "Choose where to save, then export", enabled && !empty)
+            let go = widgets::accent_button(ui, &format!("{}  Export…", icons::SHARE), "Choose where to save, then export", enabled && !empty)
                 .on_disabled_hover_text(if empty { "The timeline is empty" } else { "The Save window is open" });
             if go.clicked() {
                 let settings = choice.settings(p);
@@ -210,7 +210,7 @@ fn start(editor: &mut Editor, settings: ExportSettings, output: PathBuf) -> Stag
 
 fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, started: Instant, cancelling: &mut bool) {
     let p = job.progress();
-    ui.label(RichText::new(format!("Exporting “{}”", editor.project().name)).size(18.0).strong());
+    ui.label(RichText::new(format!("Exporting “{}”", editor.project().name)).font(theme::bold(19.0)).color(Color32::WHITE));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
     ui.add_space(12.0);
     ui.add(egui::ProgressBar::new(p).fill(theme::ACCENT).desired_height(10.0).corner_radius(5));
@@ -240,7 +240,7 @@ fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, 
 
 fn done(ui: &mut egui::Ui, output: &Path, missing: &[String]) -> Option<Option<Stage>> {
     let mut next = None;
-    ui.label(RichText::new("✔  Saved").size(18.0).strong().color(Color32::from_rgb(110, 210, 130)));
+    ui.label(RichText::new(format!("{}  Saved", icons::CHECK)).font(theme::bold(19.0)).color(Color32::from_rgb(110, 210, 130)));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
     if !missing.is_empty() {
         ui.add_space(10.0);
@@ -252,7 +252,7 @@ fn done(ui: &mut egui::Ui, output: &Path, missing: &[String]) -> Option<Option<S
     }
     ui.add_space(14.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if accent_button(ui, "Close", "Close", true).clicked() { next = Some(None); }
+        if widgets::accent_button(ui, "Close", "Close", true).clicked() { next = Some(None); }
         if cfg!(windows) && widgets::tool_button(ui, "", "Show in folder", "Show the video in File Explorer", true).clicked() {
             show_in_folder(output);
         }
@@ -262,7 +262,7 @@ fn done(ui: &mut egui::Ui, output: &Path, missing: &[String]) -> Option<Option<S
 
 fn failed(ui: &mut egui::Ui, message: &str) -> Option<Option<Stage>> {
     let mut next = None;
-    ui.label(RichText::new("The export didn't finish").size(18.0).strong().color(theme::DANGER));
+    ui.label(RichText::new(format!("{}  The export didn't finish", icons::ALERT)).font(theme::bold(19.0)).color(theme::DANGER));
     ui.add_space(4.0);
     ui.label(message);
     ui.add_space(14.0);
@@ -296,16 +296,6 @@ fn choice_button(ui: &mut egui::Ui, width: f32, selected: bool, title: &str, det
         .stroke(if selected { egui::Stroke::new(1.0_f32, theme::ACCENT) } else { egui::Stroke::NONE });
     let r = ui.add_enabled(enabled, button);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, label));
-    r
-}
-
-/// The button that goes ahead, in the accent colour.
-pub fn accent_button(ui: &mut egui::Ui, text: &str, label: &str, enabled: bool) -> egui::Response {
-    let button = egui::Button::new(RichText::new(text).size(14.0).color(Color32::WHITE))
-        .fill(theme::ACCENT)
-        .min_size(egui::vec2(theme::TOUCH * 2.2, theme::TOUCH));
-    let r = ui.add_enabled(enabled, button);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     r
 }
 
