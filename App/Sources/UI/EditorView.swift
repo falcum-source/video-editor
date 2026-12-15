@@ -4,6 +4,10 @@ import SwiftUI
 struct EditorView: View {
     @ObservedObject var model: EditorModel
     let showProjects: () -> Void
+    @EnvironmentObject private var controlWindows: EffectWindowStore
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.openWindow) private var openWindow
+    @State private var controlWindowID = UUID()
     @Environment(\.scenePhase) private var phase
 
     @State private var showVoiceOver = false
@@ -113,6 +117,11 @@ struct EditorView: View {
         }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
+        }
+        .onDisappear { controlWindows.disconnect(controlWindowID) }
+        .onChange(of: ObjectIdentifier(model)) { _, _ in
+            controlWindows.disconnect(controlWindowID)
+            controlWindowID = UUID()
         }
         .preferredColorScheme(.dark)
         .sheet(item: $cut) { cut in
@@ -321,6 +330,13 @@ struct EditorView: View {
                 }
             ))
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
+            if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
+                Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
+                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask)
+                    openWindow(value: controlWindowID)
+                }
+                .disabled(cannotLeaveProject)
+            }
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
             Picker("Preview size", selection: $monitorPercent) {

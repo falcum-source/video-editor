@@ -3,10 +3,19 @@ import SwiftUI
 
 @main
 struct DestinovaStudioApp: App {
+    @StateObject private var controlWindows = EffectWindowStore()
+
     var body: some Scene {
         WindowGroup {
             EditorRoot()
+                .environmentObject(controlWindows)
                 .preferredColorScheme(.dark)
+        }
+        WindowGroup("Effect Controls", for: UUID.self) { id in
+            EffectControlsWindow(id: id.wrappedValue, store: controlWindows)
+                .preferredColorScheme(.dark)
+                .tint(Color(red: 0.49, green: 0.75, blue: 1))
+                .buttonBorderShape(.roundedRectangle(radius: 5))
         }
     }
 }
