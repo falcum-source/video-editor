@@ -1,7 +1,7 @@
 //! The Project panel: the project's media in bins (folders), smart bins (saved searches), with colour labels,
 //! ratings and flags, a search, subclips and "Remove unused media". The rules are the core's (editor_core::bins);
-//! every change is one undo step. Double-click an item, or drag it onto the timeline, to place it; drag an item
-//! onto a bin to move it there; double-click a bin to open it.
+//! every change is one undo step. Double-click a file to open it in the Source monitor (a subclip is placed), or
+//! drag it onto the timeline to place it; drag an item onto a bin to move it there; double-click a bin to open it.
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -33,6 +33,8 @@ pub struct MediaBin {
     /// An item or bin being renamed, and the name typed so far.
     renaming: Option<(Id, String)>,
     draft: Option<SmartDraft>,
+    /// Double-clicked media: to open in the Source monitor (the editor screen takes it).
+    pub opened: Option<Id>,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -187,7 +189,10 @@ impl MediaBin {
             }
         });
         if let Some((bin, smart)) = enter { self.bin = bin; self.smart = smart; self.filter.clear(); }
-        if let Some(id) = place { editor.place_media(id, None, None); }
+        // A media file opens in the Source monitor; a subclip (already a chosen part) is placed.
+        if let Some(id) = place {
+            if editor.project().media_item(id).is_some() { self.opened = Some(id); } else { editor.place_media(id, None, None); }
+        }
         self.smart_window(ui.ctx(), editor);
         import
     }

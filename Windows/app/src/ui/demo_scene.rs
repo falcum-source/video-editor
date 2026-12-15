@@ -2,7 +2,8 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
+//! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
+//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
 
@@ -40,8 +41,6 @@ pub struct Scene {
     pub multicam_view: bool,
     /// "key-lines": the timeline shows keyframe lines over its clips.
     pub key_lines: bool,
-    /// "attributes": this clip is copied, and the Paste attributes window opens.
-    pub copy_clip: Option<Id>,
 }
 
 pub fn apply(editor: &mut Editor) -> Scene {
@@ -122,19 +121,6 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 if let Some(&second) = ids.get(1) { p.set_label(Some(MediaLabel::Cerulean), &[second]).map_err(|e| e.to_string())?; }
                 Ok(())
             });
-        }
-        "attributes" => {
-            // The first video clip has some settings; it is copied and the next video clip is selected.
-            let Some((clip, _)) = first_video else { return scene };
-            editor.edit("Demo", |p| {
-                looks::set_clip_value(p, ClipProperty::Opacity, clip, 0.6, Time::ZERO)?;
-                looks::set_clip_value(p, ClipProperty::Scale, clip, 1.3, Time::ZERO)?;
-                p.adjust(clip, |c| c.fade_in = Time::seconds(0.5))
-            });
-            scene.copy_clip = Some(clip);
-            let other = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
-                .find(|c| c.id != clip && c.title.is_none()).map(|c| c.id);
-            editor.selection = other;
         }
         "graphic" => {
             let mut placed = vec![];

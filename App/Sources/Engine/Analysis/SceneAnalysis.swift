@@ -52,29 +52,32 @@ enum SceneAnalysis {
 final class SceneLibrary {
     static let shared = SceneLibrary()
 
-    private var signals: [UUID: SceneSignal] = [:]
+    private var signals: [URL: SceneSignal] = [:]
 
     static func fileName(_ mediaID: UUID) -> String { "scenes-\(mediaID.uuidString).json" }
 
     /// The signal read for a media file, if any (memory first, else its file in `folder`).
     func signal(for mediaID: UUID, in folder: URL) -> SceneSignal? {
-        if let known = signals[mediaID] { return known }
         let url = folder.appendingPathComponent(SceneLibrary.fileName(mediaID))
+        if let known = signals[url] { return known }
         guard let data = try? Data(contentsOf: url),
               let signal = try? JSONDecoder().decode(SceneSignal.self, from: data),
               signal.format <= SceneSignal.currentFormat, signal.mediaID == mediaID else { return nil }
-        signals[mediaID] = signal
+        signals[url] = signal
         return signal
     }
 
     /// Keeps a signal (in place of an older one of the same media) and writes it to `folder`.
     func save(_ signal: SceneSignal, in folder: URL) throws {
-        signals[signal.mediaID] = signal
+        signals[folder.appendingPathComponent(Self.fileName(signal.mediaID))] = signal
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(signal)
         try data.write(to: folder.appendingPathComponent(SceneLibrary.fileName(signal.mediaID)), options: .atomic)
     }
 
     /// Forgets what is in memory (the files stay).
-    func forget(_ mediaID: UUID) { signals[mediaID] = nil }
+    func forget(_ mediaID: UUID) {
+        let file = Self.fileName(mediaID)
+        signals = signals.filter { $0.key.lastPathComponent != file }
+    }
 }

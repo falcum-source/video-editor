@@ -3,6 +3,9 @@ import SwiftUI
 struct PanelWorkspace<Content: View>: View {
     @Binding var arrangement: PanelArrangement
     let layout: PanelLayout
+    @Binding var monitorPercent: Int
+    @Binding var browserPercent: Int
+    let resizingEnabled: Bool
     let restore: () -> Void
     @ViewBuilder let content: (EditorPane) -> Content
 
@@ -30,6 +33,10 @@ struct PanelWorkspace<Content: View>: View {
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.minY + 22)
                 }
+            }
+            if resizingEnabled {
+                PanelDividers(layout: layout, panels: arrangement, monitorPercent: $monitorPercent,
+                              browserPercent: $browserPercent)
             }
             ForEach(arrangement.windows, id: \.self) { pane in
                 FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, restore: restore) {

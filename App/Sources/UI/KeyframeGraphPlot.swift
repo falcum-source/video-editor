@@ -9,6 +9,7 @@ struct KeyframeGraphPlot: View {
     let graph: KeyframeGraph
     let speed: Bool
     @Binding var selection: EditorCore.Time?
+    @Binding var seekTime: EditorCore.Time?
 
     private struct Grab {
         let axes: GraphAxes
@@ -38,10 +39,12 @@ struct KeyframeGraphPlot: View {
             .onTapGesture(coordinateSpace: .local) { location in
                 guard !model.isDragging else { return }
                 let hit = GraphHit.nearest(location, in: targets)
-                if let hit { selection = hit.key.time }
+                selection = hit?.key.time
                 model.player.pause()
                 let time = hit?.key.time ?? axes.time(location.x)
-                model.editorSeek(model.project.settings.frameRate.snap(time).clamped(range.start, range.end))
+                let destination = model.project.settings.frameRate.snap(time).clamped(range.start, range.end)
+                seekTime = destination
+                model.editorSeek(destination)
             }
             .gesture(DragGesture(minimumDistance: 5)
                 .updating($dragging) { _, active, _ in active = true }
@@ -67,7 +70,10 @@ struct KeyframeGraphPlot: View {
                 if speed || graph.showsPathDistance {
                     let step = model.project.settings.frameRate.frame.scaled(by: sign)
                     model.player.pause()
-                    model.editorSeek((model.player.time + step).clamped(range.start, range.end))
+                    let destination = (model.player.time + step).clamped(range.start, range.end)
+                    selection = nil
+                    seekTime = destination
+                    model.editorSeek(destination)
                 } else {
                     nudge(value: sign * axes.span / 100)
                 }

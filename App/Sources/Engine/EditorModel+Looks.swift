@@ -33,7 +33,7 @@ extension EditorModel {
     func canHaveTransition(_ clipID: UUID) -> Bool {
         for track in project.tracks {
             guard let i = track.clips.firstIndex(where: { $0.id == clipID }) else { continue }
-            return i > 0 && track.clips[i - 1].end == track.clips[i].start && !track.locked
+            return track.acceptsIncomingTransition(at: i)
         }
         return false
     }

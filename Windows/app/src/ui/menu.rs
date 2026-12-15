@@ -1,4 +1,4 @@
-//! The menu bar along the top of the window: File, Edit, Clip, Sequence, View and Help. Every item shows its
+//! The menu bar along the top of the window: File, Edit, Clip, Sequence, View, Window and Help. Every item shows its
 //! shortcut (from `shortcuts`), is greyed out when it can't be used now, and gives back the same `Action` the
 //! buttons, keys and right-click menus use, so each command is carried out in one place.
 
@@ -15,6 +15,9 @@ pub struct MenuState {
     pub checked: HashMap<Action, bool>,
     pub labels: HashMap<Action, String>,
     pub quality: Option<PreviewQuality>,
+    /// Window → Workspaces: every workspace's name, and the one in use.
+    pub workspaces: Vec<String>,
+    pub workspace: usize,
 }
 
 /// What was chosen in the menus.
@@ -22,6 +25,8 @@ pub struct MenuState {
 pub enum Chosen {
     Action(Action),
     Quality(PreviewQuality),
+    /// A workspace, by its place in `MenuState::workspaces`.
+    Workspace(usize),
 }
 
 impl MenuState {
@@ -56,17 +61,19 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(CloseProject), None, Some(Exit)], o));
-        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
-            Some(PasteAttributes), Some(RemoveAttributes), None, Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
+            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(CloseProject), None, Some(Exit)], o));
+        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteAttributes), Some(RemoveAttributes), None,
+            Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
-            Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(GroupClips), Some(UngroupClips), None, Some(DetachAudio), Some(Unlink), None,
+            Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
             Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), None, Some(AutoCaptions), Some(Stabilize),
-            Some(TrackObject), Some(ReverseClip)], o));
+            Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), None, Some(Group), Some(Ungroup),
+            Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
-            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut),
-                Some(ClearInOut), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
+                Some(ClearInOut), Some(Lift), Some(Extract), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
@@ -76,8 +83,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
-            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleControlsPanel), Some(ShowCaptions), Some(ShowProxies),
-                Some(TogglePlaybackStats)], o);
+            items(ui, s, &[Some(TogglePlaybackStats)], o);
             if let Some(current) = s.quality {
                 ui.menu_button("Preview quality", |ui| {
                     ui.set_min_width(140.0);
@@ -86,9 +92,25 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                     }
                 });
             }
-            items(ui, s, &[None, Some(ResetLayout), Some(FullScreen)], o);
+            items(ui, s, &[None, Some(FullScreen)], o);
         });
-        ui.menu_button("Window", |ui| items(ui, s, &[Some(ToggleMixer), Some(ToggleMulticamView)], o));
+        ui.menu_button("Window", |ui| {
+            ui.set_min_width(300.0);
+            ui.menu_button("Workspaces", |ui| {
+                ui.set_min_width(260.0);
+                let built_in = [(WorkspaceEditing, "Editing"), (WorkspaceColor, "Color"), (WorkspaceAudio, "Audio"), (WorkspaceEffects, "Effects")];
+                for (i, name) in s.workspaces.iter().enumerate() {
+                    let keys = built_in.iter().find(|(_, n)| n == name).map(|(a, _)| shortcuts::text(*a)).unwrap_or_default();
+                    if widgets::menu_check(ui, name, &keys, i == s.workspace) { *o = Some(Chosen::Workspace(i)); }
+                }
+                items(ui, s, &[None, Some(ResetLayout), Some(SaveWorkspace)], o);
+            });
+            ui.separator();
+            // The panels, as Premiere lists them; ticked when they show in front.
+            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
+                Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
+                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
+        });
         ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
@@ -98,11 +120,11 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
 pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     use Action::*;
     let mut s = MenuState::default();
-    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
+    for a in [NewProject, OpenProject, ImportProject, OpenArchive, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
+        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), Some(OpenArchive), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
         ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
@@ -111,7 +133,20 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
 
 /// The frame of the menu bar: the window's darkest colour, a line under it.
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 4, right: 8, top: 1, bottom: 1 })
+    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 2, bottom: 0 })
+}
+
+/// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.
+pub fn app_mark(ui: &mut egui::Ui) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS + 1, theme::ACCENT_DIM);
+    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Destinova Studio"));
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE));
+    ui.add_space(10.0);
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {

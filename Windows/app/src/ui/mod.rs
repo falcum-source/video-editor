@@ -1,11 +1,14 @@
 //! Everything on screen. `StudioApp` is the window: the projects screen or the editor, and the screenshot mode the
 //! build uses.
 
+mod archive_dialog;
 mod clipboard;
+mod command_palette;
 mod color;
 mod curve_editor;
 mod editor_screen;
 mod demo_scene;
+mod dock;
 mod effects;
 mod export_dialog;
 mod icons;
@@ -16,7 +19,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-mod attributes_dialog; mod detect; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+mod detect; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
 mod preferences;
 mod preview;
@@ -31,7 +34,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod proxies; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod clip_tools; mod relink; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};

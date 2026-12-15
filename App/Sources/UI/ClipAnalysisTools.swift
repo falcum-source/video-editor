@@ -134,7 +134,19 @@ struct HighlightPanel: View {
     @ObservedObject var progress: HighlightProgress
     let close: () -> Void
     @State private var options = HighlightOptions()
-    @State private var found: [Highlight]?
+    @State private var signals: HighlightSignals?
+    @State private var review: HighlightReview?
+    @State private var scored: HighlightOptions?
+    @State private var omitted = Set<Time>()
+    @State private var phrases = ""
+    @State private var showCues = false
+    @State private var fade: Double = 0.5
+    @State private var scanID = UUID()
+
+    private struct Request: Equatable {
+        let options: HighlightOptions
+        let scanID: UUID
+    }
     @State private var running = false
 
     var body: some View {
@@ -144,15 +156,19 @@ struct HighlightPanel: View {
                 if running {
                     ProgressView(progress.phase?.title ?? "Reading clip", value: progress.fraction)
                     Button("Cancel") { model.cancelHighlights() }.frame(minHeight: 44)
-                } else if let found {
-                    results(found)
+                } else if signals != nil {
+                    if scored == options, let review {
+                        results(review)
+                    } else { ProgressView("Ranking moments") }
                 } else {
                     Button {
                         running = true
                         Task { @MainActor in
-                            found = await model.findHighlights(inClip: clip.id, options: options)
+                            model.player.pause()
+                            signals = await model.highlightSignals(of: clip.mediaID, options: options)
+                            scanID = UUID()
                             running = false
-                            if found == nil, model.message != nil { close() }
+                            if signals == nil, model.message != nil { close() }
                         }
                     } label: {
                         Text("Analyse clip").frame(maxWidth: .infinity, minHeight: 44)
@@ -169,12 +185,28 @@ struct HighlightPanel: View {
         .navigationBarBackButtonHidden(running)
         .interactiveDismissDisabled(running)
         .onChange(of: options) { previous, next in
-            guard found != nil else { return }
-            if previous.region != next.region {
-                found = nil
-            } else {
-                found = model.highlights(inMedia: clip.mediaID, options: next, within: clip.sourceRange)
+            if previous.region != next.region || previous.voiceStream != next.voiceStream ||
+                previous.readPicture != next.readPicture {
+                signals = nil
+                review = nil
+                scored = nil
             }
+        }
+        .task(id: Request(options: options, scanID: scanID)) {
+            guard let signals else { return }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            let words = model.transcript(of: clip.mediaID)?.words ?? []
+            let rate = model.project.settings.frameRate
+            let settings = options
+            let range = clip.sourceRange
+            let result = await Task.detached(priority: .userInitiated) {
+                HighlightReview(signals: signals, words: words, options: settings, range: range, rate: rate)
+            }.value
+            guard !Task.isCancelled else { return }
+            omitted.formIntersection(result.items.map(\.peak))
+            review = result
+            scored = settings
         }
     }
 
@@ -190,12 +222,52 @@ struct HighlightPanel: View {
                 }.labelsHidden().frame(minHeight: 44)
             }
         }
+        let streams = model.audioStreams(of: clip.mediaID)
+        if streams.count > 1 {
+            Picker("Voice track", selection: $options.voiceStream) {
+                Text("Automatic (last track)").tag(nil as Int?)
+                ForEach(streams, id: \.index) { stream in
+                    Text(stream.label).tag(Optional(stream.index))
+                }
+            }.frame(minHeight: 44)
+        }
         let settings = options.settings
         slider("Count", Double(settings.maxCount ?? 10), 1...50) { options.settings.maxCount = Int($0) }
         slider("Threshold", (settings.threshold ?? -0.01) * 100, -1...100,
                suffix: "%", automatic: settings.threshold == nil) { options.settings.threshold = $0 < 0 ? nil : $0 / 100 }
         slider("Before", settings.padBefore.seconds, 0...30, suffix: " s") { options.settings.padBefore = Time(seconds: $0) }
         slider("After", settings.padAfter.seconds, 0...30, suffix: " s") { options.settings.padAfter = Time(seconds: $0) }
+        DisclosureGroup("What to look for", isExpanded: $showCues) {
+            if model.project.mediaItem(clip.mediaID)?.kind == .video && options.region == nil {
+                Toggle("Scan video for motion", isOn: $options.readPicture)
+                Text("Reads the whole recording. Existing motion analysis is reused.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if model.transcript(of: clip.mediaID) != nil {
+                TextField("Extra phrases, separated by commas", text: $phrases)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: phrases) { _, value in options.setPhrases(value) }
+            } else {
+                Text("Transcribe this file to include spoken phrases.").font(.caption)
+            }
+            ForEach(HighlightCue.allCases, id: \.self) { cue in
+                if available(cue) {
+                    slider(cue.title, options.weights[cue] * 100, 0...200, suffix: "%") {
+                        options.weights[cue] = $0 / 100
+                    }
+                }
+            }
+            Button("Reset cues") { options.weights = .standard; phrases = "" }.frame(minHeight: 44)
+        }.padding(.vertical, 8)
+    }
+
+    private func available(_ cue: HighlightCue) -> Bool {
+        switch cue {
+        case .region: return options.region != nil
+        case .keywords: return model.transcript(of: clip.mediaID) != nil
+        case .motion: return model.project.mediaItem(clip.mediaID)?.kind == .video
+        default: return model.project.mediaItem(clip.mediaID)?.hasAudio == true
+        }
     }
 
     private func slider(_ label: String, _ value: Double, _ range: ClosedRange<Double>, suffix: String = "",
@@ -209,10 +281,31 @@ struct HighlightPanel: View {
         }.frame(minHeight: 44)
     }
 
-    @ViewBuilder private func results(_ items: [Highlight]) -> some View {
-        if items.isEmpty {
+    @ViewBuilder private func results(_ result: HighlightReview) -> some View {
+        let items = result.items.filter { !omitted.contains($0.peak) }
+        let rate = model.project.settings.frameRate
+        let valid = model.project.clip(clip.id) == clip
+        Canvas { context, size in
+            let step = size.width / CGFloat(max(1, result.bars.count))
+            for (index, score) in result.bars.enumerated() {
+                let height = max(1, CGFloat(score) * size.height)
+                let rect = CGRect(x: CGFloat(index) * step, y: size.height - height,
+                                  width: max(1, step - 1), height: height)
+                context.fill(Path(rect), with: .color(Studio.sky))
+            }
+        }
+        .frame(height: 44)
+        .accessibilityLabel("Highlight scores in source order")
+        if !valid {
+            Text("This clip changed. Reopen Find highlights.")
+        } else if result.items.isEmpty {
             Text("No highlights. Lower the threshold to try again.")
         } else {
+            Picker("Sequence crossfade", selection: $fade) {
+                Text("Cut").tag(0.0)
+                Text("0.5 s").tag(0.5)
+                Text("1 s").tag(1.0)
+            }.pickerStyle(.segmented).frame(minHeight: 44)
             Menu {
                 Button("Add markers") {
                     model.addHighlightMarkers(items, mediaID: clip.mediaID, clipID: clip.id)
@@ -223,20 +316,36 @@ struct HighlightPanel: View {
                     close()
                 }
                 Button("Assemble new sequence") {
-                    model.assembleHighlights(items, mediaID: clip.mediaID, open: true)
+                    model.assembleHighlights(items, mediaID: clip.mediaID, crossfade: Time(seconds: fade), open: true)
                     close()
                 }
             } label: {
                 Label("Use \(items.count) highlights", systemImage: "chevron.down")
                     .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent)
-            ForEach(items.indices, id: \.self) { i in
+            }.buttonStyle(.borderedProminent).disabled(items.isEmpty)
+            ForEach(result.items, id: \.peak) { item in
                 Divider()
                 HStack {
-                    Text("\(items[i].range.start.seconds, specifier: "%.1f") s").monospacedDigit()
-                    Text(items[i].summary).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(items[i].score, format: .percent.precision(.fractionLength(0)))
+                    let included = !omitted.contains(item.peak)
+                    Button {
+                        if included { omitted.insert(item.peak) } else { omitted.remove(item.peak) }
+                    } label: {
+                        Image(systemName: included ? "checkmark.circle.fill" : "circle")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(included ? "Exclude highlight" : "Include highlight")
+                    let time = HighlightReview.jump(item, clip: clip, rate: rate)
+                    Button {
+                        model.player.pause()
+                        model.player.seek(to: time)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(rate.timecode(time)).monospacedDigit()
+                            Text(item.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }.accessibilityHint("Jump to this moment on the timeline")
+                    Text(item.score, format: .percent.precision(.fractionLength(0)))
                 }
             }
         }

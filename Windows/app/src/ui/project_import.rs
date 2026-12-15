@@ -281,7 +281,7 @@ fn hour_before(project: &Project, id: Id) -> Time {
 }
 
 /// Copies a found file into the project's media folder and reads what it is (as importing media does).
-fn copy_in(file: &Path, media: &Path) -> Result<MediaItem, String> {
+pub(super) fn copy_in(file: &Path, media: &Path) -> Result<MediaItem, String> {
     let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the file".into());
     let probe = crate::media::probe(file).map_err(|e| format!("Couldn't open {shown}: {e}"))?;
     std::fs::create_dir_all(media).map_err(|e| store::friendly(&format!("Couldn't add {shown}"), &e))?;

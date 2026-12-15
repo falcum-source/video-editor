@@ -3115,6 +3115,25 @@ or `model.makeSubclips(...)`.
   time and track); multi-select with Edit mode or ⌘/⇧-click on iPad.
 - **Source viewer:** opens a subclip at its `sourceRange`, its marks passed as `marks` to `sourceEditItem`.
 
+## Speaker detection and microphone selection
+
+In Auto captions, choose **Detect speakers**. For recordings with multiple sound tracks and no saved words,
+**Microphones** lets you select one or more tracks per file. Automatic prefers named voice tracks, then mono
+tracks alongside stereo, then the whole mix. A mic on its own track gives the detector better evidence than
+a single mix. A shared mic, similar voices and people speaking together can still lead to wrong or missing
+labels. Review the unlabelled passages in **Layout → Transcript → Speakers** before exporting.
+
+`EditorModel.detectTimelineSpeakers(locale:microphones:)` takes a media UUID to zero-based stream set map.
+Omit a file for Automatic. The app verifies the selected tracks and uses them for both recognition and
+voice analysis. Speaker recognition runs on device. It uses short-lived acoustic readings, without saving
+voiceprints. An existing transcript keeps its corrected words and source tracks. If no voice can be
+distinguished, newly recognized words remain available for review without generating a caption track.
+Correcting a selection across recordings checks all affected files before publishing the changes.
+
+The optional keys `sourceAudioStreams` and `microphoneChoiceConfirmed` in the transcript JSON record the
+recognition route and whether the editor explicitly chose it. Older transcripts use Automatic. Preserve
+these keys when editing text or names. A replacement recording requires a fresh transcript.
+
 ## Auto censor
 
 Open **Transcript → Auto censor** or run `audio.autoCensor`. Transcribe first. Review the timeline or selected
@@ -3122,8 +3141,11 @@ sound clip, audition hits, and choose Bleep, Mute, Reverse, Project sound or Ski
 by commas. The pitch in Hz and linear level control bleeps. Level also controls sampled sounds. Mask keeps the first letter. Hide replaces every
 letter with a star. Only matching timed captions are updated.
 
-`Project.censorHits(_:cleanup:clipID:)` uses the project's transcript mapping and caption dictionaries. Multi-stream
-files use likely voice streams only, skipping uncertain layouts. `EditorModel.autoCensor(_:cleanup:pitch:level:blur:custom:removing:reviewed:reviewedFiles:)`
+`Project.censorHits(_:cleanup:clipID:sourceStreams:)` uses the transcript mapping and caption dictionaries.
+Pass the same confirmed stream map to `censorStreams`, `previousCensors` and `autoCensor`. A confirmed route
+limits edits to the chosen tracks that the clip plays. An empty, repeated or out-of-range index list skips
+the entire route. Without confirmation, multi-stream files use likely voice tracks and skip uncertain layouts.
+`EditorModel.autoCensor(_:cleanup:pitch:level:blur:custom:removing:reviewed:reviewedFiles:sourceStreams:)`
 commits the reviewed changes together. Each optional `Clip.censors` entry stores a source range in flicks, stream
 index, sound (bleep, mute, reverse or custom), pitch and level. The audio tap fades over 3 ms at each edge before clip effects.
 Mouth blur requires one visible face and linked picture. Vision outer-lip landmarks drive standard tracked blur

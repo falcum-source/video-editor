@@ -253,3 +253,18 @@ fn render_cache_names_change_with_the_color_pipeline() {
     assert_ne!(mapped_name.as_deref(), Some(sdr.as_str()));
     assert_ne!(mapped_name, hdr);
 }
+
+#[test]
+fn the_projects_range_is_set_and_saved_as_swift_does() {
+    let mut p = Project::new("HDR");
+    assert_eq!(p.settings.dynamic_range, ProjectDynamicRange::Sdr);
+    assert!(!p.encode().contains("dynamicRange"));
+    assert!(p.set_dynamic_range(ProjectDynamicRange::Hlg));
+    assert!(!p.set_dynamic_range(ProjectDynamicRange::Hlg));
+    let text = p.encode();
+    assert!(text.contains("\"dynamicRange\":\"hlg\"") && text.contains("\"dynamicRangeChosen\":true"), "{text}");
+    let back = Project::decode(&text).unwrap();
+    assert_eq!(back.settings.dynamic_range, ProjectDynamicRange::Hlg);
+    // The model's name for it is the same type.
+    let _: editor_core::model::DynamicRange = ProjectDynamicRange::Pq;
+}

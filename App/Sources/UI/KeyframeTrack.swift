@@ -42,7 +42,11 @@ enum KeyframeTrack {
 
     // Called at playback rate. Inspect only the neighbours of the playhead in the sorted source keys.
     func neighbours(in clip: Clip, at time: Time, project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
-        Self.neighbours(keys(in: clip), in: clip, at: time, project: project)
+        // The two position channels share their times and use X for timing along a motion path.
+        if case .property(.y) = self, clip.keyframes.motionPath != nil {
+            return Self.neighbours(clip.keyframes.x, in: clip, at: time, project: project)
+        }
+        return Self.neighbours(keys(in: clip), in: clip, at: time, project: project)
     }
 
     static func neighbours(_ keys: [Keyframe], in clip: Clip, at time: Time,
@@ -55,11 +59,16 @@ enum KeyframeTrack {
             if keys[middle].time < source { low = middle + 1 } else { high = middle }
         }
         let current = [low - 1, low].first {
-            keys.indices.contains($0) && project.hasKeyframe([keys[$0]], of: clip, at: time)
+            keys.indices.contains($0) && (clip.start...clip.end).contains(time)
+                && Self.position(keys[$0], in: clip) != nil
+                && project.hasKeyframe([keys[$0]], of: clip, at: time)
         }
         func adjacent(from index: Int, by step: Int) -> Time? {
             var i = index
             while keys.indices.contains(i) {
+                // Stop at the trim instead of walking every hidden tracking key each frame.
+                if step < 0 && keys[i].time < clip.sourceStart { return nil }
+                if step > 0 && keys[i].time > clip.sourceRange.end { return nil }
                 guard let position = Self.position(keys[i], in: clip) else { i += step; continue }
                 let frame = rate.snap(position)
                 if frame != time { return frame }
@@ -77,6 +86,12 @@ enum KeyframeTrack {
     static func position(_ key: Keyframe, in clip: Clip) -> Time? {
         guard clip.speed > 0, key.time >= clip.sourceStart, key.time <= clip.sourceRange.end else { return nil }
         return clip.timelineTime(atSource: key.time)
+    }
+
+    // Retiming and different settings can put multiple source keys on the same display frame.
+    static func destinations(_ times: some Sequence<Time>, in clip: Clip, rate: FrameRate) -> [Time] {
+        let visible = clip.start...clip.end
+        return Set(times.filter(visible.contains).map(rate.snap).filter(visible.contains)).sorted()
     }
 
     static func positions(in clip: Clip) -> Set<Time> {
