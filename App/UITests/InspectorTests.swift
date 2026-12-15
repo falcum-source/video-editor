@@ -24,6 +24,21 @@ final class InspectorTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
+        app.buttons["Effects"].tap()
+        app.buttons["Monochrome"].tap()
+        let reset = app.buttons["Reset Saturation"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        XCTAssertTrue(reset.isEnabled)
+        let colour = XCTAttachment(screenshot: app.screenshot())
+        colour.name = "Colour controls after Monochrome"
+        colour.lifetime = .keepAlways
+        add(colour)
+        reset.tap()
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertTrue(app.buttons["Reset Contrast"].isEnabled)
+        app.buttons["Reset all colour"].tap()
+        XCTAssertFalse(app.buttons["Reset Contrast"].isEnabled)
+
         let duplicate = app.buttons["Duplicate clip"]
         XCTAssertTrue(duplicate.exists)
         duplicate.tap()
