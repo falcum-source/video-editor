@@ -29,7 +29,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             lut.intensityKeyframes.set(at: try keyframeTime(clip, time), value: v, easing: nil,
-                                       tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                       tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].color.lut = lut
     }
@@ -68,7 +68,7 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         guard var lut = clip.color.lut else { return }
         lut.intensityKeyframes.remove(at: clip.sourceTime(at: settings.frameRate.snap(time)),
-                                      tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                      tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         tracks[at.track].clips[at.clip].color.lut = lut
     }
 
