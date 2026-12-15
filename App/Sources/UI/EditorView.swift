@@ -17,6 +17,7 @@ struct EditorView: View {
     }
 
     @State private var activeMask: UUID?
+    @State private var showRenderSettings = false
     @State private var tab = Tab.project
     @State private var cut: TransitionCut?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
@@ -103,6 +104,7 @@ struct EditorView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .sheet(isPresented: $showRenderSettings) { RenderSettings(model: model) }
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
                 MediaImportProgress(progress: model.galleryImport)
@@ -313,6 +315,11 @@ struct EditorView: View {
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(cannotLeaveProject)
             Divider()
+            Button("Render cache", systemImage: "film.stack") {
+                model.player.pause()
+                showRenderSettings = true
+            }
+            .disabled(cannotLeaveProject)
             Toggle("Show both effects panels", isOn: Binding(
                 get: { splitEffects },
                 set: { enabled in
