@@ -51,7 +51,7 @@ struct FloatingPanel<Content: View>: View {
     }
 
     private var title: some View {
-        Label(pane.rawValue, systemImage: "circle.grid.2x2.fill")
+        Label { Text(pane.rawValue) } icon: { WorkspaceGrip() }
             .font(.footnote.bold())
             .lineLimit(1)
             .padding(.leading, 10)

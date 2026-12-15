@@ -10,16 +10,9 @@ struct WorkspaceTab: View {
     var body: some View {
         HStack(spacing: 6) {
             if movable {
-                VStack(spacing: 2) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        HStack(spacing: 2) {
-                            Circle().frame(width: 2.5, height: 2.5)
-                            Circle().frame(width: 2.5, height: 2.5)
-                        }
-                    }
-                }
-                .foregroundStyle(selected ? Studio.sky : Studio.muted)
-                .accessibilityHidden(true)
+                WorkspaceGrip()
+                    .foregroundStyle(selected ? Studio.sky : Studio.muted)
+                    .accessibilityHidden(true)
             }
             if let compactSymbol {
                 Image(systemName: compactSymbol)
@@ -46,5 +39,18 @@ struct WorkspaceTab: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+    }
+}
+
+struct WorkspaceGrip: View {
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2) {
+                    Circle().frame(width: 2.5, height: 2.5)
+                    Circle().frame(width: 2.5, height: 2.5)
+                }
+            }
+        }
     }
 }

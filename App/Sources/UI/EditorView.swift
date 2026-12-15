@@ -252,7 +252,7 @@ struct EditorView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Back to projects")
-            .disabled(cannotLeaveProject || model.isDragging)
+            .disabled(cannotLeaveProject)
             Divider().frame(height: 18)
             Text(model.project.name)
                 .font(.subheadline.weight(.semibold))
@@ -440,7 +440,7 @@ struct EditorView: View {
                 }
             }
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(cannotLeaveProject || model.isDragging)
+                .disabled(cannotLeaveProject)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
                 get: { docked ? dockEffects : splitEffects },
