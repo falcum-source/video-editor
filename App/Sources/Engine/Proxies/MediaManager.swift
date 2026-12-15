@@ -49,6 +49,7 @@ final class MediaManager: ObservableObject {
     /// Ready proxies, opened: what the preview reads (`previewResolver`).
     private var proxies: [UUID: MediaLibrary.Loaded] = [:]
     private var queue: [UUID] = []
+    private var cacheGeneration = UUID()
     private var running: (id: UUID, flag: JobFlag)?
     private var optimizeFlags: [UUID: JobFlag] = [:]
     private var timingChecked: Set<UUID> = []
@@ -130,6 +131,7 @@ final class MediaManager: ObservableObject {
     /// Finds each video's finished proxy, or queues one where a partial one was left or the mode wants it; checks
     /// frame timing.
     private func consider(_ items: [MediaItem]) {
+        let generation = cacheGeneration
         let partials = Set(cacheFiles().filter(ProxyCacheKey.isPartial).compactMap(ProxyCacheKey.mediaID(of:)))
         for item in items where item.kind == .video {
             Task { @MainActor in
@@ -137,17 +139,17 @@ final class MediaManager: ObservableObject {
                       let traits = await ProxyMaker.traits(of: track) else { return }
                 guard media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
                 self.traits[item.id] = traits
-                if await openFinished(item) {
-                    checkTiming(item)
-                    return
-                }
+                checkTiming(item)
+                guard generation == cacheGeneration else { return }
+                if await openFinished(item) { return }
+                guard generation == cacheGeneration, !status(item.id).isBusy,
+                      media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
                 if partials.contains(item.id) {
                     removeCacheFiles(of: item.id, partialOnly: true)
                     if mode.usesProxies { enqueue(item.id) }
                 } else if ProxyPolicy.wantsProxy(traits, mode: mode) {
                     enqueue(item.id)
                 }
-                checkTiming(item)
             }
         }
     }
@@ -190,9 +192,14 @@ final class MediaManager: ObservableObject {
 
     /// Stops making and removes every proxy of the project's media.
     func deleteProxies() {
+        cacheGeneration = UUID()
         queue.removeAll()
         running?.flag.cancel()
-        for item in media { removeCacheFiles(of: item.id, partialOnly: false) }
+        let ids = Set(media.map(\.id))
+        for name in cacheFiles() {
+            guard let id = ProxyCacheKey.mediaID(of: name), ids.contains(id), ProxyCacheKey.belongs(name, to: id) else { continue }
+            try? FileManager.default.removeItem(at: cacheFolder.appendingPathComponent(name))
+        }
         let had = !proxies.isEmpty
         proxies.removeAll()
         proxyStatuses.removeAll()
@@ -302,7 +309,7 @@ final class MediaManager: ObservableObject {
     private func finish(_ id: UUID, _ flag: JobFlag, _ proxy: MediaLibrary.Loaded?, cancelled: Bool) {
         if running?.id == id, running?.flag === flag { running = nil }
         // Still part of the project (not forgotten meanwhile)?
-        if !cancelled, media.contains(where: { $0.id == id }) {
+        if !cancelled, !flag.isCancelled, media.contains(where: { $0.id == id }) {
             if let proxy {
                 proxies[id] = proxy
                 proxyStatuses[id] = .ready
@@ -321,7 +328,11 @@ final class MediaManager: ObservableObject {
     private func openFinished(_ item: MediaItem) async -> Bool {
         guard let url = proxyURL(item, hdr: traits[item.id]?.isHDR ?? false),
               FileManager.default.fileExists(atPath: url.path) else { return false }
-        guard let proxy = await openProxy(url, for: item.id) else {
+        let generation = cacheGeneration
+        let opened = await openProxy(url, for: item.id)
+        guard generation == cacheGeneration, !status(item.id).isBusy,
+              media.contains(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return false }
+        guard let proxy = opened else {
             // Unreadable: made again when wanted.
             try? FileManager.default.removeItem(at: url)
             return false
@@ -366,8 +377,12 @@ final class MediaManager: ObservableObject {
 
     /// Bytes the project's proxies take (finished and partial).
     func proxyBytes() -> Int64 {
-        let ids = Set(media.map(\.id))
-        return cacheFiles().reduce(Int64(0)) { sum, name in
+        Self.proxyBytes(in: cacheFolder, ids: Set(media.map(\.id)))
+    }
+
+    static func proxyBytes(in cacheFolder: URL, ids: Set<UUID>) -> Int64 {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: cacheFolder.path)) ?? []
+        return names.reduce(Int64(0)) { sum, name in
             guard let id = ProxyCacheKey.mediaID(of: name), ids.contains(id) else { return sum }
             return sum + MediaManager.size(of: cacheFolder.appendingPathComponent(name))
         }
