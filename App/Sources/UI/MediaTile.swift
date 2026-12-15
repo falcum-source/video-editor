@@ -21,7 +21,12 @@ struct MediaTile: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if item.kind != .image && item.kind != .title {
+                    if item.animation?.isAnimated == true {
+                        Label("Animated", systemImage: "play.square.stack")
+                            .font(.caption2.weight(.semibold))
+                            .padding(3)
+                            .background(.black.opacity(0.75))
+                    } else if item.kind != .image && item.kind != .title {
                         Text(model.project.settings.frameRate.timecode(item.duration))
                             .font(.caption2.monospacedDigit())
                             .padding(3)

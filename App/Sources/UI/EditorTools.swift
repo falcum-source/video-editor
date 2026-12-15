@@ -11,6 +11,7 @@ struct EditorTools: View {
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
+    @State private var stickersOnly = false
     @State private var showExport = false
     @State private var showTitle = false
 
@@ -30,6 +31,10 @@ struct EditorTools: View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                Button("Stickers from Files", systemImage: "square.on.square.dashed") {
+                    stickersOnly = true
+                    showFiles = true
+                }
                 Button("Files", systemImage: "folder") { showFiles = true }
                 Divider()
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
@@ -100,7 +105,11 @@ struct EditorTools: View {
             picked = []
             Task { await model.importPicked(items) }
         }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .audio, .image],
+        .onChange(of: showFiles) { _, visible in
+            if !visible { stickersOnly = false }
+        }
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: stickersOnly ? [.gif, .webP, .png] : [.movie, .audio, .image, .gif, .webP],
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
