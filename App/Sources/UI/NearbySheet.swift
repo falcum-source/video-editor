@@ -15,10 +15,13 @@ struct NearbySheet: View {
                     Text(transfer.question ?? transfer.status)
                         .font(transfer.question == nil ? .body : .title3.monospacedDigit().bold())
                         .multilineTextAlignment(.center)
-                    if let progress = transfer.progress { ProgressView(value: progress) }
+                    if let progress = transfer.progress {
+                        ProgressView(value: progress)
+                        Text(progress, format: .percent).monospacedDigit()
+                    }
                     if transfer.busy {
                         if let question = transfer.question {
-                            Button(question.hasPrefix("Compare") ? "Codes match" : "Receive file") { transfer.confirm() }
+                            Button(question.hasPrefix("Compare") ? "Codes match" : "Accept") { transfer.confirm() }
                                 .buttonStyle(.borderedProminent)
                         }
                         ForEach(transfer.peers, id: \.self) { peer in
@@ -28,9 +31,15 @@ struct NearbySheet: View {
                         }
                         Button("Cancel", role: .cancel) { transfer.stop() }
                     } else {
-                        if let url = transfer.received { ShareLink(item: url) }
+                        if !transfer.received.isEmpty {
+                            ShareLink(items: transfer.received, preview: { file in
+                                SharePreview(file.lastPathComponent, image: Image(systemName: "doc"))
+                            }) {
+                                Label("Share received files", systemImage: "square.and.arrow.up")
+                            }
+                        }
                         HStack {
-                            Button("Send file") { choosing = true }.buttonStyle(.borderedProminent)
+                            Button("Send files") { choosing = true }.buttonStyle(.borderedProminent)
                             Button("Receive") { transfer.receive() }.buttonStyle(.bordered)
                         }
                     }
@@ -44,7 +53,7 @@ struct NearbySheet: View {
             .toolbar { Button("Close") { dismiss() } }
         }
         .presentationDetents([.medium, .large])
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             if case .success(let file) = result { transfer.browse(file) }
         }
         .onDisappear { transfer.stop() }

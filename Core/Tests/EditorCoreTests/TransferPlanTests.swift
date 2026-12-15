@@ -44,4 +44,28 @@ final class TransferPlanTests: XCTestCase {
         XCTAssertEqual(try TransferPlan.code(hash: zero, sender: zero, receiver: zero), "871441")
         XCTAssertThrowsError(try TransferPlan.code(hash: [], sender: zero, receiver: zero))
     }
+
+    func testBatchValidationAndResume() throws {
+        var request = offer(1)
+        request.files.append(.init(i: 1, name: "voice.wav", size: 4194305, kind: .audio, modified: 0))
+        XCTAssertThrowsError(try TransferBatch(request, supportsBatch: false))
+        let batch = try TransferBatch(request, supportsBatch: true)
+        XCTAssertEqual(batch.total, 4194306)
+        XCTAssertEqual(try batch.plans[1].chunk(1), .init(f: 1, c: 1, offset: 4194304, length: 1))
+        let have = try batch.plans[1].prefix(1) + batch.plans[0].prefix(1)
+        XCTAssertEqual(try batch.resume(have), [1, 1])
+        XCTAssertEqual(try batch.resume([have[0]]), [0, 1])
+        XCTAssertThrowsError(try batch.resume(have + have))
+        XCTAssertThrowsError(try batch.resume([.init(i: -1, chunks: "AQ==")]))
+        for bad in ["TEST.MOV", "CON.txt", "LPT2", "file."] {
+            request.files[1].name = bad
+            XCTAssertThrowsError(try TransferBatch(request, supportsBatch: true))
+        }
+        request.files[1].name = "valid.mp4"
+        request.files[1].size = 1 << 40
+        XCTAssertThrowsError(try TransferBatch(request, supportsBatch: true))
+        request.files[1].size = 1
+        request.files[1].i = 0
+        XCTAssertThrowsError(try TransferBatch(request, supportsBatch: true))
+    }
 }
