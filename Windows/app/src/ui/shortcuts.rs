@@ -38,11 +38,13 @@ pub enum Action {
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
     InsertSource, OverwriteSource, Lift, Extract,
+    // Clip tools with a window, and groups (clip_tools.rs)
+    PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 93] = {
+    pub const ALL: [Action; 99] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
@@ -58,7 +60,8 @@ impl Action {
          ToggleMixer, ToggleMulticamView,
          Shortcuts, CheckUpdates, About,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
-         InsertSource, OverwriteSource, Lift, Extract]
+         InsertSource, OverwriteSource, Lift, Extract,
+         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -94,6 +97,8 @@ impl Action {
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions panel", ShowProxies => "Proxies panel",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
+            PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
+            RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…",
         }
     }
 
@@ -120,6 +125,8 @@ impl Action {
             ShowCaptions | ShowProxies => "View",
             InsertSource | OverwriteSource => "Clip",
             Lift | Extract => "Sequence",
+            PipLayout | Group | Ungroup | ReplaceClip => "Clip",
+            PasteAttributes | RemoveAttributes => "Edit",
         }
     }
 
@@ -216,6 +223,9 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Cut, CTRL, Key::X),
     k(Action::Copy, CTRL, Key::C),
     k(Action::Paste, CTRL, Key::V),
+    k(Action::PasteAttributes, CTRL_ALT, Key::V),
+    k(Action::Group, CTRL, Key::G),
+    k(Action::Ungroup, CTRL_SHIFT, Key::G),
     k(Action::Delete, NONE, Key::Delete),
     k(Action::Delete, NONE, Key::Backspace),
     k(Action::RippleDelete, SHIFT, Key::Delete),
