@@ -37,36 +37,37 @@ final class EditorLayoutTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.width, 44, name)
                 XCTAssertGreaterThanOrEqual(button.frame.height, 44, name)
             }
-            XCTAssertEqual(app.staticTexts["Project media"].exists,
-                           landscape && UIDevice.current.userInterfaceIdiom == .pad)
-            let size = app.windows.firstMatch.frame.size
-            if size.height >= 550 {
-                XCTAssertTrue(app.staticTexts["Sequence"].exists)
-                if landscape && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 900 {
-                    XCTAssertTrue(app.staticTexts["Clip details"].exists)
-                } else if !landscape {
-                    XCTAssertTrue(app.buttons["Clip details"].exists)
-                }
+            let docked = landscape && UIDevice.current.userInterfaceIdiom == .pad
+            XCTAssertEqual(app.staticTexts["Project media"].exists, docked)
+            XCTAssertTrue(app.buttons["Layout"].exists)
+            XCTAssertTrue(app.buttons["Effects"].exists)
+            XCTAssertTrue(app.buttons["Effect Controls"].exists)
+            if landscape && !docked {
+                let timeline = app.buttons["Timeline"].frame
+                let transport = play.frame
+                XCTAssertTrue(transport.maxX <= timeline.minX || timeline.maxX <= transport.minX)
             }
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = landscape ? "Editor landscape" : "Editor portrait"
             shot.lifetime = .keepAlways
             add(shot)
 
-            if !landscape {
-                let clips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.'"))
-                let first = clips.firstMatch
-                XCTAssertTrue(first.waitForExistence(timeout: 5))
-                let details = app.buttons["Clip details"]
-                if !details.isEnabled { first.tap() }
-                details.tap()
-                XCTAssertTrue(app.buttons["Close details"].waitForExistence(timeout: 3))
-                let timing = XCTAttachment(screenshot: app.screenshot())
-                timing.name = "Selected clip timing"
-                timing.lifetime = .keepAlways
-                add(timing)
-                app.buttons["Close details"].tap()
+
+            let clips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.'"))
+            let first = clips.firstMatch
+            guard first.waitForExistence(timeout: 5) else {
+                XCTFail("No demo clip visible")
+                return
             }
+            if !first.isSelected { first.tap() }
+            for name in ["Effects", "Effect Controls"] {
+                app.buttons[name].tap()
+                let panel = XCTAttachment(screenshot: app.screenshot())
+                panel.name = name + (landscape ? " landscape" : " portrait")
+                panel.lifetime = .keepAlways
+                add(panel)
+            }
+            app.buttons[docked ? "Project" : "Timeline"].tap()
         }
     }
 }

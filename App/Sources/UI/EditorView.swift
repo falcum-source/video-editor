@@ -5,64 +5,71 @@ struct EditorView: View {
     @ObservedObject var model: EditorModel
     @Environment(\.scenePhase) private var phase
 
-    @State private var showDetails = false
+    private enum Tab: String {
+        case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
+    }
+
+    private enum Panel: String {
+        case browser, monitor, sequence
+    }
+
+    @State private var tab = Tab.project
+    @AppStorage("workspace.timelineFirst") private var timelineFirst = false
+    @AppStorage("workspace.browserRight") private var browserRight = false
+    @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
+    @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let compact = size.height < 500
-            let sidebar = UIDevice.current.userInterfaceIdiom == .pad && size.width > size.height
-            let wide = sidebar && size.width >= 850 && !compact
-            let monitorHeight = max(0, (size.height - (compact ? 88 : 136)) * (compact ? 0.58 : 0.54))
+            let horizontal = size.width > size.height
+            let sideBySide = horizontal && size.width >= 565 && UIDevice.current.userInterfaceIdiom == .phone
+            let docked = horizontal && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 720
+            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
+            let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
+            let height = size.height * CGFloat(monitorPercent) / 100
 
-            VStack(spacing: 0) {
-                HStack(spacing: 3) {
-                    if sidebar {
-                        mediaList.frame(width: min(320, size.width * 0.24))
-                    }
-                    VStack(spacing: 0) {
-                        if !compact {
-                            panelHeader("Program · \(model.project.name)", note: resolution)
+            layout {
+                ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
+                    if timeline {
+                        sequence(docked: docked, compact: sideBySide, horizontal: horizontal)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
+                    } else {
+                        HStack(spacing: 3) {
+                            ForEach(docked ? [!browserRight, browserRight] : [false], id: \.self) { browser in
+                                if browser {
+                                    VStack(spacing: 0) {
+                                        tabs(first: .project)
+                                        if tab == .effects || tab == .controls {
+                                            effects
+                                        } else {
+                                            mediaList
+                                        }
+                                    }
+                                    .frame(width: size.width * CGFloat(browserPercent) / 100)
+                                    .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
+                                } else {
+                                    VStack(spacing: 0) {
+                                        if !sideBySide {
+                                            panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                        }
+                                        preview
+                                        EditorTransport(model: model, player: model.player)
+                                            .frame(height: sideBySide ? 44 : 48)
+                                    }
+                                    .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
+                                }
+                            }
                         }
-                        preview
-                        EditorTransport(model: model, player: model.player)
-                            .frame(height: compact ? 44 : 48)
-                    }
-                    .background(Color(uiColor: .secondarySystemBackground))
-
-                    if wide {
-                        clipDetails.frame(width: min(300, size.width * 0.23))
+                        .frame(width: sideBySide ? width : nil, height: sideBySide ? nil : height)
                     }
                 }
-                .frame(height: monitorHeight + (compact ? 44 : 48))
-
-                HStack(spacing: 0) {
-                    EditorTools(model: model, showsTitles: !compact)
-                    if compact && size.width >= 480 {
-                        detailsButton
-                    }
-                }
-                .frame(height: compact ? 44 : 56)
-                .background(Color(uiColor: .tertiarySystemBackground))
-                if !compact {
-                    HStack(spacing: 0) {
-                        panelHeader("Sequence", note: timecode(model.project.duration))
-                        if !wide {
-                            detailsButton
-                        }
-                    }
-                    .background(Color(uiColor: .secondarySystemBackground))
-                }
-                trackList
             }
+            .background(Color(uiColor: .secondarySystemBackground))
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showDetails) {
-            clipDetails
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -87,8 +94,25 @@ struct EditorView: View {
         model.project.settings.frameRate.timecode(time)
     }
 
-    private func panelHeader(_ title: String, note: String? = nil) -> some View {
-        HStack {
+    private func move(_ items: [String], to destination: Panel) -> Bool {
+        guard items.count == 1, let source = Panel(rawValue: items[0]), source != destination else { return false }
+        if source == .sequence || destination == .sequence {
+            timelineFirst.toggle()
+        } else {
+            browserRight.toggle()
+        }
+        return true
+    }
+
+    private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .draggable(panel.rawValue)
+                .accessibilityLabel("Move \(title)")
+                .accessibilityHint("Drag onto another panel or use the Layout menu.")
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 36)
@@ -97,61 +121,84 @@ struct EditorView: View {
                 }
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            if let note {
-                Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
+            Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .lineLimit(1)
-        .padding(.horizontal, 12)
+        .padding(.trailing, 10)
     }
 
-    private var detailsButton: some View {
-        Button {
-            showDetails = true
-        } label: {
-            Text("Details")
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .padding(.trailing, 12)
-        .accessibilityLabel("Clip details")
-        .disabled(model.selectedClip == nil)
+    private var effects: some View {
+        EditorEffects(model: model, controls: tab == .controls) { tab = .controls }
     }
 
-    private var clipDetails: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func tabs(first: Tab) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
-                panelHeader("Clip details")
-                if showDetails {
-                    Button { showDetails = false } label: {
-                        Text("Done").frame(minWidth: 44, minHeight: 44)
+                ForEach([first, .effects, .controls], id: \.self) { item in
+                    let active = tab == item || (item == first && (tab == .project || tab == .timeline))
+                    Button {
+                        tab = item
+                    } label: {
+                        Text(item.rawValue)
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .overlay(alignment: .bottom) {
+                                if active { Rectangle().fill(Color.accentColor).frame(height: 2) }
+                            }
+                            .contentShape(Rectangle())
                     }
-                    .padding(.trailing, 12)
-                    .accessibilityLabel("Close details")
-                }
-            }
-            Divider()
-            ScrollView {
-                if let clip = model.selectedClip {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
-                            .font(.headline)
-                        LabeledContent("Start", value: timecode(clip.start))
-                        LabeledContent("End", value: timecode(clip.end))
-                        LabeledContent("Duration", value: timecode(clip.duration))
-                    }
-                    .font(.caption.monospacedDigit())
-                    .padding(12)
-                } else {
-                    Text("Select a clip to see its timing.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding()
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
         }
-        .background(Color(uiColor: .secondarySystemBackground))
+        .frame(height: 44)
+    }
+
+    private func sequence(docked: Bool, compact: Bool, horizontal: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if docked {
+                    panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
+                } else {
+                    tabs(first: .timeline)
+                }
+                layoutMenu(docked: docked, horizontal: horizontal)
+            }
+            if !docked && (tab == .effects || tab == .controls) {
+                effects
+            } else {
+                EditorTools(model: model, showsTitles: !compact)
+                    .frame(height: compact ? 44 : 56)
+                    .background(Color(uiColor: .tertiarySystemBackground))
+                trackList
+            }
+        }
+    }
+
+    private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
+        Menu {
+            Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
+            Picker("Preview size", selection: $monitorPercent) {
+                ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
+            }
+            if docked {
+                Toggle("Browser on right", isOn: $browserRight)
+                Picker("Browser width", selection: $browserPercent) {
+                    ForEach([36, 42, 48], id: \.self) { Text("\($0)%").tag($0) }
+                }
+            }
+            Button("Restore layout") {
+                timelineFirst = false
+                browserRight = false
+                monitorPercent = 50
+                browserPercent = 42
+            }
+        } label: {
+            Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Layout")
     }
 
     private var preview: some View {
@@ -182,7 +229,7 @@ struct EditorView: View {
 
     private var mediaList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            panelHeader("Project media", note: String(model.project.media.count))
+            panelHeader("Project media", note: String(model.project.media.count), panel: .browser)
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
