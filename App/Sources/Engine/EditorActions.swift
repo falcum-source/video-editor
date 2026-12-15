@@ -142,9 +142,10 @@ extension EditorAction {
 
         // Media
         case "media.paste":
-            // Reads the clipboard: from a key press iOS may ask to allow it, unless the press came through the
-            // system's paste (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift).
-            return later({ m, _ in m.canPasteMedia }) { m, _ in !(await m.pasteMedia()).isEmpty }
+            // ⌘V: copied clips when the clipboard holds them, else media from another app. Reading another app's
+            // media from a key press may make iOS ask, unless the press came through the system's paste
+            // (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift). Clips never ask.
+            return later({ m, _ in m.canPaste }) { m, _ in await m.paste() }
 
         // Edit
         case "edit.undo":
@@ -177,7 +178,35 @@ extension EditorAction {
                 return true
             }
         case "edit.deselect":
-            return now({ m, _ in m.selection != nil }) { m, _ in m.selection = nil; return true }
+            return now({ m, _ in m.selection != nil || !m.selectedClipIDs.isEmpty }) { m, _ in m.select(nil); return true }
+        case "edit.selectAll":
+            return now({ m, _ in !m.project.isEmpty }) { m, _ in m.selectAll(); return true }
+        case "edit.copy":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.copySelection() }
+        case "edit.cut":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.cutSelection() }
+        case "edit.paste", "edit.pasteInsert":
+            let insert = id == "edit.pasteInsert"
+            return later({ m, _ in m.canPasteClips }) { m, _ in await m.pasteClips(insert: insert) }
+        case "edit.pasteAttributes":
+            return now({ m, _ in m.hasSelection && m.canPasteClips }) { m, a in
+                // Without a list the screens ask which (a dialog ticked with `clipboardAttributes`).
+                guard let list = a?.text else { return m.requestInterface(id, a) }
+                guard let attributes = ClipAttributes(list: list) else { return false }
+                return m.pasteAttributes(attributes)
+            }
+        case "edit.removeAttributes":
+            return now({ m, _ in m.hasSelection }) { m, a in
+                guard let list = a?.text else { return m.requestInterface(id, a) }
+                guard let attributes = ClipAttributes(list: list) else { return false }
+                return m.removeAttributes(attributes)
+            }
+        case "edit.duplicate":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.duplicateSelection() }
+        case "edit.group":
+            return now({ m, _ in m.canGroupSelection }) { m, _ in m.groupSelection() }
+        case "edit.ungroup":
+            return now({ m, _ in m.selectionIsGrouped }) { m, _ in m.ungroupSelection() }
 
         // Trim
         case "trim.rippleStartToPlayhead", "trim.rippleEndToPlayhead":

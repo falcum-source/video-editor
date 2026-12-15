@@ -68,6 +68,18 @@ public struct ClipAttributes: OptionSet, Hashable, Codable, Sendable {
     public static let sound: ClipAttributes = [.volume, .audioEffects]
 }
 
+extension ClipClipboard {
+    /// The attributes of the clipboard's attribute clip that aren't at their defaults: what Paste Attributes has
+    /// to offer (for ticking a dialog's boxes).
+    public var attributesSet: ClipAttributes {
+        guard let source = attributeSource else { return [] }
+        var out = Project.attributesSet(on: source.picture, sound: source.sound)
+        // A sound clip on its own has no picture settings to give.
+        if isSound(source.picture.id) { out.subtract(.picture) }
+        return out
+    }
+}
+
 extension Project {
     /// The attributes of a clip that aren't at their defaults: what Paste Attributes has to offer from it (for
     /// ticking the boxes of a dialog). For a picture whose sound is a linked clip, the sound's come from that clip.

@@ -16,9 +16,10 @@ import UniformTypeIdentifiers
 // from one of those.
 extension EditorModel {
     /// The type identifiers paste and drop take: for `UIPasteConfiguration(acceptableTypeIdentifiers:)`, SwiftUI's
-    /// `PasteButton(supportedContentTypes:)` (`acceptedMediaTypes`) and `.onDrop(of:)`.
-    static var pasteableTypeIdentifiers: [String] { MediaTransfer.acceptedTypes.map(\.identifier) }
-    static var acceptedMediaTypes: [UTType] { MediaTransfer.acceptedTypes }
+    /// `PasteButton(supportedContentTypes:)` (`acceptedMediaTypes`) and `.onDrop(of:)`. Clips copied in the editor
+    /// (`ClipClipboard.typeIdentifier`) first: they go through the same paste and drop (EditorModel+Clipboard.swift).
+    static var pasteableTypeIdentifiers: [String] { acceptedMediaTypes.map(\.identifier) }
+    static var acceptedMediaTypes: [UTType] { [.destinovaClips] + MediaTransfer.acceptedTypes }
 
     /// Whether the clipboard seems to hold media (a picture, video, sound, or a link that may lead to one). Cheap
     /// and shows no prompt: it only looks at the kinds, never the contents. A link to a web page also counts; its
@@ -33,12 +34,18 @@ extension EditorModel {
 
     /// Brings in every picture, video or sound on the clipboard and puts it on the timeline at the playhead, as one
     /// undo step (linked sound, fit and the first video's frame rate as for any import). Gives the new media items'
-    /// ids, in the clipboard's order. Reads the clipboard: call it only from a paste the user started (⌘V, the
-    /// Edit menu), or iOS asks them to allow it; `UIPasteControl` and `PasteButton` hand their items to
-    /// `pasteMedia(_:)` instead. `pasteProgress` shows how far it got; `message` says what couldn't be pasted.
+    /// ids, in the clipboard's order. Clips copied in the editor are pasted as clips instead (`pasteClips`) and
+    /// give none. Reads the clipboard: call it only from a paste the user started (⌘V, the Edit menu), or iOS asks
+    /// them to allow it; `UIPasteControl` and `PasteButton` hand their items to `pasteMedia(_:)` instead.
+    /// `pasteProgress` shows how far it got; `message` says what couldn't be pasted.
     @MainActor
     @discardableResult
     func pasteMedia(from pasteboard: UIPasteboard = .general) async -> [UUID] {
+        // Clips copied in the editor are pasted as clips (gives no media ids).
+        if canPasteClips(from: pasteboard), let board = clipboardContents(from: pasteboard) {
+            await pasteClips(board)
+            return []
+        }
         let providers = pasteboard.itemProviders
         guard !providers.isEmpty else {
             message = "Nothing to paste."
@@ -52,7 +59,11 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func pasteMedia(_ providers: [NSItemProvider]) async -> [UUID] {
-        await transfer(providers, at: nil, track: nil, verb: .paste)
+        if let board = await clipboard(in: providers) {
+            await pasteClips(board)
+            return []
+        }
+        return await transfer(providers, at: nil, track: nil, verb: .paste)
     }
 
     /// Media dragged in from another app (`.onDrop`, `dropDestination`, `UIDropInteraction`): placed at `time` on
@@ -62,7 +73,14 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func importDropped(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> [UUID] {
-        await transfer(providers, at: time, track: track, verb: .drop)
+        // Clips dragged from another window of the app (`dragItemProvider`): pasted there, the lowest copied track
+        // of the dropped-on track's kind on it.
+        if let board = await clipboard(in: providers) {
+            let kind = track.flatMap { project.track($0)?.kind }
+            await pasteClips(board, at: time, videoTrack: kind == .video ? track : nil, audioTrack: kind == .audio ? track : nil)
+            return []
+        }
+        return await transfer(providers, at: time, track: track, verb: .drop)
     }
 
     enum TransferVerb {
