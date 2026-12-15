@@ -70,7 +70,10 @@ final class EditorLayoutTests: XCTestCase {
             add(selected)
             for name in ["Effects", "Effect Controls"] {
                 app.buttons[name].tap()
-                let expected = name == "Effects" ? app.buttons["Zoom in"] : app.sliders["Scale"]
+                let motion = app.buttons.matching(NSPredicate(
+                    format: "label == 'Open motion controls' OR label == 'Zoom in'"
+                )).firstMatch
+                let expected = name == "Effects" ? motion : app.sliders["Scale"]
                 XCTAssertTrue(expected.waitForExistence(timeout: 4))
                 let panel = XCTAttachment(screenshot: app.screenshot())
                 panel.name = name + (landscape ? " landscape" : " portrait")
