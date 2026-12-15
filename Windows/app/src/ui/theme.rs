@@ -81,87 +81,115 @@ pub fn timecode(size: f32) -> FontId { FontId::monospace(size) }
 /// The family of the semi-bold font (headings); the normal font where there is none.
 pub fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
 
+/// The interface's size and contrast from the preferences: the size zooms everything (egui's zoom factor); high
+/// contrast brightens the words and lines that egui draws and puts an edge round every control. Called at start
+/// and whenever the preferences change.
+pub fn set_look(ctx: &egui::Context, scale: f32, high_contrast: bool) {
+    ctx.set_zoom_factor(scale.clamp(0.9, 1.5));
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style_widgets(style);
+        if !high_contrast { return; }
+        let v = &mut style.visuals;
+        v.override_text_color = Some(Color32::WHITE);
+        v.window_stroke = Stroke::new(1.5_f32, Color32::from_rgb(140, 156, 186));
+        v.selection.bg_fill = Color32::from_rgb(40, 120, 220);
+        v.selection.stroke = Stroke::new(2.0_f32, Color32::WHITE);
+        let w = &mut v.widgets;
+        w.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(214, 222, 236));
+        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(96, 110, 138));
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(120, 136, 168));
+        w.inactive.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+        w.inactive.bg_fill = Color32::from_rgb(70, 82, 108);
+        w.hovered.bg_stroke = Stroke::new(2.0_f32, ACCENT_FILL);
+        w.active.bg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+        w.open.bg_stroke = Stroke::new(1.5_f32, ACCENT_FILL);
+    });
+}
+
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
     // Ctrl and plus/minus zoom the timeline here, not the whole window.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.style_mut_of(egui::Theme::Dark, |style| {
-        let v = &mut style.visuals;
-        v.dark_mode = true;
-        v.override_text_color = Some(TEXT);
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.extreme_bg_color = Color32::from_rgb(15, 18, 26);
-        v.faint_bg_color = SURFACE;
-        v.code_bg_color = BG;
-        v.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
-        v.window_corner_radius = CornerRadius::same(PANEL_RADIUS + 2);
-        v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
-        // Soft, wide shadows: popups and windows float above the panels.
-        v.window_shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(150) };
-        v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(140) };
-        v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-        v.hyperlink_color = ACCENT;
-        v.slider_trailing_fill = true;
-        v.handle_shape = egui::style::HandleShape::Circle;
-        v.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT);
-        v.striped = false;
-        v.indent_has_left_vline = false;
-        let radius = CornerRadius::same(RADIUS);
-        let w = &mut v.widgets;
-        w.noninteractive.bg_fill = PANEL;
-        w.noninteractive.weak_bg_fill = SURFACE;
-        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-        w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
-        // `bg_fill` is a slider's rail and a check box; `weak_bg_fill` a button's face.
-        w.inactive.bg_fill = Color32::from_rgb(46, 54, 72);
-        w.inactive.weak_bg_fill = RAISED;
-        w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
-        w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        w.hovered.bg_fill = Color32::from_rgb(54, 64, 86);
-        w.hovered.weak_bg_fill = HOVER;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
-        w.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-        w.hovered.expansion = 0.0;
-        w.active.bg_fill = PRESSED;
-        w.active.weak_bg_fill = PRESSED;
-        w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        w.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-        w.active.expansion = 0.0;
-        w.open.bg_fill = RAISED;
-        w.open.weak_bg_fill = HOVER;
-        w.open.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
-        for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            state.corner_radius = radius;
-        }
-        // Chosen buttons, selected text and the filled part of sliders.
-        v.selection.bg_fill = ACCENT_MID;
-        let s = &mut style.spacing;
-        s.item_spacing = egui::vec2(6.0, 4.0);
-        s.button_padding = egui::vec2(8.0, 3.0);
-        s.menu_margin = egui::Margin::same(6);
-        s.window_margin = egui::Margin::same(14);
-        s.interact_size = egui::vec2(36.0, 20.0);
-        s.icon_width = 13.0;
-        s.icon_width_inner = 7.0;
-        s.icon_spacing = 6.0;
-        s.slider_width = 140.0;
-        s.slider_rail_height = 4.0;
-        s.combo_height = 300.0;
-        s.indent = 14.0;
-        s.menu_spacing = 2.0;
-        s.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 3.0, ..egui::style::ScrollStyle::thin() };
-        style.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
-        style.text_styles = [
-            (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Name("bold".into()))),
-            (TextStyle::Body, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(SMALL_SIZE, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
-        ]
-        .into();
-    });
+    ctx.style_mut_of(egui::Theme::Dark, style_widgets);
+}
+
+/// The usual look: colours, sizes and spacing of every egui widget.
+fn style_widgets(style: &mut egui::Style) {
+    let v = &mut style.visuals;
+    v.dark_mode = true;
+    v.override_text_color = Some(TEXT);
+    v.panel_fill = PANEL;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = Color32::from_rgb(15, 18, 26);
+    v.faint_bg_color = SURFACE;
+    v.code_bg_color = BG;
+    v.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
+    v.window_corner_radius = CornerRadius::same(PANEL_RADIUS + 2);
+    v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
+    // Soft, wide shadows: popups and windows float above the panels.
+    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(150) };
+    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(140) };
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    v.hyperlink_color = ACCENT;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT);
+    v.striped = false;
+    v.indent_has_left_vline = false;
+    let radius = CornerRadius::same(RADIUS);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = PANEL;
+    w.noninteractive.weak_bg_fill = SURFACE;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
+    // `bg_fill` is a slider's rail and a check box; `weak_bg_fill` a button's face.
+    w.inactive.bg_fill = Color32::from_rgb(46, 54, 72);
+    w.inactive.weak_bg_fill = RAISED;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.hovered.bg_fill = Color32::from_rgb(54, 64, 86);
+    w.hovered.weak_bg_fill = HOVER;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
+    w.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    w.hovered.expansion = 0.0;
+    w.active.bg_fill = PRESSED;
+    w.active.weak_bg_fill = PRESSED;
+    w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    w.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    w.active.expansion = 0.0;
+    w.open.bg_fill = RAISED;
+    w.open.weak_bg_fill = HOVER;
+    w.open.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
+    for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        state.corner_radius = radius;
+    }
+    // Chosen buttons, selected text and the filled part of sliders.
+    v.selection.bg_fill = ACCENT_MID;
+    let s = &mut style.spacing;
+    s.item_spacing = egui::vec2(6.0, 4.0);
+    s.button_padding = egui::vec2(8.0, 3.0);
+    s.menu_margin = egui::Margin::same(6);
+    s.window_margin = egui::Margin::same(14);
+    s.interact_size = egui::vec2(36.0, 20.0);
+    s.icon_width = 13.0;
+    s.icon_width_inner = 7.0;
+    s.icon_spacing = 6.0;
+    s.slider_width = 140.0;
+    s.slider_rail_height = 4.0;
+    s.combo_height = 300.0;
+    s.indent = 14.0;
+    s.menu_spacing = 2.0;
+    s.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 3.0, ..egui::style::ScrollStyle::thin() };
+    style.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
+    style.text_styles = [
+        (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Name("bold".into()))),
+        (TextStyle::Body, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(SMALL_SIZE, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+    ]
+    .into();
 }
 
 /// egui's own fonts, with Windows' Segoe UI and Cascadia Mono in front when they are there, and the icons after the
