@@ -1,14 +1,19 @@
-//! The Export window, a compact desktop dialog: a preset, then the video settings (format, codec, size, frame
-//! rate, quality), the audio settings, the range and the estimated file size; then where to save, the progress of
-//! the export, and what came of it. The export itself runs on a thread of its own (`crate::export`); this only
-//! shows it. Settings the exporter can't do yet (MOV, a bitrate of one's own, keyframe interval, sound alone, part
-//! of the timeline) are shown greyed out, so it's clear where they will be.
+//! The Export window, a compact desktop dialog: a preset, then the video settings (file type, codec, size, frame
+//! rate, quality, bitrate, key frames, 10-bit, the graphics chip's encoder), the sound (AAC rate or none, the
+//! loudness finish, or the sound alone as WAV or M4A), the range (all, in to out, the selected clip) and the
+//! estimated file size; then where to save, the progress of the export, and what came of it. Codecs this PC can't
+//! write are greyed out, and what won't be quite as asked (a fallback, 8 bits) is said before starting. The export
+//! itself runs on a thread of its own (`crate::export`); this only shows it.
 
 use super::{icons, theme, widgets};
 use crate::editor::{Editor, Waker};
-use crate::export::{Codec, ExportJob, ExportSettings, Quality};
+use crate::export::{
+    available_encoders, AacBitrate, AudioExportSettings, AudioFormat, Codec, Container, EncodeOptions, EncoderInfo,
+    ExportJob, ExportSettings, Quality, VideoBitrate, VideoSound,
+};
+use crate::media::audio_fx::LoudnessTarget;
 use crossbeam_channel::Receiver;
-use editor_core::{FrameRate, Project};
+use editor_core::{FrameRate, Project, TimeRange};
 use egui::{Color32, RichText};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +21,7 @@ use std::time::{Duration, Instant};
 
 /// How often the progress is redrawn while exporting: often enough to look alive, without drawing every frame.
 const PROGRESS_REDRAW: Duration = Duration::from_millis(250);
-const WIDTH: f32 = 430.0;
-const NOT_YET: &str = "Not available on Windows yet";
+const WIDTH: f32 = 460.0;
 
 /// The sizes offered. Each named size is the length of the picture's short side, so a portrait project exported
 /// at "1080p" is 1080×1920, as phones label it.
@@ -42,23 +46,44 @@ impl SizePreset {
 
 fn even(v: f64) -> u32 { (((v / 2.0).round() * 2.0) as u32).clamp(16, 8192) }
 
+/// Which part of the timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part { All, InToOut, Clip }
+
+/// Video with its sound, or the sound alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode { Video, Sound(AudioFormat) }
+
 /// What the person chose; kept while the project is open, so the next export starts from it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Choice {
     size: SizePreset,
     quality: Quality,
     codec: Codec,
     /// None: the project's own.
     rate: Option<FrameRate>,
+    options: EncodeOptions,
+    mode: Mode,
+    loudness: Option<LoudnessTarget>,
+    part: Part,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Choice { size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, rate: None, options: EncodeOptions::default(),
+                 mode: Mode::Video, loudness: None, part: Part::All }
+    }
 }
 
 impl Choice {
-    fn settings(&self, p: &Project) -> ExportSettings {
+    fn settings(&self, p: &Project, range: Option<TimeRange>) -> ExportSettings {
         let mut s = ExportSettings::for_project(p);
         (s.width, s.height) = self.size.size_for(s.width, s.height);
         s.quality = self.quality;
         s.codec = self.codec;
         if let Some(r) = self.rate { s.frame_rate = r; }
+        s.loudness_target = self.loudness;
+        s.range = range;
         s
     }
 }
@@ -72,31 +97,44 @@ const RATES: [(FrameRate, &str); 8] = [
 /// Ready-made sets of choices, as desktop editors offer them.
 const PRESETS: [(&str, SizePreset, Quality, Codec); 5] = [
     ("Match project (high quality)", SizePreset::Project, Quality::High, Codec::H264),
-    ("YouTube 4K", SizePreset::Uhd, Quality::High, Codec::H264),
+    ("YouTube 4K", SizePreset::Uhd, Quality::High, Codec::Hevc),
     ("YouTube 1080p", SizePreset::Hd, Quality::High, Codec::H264),
     ("Social 1080p (smaller)", SizePreset::Hd, Quality::Medium, Codec::H264),
     ("Draft 720p", SizePreset::Sd, Quality::Small, Codec::H264),
 ];
 
+/// Seconds between key frames offered (0: the encoder chooses).
+const KEYFRAMES: [(f64, &str); 5] = [(0.0, "Automatic"), (0.5, "Every ½ s"), (1.0, "Every second"), (2.0, "Every 2 s"), (5.0, "Every 5 s")];
+
+/// What to export, worked out from the choices.
+#[derive(Clone, Copy)]
+enum Spec {
+    Video(ExportSettings, EncodeOptions),
+    Sound(AudioExportSettings),
+}
+
+impl Spec {
+    fn extension(&self) -> &'static str {
+        match self { Spec::Video(_, o) => o.container.extension(), Spec::Sound(s) => s.format.extension() }
+    }
+}
+
 enum Stage {
     Choosing,
     /// Windows' Save dialog is open, on a thread of its own so the window keeps drawing.
-    Saving(Receiver<Option<PathBuf>>, ExportSettings),
+    Saving(Receiver<Option<PathBuf>>, Spec),
     Running { job: ExportJob, output: PathBuf, started: Instant, cancelling: bool },
-    Done { output: PathBuf, missing: Vec<String> },
+    Done { output: PathBuf, missing: Vec<String>, encoder: Option<String> },
     Failed(String),
 }
 
+#[derive(Default)]
 pub struct ExportDialog {
     choice: Choice,
     /// None while the window is closed.
     stage: Option<Stage>,
-}
-
-impl Default for ExportDialog {
-    fn default() -> Self {
-        ExportDialog { choice: Choice { size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, rate: None }, stage: None }
-    }
+    /// This PC's video encoders, read when the window opens.
+    encoders: Vec<EncoderInfo>,
 }
 
 impl ExportDialog {
@@ -110,6 +148,8 @@ impl ExportDialog {
         }
         // The keys that stop playback don't reach the editor while this window is open.
         editor.pause();
+        // Asked of Windows once per run of the app, then remembered.
+        self.encoders = available_encoders();
         self.stage = Some(Stage::Choosing);
     }
 
@@ -117,19 +157,20 @@ impl ExportDialog {
         let Some(stage) = &mut self.stage else { return };
         let mut next: Option<Option<Stage>> = None;
         let mut choice = self.choice;
+        let encoders = &self.encoders;
         let running = matches!(stage, Stage::Running { .. } | Stage::Saving(..));
         let modal = egui::Modal::new(egui::Id::new("export-dialog"))
             .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {
-                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, None),
-                    Stage::Saving(rx, settings) => {
-                        let settings = *settings;
-                        choosing(ui, ctx, editor, &mut choice, Some("Choosing where to save…"));
+                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, encoders, None),
+                    Stage::Saving(rx, spec) => {
+                        let spec = *spec;
+                        choosing(ui, ctx, editor, &mut choice, encoders, Some("Choosing where to save…"));
                         if let Ok(picked) = rx.try_recv() {
                             next = Some(Some(match picked {
-                                Some(output) => start(editor, settings, with_mp4(output)),
+                                Some(output) => start(editor, spec, with_extension(output, spec.extension())),
                                 None => Stage::Choosing,
                             }));
                         }
@@ -137,7 +178,7 @@ impl ExportDialog {
                     Stage::Running { job, output, started, cancelling } => {
                         if let Some(result) = job.is_done() {
                             next = Some(match result {
-                                Ok(()) => Some(Stage::Done { output: output.clone(), missing: job.missing_files() }),
+                                Ok(()) => Some(Stage::Done { output: output.clone(), missing: job.missing_files(), encoder: job.encoder() }),
                                 // A cancelled export goes back to the choices, to try again or close.
                                 Err(_) if *cancelling => Some(Stage::Choosing),
                                 Err(e) => Some(Stage::Failed(e)),
@@ -147,7 +188,7 @@ impl ExportDialog {
                             ctx.request_repaint_after(PROGRESS_REDRAW);
                         }
                     }
-                    Stage::Done { output, missing } => next = done(ui, output, missing),
+                    Stage::Done { output, missing, encoder } => next = done(ui, output, missing, encoder.as_deref()),
                     Stage::Failed(message) => next = failed(ui, message),
                 }
             });
@@ -161,106 +202,79 @@ impl ExportDialog {
     }
 }
 
+/// The stretch a part stands for in this project; None for all of it, or when there's no such part.
+fn part_range(part: Part, editor: &Editor) -> Option<TimeRange> {
+    let p = editor.root_project();
+    match part {
+        Part::All => None,
+        Part::InToOut => p.marked_range(),
+        // The selection is in the sequence open on the timeline: only the main one's clips are the export's.
+        Part::Clip => editor.selection.and_then(|id| p.clip(id)).map(|c| TimeRange::new(c.start, c.duration)),
+    }
+}
+
 /// The choices. `busy` (the Save dialog is open) shows why the buttons are off. Gives the next stage when the
 /// person moves on.
-fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mut Choice, busy: Option<&str>) -> Option<Option<Stage>> {
-    let p = editor.project();
+fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mut Choice, encoders: &[EncoderInfo],
+            busy: Option<&str>) -> Option<Option<Stage>> {
+    let p = editor.root_project();
     let enabled = busy.is_none();
     let mut next = None;
+    // A part that is gone (marks cleared, selection changed) falls back to all of it.
+    if choice.part != Part::All && part_range(choice.part, editor).is_none() { choice.part = Part::All; }
+    let range = part_range(choice.part, editor);
+    let settings = choice.settings(p, range);
+    let seconds = settings.resolved_range(p).map_or(0.0, |r| r.duration.as_seconds());
     ui.label(RichText::new("Export").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
-    ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(p.duration().as_seconds()))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+    ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(seconds))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     ui.add_space(6.0);
     let base = ExportSettings::for_project(p);
-    let settings = choice.settings(p);
+    let video = choice.mode == Mode::Video;
     ui.add_enabled_ui(enabled, |ui| {
         egui::Grid::new("export-grid").num_columns(2).spacing([14.0, 5.0]).min_col_width(96.0).show(ui, |ui| {
-            let combo_width = 250.0;
-            ui.label("Preset");
-            let current = PRESETS.iter().find(|(_, s, q, c)| *s == choice.size && *q == choice.quality && *c == choice.codec && choice.rate.is_none())
-                .map(|p| p.0).unwrap_or("Custom");
-            egui::ComboBox::from_id_salt("export-preset").selected_text(current).width(combo_width).show_ui(ui, |ui| {
-                for (name, size, quality, codec) in PRESETS {
-                    if ui.selectable_label(current == name, name).clicked() { *choice = Choice { size, quality, codec, rate: None }; }
-                }
-            });
-            ui.end_row();
-
-            heading(ui, "Video");
-            ui.label("Format");
-            ui.horizontal(|ui| {
-                let _ = ui.radio(true, "MP4");
-                ui.add_enabled(false, egui::RadioButton::new(false, "MOV")).on_disabled_hover_text(NOT_YET);
-            });
-            ui.end_row();
-            ui.label("Codec");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut choice.codec, Codec::H264, "H.264").on_hover_text("Plays everywhere");
-                ui.radio_value(&mut choice.codec, Codec::Hevc, "HEVC (H.265)").on_hover_text("About a third smaller; needs a recent computer or phone to play");
-            });
-            ui.end_row();
-            ui.label("Resolution");
-            let (w, h) = choice.size.size_for(base.width, base.height);
-            egui::ComboBox::from_id_salt("export-size").selected_text(format!("{}  ({w}×{h})", choice.size.name())).width(combo_width).show_ui(ui, |ui| {
-                for preset in SizePreset::ALL {
-                    let (w, h) = preset.size_for(base.width, base.height);
-                    ui.selectable_value(&mut choice.size, preset, format!("{}  ({w}×{h})", preset.name()));
-                }
-            });
-            ui.end_row();
-            ui.label("Frame rate");
-            let project_rate = format!("{} (project)", widgets::rate_text(p.settings.frame_rate));
-            let shown = choice.rate.map(widgets::rate_text).unwrap_or_else(|| project_rate.clone());
-            egui::ComboBox::from_id_salt("export-rate").selected_text(shown).width(combo_width).show_ui(ui, |ui| {
-                ui.selectable_value(&mut choice.rate, None, project_rate);
-                for (r, name) in RATES { if r != p.settings.frame_rate { ui.selectable_value(&mut choice.rate, Some(r), name); } }
-            });
-            ui.end_row();
-            ui.label("Quality");
-            ui.horizontal(|ui| {
-                for (q, name) in [(Quality::High, "High"), (Quality::Medium, "Medium"), (Quality::Small, "Small file")] {
-                    ui.radio_value(&mut choice.quality, q, name);
-                }
-            });
-            ui.end_row();
-            ui.label("Bitrate");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{:.1} Mb/s", settings.video_bitrate() as f64 / 1e6)).monospace().color(theme::ACCENT));
-                ui.add_enabled(false, egui::Checkbox::new(&mut false, "Custom")).on_disabled_hover_text(NOT_YET);
-            });
-            ui.end_row();
-            ui.label("Keyframes");
-            ui.add_enabled(false, egui::Label::new("Automatic")).on_disabled_hover_text(NOT_YET);
-            ui.end_row();
-
-            heading(ui, "Audio");
-            ui.label("Codec");
-            ui.label(format!("AAC, 48 kHz stereo, {} kb/s", settings.audio_bytes_per_second() * 8 / 1000));
-            ui.end_row();
+            let combo_width = 260.0;
             ui.label("Export");
             ui.horizontal(|ui| {
-                let _ = ui.radio(true, "Video and sound");
-                ui.add_enabled(false, egui::RadioButton::new(false, "Sound only (M4A, WAV)")).on_disabled_hover_text(NOT_YET);
+                if ui.radio(video, "Video and sound").clicked() { choice.mode = Mode::Video; }
+                if ui.radio(!video, "Sound only").on_hover_text("WAV or M4A, without the picture").clicked() && video {
+                    choice.mode = Mode::Sound(AudioFormat::Wav);
+                }
             });
             ui.end_row();
-
-            heading(ui, "Range");
-            ui.label("Export");
-            ui.vertical(|ui| {
-                let _ = ui.radio(true, "Entire sequence");
-                let marked = p.in_point.is_some() || p.out_point.is_some();
-                ui.add_enabled(false, egui::RadioButton::new(false, "In to out")).on_disabled_hover_text(if marked { NOT_YET } else { "Set in and out marks (I, O) first" });
-                ui.add_enabled(false, egui::RadioButton::new(false, "Selected clip")).on_disabled_hover_text(NOT_YET);
-            });
-            ui.end_row();
+            if video {
+                video_rows(ui, p, &base, &settings, choice, encoders, combo_width);
+            }
+            sound_rows(ui, choice, combo_width);
+            range_rows(ui, editor, choice);
         });
     });
     ui.add_space(6.0);
     ui.separator();
+
+    let spec = match choice.mode {
+        Mode::Video => Spec::Video(settings, choice.options),
+        Mode::Sound(format) => Spec::Sound(AudioExportSettings { format, range, loudness_target: choice.loudness }),
+    };
+    // Settings the encoders can't do stop here, in words; what falls back is said, and the export can go on.
+    let checked = match spec {
+        Spec::Video(s, o) => o.resolve(&s, encoders).map(|plan| (estimate(&s, &plan, seconds), plan.notes)).map_err(|e| e.to_string()),
+        Spec::Sound(a) => Ok((a.estimated_file_size(p) as f64, vec![])),
+    };
     ui.horizontal(|ui| {
-        let estimate = size_estimate(&settings, p.duration().as_seconds());
-        ui.label(RichText::new(format!("Estimated size: about {}", bytes_text(estimate))).color(theme::TEXT));
-        ui.label(RichText::new(format!("{}×{} · {}", settings.width, settings.height, widgets::rate_text(settings.frame_rate))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+        match &checked {
+            Ok((bytes, _)) => { ui.label(RichText::new(format!("Estimated size: about {}", bytes_text(*bytes))).color(theme::TEXT)); }
+            Err(_) => { ui.label(RichText::new("Can't export with these settings").color(theme::DANGER)); }
+        }
+        let what = match spec {
+            Spec::Video(s, _) => format!("{}×{} · {}", s.width, s.height, widgets::rate_text(s.frame_rate)),
+            Spec::Sound(a) => a.format.title(),
+        };
+        ui.label(RichText::new(what).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     });
+    match &checked {
+        Err(why) => { ui.label(RichText::new(why).color(theme::DANGER)); }
+        Ok((_, notes)) => for note in notes { ui.label(RichText::new(format!("{}  {note}", icons::ALERT)).color(theme::AMBER).size(theme::SMALL_SIZE)); },
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if let Some(why) = busy {
@@ -268,16 +282,189 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             ui.label(RichText::new(why).color(theme::TEXT_DIM));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let empty = p.is_empty();
-            let go = widgets::accent_button(ui, "Export…", "Choose where to save, then export", enabled && !empty)
-                .on_disabled_hover_text(if empty { "The timeline is empty" } else { "The Save window is open" });
+            let empty = p.is_empty() || seconds <= 0.0;
+            let ok = checked.is_ok();
+            let go = widgets::accent_button(ui, "Export…", "Choose where to save, then export", enabled && !empty && ok)
+                .on_disabled_hover_text(if empty { "There is nothing to export" } else if !ok { "Change the settings first" } else { "The Save window is open" });
             if go.clicked() {
-                next = Some(Some(Stage::Saving(ask_where(ctx, &p.name), settings)));
+                next = Some(Some(Stage::Saving(ask_where(ctx, &p.name, spec), spec)));
             }
             if widgets::plain_button(ui, "Cancel", "Close without exporting", enabled).clicked() { next = Some(None); }
         });
     });
     next
+}
+
+fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &ExportSettings, choice: &mut Choice,
+              encoders: &[EncoderInfo], combo_width: f32) {
+    ui.label("Preset");
+    let current = PRESETS.iter().find(|(_, s, q, c)| *s == choice.size && *q == choice.quality && *c == choice.codec && choice.rate.is_none())
+        .map(|p| p.0).unwrap_or("Custom");
+    egui::ComboBox::from_id_salt("export-preset").selected_text(current).width(combo_width).show_ui(ui, |ui| {
+        for (name, size, quality, codec) in PRESETS {
+            if ui.selectable_label(current == name, name).clicked() {
+                (choice.size, choice.quality, choice.codec, choice.rate) = (size, quality, codec, None);
+            }
+        }
+    });
+    ui.end_row();
+
+    heading(ui, "Video");
+    ui.label("Format");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut choice.options.container, Container::Mp4, "MP4").on_hover_text("Plays everywhere");
+        ui.radio_value(&mut choice.options.container, Container::Mov, "MOV")
+            .on_hover_text("The same video under QuickTime's name, for Final Cut, Premiere and Resolve");
+    });
+    ui.end_row();
+    ui.label("Codec");
+    ui.horizontal(|ui| {
+        for (codec, tip) in [(Codec::H264, "Plays everywhere"),
+                             (Codec::Hevc, "About a third smaller; needs a recent computer or phone to play"),
+                             (Codec::Av1, "About half the size of H.264; newer players and sites (YouTube) only")] {
+            // An empty list means Windows couldn't say: everything stays on, and the export finds out.
+            let can = encoders.is_empty() || codec.usable(encoders);
+            let r = ui.add_enabled(can, egui::RadioButton::new(choice.codec == codec, codec.title()))
+                .on_hover_text(tip)
+                .on_disabled_hover_text(no_encoder_text(codec));
+            if r.clicked() { choice.codec = codec; }
+        }
+    });
+    ui.end_row();
+    ui.label("Resolution");
+    let (w, h) = choice.size.size_for(base.width, base.height);
+    egui::ComboBox::from_id_salt("export-size").selected_text(format!("{}  ({w}×{h})", choice.size.name())).width(combo_width).show_ui(ui, |ui| {
+        for preset in SizePreset::ALL {
+            let (w, h) = preset.size_for(base.width, base.height);
+            ui.selectable_value(&mut choice.size, preset, format!("{}  ({w}×{h})", preset.name()));
+        }
+    });
+    ui.end_row();
+    ui.label("Frame rate");
+    let project_rate = format!("{} (project)", widgets::rate_text(p.settings.frame_rate));
+    let shown = choice.rate.map(widgets::rate_text).unwrap_or_else(|| project_rate.clone());
+    egui::ComboBox::from_id_salt("export-rate").selected_text(shown).width(combo_width).show_ui(ui, |ui| {
+        ui.selectable_value(&mut choice.rate, None, project_rate);
+        for (r, name) in RATES { if r != p.settings.frame_rate { ui.selectable_value(&mut choice.rate, Some(r), name); } }
+    });
+    ui.end_row();
+    ui.label("Quality");
+    ui.horizontal(|ui| {
+        let auto = choice.options.bitrate == VideoBitrate::Auto;
+        for (q, name) in [(Quality::High, "High"), (Quality::Medium, "Medium"), (Quality::Small, "Small file")] {
+            ui.add_enabled_ui(auto, |ui| ui.radio_value(&mut choice.quality, q, name))
+                .response.on_disabled_hover_text("A bitrate of your own is set below");
+        }
+    });
+    ui.end_row();
+    ui.label("Bitrate");
+    ui.horizontal(|ui| {
+        let mut custom = matches!(choice.options.bitrate, VideoBitrate::Mbps(_));
+        if ui.checkbox(&mut custom, "Custom").on_hover_text("Set the megabits per second yourself").changed() {
+            choice.options.bitrate = if custom {
+                VideoBitrate::Mbps(((settings.video_bitrate() as f64 / 1e6) * 10.0).round() / 10.0)
+            } else {
+                VideoBitrate::Auto
+            };
+        }
+        match &mut choice.options.bitrate {
+            VideoBitrate::Mbps(m) => {
+                let (lo, hi) = crate::export::options::MBPS_RANGE;
+                ui.add(egui::DragValue::new(m).range(lo..=hi).speed(0.2).max_decimals(1).suffix(" Mb/s"));
+            }
+            VideoBitrate::Auto => {
+                ui.label(RichText::new(format!("{:.1} Mb/s", settings.video_bitrate() as f64 / 1e6)).monospace().color(theme::ACCENT));
+            }
+        }
+    });
+    ui.end_row();
+    ui.label("Keyframes");
+    let shown = KEYFRAMES.iter().find(|k| k.0 == choice.options.keyframe_seconds).map_or("Custom", |k| k.1);
+    egui::ComboBox::from_id_salt("export-keyframes").selected_text(shown).width(combo_width).show_ui(ui, |ui| {
+        for (seconds, name) in KEYFRAMES { ui.selectable_value(&mut choice.options.keyframe_seconds, seconds, name); }
+    }).response.on_hover_text("More often seeks faster in editors; less often makes a smaller file");
+    ui.end_row();
+    ui.label("Colour");
+    ui.horizontal(|ui| {
+        let can = choice.codec.can_be_ten_bit();
+        if !can { choice.options.ten_bit = false; }
+        ui.add_enabled(can, egui::Checkbox::new(&mut choice.options.ten_bit, "10-bit"))
+            .on_hover_text("Smoother skies and gradients; HEVC Main 10 or AV1 10-bit")
+            .on_disabled_hover_text("H.264 is always 8-bit: choose HEVC or AV1 for 10-bit");
+    });
+    ui.end_row();
+    ui.label("Encoder");
+    ui.checkbox(&mut choice.options.hardware, "Use the graphics chip (faster)")
+        .on_hover_text(encoder_list_text(encoders));
+    ui.end_row();
+}
+
+fn sound_rows(ui: &mut egui::Ui, choice: &mut Choice, combo_width: f32) {
+    heading(ui, "Audio");
+    match &mut choice.mode {
+        Mode::Video => {
+            ui.label("Sound");
+            let shown = match choice.options.sound {
+                VideoSound::Auto => "AAC, by the quality".to_string(),
+                VideoSound::Aac(r) => r.title(),
+                VideoSound::Off => "No sound".to_string(),
+            };
+            egui::ComboBox::from_id_salt("export-sound").selected_text(shown).width(combo_width).show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice.options.sound, VideoSound::Auto, "AAC, by the quality");
+                for r in AacBitrate::ALL { ui.selectable_value(&mut choice.options.sound, VideoSound::Aac(r), r.title()); }
+                ui.selectable_value(&mut choice.options.sound, VideoSound::Off, "No sound");
+            });
+        }
+        Mode::Sound(format) => {
+            ui.label("Format");
+            egui::ComboBox::from_id_salt("export-audio-format").selected_text(format.title()).width(combo_width).show_ui(ui, |ui| {
+                ui.selectable_value(format, AudioFormat::Wav, AudioFormat::Wav.title());
+                for r in AacBitrate::ALL { ui.selectable_value(format, AudioFormat::M4a(r), AudioFormat::M4a(r).title()); }
+            });
+        }
+    }
+    ui.end_row();
+    ui.label("Loudness");
+    let silent = choice.mode == Mode::Video && choice.options.sound == VideoSound::Off;
+    let shown = choice.loudness.map_or("As mixed".to_string(), |t| t.title());
+    ui.add_enabled_ui(!silent, |ui| {
+        egui::ComboBox::from_id_salt("export-loudness").selected_text(shown).width(combo_width).show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice.loudness, None, "As mixed");
+            for t in LoudnessTarget::PRESETS { ui.selectable_value(&mut choice.loudness, Some(t), t.title()); }
+        })
+    }).response.on_hover_text("Measures the whole mix first, then brings it to this loudness under a −1 dBTP ceiling");
+    ui.end_row();
+}
+
+fn range_rows(ui: &mut egui::Ui, editor: &Editor, choice: &mut Choice) {
+    heading(ui, "Range");
+    ui.label("Export");
+    ui.vertical(|ui| {
+        ui.radio_value(&mut choice.part, Part::All, "Entire sequence");
+        let marked = part_range(Part::InToOut, editor);
+        let text = match marked { Some(r) => format!("In to out ({})", duration_text(r.duration.as_seconds())), None => "In to out".into() };
+        ui.add_enabled_ui(marked.is_some(), |ui| ui.radio_value(&mut choice.part, Part::InToOut, text))
+            .response.on_disabled_hover_text("Set in and out marks (I, O) first");
+        let clip = part_range(Part::Clip, editor);
+        ui.add_enabled_ui(clip.is_some(), |ui| ui.radio_value(&mut choice.part, Part::Clip, "Selected clip"))
+            .response.on_disabled_hover_text("Select a clip on the main timeline first");
+    });
+    ui.end_row();
+}
+
+fn no_encoder_text(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Av1 => "This PC has no AV1 encoder: it needs an NVIDIA RTX 40, Intel Arc or AMD RX 7000 graphics card or newer",
+        Codec::Hevc => "This PC has no HEVC encoder: a recent graphics card has one, or Windows' HEVC Video Extensions add it",
+        Codec::H264 => "This PC has no H.264 encoder",
+    }
+}
+
+fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
+    if encoders.is_empty() { return "Windows didn't list its encoders: the export tries the graphics chip, then the processor".into(); }
+    let mut text = "Video encoders on this PC:".to_string();
+    for e in encoders { text.push_str(&format!("\n•  {}  ({}{})", e.name, e.codec.title(), if e.ten_bit { ", 10-bit" } else { "" })); }
+    text
 }
 
 /// A group's name in the settings grid, across both columns.
@@ -287,18 +474,25 @@ fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
 }
 
-fn start(editor: &mut Editor, settings: ExportSettings, output: PathBuf) -> Stage {
+fn start(editor: &mut Editor, spec: Spec, output: PathBuf) -> Stage {
     editor.pause();
     let media = crate::store::media_folder(&editor.folder);
-    let job = ExportJob::start(editor.root_project().clone(), media, output.clone(), settings);
+    let project = editor.root_project().clone();
+    let job = match spec {
+        Spec::Video(settings, options) => ExportJob::start_with(project, media, output.clone(), settings, options),
+        Spec::Sound(settings) => ExportJob::start_audio(project, media, output.clone(), settings),
+    };
     Stage::Running { job, output, started: Instant::now(), cancelling: false }
 }
 
 fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, started: Instant, cancelling: &mut bool) {
     let p = job.progress();
     ui.set_width(WIDTH);
-    ui.label(RichText::new(format!("Exporting “{}”", editor.project().name)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+    ui.label(RichText::new(format!("Exporting “{}”", editor.root_project().name)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
+    if let Some(encoder) = job.encoder() {
+        ui.label(RichText::new(format!("Encoding with {encoder}")).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+    }
     ui.add_space(12.0);
     ui.add(egui::ProgressBar::new(p).fill(theme::ACCENT).desired_height(8.0).corner_radius(2));
     ui.add_space(4.0);
@@ -325,14 +519,16 @@ fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, 
     });
 }
 
-fn done(ui: &mut egui::Ui, output: &Path, missing: &[String]) -> Option<Option<Stage>> {
+fn done(ui: &mut egui::Ui, output: &Path, missing: &[String], encoder: Option<&str>) -> Option<Option<Stage>> {
     let mut next = None;
     ui.label(RichText::new(format!("{}  Saved", icons::CHECK)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::from_rgb(110, 210, 130)));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
+    if let Some(encoder) = encoder {
+        ui.label(RichText::new(format!("Encoded with {encoder}")).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+    }
     if !missing.is_empty() {
         ui.add_space(10.0);
-        let warning = Color32::from_rgb(255, 196, 92);
-        ui.label(RichText::new("These files couldn't be read, so their clips are black and silent in the video:").color(warning));
+        ui.label(RichText::new("These files couldn't be read, so their clips are black and silent in the export:").color(theme::AMBER));
         egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
             for name in missing { ui.label(format!("•  {name}")); }
         });
@@ -340,7 +536,7 @@ fn done(ui: &mut egui::Ui, output: &Path, missing: &[String]) -> Option<Option<S
     ui.add_space(14.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if widgets::accent_button(ui, "Close", "Close", true).clicked() { next = Some(None); }
-        if cfg!(windows) && widgets::plain_button(ui, "Show in folder", "Show the video in File Explorer", true).clicked() {
+        if cfg!(windows) && widgets::plain_button(ui, "Show in folder", "Show the file in File Explorer", true).clicked() {
             show_in_folder(output);
         }
     });
@@ -362,15 +558,20 @@ fn failed(ui: &mut egui::Ui, message: &str) -> Option<Option<Stage>> {
 
 // MARK: Pieces
 
-/// Opens Windows' Save dialog on its own thread, in the Videos folder, named after the project.
-fn ask_where(ctx: &egui::Context, project_name: &str) -> Receiver<Option<PathBuf>> {
+/// Opens Windows' Save dialog on its own thread, in the Videos (or Music) folder, named after the project.
+fn ask_where(ctx: &egui::Context, project_name: &str, spec: Spec) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let ctx = ctx.clone();
     let waker: Waker = Arc::new(move || ctx.request_repaint());
-    let name = format!("{}.mp4", file_name(project_name));
+    let ext = spec.extension();
+    let name = format!("{}.{ext}", file_name(project_name));
+    let (title, kind, folder) = match spec {
+        Spec::Video(..) => ("Export video", if ext == "mov" { "QuickTime movie" } else { "MP4 video" }, dirs::video_dir()),
+        Spec::Sound(..) => ("Export sound", if ext == "wav" { "WAV sound" } else { "M4A sound" }, dirs::audio_dir()),
+    };
     std::thread::spawn(move || {
-        let mut dialog = rfd::FileDialog::new().set_title("Export video").add_filter("MP4 video", &["mp4"]).set_file_name(name);
-        if let Some(videos) = dirs::video_dir() { dialog = dialog.set_directory(videos); }
+        let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(kind, &[ext]).set_file_name(name);
+        if let Some(folder) = folder { dialog = dialog.set_directory(folder); }
         let _ = tx.send(dialog.save_file());
         waker();
     });
@@ -402,18 +603,22 @@ fn file_name(project_name: &str) -> String {
 }
 
 /// The Save dialog doesn't always add the extension when the name was typed without it.
-fn with_mp4(path: PathBuf) -> PathBuf {
-    let is_mp4 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
-    if is_mp4 { path } else {
+fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
+    let has = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    if has { path } else {
         let mut s = path.into_os_string();
-        s.push(".mp4");
+        s.push(".");
+        s.push(ext);
         PathBuf::from(s)
     }
 }
 
-/// Bytes the file will take, from the encoder's bit rates.
-fn size_estimate(s: &ExportSettings, seconds: f64) -> f64 {
-    (s.video_bitrate() as f64 / 8.0 + s.audio_bytes_per_second() as f64) * seconds.max(0.0)
+/// Bytes a video takes, from the bit rates the export will use (the first encoder's codec), plus about 1% for
+/// the file's own bookkeeping.
+fn estimate(s: &ExportSettings, plan: &crate::export::EncodePlan, seconds: f64) -> f64 {
+    let codec = plan.attempts.first().map_or(s.codec, |a| a.codec);
+    let bytes_per_second = plan.bitrate(codec) as f64 / 8.0 + plan.audio_bytes_per_second.unwrap_or(0) as f64;
+    bytes_per_second * seconds.max(0.0) * 1.01
 }
 
 /// The time still needed, from how long it has taken so far, once there is enough to tell (a couple of seconds and
@@ -446,6 +651,7 @@ fn bytes_text(bytes: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::EncoderInfo;
 
     #[test]
     fn preset_sizes_keep_the_shape() {
@@ -485,6 +691,9 @@ mod tests {
         assert_eq!(bytes_text(850_000.0), "850 KB");
         assert_eq!(bytes_text(12_400_000.0), "12 MB");
         assert_eq!(bytes_text(1_400_000_000.0), "1.4 GB");
+        assert!(encoder_list_text(&[]).contains("didn't list"));
+        let list = encoder_list_text(&[EncoderInfo { codec: Codec::Hevc, hardware: true, name: "NVIDIA HEVC Encoder MFT".into(), ten_bit: true }]);
+        assert!(list.contains("NVIDIA HEVC Encoder MFT  (HEVC (H.265), 10-bit)"));
     }
 
     #[test]
@@ -493,23 +702,48 @@ mod tests {
         assert_eq!(file_name("A/B: c?"), "A-B- c-");
         assert_eq!(file_name("  End. "), "End");
         assert_eq!(file_name("..."), "Video");
-        assert_eq!(with_mp4(PathBuf::from("a/b")), PathBuf::from("a/b.mp4"));
-        assert_eq!(with_mp4(PathBuf::from("a/b.MP4")), PathBuf::from("a/b.MP4"));
-        assert_eq!(with_mp4(PathBuf::from("a/b.v1")), PathBuf::from("a/b.v1.mp4"));
+        assert_eq!(with_extension(PathBuf::from("a/b"), "mp4"), PathBuf::from("a/b.mp4"));
+        assert_eq!(with_extension(PathBuf::from("a/b.MP4"), "mp4"), PathBuf::from("a/b.MP4"));
+        assert_eq!(with_extension(PathBuf::from("a/b.v1"), "mov"), PathBuf::from("a/b.v1.mov"));
+        assert_eq!(with_extension(PathBuf::from("a/b.wav"), "wav"), PathBuf::from("a/b.wav"));
+        let video = Spec::Video(ExportSettings::for_project(&Project::new("T")), EncodeOptions { container: Container::Mov, ..Default::default() });
+        assert_eq!(video.extension(), "mov");
+        let sound = Spec::Sound(AudioExportSettings { format: AudioFormat::M4a(AacBitrate::Kbps128), ..Default::default() });
+        assert_eq!(sound.extension(), "m4a");
     }
 
     #[test]
-    fn the_estimate_follows_quality_and_length() {
+    fn the_estimate_follows_quality_codec_sound_and_length() {
         let p = Project::new("T");
-        let high = Choice { size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, rate: None };
+        let high = Choice::default();
         let small = Choice { quality: Quality::Small, ..high };
-        let a = size_estimate(&high.settings(&p), 60.0);
-        assert!(a > size_estimate(&small.settings(&p), 60.0));
-        assert_eq!(size_estimate(&high.settings(&p), 120.0), a * 2.0);
-        assert_eq!(size_estimate(&high.settings(&p), 0.0), 0.0);
+        let est = |c: &Choice, seconds: f64| {
+            let s = c.settings(&p, None);
+            estimate(&s, &c.options.resolve(&s, &[]).unwrap(), seconds)
+        };
+        let a = est(&high, 60.0);
+        assert!(a > est(&small, 60.0));
+        assert!((est(&high, 120.0) - a * 2.0).abs() < 1.0);
+        assert_eq!(est(&high, 0.0), 0.0);
         // A higher frame rate than the project's makes a bigger file.
         let sixty = Choice { rate: Some(FrameRate::FPS60), ..high };
-        assert_eq!(sixty.settings(&p).frame_rate, FrameRate::FPS60);
-        assert!(size_estimate(&sixty.settings(&p), 60.0) > a);
+        assert_eq!(sixty.settings(&p, None).frame_rate, FrameRate::FPS60);
+        assert!(est(&sixty, 60.0) > a);
+        // HEVC is smaller; no sound is smaller; a bitrate of one's own is what is used.
+        assert!(est(&Choice { codec: Codec::Hevc, ..high }, 60.0) < a);
+        let silent = Choice { options: EncodeOptions { sound: VideoSound::Off, ..high.options }, ..high };
+        assert!(est(&silent, 60.0) < a);
+        let fixed = Choice { options: EncodeOptions { bitrate: VideoBitrate::Mbps(8.0), sound: VideoSound::Off, ..high.options }, ..high };
+        assert!((est(&fixed, 10.0) - 10_100_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_settings_carry_the_range_and_loudness() {
+        let p = Project::new("T");
+        let r = TimeRange::new(editor_core::Time::seconds(1.0), editor_core::Time::seconds(2.0));
+        let c = Choice { loudness: Some(LoudnessTarget::Podcast), ..Choice::default() };
+        let s = c.settings(&p, Some(r));
+        assert_eq!(s.range, Some(r));
+        assert_eq!(s.loudness_target, Some(LoudnessTarget::Podcast));
     }
 }
