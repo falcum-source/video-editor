@@ -4,33 +4,47 @@ import SwiftUI
 struct GraphicTemplateBrowser: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
+    @State private var creators = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                Picker("Template collection", selection: $creators) {
+                    Text("Essentials").tag(false)
+                    Text("Creators").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 12)
+
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 10)], spacing: 10) {
-                    ForEach(EditorModel.graphicTemplates, id: \.self) { template in
-                        NavigationLink {
-                            TemplateSettings(model: model, template: template) { dismiss() }
-                        } label: {
-                            VStack(spacing: 0) {
-                                TemplateSample(template: template, options: .defaults(for: template))
-                                    .aspectRatio(2, contentMode: .fit)
-                                HStack {
-                                    Text(template.title).font(.caption.weight(.semibold))
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                    if creators {
+                        ForEach(CreatorPreset.allCases, id: \.self) { preset in
+                            NavigationLink {
+                                CreatorSettings(model: model, preset: preset) { dismiss() }
+                            } label: {
+                                card(preset.title) {
+                                    CreatorPreview(design: CreatorDesign(preset: preset), seconds: 5, animated: false)
                                 }
-                                .padding(10)
                             }
-                            .background(Color(red: 0.137, green: 0.153, blue: 0.196))
-                            .clipShape(.rect(cornerRadius: 6))
-                            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.1)) }
+                            .accessibilityLabel(preset.title)
+                            .accessibilityIdentifier("creator.\(preset.rawValue)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(template.title)
+                    } else {
+                        ForEach(EditorModel.graphicTemplates, id: \.self) { template in
+                            NavigationLink {
+                                TemplateSettings(model: model, template: template) { dismiss() }
+                            } label: {
+                                card(template.title) {
+                                    TemplateSample(template: template, options: .defaults(for: template))
+                                        .aspectRatio(2, contentMode: .fit)
+                                }
+                            }
+                            .accessibilityLabel(template.title)
+                        }
                     }
                 }
+                .buttonStyle(.plain)
                 .padding(12)
             }
             .background(Color(red: 0.106, green: 0.118, blue: 0.149))
@@ -42,6 +56,21 @@ struct GraphicTemplateBrowser: View {
                 }
             }
         }
+    }
+
+    private func card(_ title: String, @ViewBuilder sample: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            sample()
+            HStack {
+                Text(title).font(.caption.weight(.semibold))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(10)
+        }
+        .background(Color(red: 0.137, green: 0.153, blue: 0.196))
+        .clipShape(.rect(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.1)) }
     }
 }
 
