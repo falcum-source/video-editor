@@ -404,7 +404,7 @@ final class RandomEditTests: XCTestCase {
                 let name = "seed \(seed) step \(step)"
                 do {
                     try h.perform(name) { p in
-                        switch Int.random(in: 0..<18, using: &dice) {
+                        switch Int.random(in: 0..<22, using: &dice) {
                         case 0, 1:
                             let item = media.randomElement(using: &dice)!
                             // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -451,6 +451,34 @@ final class RandomEditTests: XCTestCase {
                                 p.updateMarker(m.id) { $0.time = time }
                             } else {
                                 p.addMarker(at: time)
+                            }
+                        case 18: if let clip { try p.addEffect(EffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
+                        case 19:
+                            if let clip, let effect = clip.effects.randomElement(using: &dice),
+                               let key = effect.kind.parameters.randomElement(using: &dice)?.key {
+                                let value = Double.random(in: -500...500, using: &dice)
+                                switch Int.random(in: 0..<4, using: &dice) {
+                                case 0: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
+                                case 1: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
+                                case 2: try p.setKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
+                                default: try p.moveEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
+                                }
+                            }
+                        case 20:
+                            if let clip {
+                                let property = ClipProperty.allCases.randomElement(using: &dice)!
+                                try p.setKeyframe(property, of: clip.id, at: time, value: Double.random(in: -200...200, using: &dice),
+                                                  easing: Easing.allCases.randomElement(using: &dice)!)
+                            }
+                        case 21:
+                            if let clip {
+                                let property = ClipProperty.allCases.randomElement(using: &dice)!
+                                if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
+                                    // Back to the timeline time of that keyframe.
+                                    try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                } else {
+                                    try p.clearKeyframes(property, of: clip.id)
+                                }
                             }
                         case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                         default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)

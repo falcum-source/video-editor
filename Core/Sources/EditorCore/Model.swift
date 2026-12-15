@@ -67,21 +67,27 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var transitionIn: Transition?
     /// The words and their look, for a title clip.
     public var title: TitleContent?
+    /// Effects on the picture, applied in order before the transform.
+    public var effects: [Effect]
+    /// Animation of the clip's own settings.
+    public var keyframes: ClipKeyframes
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
                 transform: ClipTransform = .identity, fadeIn: Time = .zero, fadeOut: Time = .zero,
-                color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil) {
+                color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil,
+                effects: [Effect] = [], keyframes: ClipKeyframes = .none) {
         self.id = id; self.mediaID = mediaID; self.start = start; self.duration = duration
         self.sourceStart = sourceStart; self.speed = speed; self.volume = volume; self.muted = muted
         self.opacity = opacity; self.transform = transform; self.fadeIn = fadeIn; self.fadeOut = fadeOut
         self.color = color; self.transitionIn = transitionIn; self.title = title
+        self.effects = effects; self.keyframes = keyframes
     }
 
-    // Projects saved before fades, colour, transitions and titles existed open with none of them.
+    // Projects saved before fades, colour, transitions, titles, effects and keyframes existed open with none of them.
     private enum CodingKeys: String, CodingKey {
         case id, mediaID, start, duration, sourceStart, speed, volume, muted, opacity, transform
-        case fadeIn, fadeOut, color, transitionIn, title
+        case fadeIn, fadeOut, color, transitionIn, title, effects, keyframes
     }
 
     public init(from decoder: Decoder) throws {
@@ -101,6 +107,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         color = try c.decodeIfPresent(ColorAdjustment.self, forKey: .color) ?? .identity
         transitionIn = try c.decodeIfPresent(Transition.self, forKey: .transitionIn)
         title = try c.decodeIfPresent(TitleContent.self, forKey: .title)
+        effects = try c.decodeIfPresent([Effect].self, forKey: .effects) ?? []
+        keyframes = try c.decodeIfPresent(ClipKeyframes.self, forKey: .keyframes) ?? .none
     }
 
     public var end: Time { start + duration }
