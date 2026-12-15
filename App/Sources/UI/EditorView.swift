@@ -163,6 +163,13 @@ struct EditorView: View {
                 .draggable(panel.rawValue)
                 .accessibilityLabel("Move \(title)")
                 .accessibilityHint("Drag onto another panel or use the Layout menu.")
+            if panel == .monitor {
+                Button(action: showProjects) {
+                    Image(systemName: "house").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Back to projects")
+                .disabled(cannotLeaveProject)
+            }
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 36)
@@ -289,10 +296,14 @@ struct EditorView: View {
         }
     }
 
+    private var cannotLeaveProject: Bool {
+        model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
+    }
+
     private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
         Menu {
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(model.isImporting || !model.isOpen || model.exporter.isExporting)
+                .disabled(cannotLeaveProject)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
                 get: { splitEffects },
