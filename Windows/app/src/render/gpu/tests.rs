@@ -527,13 +527,20 @@ fn one_nv12_texture_in() {
 }
 
 #[test]
-fn effects_without_a_shader_are_drawn_on_the_processor() {
+fn vhs_is_drawn_alike_noise_included() {
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 15);
-    let look = ClipLook::read(&clip_with(vec![effect("vhs", json!({"amount": 0.8, "noise": 0.5})), effect("invert", json!({"amount": 0.3}))],
+    // Strong noise and no softening, so any difference in the random numbers would show.
+    let look = ClipLook::read(&clip_with(vec![effect("vhs", json!({"amount": 0.9, "noise": 1.0, "scanlines": 0.6, "lines": 40, "bleed": 2})),
+                                              effect("invert", json!({"amount": 0.3}))],
                                          json!({"exposure": 0.3}), vec![], "normal"));
-    assert!(needs_cpu(&look.effects));
-    check("vhs", &[layer(&img, &look, &luts, SIZE)], SIZE, 0.0);
+    assert!(!needs_cpu(&look.effects));
+    for t in [0.0, 1.25, 7.7] {
+        let mut l = layer(&img, &look, &luts, SIZE);
+        l.pixel_scale = 0.3;
+        l.source_time = Time::seconds(t);
+        check(&format!("vhs at {t}"), &[l], SIZE, 0.002);
+    }
 }
 
 #[test]

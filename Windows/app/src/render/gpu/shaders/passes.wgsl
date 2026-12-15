@@ -365,6 +365,43 @@ fn rgb_apart(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(r.r, g.g, b.b, max(max(g.a, r.a), b.a)));
 }
 
+// The VHS look (`effects::vhs`). 0: amount, 1: scan lines, 2: lines, 3: colour bleed, 4: noise, 5: seed.
+@compute @workgroup_size(8, 8)
+fn vhs(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let sz = dst_size();
+    let h = f32(sz.y);
+    let q = ci(id, h);
+    var px = q.x;
+    let py = q.y;
+    let ix = id.x;
+    let iy = u32(sz.y) - 1u - id.y;
+    let amount = pf(0u);
+    let scan = pf(1u);
+    let lines = pf(2u);
+    let bleed = pf(3u);
+    let noise = pf(4u);
+    let seed = pu(5u);
+    let v = py / max(h, 1.0);
+    let bc = f32(seed) * 0.0137;
+    let band_centre = bc - floor(bc);
+    let in_band = 1.0 - smoothstep1(0.0, 0.06, abs(v - band_centre));
+    px += (hash3(iy / 2u, 3u, seed) - 0.5) * (1.5 + 18.0 * in_band) * amount;
+    let c = sample_ci(A, px, py);
+    let r = sample_ci(A, px + bleed, py);
+    let b = sample_ci(A, px - bleed, py);
+    var colour = vec3<f32>(r.r, c.g, b.b);
+    let grey = colour.r * 0.299 + colour.g * 0.587 + colour.b * 0.114;
+    let washed = (vec3<f32>(grey) + (colour - vec3<f32>(grey)) * 0.75) * vec3<f32>(1.04, 1.0, 0.94);
+    colour += (washed - colour) * amount;
+    let line_length = max(h / max(lines, 1.0), 1.0);
+    let wave = 0.5 + 0.5 * cos(6.2831855 * py / line_length);
+    let n = (hash3(ix, iy, seed) - 0.5) * noise * 0.35 + in_band * noise * 0.25 * hash3(iy, ix, seed + 1u);
+    let a = max(max(c.a, r.a), b.a);
+    let o = clamp(colour * (1.0 - scan * 0.45 * wave) + vec3<f32>(n * c.a), vec3<f32>(0.0), vec3<f32>(a));
+    put(id, vec4<f32>(o, a));
+}
+
 // The flash effect's kernel. 0: strength.
 @compute @workgroup_size(8, 8)
 fn flash(@builtin(global_invocation_id) id: vec3<u32>) {
