@@ -17,6 +17,7 @@ final class ClipEditMenuTests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
                                               object: edit)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        checkTrigger(edit, in: app, name: "Portrait timeline edit button")
         edit.tap()
         let select = app.buttons["clips.edit.selectAll"]
         XCTAssertTrue(select.waitForExistence(timeout: 5))
@@ -51,5 +52,26 @@ final class ClipEditMenuTests: XCTestCase {
         XCTAssertTrue(ungroup.waitForNonExistence(timeout: 5))
         undo.tap()
         XCTAssertFalse(undo.isEnabled)
+
+        device.orientation = .landscapeLeft
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: edit)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        checkTrigger(edit, in: app, name: "Landscape timeline edit button")
+        edit.tap()
+        let close = app.buttons["Close clip editing"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+    }
+
+    @MainActor
+    private func checkTrigger(_ edit: XCUIElement, in app: XCUIApplication, name: String) {
+        XCTAssertEqual(edit.label, "Edit clips")
+        XCTAssertTrue(edit.isHittable)
+        XCTAssertGreaterThanOrEqual(edit.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(edit.frame.height, 44)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }

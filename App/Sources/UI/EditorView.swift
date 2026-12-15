@@ -271,7 +271,7 @@ struct EditorView: View {
                     panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
                 } else {
                     GeometryReader { area in
-                        if area.size.width < 160 {
+                        if area.size.width < 132 {
                             // On narrow phone panels keep all three tabs reachable beside the fixed tools.
                             ScrollView(.horizontal, showsIndicators: false) {
                                 tabs(first: .timeline).frame(width: 300)
