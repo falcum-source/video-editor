@@ -146,7 +146,9 @@ jobs:
             @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") },
             @{ Name = 'mixer';    Scene = 'mixer';    Args = @('--demo', '--screenshot', "$shots\mixer.png") },
             @{ Name = 'multicam'; Scene = 'multicam'; Args = @('--demo', '--screenshot', "$shots\multicam.png") },
-            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") }
+            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") },
+            @{ Name = 'workspace-color'; Scene = 'workspace-color'; Args = @('--demo', '--screenshot', "$shots\workspace-color.png") },
+            @{ Name = 'floating'; Scene = 'floating'; Args = @('--demo', '--screenshot', "$shots\floating.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name

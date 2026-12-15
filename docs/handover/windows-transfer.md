@@ -41,7 +41,7 @@ Use these type 1 messages. Values illustrate a three-byte file. Use integer fiel
 - Without negotiated batch support the sender offers one regular file of 0 to 2^40 bytes. Modified is UTC Unix milliseconds. Kind is video, image, gif, audio, project or other, informational only. Validate the basename as TransferPlan.swift does, max 200 UTF-8 bytes. Reject Windows device names and unsafe paths locally. Never overwrite or auto-open. Show name and size before accepting. Check free space.
 - Receiver accepts with have empty, or one object `{"i":0,"chunks":"/wE="}` for nine present chunks of nine. Use canonical padded RFC 4648 base64 of ceil(chunkCount/8) bytes. Bit i%8 of byte i/8 denotes chunk i, least significant first. Only contiguous prefixes allowed, spare bits zero. Discard incomplete trailing bytes and recompute hashes of the retained prefix on both sides.
 - Sender sends missing chunks in order, c zero-based, offset = c × chunkSize, length = min(chunkSize, size − offset). Between chunk and chunkEnd send nonempty type 2 records totaling exactly length. Receiver checks the header and SHA-256 of bytes, writes to its private temporary file, replies ack. Wait for each ack before continuing.
-- Sender sends done with SHA-256 of the concatenation of all raw 32-byte chunk hashes, including resumed chunks. Empty file skips directly to done with SHA-256 of empty input. Receiver checks digest, discards corrupt partials, flushes and moves to a fresh destination before sending complete. Sender waits for complete.
+- Sender sends done with SHA-256 of the concatenation of all raw 32-byte chunk hashes, including resumed chunks. Empty file skips directly to done with SHA-256 of empty input. Receiver checks digest, discards corrupt partials, flushes and moves to a fresh destination before sending complete. Sender waits for complete. If complete is lost, the receiver still owns a verified copy. Ask the sender to check the destination before retrying when the final reply is missing. A new offer after successful publication creates a separate copy.
 
 Test both directions with 0, 1, 65519, 4194304 and 4194305 bytes, a multi-GB recording, cancellation and reconnection, wrong code, modified prefix, duplicate name and truncated frame. Compare final file hashes. Native interoperability and throughput are pending real devices.
 
@@ -58,9 +58,9 @@ For a two-file offer with sizes 1 and 4194305, have equal to `[{"i":0,"chunks":"
 
 ## Noise handshake test vector
 
-For testing only, use the standard preamble and 32-byte private keys filled with 01 (sender static), 02 (receiver static), 03 (sender ephemeral), 04 (receiver ephemeral). Use handshake payloads empty, hex 01, hex 02 instead of hello JSON. Compare lowercase hex.
+For testing only, use the standard preamble and 32-byte private keys filled with 01 (sender static), 02 (receiver static), 03 (sender ephemeral), 04 (receiver ephemeral). Use handshake payloads empty, hex 01, hex 02 instead of hello JSON. Compare lowercase hex. The handshake nonce is **1** when encrypting the initiator static key in message 3. Message 2 already used nonce 0 for its payload under the same key. Reset to zero on the next MixKey.
 
-- Final handshake hash `1ac5c9fe1bd7dadf35877e0df7c143def2e29782cdb084119f24114179a5e488`
+- Final handshake hash `199523f18aa3153befe91f2bf93e6ba1d65fc7dbd301b8e72828e06cb750a71f`
 - Sender transport key `57dd3802ffbaa50ec09f2273e24e7676b6bfaea55cb2b6790ebf213b185350c1`
 - Receiver transport key `b5b137a6f2200c7d458fbe6b9b7472d7104c1ea67d80118b3111fdf522286807`
 

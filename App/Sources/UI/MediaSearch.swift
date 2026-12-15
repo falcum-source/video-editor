@@ -10,6 +10,9 @@ struct MediaSearch: View {
     @State private var sort = MediaSort()
     @State private var results: [PanelItem] = []
     @State private var completed: Query?
+    @State private var selecting = false
+    @State private var selection = Set<UUID>()
+    @State private var original: SmartBin?
     @State private var initialized = false
     @State private var showFilters = false
     @State private var save = false
@@ -33,19 +36,39 @@ struct MediaSearch: View {
                 } else if results.isEmpty {
                     Text("No matching media").foregroundStyle(.secondary)
                 } else {
-                    Section("\(results.count) results") {
+                    Section {
                         ForEach(results) { item in
-                            NavigationLink {
-                                MediaInspector(model: model, item: item, embedded: true)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name).lineLimit(1)
-                                    Text("\(item.category.title) · \(item.usageCount) uses · \(item.rating) stars")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }.frame(minHeight: 44)
+                            if selecting {
+                                Button {
+                                    if !selection.insert(item.id).inserted { selection.remove(item.id) }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                        details(item)
+                                    }
+                                }
+                                .accessibilityValue(selection.contains(item.id) ? "Selected" : "Not selected")
+                            } else {
+                                NavigationLink {
+                                    MediaInspector(model: model, item: item, embedded: true)
+                                } label: { details(item) }
                             }
                         }
+                    } header: {
+                        HStack {
+                            Text("\(results.count) results")
+                            Spacer()
+                            Button(selecting ? "Done" : "Select") {
+                                selection.removeAll()
+                                selecting.toggle()
+                            }.frame(minHeight: 44)
+                        }
                     }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if selecting && completed == query && !results.isEmpty {
+                    selectionBar
                 }
             }
             .navigationTitle("Find media")
@@ -55,13 +78,24 @@ struct MediaSearch: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Save search") { name = filter.text; save = true }
+                    if let original {
+                        Menu("Save") {
+                            Button("Update smart bin") {
+                                if model.updateSmartBin(original.id, filter: filter, sort: sort) { dismiss() }
+                            }
+                            .disabled(model.panel.smartBin(original.id) != original ||
+                                      (original.filter == filter && original.sort == sort))
+                            Button("Save as new bin") { name = filter.text; save = true }
+                        }
+                    } else {
+                        Button("Save search") { name = filter.text; save = true }
+                    }
                 }
             }
             .alert("New smart bin", isPresented: $save) {
                 TextField("Name", text: $name)
                 Button("Save") {
-                    let parent = folder.flatMap { model.panel.bin($0)?.id }
+                    let parent = original?.parent ?? folder.flatMap { model.panel.bin($0)?.id }
                     if let id = model.addSmartBin(name: name, filter: filter, sort: sort, in: parent) {
                         open(id)
                         dismiss()
@@ -76,6 +110,8 @@ struct MediaSearch: View {
                     query.project.panelItems(matching: query.filter, sortedBy: query.sort)
                 }.value
                 guard !Task.isCancelled else { return }
+                selection.formIntersection(found.map(\.id))
+                if found.isEmpty { selecting = false }
                 results = found
                 completed = query
             }
@@ -84,12 +120,68 @@ struct MediaSearch: View {
             guard !initialized else { return }
             initialized = true
             if let folder, let smart = model.panel.smartBin(folder) {
+                original = smart
                 filter = smart.filter
                 sort = smart.sort
             } else if let folder {
                 filter.scope = .under(folder)
             }
         }
+    }
+
+    private func details(_ item: PanelItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.name).lineLimit(1)
+            Text("\(item.category.title) · \(item.usageCount) uses · \(item.rating) stars")
+                .font(.caption).foregroundStyle(.secondary)
+        }.frame(minHeight: 44)
+    }
+
+    private func change(_ apply: ([UUID]) -> Bool) {
+        let ids = results.map(\.id).filter { selection.contains($0) }
+        guard !ids.isEmpty, completed?.project == model.rootProject, apply(ids) else { return }
+        selecting = false
+        selection.removeAll()
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Button(selection.count == results.count ? "Clear" : "Select all") {
+                if selection.count == results.count { selection.removeAll() }
+                else { selection = Set(results.map(\.id)) }
+            }
+            Spacer()
+            Menu("Edit selection (\(selection.count))") {
+                Menu("Move to bin") {
+                    Button("Top level") { change { model.moveToBin($0, nil) } }
+                    ForEach(model.panel.bins) { bin in
+                        Button(model.binPath(bin.id).map(\.name).joined(separator: " / ")) {
+                            change { model.moveToBin($0, bin.id) }
+                        }
+                    }
+                }
+                Menu("Flag") {
+                    ForEach(MediaFlag.allCases, id: \.self) { flag in
+                        Button(flag.title) { change { model.setFlag(flag, of: $0) } }
+                    }
+                }
+                Menu("Label") {
+                    Button("No label") { change { model.setLabel(nil, of: $0) } }
+                    ForEach(MediaLabel.allCases) { label in
+                        Button(label.title) { change { model.setLabel(label, of: $0) } }
+                    }
+                }
+                Menu("Rating") {
+                    ForEach(0...5, id: \.self) { stars in
+                        Button("\(stars) stars") { change { model.setRating(stars, of: $0) } }
+                    }
+                }
+            }
+            .disabled(selection.isEmpty || model.isDragging || !model.isOpen)
+        }
+        .frame(minHeight: 48)
+        .padding(.horizontal)
+        .background(.bar)
     }
 
     @ViewBuilder private var filters: some View {

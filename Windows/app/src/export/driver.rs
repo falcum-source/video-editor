@@ -101,6 +101,17 @@ struct Drawer<'a> {
     /// its own), and the ones used in this frame.
     gpu_stills: HashMap<usize, KeptStill>,
     used_stills: HashSet<usize>,
+    /// Still titles by their look and the frame's size, so one is drawn (and sent to the card) once.
+    titles: HashMap<u64, Arc<Image>>,
+}
+
+/// What the preview keeps from one frame to the next (`draw_frame`, `draw_frame_gpu`): picture files and still
+/// titles in linear light and on the card, so they aren't read, converted and uploaded again for every frame.
+#[derive(Default)]
+pub(crate) struct Kept {
+    stills: HashMap<PathBuf, Arc<Image>>,
+    titles: HashMap<u64, Arc<Image>>,
+    gpu_stills: HashMap<usize, KeptStill>,
 }
 
 impl<'a> Drawer<'a> {
@@ -109,9 +120,22 @@ impl<'a> Drawer<'a> {
     }
 
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::project_range(project), frame, luts,
+        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::screen_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new() }
+                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new() }
+    }
+
+    /// Takes over what an earlier frame kept; `give_back` returns it (with what this frame added).
+    fn take_kept(&mut self, kept: &mut Kept) {
+        self.stills = std::mem::take(&mut kept.stills);
+        self.titles = std::mem::take(&mut kept.titles);
+        self.gpu_stills = std::mem::take(&mut kept.gpu_stills);
+    }
+
+    fn give_back(&mut self, kept: &mut Kept) {
+        kept.stills = std::mem::take(&mut self.stills);
+        kept.titles = std::mem::take(&mut self.titles);
+        kept.gpu_stills = std::mem::take(&mut self.gpu_stills);
     }
 
     /// The whole frame at `t` into `canvas` (opaque).
@@ -123,6 +147,7 @@ impl<'a> Drawer<'a> {
         let used = std::mem::take(&mut self.used);
         self.visuals.retain(|id, _| used.contains(id));
         self.stills.retain(|_, p| Arc::strong_count(p) > 1);
+        self.titles.retain(|_, p| Arc::strong_count(p) > 1);
         self.used = used;
     }
 
@@ -229,9 +254,25 @@ impl<'a> Drawer<'a> {
                         Visual::Still(img)
                     }),
                 },
-                MediaKind::Title => Ok(media.title(&TitleLook::read(clip.title.as_ref()), w, h)
-                    .map(|p| Visual::Still(Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))))
-                    .unwrap_or(Visual::Nothing)),
+                MediaKind::Title => {
+                    let look = TitleLook::read(clip.title.as_ref());
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        (format!("{look:?}"), w, h).hash(&mut hasher);
+                        hasher.finish()
+                    };
+                    Ok(match self.titles.get(&key) {
+                        Some(img) => Visual::Still(img.clone()),
+                        None => media.title(&look, w, h)
+                            .map(|p| {
+                                let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
+                                self.titles.insert(key, img.clone());
+                                Visual::Still(img)
+                            })
+                            .unwrap_or(Visual::Nothing),
+                    })
+                }
                 _ => Ok(Visual::Nothing),
             };
             let visual = opened.unwrap_or_else(|_| {
@@ -260,9 +301,12 @@ impl<'a> Drawer<'a> {
 /// pictures `media` gives (opaque, linear light). `timeline` is `Timeline::new(project)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_frame(project: &Project, timeline: &Timeline, folder: &Path, luts: Arc<LutLibrary>, width: u32, height: u32,
-                         frame: Time, t: Time, media: &mut dyn Media) -> Image {
+                         frame: Time, t: Time, media: &mut dyn Media, kept: &mut Kept) -> Image {
     let mut canvas = Image::new(width as usize, height as usize);
-    Drawer::with_luts(project, folder, width, height, frame, luts).frame(timeline, t, &mut canvas, media);
+    let mut drawer = Drawer::with_luts(project, folder, width, height, frame, luts);
+    drawer.take_kept(kept);
+    drawer.frame(timeline, t, &mut canvas, media);
+    drawer.give_back(kept);
     canvas
 }
 
@@ -305,6 +349,7 @@ impl<'a> Drawer<'a> {
         let used = std::mem::take(&mut self.used);
         self.visuals.retain(|id, _| used.contains(id));
         self.stills.retain(|_, p| Arc::strong_count(p) > 1);
+        self.titles.retain(|_, p| Arc::strong_count(p) > 1);
         self.used = used;
         self.used_stills = kept;
         frame
@@ -411,9 +456,12 @@ impl<'a> Drawer<'a> {
 #[allow(clippy::too_many_arguments)]
 #[allow(dead_code)] // for the preview's Program monitor (ui/program.rs, on claude/win-gpu-decode)
 pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline: &Timeline, folder: &Path, luts: Arc<LutLibrary>,
-                             width: u32, height: u32, frame: Time, t: Time, media: &mut dyn Media) -> wgpu::Texture {
+                             width: u32, height: u32, frame: Time, t: Time, media: &mut dyn Media, kept: &mut Kept) -> wgpu::Texture {
     let mut drawer = Drawer::with_luts(project, folder, width, height, frame, luts);
-    drawer.gpu_frame(gpu, timeline, t, media)
+    drawer.take_kept(kept);
+    let texture = drawer.gpu_frame(gpu, timeline, t, media);
+    drawer.give_back(kept);
+    texture
 }
 
 /// For `--benchmark`: exports `range` of the project as the export does, decoding and drawing every frame, into

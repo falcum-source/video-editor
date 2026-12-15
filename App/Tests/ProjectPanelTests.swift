@@ -39,6 +39,27 @@ final class ProjectPanelTests: XCTestCase {
         }
     }
 
+    func testBatchRatingsAndSmartBinUpdateUndoIndependently() async throws {
+        let model = try await openDemo()
+        try await MainActor.run {
+            defer { model.close() }
+            let ids = model.rootProject.media.prefix(2).map(\.id)
+            XCTAssertEqual(ids.count, 2)
+            let saved = try XCTUnwrap(model.addSmartBin(name: "Picks", filter: MediaFilter()))
+            let count = model.smartBinItems(saved).count
+            XCTAssertTrue(model.setRating(4, of: ids))
+            var picks = MediaFilter()
+            picks.minRating = 4
+            XCTAssertTrue(model.updateSmartBin(saved, filter: picks))
+            XCTAssertEqual(Set(model.smartBinItems(saved).map(\.id)), Set(ids))
+            model.undo()
+            XCTAssertEqual(model.smartBinItems(saved).count, count)
+            XCTAssertEqual(model.searchMedia(picks).count, 2)
+            model.undo()
+            XCTAssertTrue(model.searchMedia(picks).isEmpty)
+        }
+    }
+
     func testBinsAndSubclipsAreUndoSteps() async throws {
         let model = try await openDemo()
         try await MainActor.run {

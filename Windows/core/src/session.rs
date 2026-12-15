@@ -106,6 +106,9 @@ struct Request {
     alignment: Option<String>,
     linked_sound: Option<bool>,
     attributes: Option<crate::ClipAttributes>,
+    template: Option<crate::templates::GraphicTemplate>,
+    options: Option<crate::templates::TemplateOptions>,
+    nest: Option<bool>,
     // A clip's look: effects, keyframes, masks, titles and colour.
     #[serde(rename = "effectID")]
     effect_id: Option<Id>,
@@ -794,6 +797,12 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            "addTemplate" => {
+                let (template, time) = (need(r.template)?, need(r.time)?);
+                let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));
+                let name = format!("Add {}", template.title().to_lowercase());
+                out["clipIDs"] = json!(edit(perform(h, open, &name, |p| p.add_template(template, options.as_ref(), time, duration, nest)))?);
+            }
             "insertGraphic" => {
                 let (t, time, mode) = (need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
                 let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape_kind)?, Some(crate::graphics::Rgba::WHITE)) };

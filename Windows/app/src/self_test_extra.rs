@@ -52,7 +52,11 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
         let work = folder.join("updater");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        for (name, ok, detail) in crate::update::feed_self_test(&work) { r.check(&format!("updater: {name}"), ok, detail); }
+        for (name, ok, detail) in crate::update::feed_self_test(&work) {
+            // GitHub limits how often the shared build machines may ask; that says nothing about the updater.
+            if !ok && detail.contains("too many requests") { r.skip(&format!("updater: {name}"), detail); continue; }
+            r.check(&format!("updater: {name}"), ok, detail);
+        }
         Ok(())
     });
 }

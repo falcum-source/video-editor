@@ -11,28 +11,6 @@ import Foundation
 // transcript afterwards picks again at once (`highlights(inMedia:options:)`). Using them (markers, subclips in a
 // "Highlights" bin, a new sequence) is one undo step each.
 
-/// What "Find highlights" looks at and how it picks.
-struct HighlightOptions: Equatable {
-    var settings = HighlightSettings.standard
-    var weights = HighlightWeights.standard
-    var keywords = HighlightKeywords.standard
-    /// A part of the picture to watch (the kill feed): reads the frames. nil: none.
-    var region: HighlightRegion? = nil
-    /// The sound stream with the player's voice (0 = the first). nil: the last one when the file has several,
-    /// else the voice is listened for in the one sound there is.
-    var voiceStream: Int? = nil
-    /// Reads the frames for motion even without a region (every frame is decoded: slow on hours of video). A file
-    /// read for scene detection has its motion already.
-    var readPicture = false
-
-    init(settings: HighlightSettings = .standard, weights: HighlightWeights = .standard,
-         keywords: HighlightKeywords = .standard, region: HighlightRegion? = nil, voiceStream: Int? = nil,
-         readPicture: Bool = false) {
-        self.settings = settings; self.weights = weights; self.keywords = keywords; self.region = region
-        self.voiceStream = voiceStream; self.readPicture = readPicture
-    }
-}
-
 /// How far reading a recording for highlights has got, for the screens: observe `model.highlightProgress`. Used
 /// from the main thread.
 final class HighlightProgress: ObservableObject {
@@ -146,8 +124,7 @@ extension EditorModel {
     /// source viewer); nil when it hasn't been read.
     func highlightScores(inMedia mediaID: UUID, options: HighlightOptions = HighlightOptions()) -> HighlightScores? {
         guard let signals = HighlightLibrary.shared.signals(for: mediaID, in: analysisFolder) else { return nil }
-        let hits = transcript(of: mediaID).map { options.keywords.hits(in: $0.words) } ?? []
-        return HighlightScorer.score(signals, keywordHits: hits, weights: options.weights)
+        return options.score(signals, words: transcript(of: mediaID)?.words ?? [])
     }
 
     /// How many sound streams a file has (for a "voice stream" picker); 0 when it has none or isn't open.
@@ -252,7 +229,7 @@ extension EditorModel {
     /// in the background and kept. Waits for a drag to end before answering. nil, with `message` except when
     /// cancelled, when it couldn't.
     @MainActor
-    private func highlightSignals(of mediaID: UUID, options: HighlightOptions) async -> HighlightSignals? {
+    func highlightSignals(of mediaID: UUID, options: HighlightOptions) async -> HighlightSignals? {
         guard let item = rootProject.mediaItem(mediaID), highlightsWork(on: mediaID) else {
             message = "Find highlights works on videos and sound files."
             return nil
@@ -272,7 +249,17 @@ extension EditorModel {
             message = "\(item.name) couldn't be opened."
             return nil
         }
-        let streams = item.hasAudio ? ((try? await entry.asset.loadTracks(withMediaType: .audio)) ?? []) : []
+        let streams: [AVAssetTrack]
+        do {
+            streams = item.hasAudio ? try await entry.asset.loadTracks(withMediaType: .audio) : []
+        } catch {
+            message = "Couldn’t load the recording’s audio tracks."
+            return nil
+        }
+        if let requested = options.voiceStream, !streams.indices.contains(requested) {
+            message = "Choose an available voice track."
+            return nil
+        }
         var voiceStream: Int? = nil
         if streams.count > 1 {
             let wanted = options.voiceStream ?? streams.count - 1
@@ -313,6 +300,10 @@ extension EditorModel {
                                             cancel: flag, progress: reportVoice)
                 }.value
                 guard !flag.isCancelled else { return nil }
+                guard voice != nil else {
+                    message = "Couldn’t read the chosen voice track."
+                    return nil
+                }
             }
             signals.audio = audio
             signals.voice = voice
@@ -354,13 +345,14 @@ extension EditorModel {
             signals.video = HighlightVideoFeatures(scenes: scenes, seconds: signals.seconds)
         }
 
+        guard !isGone, !flag.isCancelled, rootProject.mediaItem(mediaID) == item else { return nil }
         if signals != known {
             do { try HighlightLibrary.shared.save(signals, in: folder) } catch {
                 // Still usable now; it is read again next time.
             }
         }
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone, !flag.isCancelled else { return nil }
+        while isDragging && !flag.isCancelled && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !isGone, !flag.isCancelled, !Task.isCancelled else { return nil }
         return signals
     }
 }

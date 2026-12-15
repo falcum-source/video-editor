@@ -170,6 +170,7 @@ fn side_files(folder: &Path) -> Vec<(String, PathBuf)> {
 
 /// An archive opened as a new project.
 #[derive(Debug)]
+#[allow(dead_code)] // the screens use the folder and notes; the rest is for relinking and the tests
 pub struct Imported {
     pub folder: PathBuf,
     pub project: Project,
@@ -179,6 +180,7 @@ pub struct Imported {
 }
 
 /// Only the manifest: what an archive holds, without unpacking it.
+#[allow(dead_code)] // for showing an archive before it is opened
 pub fn read_manifest(path: &Path) -> Result<ArchiveManifest, String> {
     let reader = ZipReader::open(path, Some(Box::new(Deflate))).map_err(failure)?;
     let entry = reader.entry(pa::MANIFEST_PATH).ok_or("This isn't a Destinova Studio project file.")?;

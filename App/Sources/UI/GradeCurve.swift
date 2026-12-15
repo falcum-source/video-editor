@@ -111,13 +111,15 @@ struct GradeCurve: View {
                                  : ToneCurve(points: current).baked(count: 97)
                 var path = Path()
                 for i in 0...96 {
-                    let v = values[i % values.count] / ceiling
-                    let point = CGPoint(x: 9 + width * CGFloat(i) / 96, y: 9 + height * (1 - v))
+                    let v = CGFloat(values[i % values.count] / ceiling)
+                    let x: CGFloat = 9 + width * (CGFloat(i) / CGFloat(96))
+                    let point = CGPoint(x: x, y: 9 + height * (1 - v))
                     if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
                 }
                 context.stroke(path, with: .color(channel.tint), lineWidth: 2)
                 for (i, p) in current.enumerated() {
-                    let dot = CGRect(x: 3 + p.x * width, y: 3 + height * (1 - p.y / ceiling), width: 12, height: 12)
+                    let dot = CGRect(x: 3 + CGFloat(p.x) * width, y: 3 + height * CGFloat(1 - p.y / ceiling),
+                                     width: 12, height: 12)
                     let handle = Path(ellipseIn: dot)
                     context.fill(handle, with: .color(i == index ? .orange : .black))
                     context.stroke(handle, with: .color(.white), lineWidth: 2)

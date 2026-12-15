@@ -37,6 +37,27 @@ final class CaptionEngineTests: XCTestCase {
         }
     }
 
+    func testCaptionCommandUsesPrivateDefaultUntilExplicitlyChanged() throws {
+        let suite = "caption-privacy-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(CaptionSpeechPrivacy.localOnly(in: defaults))
+        defaults.set(false, forKey: CaptionSpeechPrivacy.key)
+        XCTAssertFalse(CaptionSpeechPrivacy.localOnly(in: defaults))
+        defaults.set(true, forKey: CaptionSpeechPrivacy.key)
+        XCTAssertTrue(CaptionSpeechPrivacy.localOnly(in: defaults))
+    }
+
+    func testCaptionLanguageHonoursRegionAndNeverChangesSpokenLanguage() {
+        let local = RecognitionLanguage(id: "nl-NL", name: "Dutch", onDevice: true)
+        let remote = RecognitionLanguage(id: "nl-BE", name: "Flemish", onDevice: false)
+        let offered = [remote, local]
+        XCTAssertEqual(CaptionGenerationReview.language(for: "nl_be", available: offered), remote)
+        XCTAssertEqual(CaptionGenerationReview.language(for: "nl", available: offered), local)
+        XCTAssertNil(CaptionGenerationReview.language(for: "de-DE", available: offered))
+        XCTAssertNil(CaptionGenerationReview.language(for: "nl", available: []))
+    }
+
     func testSparseTranscriptAndRepeatedLastLine() throws {
         var p = Project(name: "Gameplay")
         let item = MediaItem(name: "Recording", kind: .audio, fileName: "voice.m4a",
@@ -47,10 +68,19 @@ final class CaptionEngineTests: XCTestCase {
         let word = TranscriptWord(text: "Finally!", start: Time(seconds: 54), duration: Time(seconds: 1))
         let file = Transcript(mediaID: item.id, locale: "en", words: [word])
         XCTAssertNotNil(CaptionGenerationReview.warning(in: p, transcripts: [item.id: file]))
+        let empty = Transcript(mediaID: item.id, locale: "en", words: [])
+        XCTAssertNotNil(CaptionGenerationReview.warning(in: p, transcripts: [item.id: empty]))
+        XCTAssertNil(CaptionGenerationReview.warning(in: p, transcripts: [:]))
         let line = TimedCaption(text: "Finally!", range: word.range)
         let id = try p.addCaptions(timed: [line])
         let repeated = TimedCaption(text: "finally", range: TimeRange(start: Time(seconds: 54.1), duration: word.duration))
         XCTAssertEqual(CaptionGenerationReview.duplicate([repeated], in: p)?.id, id)
+        _ = try p.addCaptions(timed: [line])
+        let first = try XCTUnwrap(p.captionTracks.first?.id)
+        let index = try XCTUnwrap(p.tracks.firstIndex { $0.id == first })
+        p.tracks[index].hidden = true
+        XCTAssertEqual(CaptionGenerationReview.duplicate([repeated], in: p)?.hidden, false)
+        p.tracks[index].hidden = false
         let different = TimedCaption(text: "Earlier", range: word.range)
         XCTAssertNil(CaptionGenerationReview.duplicate([different], in: p))
         var track = try XCTUnwrap(p.track(id))
@@ -60,6 +90,25 @@ final class CaptionEngineTests: XCTestCase {
         track.locked = false
         track.clips[0].title = nil
         XCTAssertFalse(CaptionGenerationReview.canHide(track))
+    }
+
+    func testRepeatedCaptionChecksEachSpeakerIncludingClearedWords() throws {
+        var project = Project(name: "Interview")
+        let second = Time(seconds: 1)
+        func line(_ first: Int?, _ last: Int?) -> TimedCaption {
+            let phrase = TranscribedWord(text: "Hi there", start: .zero, duration: second, speaker: first)
+            let reply = TranscribedWord(text: "Hello", start: second, duration: second, speaker: last)
+            return TimedCaption(text: "Hi there Hello", range: TimeRange(start: .zero, duration: Time(seconds: 2)),
+                                words: [phrase, reply])
+        }
+        let plain = try project.addCaptions(timed: [line(nil, nil)])
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(0, 1)], in: project))
+        let labelled = try project.addCaptions(timed: [line(0, 1)])
+        XCTAssertEqual(CaptionGenerationReview.duplicate([line(0, 1)], in: project)?.id, labelled)
+        XCTAssertEqual(CaptionGenerationReview.duplicate([line(nil, nil)], in: project)?.id, plain)
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(1, 0)], in: project))
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(0, nil)], in: project))
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(nil, 1)], in: project))
     }
 
     func testCaptionsFromTheTranscriptCutAgainAndBleeps() async throws {

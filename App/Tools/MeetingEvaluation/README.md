@@ -1,0 +1,56 @@
+# Speaker grouping in meetings
+
+This optional command-line check runs the app’s single-stream acoustic grouping code
+on 14 short mono meeting recordings. It requires Bash, Swift 6, FFmpeg and shasum on
+macOS or Linux. It uses no app target or extra Swift package. The tool reads files
+locally, downloads and uploads nothing, and removes its temporary executable and PCM.
+
+Use the [debug fixtures from pyannote.audio](https://github.com/pyannote/pyannote-audio/tree/1a22b0236c52fd3e20d41315e7b340cf5c623a52/tests/data)
+(CNRS, MIT repository). Speaker IDs correspond to the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)
+(J. Carletta and colleagues, CC BY 4.0). The fixture directory does not specify the
+original meeting offsets. Keep the recordings and annotations outside this repository.
+The script checks their combined SHA-256 before decoding.
+
+From the repository root, use a local checkout or fetch the pinned archive separately.
+
+```bash
+fixtures=$(mktemp -d)
+rev=1a22b0236c52fd3e20d41315e7b340cf5c623a52
+curl -fsSL "https://codeload.github.com/pyannote/pyannote-audio/tar.gz/$rev" |
+    tar -xz -C "$fixtures" "pyannote-audio-$rev/tests/data"
+audio="$fixtures/pyannote-audio-$rev/tests/data"
+tool=App/Tools/MeetingEvaluation/run.sh
+"$tool" "$audio" 1aa9847   # optional trusted local Git revision
+"$tool" "$audio"           # current working tree
+```
+
+Record the printed source hashes and FFmpeg version with results. Delete the
+temporary fixture folder when finished.
+
+## Reading the results
+
+Each 30-second clip is scored separately. The input is resampled from 16 to 48 kHz.
+The reference annotations give speaking turns. Cut at each start and end, skip silence
+and intervals under the detector’s 120 ms minimum, then divide each interval into
+equal slices near 320 ms. Group all measured slices in order, including overlapping
+speech, with no supplied identities. Use only the reference timing to cut slices.
+Reference identities remain hidden from the detector.
+
+- **solo** counts single-speaker slices. **measured** counts usable solo readings.
+  **labeled / solo** gives coverage. **labeledClips** counts clips with a solo assignment.
+- **matched** is the largest possible number of correct solo assignments after matching
+  anonymous labels one-to-one to actual speakers per clip. Read it alongside coverage.
+  **majority** gives the count from guessing one speaker on the same assigned slices,
+  choosing the most frequent reference speaker per clip with hindsight. This illustrates
+  how one dominant voice can inflate the apparent success rate.
+- **overlapLabeled / overlap** measures how often overlapping speech receives a label.
+  Lower is better when the goal is to leave uncertain material for review.
+- **clipped / samples** counts analyzed PCM samples forced into the range −1 to +1
+  after applying gain. The 4× run can introduce hard clipping. It tests sensitivity
+  to level and distortion together. It cannot detect clipping already in the source.
+
+The 200 ms, 500 ms and 4× gain runs reuse the same material. All splits are exploratory.
+These slices use known turn boundaries and approximate word lengths. They do not measure
+real word timing, speech recognition, diarization error rate, multitrack routing,
+on-device speed or performance on an unseen population. Exact counts can change with
+the resampler or compiler. Inspect per-clip rows before drawing conclusions from totals.
