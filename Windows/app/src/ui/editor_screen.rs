@@ -254,10 +254,18 @@ impl EditorScreen {
                 let mut rect = ui.available_rect_before_wrap();
                 rect.min.x -= pad as f32;
                 rect.max.x += pad as f32;
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 if self.multicam_view {
-                    super::multicam::multicam_viewer(&mut child, &mut self.angles, &mut self.editor, frames);
+                    // As Premiere's multi-camera monitor: the angles on the left, the program (with its transport) on
+                    // the right.
+                    let split = rect.left() + rect.width() / 2.0;
+                    let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
+                        egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
+                    let mut angles = ui.new_child(egui::UiBuilder::new().max_rect(left));
+                    super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames);
+                    let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
+                    self.preview.ui(&mut program, &mut self.editor, frames);
                 } else {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     self.preview.ui(&mut child, &mut self.editor, frames);
                 }
                 ui.advance_cursor_after_rect(rect);
