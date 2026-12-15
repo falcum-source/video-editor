@@ -119,6 +119,7 @@ enum TimelineTranscriber {
         var onDevice: Bool
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
+        var firstPossibleGap: Time? = nil
     }
 
     /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
@@ -246,6 +247,8 @@ enum TimelineTranscriber {
 
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
+        var gaps: [TimeRange] = []
+        var emptyRetries = 0
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
@@ -286,12 +289,52 @@ enum TimelineTranscriber {
                     pieces.append((chunk: chunk, words: answer))
                 }
             }
+            // Recovery reuses the already mixed PCM. Never send extra requests to a server.
+            if presence.mayHaveSpeech, let first = pieces.last?.words {
+                if !first.isEmpty { emptyRetries = 0 }
+                let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first)
+                var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
+                for (index, attempt) in attempts.enumerated() {
+                    try Task.checkCancellation()
+                    let start = Int((attempt.range.start.seconds * listenRate).rounded())
+                    let end = min(samples.count, Int((attempt.range.end.seconds * listenRate).rounded()))
+                    guard start < end else { continue }
+                    let segment = Array(samples[start..<end])
+                    guard SpeechPresence.analyze(segment, sampleRate: listenRate).mayHaveSpeech else { continue }
+                    let offset = chunk.range.start + attempt.range.start
+                    gaps += SpeechPass.possibleGaps(segment, sampleRate: listenRate, offset: offset)
+                    // Bound extra work on music or game audio that resembles speech.
+                    guard onDevice, emptyRetries < 6 else { continue }
+                    emptyRetries += 1
+                    let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
+                    defer { try? FileManager.default.removeItem(at: retry) }
+                    do {
+                        try write(segment, to: retry)
+                        let answer = try await recognize(retry, with: recognizer, onDevice: true)
+                        if !answer.isEmpty { emptyRetries = 0 }
+                        retries.append((attempt, answer))
+                    } catch {
+                        try Task.checkCancellation()
+                        // The first pass completed. Preserve it and flag unresolved gaps below.
+                    }
+                }
+                if !retries.isEmpty {
+                    pieces[i].words = SpeechPass.recovered(retries, before: first, duration: chunk.range.duration)
+                }
+            }
             try? FileManager.default.removeItem(at: url)
             done += share
             progress(done)
         }
-        return Outcome(words: SpeechPass.join(pieces), presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil)
+        try Task.checkCancellation()
+        let words = SpeechPass.join(pieces)
+        var cursor = 0
+        let gap = gaps.sorted { $0.start < $1.start }.first { range in
+            while cursor < words.count && words[cursor].end <= range.start { cursor += 1 }
+            return cursor == words.count || words[cursor].start >= range.end
+        }
+        return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
+                       onDevice: onDevice, failure: nil, firstPossibleGap: gap?.start)
     }
 
     // MARK: Steps

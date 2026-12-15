@@ -10,8 +10,10 @@ use super::titles::{self, TitleState};
 use super::{icons, theme, widgets};
 use crate::editor::looks::{self, ClipProperty, Effect};
 use crate::editor::Editor;
+use editor_core::masks::BlendMode;
+use editor_core::{SlowMotionQuality, SpeedRampPreset};
 use editor_core::{Clip, FitMode, Id, MediaKind, Project, Time, TrackKind, Transition, TransitionKind};
-use egui::{RichText, Slider};
+use egui::RichText;
 use std::ops::RangeInclusive;
 
 #[derive(Default)]
@@ -75,7 +77,12 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
     ui.add_space(8.0);
     let name = clip.title_text().map(|t| t.lines().next().unwrap_or("").to_string()).unwrap_or_else(|| item.name.clone());
     ui.horizontal(|ui| {
-        ui.label(RichText::new(kind_icon(item.kind)).size(theme::HEADING_SIZE).color(kind_colour(item.kind)));
+        // The kind's icon on a tile of its colour.
+        let (tile, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+        ui.painter().rect_filled(tile, theme::RADIUS + 2, kind_colour(item.kind).gamma_multiply(0.22));
+        ui.painter().rect_stroke(tile, theme::RADIUS + 2, egui::Stroke::new(1.0_f32, kind_colour(item.kind).gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, kind_icon(item.kind), egui::FontId::proportional(16.0), kind_colour(item.kind));
+        ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add(egui::Label::new(RichText::new(name).font(theme::bold(theme::TEXT_SIZE + 1.0)).color(egui::Color32::WHITE)).truncate());
@@ -86,14 +93,19 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         });
     });
     ui.add_space(4.0);
-    // Where it sits, in small grey timecodes.
-    let times = format!("{} – {}", rate.timecode(clip.start), rate.timecode(clip.end()));
-    ui.add(egui::Label::new(RichText::new(times).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate())
-        .on_hover_text("Where the clip starts and ends on the timeline");
-    if timed {
-        ui.add(egui::Label::new(RichText::new(format!("From {} in the media", rate.timecode(clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
-    }
-    ui.add_space(6.0);
+    // Where it sits, in small timecodes on a strip.
+    egui::Frame::new().fill(egui::Color32::from_rgb(17, 21, 30)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let times = format!("{}  –  {}", rate.timecode(clip.start), rate.timecode(clip.end()));
+            ui.add(egui::Label::new(RichText::new(times).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT)).truncate())
+                .on_hover_text("Where the clip starts and ends on the timeline");
+            if timed {
+                ui.add(egui::Label::new(RichText::new(format!("From {} in the media", rate.timecode(clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
+            }
+        });
+    ui.add_space(8.0);
 
     if item.kind == MediaKind::Title && clip.title.is_some() {
         fold(ui, "Title", true, |ui| titles::ui(ui, editor, clip, title));
@@ -112,7 +124,8 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             param(ui, editor, "Rotation", at(ClipProperty::Rotation), -180.0..=180.0, 0.0, |v| format!("{v:.0}°"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Rotation, id, v, playhead), anim(ClipProperty::Rotation));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Fit").color(theme::TEXT_DIM));
+                let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
+                ui.painter().text(egui::pos2(cell.min.x, cell.center().y), egui::Align2::LEFT_CENTER, "Fit", egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
                 let tr = clip.transform;
                 let mut fit = tr.fit;
                 let combo = egui::ComboBox::from_id_salt(("fit", id)).selected_text(fit.title()).width(140.0).show_ui(ui, |ui| {
@@ -126,6 +139,16 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             param(ui, editor, "Opacity", looks::clip_value(clip, ClipProperty::Opacity, playhead) * 100.0, 0.0..=100.0, 100.0,
                 |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Opacity, id, v / 100.0, playhead),
                 anim(ClipProperty::Opacity));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Blend").color(theme::TEXT_DIM));
+                let current = clip.blend();
+                let mut mode = current;
+                let combo = egui::ComboBox::from_id_salt(("blend", id)).selected_text(mode.title()).width(140.0).show_ui(ui, |ui| {
+                    for m in BlendMode::ALL { ui.selectable_value(&mut mode, m, m.title()); }
+                });
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How the picture mixes with the tracks below"));
+                if mode != current { editor.edit("Blend mode", |p| p.set_blend_mode(mode, id)); }
+            });
         });
         fold(ui, "Effects", true, |ui| effects_ui(ui, editor, clip, track.locked));
     }
@@ -155,6 +178,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             speed_presets(ui, editor, clip.speed);
             param(ui, editor, "Speed", clip.speed * 100.0, Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0, 100.0,
                 |v| format!("{v:.0}%"), move |p, v| p.set_speed(id, v / 100.0).map(|_| ()), None);
+            if track.kind == TrackKind::Video { retime_ui(ui, editor, clip, item.kind == MediaKind::Video, track.locked); }
         });
     }
     if can_transition {
@@ -185,21 +209,25 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
 fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
     let id = ui.make_persistent_id(("fold", title));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first && !super::demo_scene::folded(title));
-    widgets::card().inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: if open { 4 } else { 1 } }).show(ui, |ui| {
+    widgets::card().inner_margin(egui::Margin { left: 10, right: 8, top: 2, bottom: if open { 8 } else { 2 } }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let caption = format!("{}  {title}", if open { icons::DOWN } else { icons::RIGHT });
-        let head = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE))
-            .frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), theme::ROW + 2.0)));
+        // The heading: a grey chevron, then the name in white.
+        let mut job = egui::text::LayoutJob::default();
+        let chevron = if open { icons::DOWN } else { icons::RIGHT };
+        job.append(chevron, 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE + 1.0), color: theme::TEXT_DIM, valign: egui::Align::Center, ..Default::default() });
+        job.append(title, 8.0, egui::text::TextFormat { font_id: theme::bold(theme::TEXT_SIZE + 0.5), color: egui::Color32::WHITE, valign: egui::Align::Center, ..Default::default() });
+        let head = ui.add(egui::Button::new(job).frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), theme::ROW + 4.0)));
         // The button's words sit at its left, like a heading.
         head.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, title));
         if head.clicked() { ui.data_mut(|d| d.insert_temp(id, !open)); }
         if open {
-            ui.painter().hline(ui.max_rect().x_range(), head.rect.max.y + 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
-            ui.add_space(3.0);
+            let line = ui.max_rect().x_range().expand(9.0);
+            ui.painter().hline(egui::Rangef::new(line.min + 1.0, line.max - 1.0), head.rect.max.y + 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
+            ui.add_space(6.0);
             body(ui);
         }
     });
-    ui.add_space(3.0);
+    ui.add_space(6.0);
 }
 
 /// One value: its name, the number in blue (drag it, or double-click to type), a reset button, and a slider under
@@ -213,24 +241,33 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     let mut v = value;
     ui.horizontal(|ui| {
         ui.set_min_height(theme::ROW);
-        ui.label(name);
+        // The names in a column of their own, so the keyframe controls line up from row to row.
+        let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
         if let Some((clip, target)) = anim {
             ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let changed = (value - default).abs() > 1e-9;
             let can_reset = changed && enabled;
-            let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE)).frame_when_inactive(false)
-                .min_size(egui::vec2(theme::CONTROL, theme::CONTROL)));
+            let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE - 1.0)
+                .color(if can_reset { theme::TEXT_DIM } else { theme::TEXT_FAINT.gamma_multiply(0.6) })).frame_when_inactive(false)
+                .min_size(egui::vec2(theme::CONTROL - 2.0, theme::CONTROL - 2.0)));
             reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("Reset {name}")));
             let reset = reset.on_hover_text(format!("Reset {name}"));
             if reset.clicked() { editor.edit(&format!("Reset {name}"), |p| change(p, default)); }
             ui.scope(|ui| {
                 let s = ui.style_mut();
+                // The number on a small dark field, in the accent, every digit the same width.
                 s.drag_value_text_style = egui::TextStyle::Monospace;
                 s.visuals.override_text_color = Some(theme::ACCENT);
-                s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-                s.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(17, 21, 30);
+                s.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, theme::LINE);
+                s.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(22, 27, 38);
+                s.spacing.interact_size.x = 58.0;
                 let r = ui.add_enabled(enabled, egui::DragValue::new(&mut v).range(range.clone()).custom_formatter(move |v, _| show(v))
                     .speed((range.end() - range.start()) / 400.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, enabled, name));
@@ -240,8 +277,7 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
         });
     });
     let mut s = value;
-    ui.spacing_mut().slider_width = ui.available_width();
-    let r = ui.add_enabled(enabled, Slider::new(&mut s, range).show_value(false));
+    let r = widgets::slider(ui, enabled, &mut s, range);
     r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
     let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
     dragged(editor, &r, name, |p| change(p, s));
@@ -249,8 +285,11 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
         let factor = target.display_factor();
         super::value_graph::ui(ui, editor, clip, target, name, |v| show(v * factor));
     }
-    ui.add_space(3.0);
+    ui.add_space(5.0);
 }
+
+/// The width of the names' column in Effect Controls.
+const LABEL_WIDTH: f32 = 78.0;
 
 // MARK: The effect stack
 
@@ -378,6 +417,36 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> egui::Resp
 }
 
 /// ¼× to 4×, as buttons sharing the row's width equally.
+/// Speed ramps, the slow-motion method and a freeze frame at the playhead: the rest of a video clip's timing.
+fn retime_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, is_video: bool, locked: bool) {
+    let id: Id = clip.id;
+    let playhead = editor.playhead();
+    ui.add_space(2.0);
+    ui.label(RichText::new("Speed ramp").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+    ui.horizontal_wrapped(|ui| {
+        for preset in SpeedRampPreset::ALL {
+            let b = ui.add_enabled(!locked && !clip.freeze, egui::Button::new(preset.title()).min_size(egui::vec2(0.0, theme::CONTROL)));
+            if b.clicked() { editor.edit("Speed ramp", |p| p.apply_speed_ramp_preset(preset, id, Some(playhead)).map(|_| ())); }
+        }
+        let b = ui.add_enabled(!locked && clip.speed_ramp.is_some(), egui::Button::new("Clear ramp").min_size(egui::vec2(0.0, theme::CONTROL)));
+        if b.clicked() { editor.edit("Clear speed ramp", |p| p.clear_speed_ramp(id).map(|_| ())); }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Slow motion").color(theme::TEXT_DIM));
+        let mut quality = clip.slow_motion_quality;
+        let combo = egui::ComboBox::from_id_salt(("slowmo", id)).selected_text(quality.title()).width(140.0).show_ui(ui, |ui| {
+            for q in SlowMotionQuality::ALL { ui.selectable_value(&mut quality, q, q.title()); }
+        });
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How slow motion fills in the frames between"));
+        if quality != clip.slow_motion_quality { editor.edit("Slow motion quality", |p| p.set_slow_motion_quality(id, quality)); }
+    });
+    let inside = playhead > clip.start && playhead < clip.end();
+    let can = is_video && !locked && !clip.freeze && inside;
+    let b = ui.add_enabled(can, egui::Button::new("Freeze frame (2 s)").min_size(egui::vec2(0.0, theme::CONTROL)));
+    let b = b.on_hover_text("Hold the picture at the playhead for two seconds");
+    if b.clicked() { editor.edit("Freeze frame", |p| p.freeze_frame(playhead, Time::seconds(2.0), Some(id)).map(|_| ())); }
+}
+
 fn speed_presets(ui: &mut egui::Ui, editor: &mut Editor, speed: f64) {
     ui.horizontal(|ui| {
         let gap = 4.0;

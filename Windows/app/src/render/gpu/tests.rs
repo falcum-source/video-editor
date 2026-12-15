@@ -6,22 +6,16 @@ use super::*;
 use super::bench::{clip_with, cpu_frame, effect, identity, key, layer, picture};
 use crate::export::plan::placement;
 use editor_core::{ClipTransform, FitMode};
-use parking_lot::Mutex;
 use serde_json::json;
-use std::sync::OnceLock;
 
-fn renderer() -> Option<&'static Mutex<GpuRenderer>> {
-    static R: OnceLock<Option<Mutex<GpuRenderer>>> = OnceLock::new();
-    R.get_or_init(|| {
-        match headless(true) {
-            Ok(r) => {
-                eprintln!("GPU renderer tests on {:?}", r.adapter.as_ref().map(|a| a.name.clone()));
-                Some(Mutex::new(r))
-            }
-            Err(e) => { eprintln!("GPU renderer tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
-        }
-    }).as_ref()
+/// A renderer on the test run's one device, with the turn on it (`test_renderer`).
+struct Card { _turn: parking_lot::MutexGuard<'static, ()>, r: GpuRenderer }
+
+impl Card {
+    fn lock(&mut self) -> &mut GpuRenderer { &mut self.r }
 }
+
+fn renderer() -> Option<Card> { test_renderer().map(|(_turn, r)| Card { _turn, r }) }
 
 fn gpu_frame(r: &mut GpuRenderer, layers: &[LayerInput], size: (u32, u32)) -> Vec<u8> {
     let frame = r.render_frame(layers, size);
@@ -45,9 +39,10 @@ fn difference(a: &[u8], b: &[u8]) -> (u8, f64) {
 
 /// Both ways, compared: no more than `share` of the values more than 2 apart.
 fn check(name: &str, layers: &[LayerInput], size: (u32, u32), share: f64) {
-    let Some(r) = renderer() else { return };
+    let Some(mut r) = renderer() else { return };
+    engine::trace(|| format!("check {name}"));
     let cpu = cpu_frame(layers, size);
-    let gpu = gpu_frame(&mut r.lock(), layers, size);
+    let gpu = gpu_frame(r.lock(), layers, size);
     let (worst, off) = difference(&cpu, &gpu);
     if off > share {
         // Where they differ most, for the message.
@@ -80,15 +75,15 @@ fn half_floats() {
 
 #[test]
 fn stills_kept_on_the_card() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 17);
     let look = ClipLook::read(&clip_with(vec![effect("invert", json!({"amount": 0.5}))], json!({}), vec![], "normal"));
     let kept = r.upload_still(&img);
     let mut l = layer(&img, &look, &luts, SIZE);
     l.source = LayerSource::Texture { texture: &kept, encoding: Encoding::Linear };
-    let gpu = gpu_frame(&mut r, &[l], SIZE);
+    let gpu = gpu_frame(r, &[l], SIZE);
     assert!(difference(&cpu_frame(&[layer(&img, &look, &luts, SIZE)], SIZE), &gpu).0 <= 2);
 }
 
@@ -382,8 +377,8 @@ fn to_nv12(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn nv12_in_and_out() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
     // A frame turned into NV12 by the export's own code, then read back in: close to where it started.
@@ -403,7 +398,7 @@ fn nv12_in_and_out() {
     let (luma, chroma) = nv12.split_at((w * h) as usize);
     let mut l = layer(&opaque, &plain, &luts, (w, h));
     l.source = LayerSource::Nv12 { size: (w, h), luma, luma_stride: w, chroma, chroma_stride: w, yuv: Yuv::default() };
-    let back = gpu_frame(&mut r, &[l], (w, h));
+    let back = gpu_frame(r, &[l], (w, h));
     // Colour is kept at half the size, so sharp colour edges soften: compared on average.
     let mean: f64 = back.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / back.len() as f64;
     assert!(mean < 6.0, "{mean}");
@@ -411,8 +406,8 @@ fn nv12_in_and_out() {
 
 #[test]
 fn one_nv12_texture_in() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     if !r.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
         eprintln!("skipped: this adapter has no NV12 textures");
         return;
@@ -430,7 +425,7 @@ fn one_nv12_texture_in() {
     let tmp = Image::new(w as usize, h as usize);
     let mut a = layer(&tmp, &plain, &luts, (w, h));
     a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
-    assert_eq!(gpu_frame(&mut r, &[a], (w, h)).len(), (w * h * 4) as usize);
+    assert_eq!(gpu_frame(r, &[a], (w, h)).len(), (w * h * 4) as usize);
 }
 
 #[test]
@@ -452,14 +447,14 @@ fn vhs_is_drawn_alike_noise_included() {
 
 #[test]
 fn frames_one_after_another_reuse_pictures() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 16);
     let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 8}))], json!({"exposure": 0.2}), vec![], "normal"));
-    let first = gpu_frame(&mut r, &[layer(&img, &look, &luts, SIZE)], SIZE);
+    let first = gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE);
     let pictures = r.engine.slots_alive();
-    for _ in 0..5 { assert_eq!(gpu_frame(&mut r, &[layer(&img, &look, &luts, SIZE)], SIZE), first); }
+    for _ in 0..5 { assert_eq!(gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE), first); }
     assert_eq!(r.engine.slots_alive(), pictures);
 }
 
@@ -468,7 +463,7 @@ fn frames_one_after_another_reuse_pictures() {
 #[test]
 #[ignore]
 fn benchmark_1080p_three_layers() {
-    let Some(r) = renderer() else { return };
-    let line = super::bench::synthetic(&mut r.lock(), (1920, 1080), 5);
+    let Some(mut r) = renderer() else { return };
+    let line = super::bench::synthetic(r.lock(), (1920, 1080), 5);
     eprintln!("{line}");
 }

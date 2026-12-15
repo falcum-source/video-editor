@@ -88,6 +88,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 fn main() {
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
     if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
+    if let Some(code) = render::gpu::probe::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

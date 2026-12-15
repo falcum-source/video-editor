@@ -61,6 +61,8 @@ pub struct EditorScreen {
     /// A file dialog's answer, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
+    archive: super::archive_dialog::ArchiveDialog,
+    versions: super::archive_dialog::VersionsWindow,
     markers_panel: super::markers_panel::MarkersPanel,
     /// The preview's quality and statistics.
     layout: Layout,
@@ -116,7 +118,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), markers_panel: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(),
@@ -164,6 +166,7 @@ impl EditorScreen {
                 self.source.seek(&p, Time::seconds(3.0));
             }
         }
+        self.focus_analysis_tab();
         if scene.mixer {
             self.mixer.set_up_demo(&mut self.editor);
             self.workspaces.focus(Panel::Mixer);
@@ -223,7 +226,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -239,12 +242,15 @@ impl EditorScreen {
         }
 
         let state = self.menu_state();
-        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
+        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| {
                 // The project's name at the right first, then the menus in the room left of it.
                 let chosen = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.rename_field(ui);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| menu::bar(ui, &state)).inner
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        menu::app_mark(ui);
+                        menu::bar(ui, &state)
+                    }).inner
                 }).inner;
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
@@ -255,12 +261,15 @@ impl EditorScreen {
             });
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
-            .show_separator_line(true)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(8, 0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
-        for mode in std::mem::take(&mut self.source.asks) { self.source_edit(mode); }
+        for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.export.ui(ctx, &mut self.editor);
+        self.archive.ui(ctx, &mut self.editor);
+        self.versions.ui(ctx, &mut self.editor);
+        self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         match self.preferences.ui(ctx) {
             // Snapping, lengths and the renderer are read where they are used; proxies' mode is the panel's.
@@ -463,6 +472,17 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+        } else if self.source.is_open() {
+            // As Premiere: the Source monitor on the left, the Program monitor on the right.
+            let split = rect.left() + rect.width() / 2.0;
+            let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
+                egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
+            ui.painter().vline(split - 0.5, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
+            let mut source = ui.new_child(egui::UiBuilder::new().max_rect(left));
+            self.source.ui(&mut source, left, &mut self.editor, frames, &self.preview.proxies);
+            let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
+            let frame = self.preview.ui(&mut program, &mut self.editor, frames);
+            self.analysis.preview_overlay(&mut program, &self.editor, frame);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
@@ -474,18 +494,24 @@ impl EditorScreen {
     /// The sequence panel: its toolbar (tools, edits, zoom, Export) and the timeline.
     fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let full = ui.max_rect();
-        let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, full.min.y),
-            egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, widgets::HEADER_HEIGHT));
-        ui.painter().rect_filled(strip, 0, theme::BG);
+        widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
+            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
+            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
             ui.spacing_mut().item_spacing.x = 2.0;
-            for tool in Tool::ALL {
-                let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
-                if widgets::tool_toggle(ui, tool.icon(), &label, self.timeline.tool == tool).clicked() { self.timeline.tool = tool; }
-            }
+            ui.add_space(6.0);
+            let current = &mut self.timeline.tool;
+            widgets::tool_group(ui, |ui| {
+                for tool in Tool::ALL {
+                    let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
+                    if widgets::tool_toggle(ui, tool.icon(), &label, *current == tool).clicked() { *current = tool; }
+                }
+            });
             ui.add_space(2.0);
-            ui.separator();
+            widgets::tool_divider(ui);
             let mut pressed = None;
             let tools: [(Action, &str, Option<egui::Color32>); 6] = [
                 (Action::Import, icons::SQUARE_PLUS, None), (Action::AddTitle, icons::TYPE, None), (Action::Split, icons::SCISSORS, None),
@@ -516,21 +542,22 @@ impl EditorScreen {
                 let export = widgets::flat_tool(ui, icons::SHARE, "Export", &shortcuts::tip("Export the video", Action::Export), !empty, true, Some(theme::ACCENT))
                     .on_disabled_hover_text("Put something on the timeline to export it");
                 if export.clicked() { pressed = Some(Action::Export); }
-                ui.separator();
+                widgets::tool_divider(ui);
                 let on = self.timeline.key_lines;
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
-                ui.separator();
-                for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
-                    let label = shortcuts::tip(action.title(), action);
-                    if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
-                }
-                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM))
+                widgets::tool_divider(ui);
+                widgets::tool_group(ui, |ui| {
+                    for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
+                        let label = shortcuts::tip(action.title(), action);
+                        if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
+                    }
+                });
+                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM))
                     .on_hover_text("How far the timeline is zoomed in: 100% shows the whole sequence");
             });
             pressed
         });
-        ui.painter().hline(strip.x_range(), row.response.rect.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         if let Some(a) = row.inner { if self.can(a) { self.run(a, ctx); } }
         super::nesting::sequence_breadcrumb(ui, &mut self.editor);
         // The timeline reaches the panel's sides.
@@ -620,7 +647,7 @@ impl EditorScreen {
             MarkIn => self.source.mark_in(&mut self.editor),
             MarkOut => self.source.mark_out(&mut self.editor),
             ClearInOut => self.source.clear_marks(&mut self.editor),
-            PlayPause => self.source.toggle_play(&p),
+            PlayPause => self.source.toggle_play(&mut self.editor),
             FrameBack => self.source.step(&p, -1),
             FrameForward => self.source.step(&p, 1),
             GoToStart => self.source.go_to_end(&p, false),
@@ -632,12 +659,13 @@ impl EditorScreen {
 
     /// Insert or Overwrite from the Source monitor onto the patched tracks; the playhead goes to the end of what was
     /// placed, as in Premiere.
-    fn source_edit(&mut self, mode: editor_core::SourceEditMode) {
+    fn source_edit(&mut self, mode: editor_core::SourceEditMode, fit_to_fill: bool) {
         let Some(media) = self.source.media() else { return };
         let targets = self.timeline.targets.clone();
         let playhead = self.editor.playhead();
         let mut placed = None;
-        self.editor.edit(mode.title(), |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets)
+        let name = if fit_to_fill { "Fit to fill" } else { mode.title() };
+        self.editor.edit(name, |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets, fit_to_fill)
             .map(|c| placed = c.first().map(|c| (c.id, c.end()))));
         if let Some((id, end)) = placed {
             super::multi_select::select_only(&mut self.editor, id);
@@ -660,6 +688,7 @@ impl EditorScreen {
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
             Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
+            OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
                 && track.is_some_and(|t| t.kind == TrackKind::Video),
@@ -671,6 +700,7 @@ impl EditorScreen {
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
+            MarkClip => clip.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
@@ -718,6 +748,9 @@ impl EditorScreen {
             Import => self.ask_for_media(ctx),
             ImportProject => self.go = Some(Go::ImportProject),
             Export => self.open_export(),
+            ArchiveProject => self.archive.open(),
+            OpenArchive => {}
+            Versions => self.versions.open(),
             CloseProject => self.go = Some(Go::BackToProjects),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
@@ -788,6 +821,7 @@ impl EditorScreen {
             PreviousMarker => e.go_to_marker(false),
             MarkIn => { e.edit("Mark in", |p: &mut Project| { p.set_in_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
             MarkOut => { e.edit("Mark out", |p: &mut Project| { p.set_out_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
+            MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
             ClearInOut => {
                 e.edit("Clear in and out", |p: &mut Project| { p.set_in_point(None); p.set_out_point(None); Ok::<_, editor_core::EditError>(()) });
             }
@@ -799,7 +833,12 @@ impl EditorScreen {
                 e.show_message(said);
             }
             DeleteRenderFiles => { let said = self.render_cache.delete_all(); e.show_message(said); }
-            PlayPause => { self.shuttle = 0.0; e.toggle_play(); }
+            PlayPause => {
+                // One sound at a time: the Source monitor stops when the Program plays.
+                if self.source.is_playing() { let p = e.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                e.toggle_play();
+            }
             ShuttleBack | ShuttleForward | Stop => self.shuttle_key(a, ctx),
             FrameBack => e.step_frames(-1),
             FrameForward => e.step_frames(1),
@@ -851,8 +890,8 @@ impl EditorScreen {
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
             }
-            InsertSource => self.source_edit(editor_core::SourceEditMode::Insert),
-            OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite),
+            InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
+            OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
             Lift | Extract => {
                 let tracks = self.timeline.targets.targeted(self.editor.project());
                 if a == Lift {

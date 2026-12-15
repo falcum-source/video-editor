@@ -32,7 +32,7 @@ fn yes() -> bool { true }
 
 impl Imported {
     pub fn reference(&self) -> LutReference {
-        LutReference { id: self.id.clone(), name: self.name.clone(), intensity: 1.0, intensity_keyframes: vec![] }
+        LutReference::new(&self.id, &self.name, 1.0)
     }
 }
 

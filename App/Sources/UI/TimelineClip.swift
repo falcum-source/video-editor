@@ -123,7 +123,7 @@ final class TimelineClip: UIControl {
             title = words?.isEmpty == true ? "Graphic" : graphic.name
             if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
         } else if words != nil { title = "Title" }
-        hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
+        hasSound = !clip.freeze && (item.hasAudio || item.kind == .audio) && (audioOnly || model.project.playsOwnSound(clip))
         if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
             title = (clip.playsAllAudioStreams ? "All audio tracks" : stream) + " · " + title
@@ -159,7 +159,7 @@ final class TimelineClip: UIControl {
                 }
             }
         }
-        // The cache defaults an unavailable stream to track one. Wait for the correct metadata instead.
+        // Never show the first stream while the selected one is unavailable.
         guard hasSound, clip.audioStreamIndex < item.audioStreamCount else { return }
         let columns = max(1, Int(ceil(bounds.width)))
         let receive: (Waveform?) -> Void = { [weak self] waveform in

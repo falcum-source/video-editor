@@ -1,7 +1,7 @@
 //! Everything on screen. `StudioApp` is the window: the projects screen or the editor, and the screenshot mode the
 //! build uses.
 
-mod bins_ui;
+mod archive_dialog;
 mod clipboard;
 mod command_palette;
 mod color;

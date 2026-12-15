@@ -61,7 +61,8 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(CloseProject), None, Some(Exit)], o));
+            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
             Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
@@ -70,7 +71,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), None, Some(AutoCaptions), Some(Stabilize),
             Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource)], o));
         ui.menu_button("Sequence", |ui| {
-            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut),
+            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
                 Some(ClearInOut), Some(Lift), Some(Extract), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
@@ -118,11 +119,11 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
 pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     use Action::*;
     let mut s = MenuState::default();
-    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
+    for a in [NewProject, OpenProject, ImportProject, OpenArchive, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
+        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), Some(OpenArchive), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
         ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
@@ -131,7 +132,20 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
 
 /// The frame of the menu bar: the window's darkest colour, a line under it.
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 4, right: 8, top: 1, bottom: 1 })
+    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 2, bottom: 0 })
+}
+
+/// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.
+pub fn app_mark(ui: &mut egui::Ui) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS + 1, theme::ACCENT_DIM);
+    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Destinova Studio"));
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE));
+    ui.add_space(10.0);
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {

@@ -27,6 +27,19 @@ final class TransitionTests: XCTestCase {
         wipe.tap()
         XCTAssertTrue(wipe.isSelected)
         XCTAssertTrue(app.sliders["Transition length"].isHittable)
+        let curve = app.buttons["Transition easing"]
+        curve.tap()
+        let picker = app.buttons["Curve preset"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        picker.tap()
+        app.buttons["Ease out"].tap()
+        let plot = XCTAttachment(screenshot: app.screenshot())
+        plot.name = "Transition easing"
+        plot.lifetime = .keepAlways
+        add(plot)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(curve.waitForExistence(timeout: 3))
+        XCTAssertEqual(curve.value as? String, "Ease out")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Transition length and style"
         shot.lifetime = .keepAlways
@@ -40,6 +53,7 @@ final class TransitionTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
         XCTAssertTrue(remove.isHittable)
         XCTAssertTrue(wipe.isSelected)
+        XCTAssertEqual(curve.value as? String, "Ease out")
         remove.tap()
         XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 4))
         app.buttons["Undo"].tap()

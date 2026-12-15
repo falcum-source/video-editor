@@ -16,6 +16,17 @@ final class TranscriptStoreTests: XCTestCase {
         return Transcript(mediaID: id, locale: "en", words: [word])
     }
 
+    func testAnotherWindowInvalidatesRemovalAndRetranscription() throws {
+        let reading = TranscriptStore(folder: folder)
+        try reading.save(transcript(id))
+        try reading.checkCurrent([id])
+        let corrected = transcript(id, text: "A correction")
+        try TranscriptStore(folder: folder).save(corrected)
+        XCTAssertThrowsError(try reading.checkCurrent([id]))
+        XCTAssertThrowsError(try reading.save(transcript(id, text: "Stale edit")))
+        XCTAssertEqual(TranscriptStore(folder: folder).all[id], corrected)
+    }
+
     func testOtherWindowCorrectionRejectsEntireBatch() throws {
         let scanning = TranscriptStore(folder: folder)
         try scanning.save(transcript(id))

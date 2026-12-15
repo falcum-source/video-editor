@@ -89,3 +89,35 @@ struct TimelineTickWindow: Equatable {
         pointsPerSecond == scale.pointsPerSecond && left >= origin && left + width <= origin + self.width
     }
 }
+
+/// Cut buttons are children of the scroll view. UIKit already slides them with its content.
+/// Until a button crosses an edge, its frame and accessibility visibility remain unchanged.
+struct TimelineCutWindow {
+    let bounds: CGRect
+    let fadeIn: CGRect?
+    let fadeOut: CGRect?
+    let enabled: Bool
+    private var lower = -CGFloat.infinity
+    private var upper = CGFloat.infinity
+
+    init(bounds: CGRect, fadeIn: CGRect?, fadeOut: CGRect?, enabled: Bool) {
+        self.bounds = bounds
+        self.fadeIn = fadeIn
+        self.fadeOut = fadeOut
+        self.enabled = enabled
+    }
+
+    mutating func include(_ rect: CGRect) {
+        // Treat exact edge contacts as boundaries regardless of CGRect intersection semantics.
+        for edge in [rect.minX - bounds.width, rect.maxX] {
+            if edge <= bounds.minX { lower = max(lower, edge) }
+            if edge >= bounds.minX { upper = min(upper, edge) }
+        }
+    }
+
+    func covers(_ next: CGRect, fadeIn: CGRect?, fadeOut: CGRect?, enabled: Bool) -> Bool {
+        self.enabled == enabled && bounds.size == next.size && bounds.minY == next.minY &&
+            self.fadeIn == fadeIn && self.fadeOut == fadeOut &&
+            (next.minX == bounds.minX || (next.minX > lower && next.minX < upper))
+    }
+}

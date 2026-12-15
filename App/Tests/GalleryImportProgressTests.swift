@@ -1,0 +1,46 @@
+import XCTest
+@testable import Editor
+
+final class GalleryImportProgressTests: XCTestCase {
+    func testLateDownloadsCannotChangeNextItemOrNextBatch() {
+        let progress = GalleryImportProgress()
+        progress.begin(2)
+        let old = progress.generation
+        progress.item(0)
+        progress.within(0, 0.5, generation: old)
+        progress.within(0, 0.2, generation: old)
+        XCTAssertEqual(progress.fraction, 0.25)
+        progress.item(1)
+        progress.within(0, 0.9, generation: old)
+        XCTAssertEqual(progress.fraction, 0.5)
+        progress.end()
+        progress.begin(1)
+        progress.item(0)
+        progress.within(0, 1, generation: old)
+        progress.within(0, .nan, generation: progress.generation)
+        XCTAssertEqual(progress.fraction, 0)
+    }
+
+    func testCancellationOnlyAppliesDuringStaging() {
+        let progress = GalleryImportProgress()
+        progress.begin(1)
+        let first = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        progress.attach(first)
+        XCTAssertTrue(progress.canCancel)
+        progress.cancel()
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertFalse(progress.canCancel)
+        progress.end()
+
+        progress.begin(1)
+        let committing = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        defer { committing.cancel() }
+        progress.attach(committing)
+        progress.finishCopying()
+        progress.cancel()
+        XCTAssertFalse(committing.isCancelled)
+        XCTAssertFalse(progress.canCancel)
+        progress.end()
+        XCTAssertFalse(progress.isRunning)
+    }
+}

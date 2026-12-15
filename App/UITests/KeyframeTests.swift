@@ -39,6 +39,21 @@ final class KeyframeTests: XCTestCase {
         next.tap()
         app.buttons["Scale keyframe options"].tap()
         app.descendants(matching: .any)["Hold"].firstMatch.tap()
+        app.buttons["Scale keyframe options"].tap()
+        let command = NSPredicate(format: "identifier == 'keyframe.times' OR label == 'Go to keyframe'")
+        app.descendants(matching: .any).matching(command).firstMatch.tap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'keyframe.jump.'"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.count, 2)
+        app.buttons["All settings"].tap()
+        let list = XCTAttachment(screenshot: app.screenshot())
+        list.name = "Clip keyframe times"
+        list.lifetime = .keepAlways
+        self.add(list)
+        rows.firstMatch.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 3))
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
         app.buttons["Timeline"].tap()
         let timelineShot = XCTAttachment(screenshot: app.screenshot())
         timelineShot.name = "Selected clip keyframes"
