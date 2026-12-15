@@ -432,7 +432,10 @@ pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
 fn export_gpu() -> Option<GpuRenderer> {
     let choice = std::env::var("DESTINOVA_RENDERER").unwrap_or_default();
     if choice.eq_ignore_ascii_case("cpu") { return None; }
-    crate::render::gpu::headless(choice.eq_ignore_ascii_case("software-card")).ok()
+    let software = choice.eq_ignore_ascii_case("software-card");
+    // A card whose driver crashed or drew wrongly in the probe (gpu/probe.rs) isn't used.
+    if !software && !crate::render::gpu::probe::usable() { return None; }
+    crate::render::gpu::headless(software).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.

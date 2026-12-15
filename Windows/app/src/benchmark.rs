@@ -46,7 +46,8 @@ pub fn run(folder: Option<PathBuf>) -> String {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     out.push(format!("Processor: {threads} threads"));
     // The renderer alone.
-    match gpu::headless(false) {
+    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("it failed the safety check (a test drawing in a separate copy of the app)".to_string()) };
+    match card {
         Ok(mut r) => {
             if let Some(a) = &r.adapter { out.push(format!("Graphics card: {} ({:?}, {:?})", a.name, a.device_type, a.backend)); }
             out.push(String::new());
@@ -119,7 +120,8 @@ fn preview(project: &editor_core::Project, folder: &Path) -> Vec<String> {
         }
         Err(e) => lines.push(format!("Processor: {e}")),
     }
-    match (gpu::headless(false), export::system_media()) {
+    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("failed the safety check".to_string()) };
+    match (card, export::system_media()) {
         (Ok(mut g), Ok(mut media)) => {
             let mut rgba = vec![];
             let ms = time(&mut || {

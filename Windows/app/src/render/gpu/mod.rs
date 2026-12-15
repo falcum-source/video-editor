@@ -17,6 +17,7 @@
 
 pub(crate) mod bench;
 mod engine;
+pub mod probe;
 mod layer;
 #[cfg(test)]
 mod tests;
