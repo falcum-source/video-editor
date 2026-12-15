@@ -433,9 +433,15 @@ pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
 /// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor. `DESTINOVA_RENDERER=software-card` accepts a
 /// software card too: slow, but it lets the self-test run the card's shaders on a machine without a card.
 fn export_gpu() -> Option<GpuRenderer> {
+    // The tests draw on the processor unless they hand the export the test run's one card renderer
+    // (`gpu::test_renderer`): many threads asking for graphics devices at once crashed GitHub's software card.
+    if cfg!(test) { return None; }
     let choice = std::env::var("DESTINOVA_RENDERER").unwrap_or_default();
     if choice.eq_ignore_ascii_case("cpu") { return None; }
-    crate::render::gpu::headless(choice.eq_ignore_ascii_case("software-card")).ok()
+    let software = choice.eq_ignore_ascii_case("software-card");
+    // A card whose driver crashed or drew wrongly in the probe (gpu/probe.rs) isn't used.
+    if !software && !crate::render::gpu::probe::usable() { return None; }
+    crate::render::gpu::headless(software).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
@@ -783,10 +789,7 @@ mod tests {
 
     #[test]
     fn the_card_exports_the_same_frames() {
-        let Ok(gpu) = crate::render::gpu::headless(true) else {
-            eprintln!("skipped: no graphics adapter (on Linux, install Mesa's lavapipe)");
-            return;
-        };
+        let Some((_turn, gpu)) = crate::render::gpu::test_renderer() else { return };
         // Looks, an adjustment layer, a compound clip and a transition.
         let mut p = project(&["a.mp4", "b.mp4", "c.mp4"]);
         p.tracks[0].clips[0].color = serde_json::json!({"exposure": 0.5, "saturation": 1.4});

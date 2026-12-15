@@ -132,6 +132,13 @@ pub(crate) fn key(v: f64) -> Value { json!({"value": v, "keyframes": []}) }
 /// screened over it at 60 %; a sharpened picture in picture), drawn `frames` times by each renderer. One line:
 /// milliseconds a frame each way, and how far apart the two frames are.
 pub(crate) fn synthetic(r: &mut GpuRenderer, size: (u32, u32), frames: usize) -> String {
+    let (cpu, card, worst) = measure(r, size, frames);
+    format!("{}×{}, three layers with effects: processor {cpu:.1} ms a frame, graphics card {card:.1} ms ({:.1}× as fast); \
+             largest difference {worst} of 255", size.0, size.1, cpu / card.max(0.001))
+}
+
+/// `synthetic`'s numbers: milliseconds a frame on the processor and on the card, and the largest difference.
+pub(crate) fn measure(r: &mut GpuRenderer, size: (u32, u32), frames: usize) -> (f64, f64, u8) {
     let luts = LutLibrary::new(None);
     let (w, h) = (size.0 as usize, size.1 as usize);
     let a = picture(w, h, 1);
@@ -170,7 +177,6 @@ pub(crate) fn synthetic(r: &mut GpuRenderer, size: (u32, u32), frames: usize) ->
     let cpu = time(&mut || cpu_out = cpu_frame(&layers, size));
     let mut out = vec![];
     let card = time(&mut || { let f = r.render_frame(&layers, size); r.read_bgra(&f, &mut out); });
-    let worst = cpu_out.iter().zip(&out).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
-    format!("{}×{}, three layers with effects: processor {cpu:.1} ms a frame, graphics card {card:.1} ms ({:.1}× as fast); \
-             largest difference {worst} of 255", size.0, size.1, cpu / card.max(0.001))
+    let worst = if out.len() == cpu_out.len() { cpu_out.iter().zip(&out).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0) } else { 255 };
+    (cpu, card, worst)
 }
