@@ -117,6 +117,24 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
 
 const LANE: Color32 = Color32::from_rgb(17, 20, 27);
 
+/// The render cache's bar along the top of the ruler: red where heavy and not rendered (the preview may stutter),
+/// amber while rendering, green where a rendered file plays.
+pub fn render_bar(painter: &Painter, view: &View, ruler: Rect, bar: &[crate::render_cache::BarSegment]) {
+    use crate::render_cache::RenderStatus;
+    let p = painter.with_clip_rect(ruler);
+    for seg in bar {
+        let colour = match seg.status {
+            RenderStatus::None => continue,
+            RenderStatus::Unrendered => Color32::from_rgb(214, 64, 64),
+            RenderStatus::Rendering => theme::AMBER,
+            RenderStatus::Rendered => Color32::from_rgb(70, 190, 100),
+        };
+        let (x0, x1) = (view.x(seg.range.start), view.x(seg.range.end()));
+        if x1 < ruler.min.x || x0 > ruler.max.x { continue; }
+        p.rect_filled(Rect::from_min_max(egui::pos2(x0, ruler.min.y), egui::pos2(x1.max(x0 + 1.0), ruler.min.y + 3.0)), 0, colour);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Pick { None, Selected, Linked }
 

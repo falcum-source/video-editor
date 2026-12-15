@@ -131,6 +131,8 @@ pub struct Timeline {
     pub wants_controls: bool,
     /// Measuring the drawing (profile.rs).
     profile: Option<profile::Profile>,
+    /// The render cache's bar over the ruler (set by the editor screen each frame).
+    pub render_bar: Vec<crate::render_cache::BarSegment>,
 }
 
 impl Default for Timeline {
@@ -140,6 +142,7 @@ impl Default for Timeline {
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], wants_controls: false, profile: profile::Profile::from_env(),
+            render_bar: vec![],
         }
     }
 }
@@ -240,6 +243,7 @@ impl Timeline {
             snap_line: self.snap_line, frames, waveforms,
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
+        draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
         self.hover(ui, &response, editor, &rows, areas);
         self.headers(ui, editor, &rows, areas);
         let (view, ruler) = (self.view, areas.ruler);

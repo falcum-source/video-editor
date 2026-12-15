@@ -20,6 +20,7 @@ mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
 mod program;
+mod render_cache_ui;
 mod project_import;
 mod projects;
 mod shortcuts;

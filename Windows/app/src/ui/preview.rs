@@ -48,6 +48,8 @@ pub struct Preview {
     stats: PlaybackStats,
     /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
+    /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
+    pub cached: Option<crate::render_cache::Cached>,
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -165,6 +167,17 @@ impl Preview {
         }
         let playing = editor.is_playing();
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
+        if let Some(cached) = self.cached.clone() {
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+                self.waiting = None;
+                self.show_whole(ui, painter, area, frame);
+                if !cfg!(windows) {
+                    for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+                }
+                return;
+            }
+        }
         let (copy, timeline, change) = self.project_copy.of(project);
         let folder = editor.media_folder();
         // Titles are drawn into the picture by Windows' text engine; elsewhere the window draws them on top.
@@ -228,6 +241,22 @@ impl Preview {
             }
             self.placed = Some((area, 1.0));
         }
+        self.draw_texture(painter, area);
+    }
+
+    /// A picture that is the whole frame (a rendered file's), uploaded and drawn over the frame's area.
+    fn show_whole(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, frame: Arc<Frame>) {
+        if !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &frame)) || self.texture_is_full {
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            match &mut self.texture {
+                Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+            }
+            self.drawn = Some(frame.clone());
+            self.texture_is_full = false;
+        }
+        self.shown = Some(frame);
+        self.placed = Some((area, 1.0));
         self.draw_texture(painter, area);
     }
 
