@@ -17,9 +17,11 @@ pub use editor_core::Keyframe;
 pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
     let Some(list) = v.and_then(Value::as_array) else { return vec![] };
     let mut keys: Vec<Keyframe> = list.iter().filter_map(|k| {
+        // As the core reads it (handles and all); one it can't read whole keeps its time, value and easing.
+        if let Ok(key) = serde_json::from_value::<Keyframe>(k.clone()) { return key.value.is_finite().then_some(key); }
         let time = Time(k.get("time")?.as_i64()?);
         let value = k.get("value")?.as_f64().filter(|v| v.is_finite())?;
-        Some(Keyframe { time, value, easing: Easing::from_json(k.get("easing")) })
+        Some(Keyframe::new(time, value, Easing::from_json(k.get("easing"))))
     }).collect();
     // Stable: of two keys at the same time the later one in the file wins, as the edits keep them.
     keys.sort_by_key(|k| k.time);
@@ -31,18 +33,7 @@ pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
 
 /// The value at a source time: before the first key its value, after the last its value, in between by the
 /// earlier one's easing. `fallback` when there are none.
-pub fn value_at(keys: &[Keyframe], t: Time, fallback: f64) -> f64 {
-    let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return fallback };
-    if t <= first.time { return first.value; }
-    if t >= last.time { return last.value; }
-    // The last key at or before `t`.
-    let i = keys.partition_point(|k| k.time <= t) - 1;
-    let (a, b) = (keys[i], keys[i + 1]);
-    let span = (b.time - a.time).0 as f64;
-    let f = if span > 0.0 { (t - a.time).0 as f64 / span } else { 1.0 };
-    if a.easing == Easing::Hold { return a.value; }
-    a.value + (b.value - a.value) * a.easing.progress(f)
-}
+pub fn value_at(keys: &[Keyframe], t: Time, fallback: f64) -> f64 { editor_core::keyframes::keyframe_value(keys, t, fallback) }
 
 /// A number that may change over a clip (`Animatable`): `{"value": …, "keyframes": […]}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +126,7 @@ mod tests {
     use serde_json::json;
 
     fn s(x: f64) -> Time { Time::seconds(x) }
-    fn key(t: f64, v: f64, easing: Easing) -> Keyframe { Keyframe { time: s(t), value: v, easing } }
+    fn key(t: f64, v: f64, easing: Easing) -> Keyframe { Keyframe::new(s(t), v, easing) }
 
     #[test]
     fn named_curves() {

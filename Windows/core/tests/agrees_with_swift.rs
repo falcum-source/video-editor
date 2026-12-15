@@ -207,6 +207,8 @@ enum Target {
     Graphic(usize), ShapeOf(usize),
     /// Title clips only; clips with a creative look only.
     Title(usize), WithLook(usize),
+    /// Clips whose position follows a motion path.
+    WithPath(usize),
     /// Clips at the same place and length on different tracks (what `link` takes), the i-th such set.
     Aligned(usize),
     /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
@@ -264,6 +266,10 @@ fn resolve(project: &Project, target: Target) -> Value {
             let titles: Vec<&&Clip> = clips.iter().filter(|c| c.title.is_some()).collect();
             titles.get(i % titles.len().max(1)).map(|c| c.id)
         }
+        Target::WithPath(i) => {
+            let paths: Vec<&&Clip> = clips.iter().filter(|c| c.clip_keyframes().motion_path.is_some()).collect();
+            paths.get(i % paths.len().max(1)).map(|c| c.id)
+        }
         Target::WithLook(i) => {
             let looks: Vec<&&Clip> = clips.iter().filter(|c| c.color_adjustment().lut.is_some()).collect();
             looks.get(i % looks.len().max(1)).map(|c| c.id)
@@ -310,6 +316,22 @@ fn canonical(value: &Value, ids: &mut HashMap<String, usize>) -> Value {
             if f.fract() == 0.0 || rounded.fract() == 0.0 { json!(rounded) } else { json!(short) }
         }
         other => other.clone(),
+    }
+}
+
+/// Two canonical projects alike, numbers written at 12 digits (`canonical`) counted alike when they are within a few
+/// parts in 10¹² (two equal values can round to either side of a twelfth digit).
+fn same(a: &Value, b: &Value) -> bool {
+    let number = |v: &Value| -> Option<f64> { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())) };
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w)),
+        _ if a == b => true,
+        (Value::String(x), Value::String(y)) if x.contains('e') && y.contains('e') => match (number(a), number(b)) {
+            (Some(p), Some(q)) => (p - q).abs() <= 1e-11 * p.abs().max(q.abs()),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -360,7 +382,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(96) {
+    match rng.below(108) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -648,6 +670,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             (json!({"op": "setColorMatch", "colorMatch": if rng.chance(75) { color_match(rng) } else { Value::Null }}), vec![("clipID", clip)])
         },
         64..=93 => random_newer_request(rng),
+        96..=107 => random_graph_request(rng),
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             // Now and then its colour too (values out of range on purpose), and new words for a title.
@@ -718,6 +741,98 @@ fn media_filter(rng: &mut Rng) -> Value {
     if rng.chance(20) { f["scope"] = json!({"inside": {}}); }
     if rng.chance(10) { f["includeSubclips"] = json!(false); }
     f
+}
+
+/// Requests for the keyframe graph (handles, interpolation, moving and pasting keyframes) and the motion path.
+fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
+    // Where on its clip a keyframe edit goes: a share of the clip's length, turned into a time by `concrete`.
+    let at = |rng: &mut Rng, request: &mut Value| {
+        if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
+    };
+    let shares = |rng: &mut Rng| -> Value { json!((0..1 + rng.below(3)).map(|_| rng.unit() * 1.1 - 0.05).collect::<Vec<_>>()) };
+    // A keyframed number to edit in the graph: a clip setting, an effect's or a mask's, or the look's intensity.
+    let keyframed = |rng: &mut Rng, request: &mut Value| -> Vec<(&'static str, Target)> {
+        match rng.below(10) {
+            0..=4 => {
+                request["keyframedKind"] = json!("clip");
+                request["property"] = json!(rng.pick(&["x", "x", "y", "y", "opacity", "scale", "rotation", "volume"]));
+                vec![("clipID", Target::Clip(rng.below(4)))]
+            }
+            5 | 6 => { request["keyframedKind"] = json!("effect"); vec![("effect", Target::Effect(rng.below(20), rng.below(8)))] }
+            7 | 8 => {
+                request["keyframedKind"] = json!("mask");
+                request["parameter"] = json!(rng.pick(&MASK_PARAMETERS));
+                vec![("mask", Target::Mask(rng.below(20)))]
+            }
+            _ => { request["keyframedKind"] = json!("lutIntensity"); vec![("clipID", Target::WithLook(rng.below(6)))] }
+        }
+    };
+    let clip = if rng.chance(80) { Target::WithPath(rng.below(4)) } else { Target::Clip(rng.below(4)) };
+    let point = |rng: &mut Rng| json!({"x": around(rng, -1.0, 1.0), "y": around(rng, -1.0, 1.0)});
+    match rng.below(12) {
+        0 | 1 => {
+            let mut request = json!({"op": "setKeyframeInterpolation",
+                "interpolation": rng.pick(&["linear", "bezier", "autoBezier", "continuousBezier", "hold", "easeIn", "easeOut", "easyEase"])});
+            if rng.chance(70) { request["pickKeys"] = json!(rng.next() as u32 & 0xff | 1) } else { request["ats"] = shares(rng) }
+            let targets = keyframed(rng, &mut request);
+            (request, targets)
+        }
+        2 | 3 => {
+            let mut request = json!({"op": "setKeyframeHandle", "side": rng.pick(&["incoming", "outgoing"]), "breakHandles": rng.chance(30)});
+            at(rng, &mut request);
+            if rng.chance(70) {
+                request["handleAt"] = json!(rng.unit() * 1.2 - 0.1);
+                request["value"] = json!(around(rng, -2.0, 4.0));
+            } else {
+                request["speed"] = json!(around(rng, -5.0, 5.0));
+                request["influence"] = json!(around(rng, 0.0, 1.0));
+            }
+            let targets = keyframed(rng, &mut request);
+            (request, targets)
+        }
+        4 => {
+            let mut request = json!({"op": "moveKeyframes", "offset": rng.offset(1), "value": if rng.chance(50) { 0.0 } else { around(rng, -1.0, 1.0) }});
+            if rng.chance(70) { request["pickKeys"] = json!(rng.next() as u32 & 0xff | 1) } else { request["ats"] = shares(rng) }
+            let targets = keyframed(rng, &mut request);
+            (request, targets)
+        }
+        5 => {
+            let mut request = json!({"op": "copyPasteKeyframes"});
+            if rng.chance(80) { request["pickKeys"] = json!(rng.next() as u32 & 0xff | 1) } else { request["ats"] = shares(rng) }
+            at(rng, &mut request);
+            let targets = keyframed(rng, &mut request);
+            (request, targets)
+        }
+        6 => (json!({"op": "setMotionPath", "on": rng.chance(75)}), vec![("clipID", clip)]),
+        7 => {
+            let mut request = json!({"op": "setSpatialInterpolation", "spatial": rng.pick(&["linear", "bezier", "continuousBezier", "autoBezier"])});
+            request["ats"] = shares(rng);
+            (request, vec![("clipID", clip)])
+        }
+        8 => {
+            let mut request = json!({"op": "setMotionPathTangent", "side": rng.pick(&["incoming", "outgoing"]), "breakHandles": rng.chance(30),
+                                     "point": point(rng)});
+            at(rng, &mut request);
+            (request, vec![("clipID", clip)])
+        }
+        9 => {
+            let mut request = json!({"op": "moveMotionPathPoint", "point": point(rng)});
+            at(rng, &mut request);
+            (request, vec![("clipID", clip)])
+        }
+        10 => {
+            let mut request = json!({"op": "setMotionPathRoving", "on": rng.chance(70)});
+            if rng.chance(50) { request["ats"] = shares(rng); }
+            (request, vec![("clipID", clip)])
+        }
+        _ => {
+            // A position keyframe, so paths have points to go through.
+            let mut request = json!({"op": "setKeyframe", "property": rng.pick(&["x", "y"]), "value": around(rng, -1.0, 1.0)});
+            if rng.chance(50) { request["easing"] = easing(rng); }
+            at(rng, &mut request);
+            (request, vec![("clipID", clip)])
+        }
+    }
 }
 
 /// Requests for groups, the clipboard, bins, transcript edits, scene cuts and graphics.
@@ -936,11 +1051,33 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             request[key] = resolve(project, target);
         }
     }
-    // A share of the clip's length: the time on the timeline it falls at.
-    if let Some(share) = request.as_object_mut().and_then(|r| r.remove("at")) {
-        let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id));
-        let time = clip.map_or(0, |c| c.start.0 + (share.as_f64().unwrap() * c.duration.0 as f64) as i64);
-        request["time"] = json!(time);
+    // Shares of the clip's length: the times on the timeline they fall at.
+    let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id)).cloned();
+    let time_of = |share: &Value| -> i64 { clip.as_ref().map_or(0, |c| c.start.0 + (share.as_f64().unwrap() * c.duration.0 as f64) as i64) };
+    for (from, to) in [("at", "time"), ("handleAt", "handleTime")] {
+        if let Some(share) = request.as_object_mut().and_then(|r| r.remove(from)) { request[to] = json!(time_of(&share)); }
+    }
+    if let Some(shares) = request.as_object_mut().and_then(|r| r.remove("ats")) {
+        request["times"] = json!(shares.as_array().unwrap().iter().map(time_of).collect::<Vec<_>>());
+    }
+    // The keyframed number, from what the targets found.
+    if let Some(kind) = request.as_object_mut().and_then(|r| r.remove("keyframedKind")) {
+        request["keyframed"] = match kind.as_str().unwrap() {
+            "clip" => json!({"kind": "clip", "property": request["property"]}),
+            "effect" => json!({"kind": "effect", "id": request["effectID"], "parameter": request["key"]}),
+            "mask" => json!({"kind": "mask", "id": request["maskID"], "parameter": request["parameter"]}),
+            _ => json!({"kind": "lutIntensity"}),
+        };
+    }
+    // Keyframes that are there: the ones whose bit is set, by position.
+    if let Some(bits) = request.as_object_mut().and_then(|r| r.remove("pickKeys")) {
+        let bits = bits.as_u64().unwrap();
+        let times = match (serde_json::from_value::<editor_core::keyframe_graph_edits::KeyframedProperty>(request["keyframed"].clone()),
+                           clip.as_ref()) {
+            (Ok(k), Some(c)) => project.keyframe_times_of(&k, c.id).unwrap_or_default(),
+            _ => vec![],
+        };
+        request["times"] = json!(times.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 8)) != 0).map(|(_, t)| *t).collect::<Vec<_>>());
     }
     request
 }
@@ -980,6 +1117,14 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                 2 if rng.chance(60) => (json!({"op": "insertTitle", "time": rng.time(20), "title": title_content(&mut rng)}),
                                         vec![("trackID", Target::VideoTrack(0))]),
                 3 if rng.chance(60) => (json!({"op": "addEffect", "effectKind": "glow"}), vec![("clipID", Target::Clip(0))]),
+                // Position keyframes and a motion path through them.
+                4..=6 if rng.chance(50) => {
+                    let property = if step == 5 { "y" } else { "x" };
+                    let share = [0.1, 0.5, 0.9][step - 4];
+                    (json!({"op": "setKeyframe", "property": property, "value": around(&mut rng, -1.0, 1.0), "at": share}),
+                     vec![("clipID", Target::Clip(0))])
+                }
+                7 if rng.chance(50) => (json!({"op": "setMotionPath", "on": true}), vec![("clipID", Target::Clip(0))]),
                 _ => random_request(&mut rng, dragging),
             };
             let rust_request = concrete(&template, &targets, &on(rust.project(), rust_open));
@@ -1004,7 +1149,7 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
             let place = |p: &Project, open: Option<Id>| open.map(|id| p.nested.iter().position(|s| s.id == id));
             assert_eq!(place(rust.project(), rust_open), place(&swift_project, swift_open), "open sequence differs\n{}", context());
             let (a, b) = (comparable(rust.project()), comparable(&swift_project));
-            if a != b {
+            if !same(&a, &b) {
                 let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap();
                 let (pa, pb) = (pretty(&a), pretty(&b));
                 let line = pa.lines().zip(pb.lines()).position(|(x, y)| x != y).unwrap_or(0);
