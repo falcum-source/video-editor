@@ -45,15 +45,18 @@ extension EditorModel {
                 guard let count = before.mediaItem(clip.mediaID)?.audioStreamCount, count > 1 else {
                     throw EditError.noSound
                 }
+                let siblings = before.linkedClips(of: id).filter {
+                    $0.mediaID == clip.mediaID && before.playsOwnSound($0)
+                }
+                let targets: [UUID]
                 switch layout {
                 case .merged:
-                    survivors[group] = try timeline.mergeAudioStreams(id).id
+                    let merged = try timeline.mergeAudioStreams(id)
+                    survivors[group] = merged.id
+                    targets = [merged.id]
                 case .separate:
                     // Earlier picker versions could leave two linked clips playing the same stream.
                     // Reuse those strips before asking Core to add any missing ones.
-                    let siblings = before.linkedClips(of: id).filter {
-                        $0.mediaID == clip.mediaID && before.playsOwnSound($0)
-                    }
                     guard siblings.count <= count else { throw EditError.notLinkable }
                     if siblings.count > 1 {
                         var used = Set<Int>()
@@ -65,8 +68,9 @@ extension EditorModel {
                             try timeline.setAudioStream(sibling.id, to: index)
                         }
                     }
-                    _ = try timeline.separateAudioStreams(id)
+                    targets = try timeline.separateAudioStreams(id).map(\.id)
                 }
+                try Self.routeCensors(siblings, to: targets, in: &timeline)
             }
         }
         guard done, !survivors.isEmpty else { return done }

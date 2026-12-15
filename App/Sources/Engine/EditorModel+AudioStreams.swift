@@ -59,6 +59,8 @@ extension EditorModel {
             // Swap assignments, keeping each strip’s gain, effects and identity. Locked siblings fail atomically.
             if let other = occupied.first { try p.setAudioStream(other.id, to: clip.audioStream) }
             try p.setAudioStream(clip.id, to: stream)
+            let sounds = [clip] + siblings
+            try Self.routeCensors(sounds, to: sounds.map(\.id), in: &p)
         }
     }
 
