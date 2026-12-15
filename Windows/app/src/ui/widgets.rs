@@ -76,6 +76,22 @@ pub fn toggle(ui: &mut Ui, icon: &str, label: &str, on: bool, size: f32) -> Resp
     r.on_hover_text(label)
 }
 
+/// The colour of a soloed track's S (as in the mixer).
+pub const SOLO: Color32 = Color32::from_rgb(236, 214, 92);
+
+/// A small square on/off button with a letter (M for mute, S for solo): filled with `colour` and dark when on.
+pub fn letter_toggle(ui: &mut Ui, letter: &str, label: &str, on: bool, colour: Color32, size: f32) -> Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let rect = rect.shrink(1.0);
+    let (fill, stroke, ink) = if on { (colour, colour, theme::BG) }
+        else if r.hovered() { (theme::HOVER, theme::LINE_STRONG, theme::TEXT) }
+        else { (theme::RAISED, theme::LINE, theme::TEXT_DIM) };
+    ui.painter().rect(rect, theme::RADIUS - 1, fill, egui::Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(theme::SMALL_SIZE), ink);
+    r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, label));
+    r.on_hover_text(label)
+}
+
 /// A menu item with its shortcut at the right, greyed out when it can't be used. Gives true when chosen (the menu
 /// closes itself).
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {

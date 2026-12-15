@@ -116,6 +116,8 @@ pub struct Timeline {
     pub tool: Tool,
     /// Heights of the tracks resized by hand.
     heights: HashMap<Id, f32>,
+    /// Folded tracks, with the height each had by hand before (None: the usual height).
+    collapsed: HashMap<Id, Option<f32>>,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
@@ -157,7 +159,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), collapsed: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -833,7 +835,16 @@ impl Timeline {
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
-                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
+                if !video {
+                    let label = if track.solo { "Unsolo track" } else { "Solo track" };
+                    if widgets::menu_check(ui, "Solo track", "", track.solo) { editor.edit(label, |p| p.set_track_solo(id, !track.solo, false)); }
+                }
+                ui.separator();
+                let folded = self.collapsed.contains_key(&id);
+                if widgets::menu_check(ui, "Fold track", "", folded) {
+                    toggle_fold(&mut self.heights, &mut self.collapsed, id);
+                }
+                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); self.collapsed.remove(&id); }
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -867,7 +878,14 @@ impl Timeline {
             let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.spacing_mut().item_spacing.x = 6.0;
+            child.spacing_mut().item_spacing.x = 4.0;
+            // Fold: the track shrinks to a thin row (and back to the height it had).
+            let folded = self.collapsed.contains_key(&track.id);
+            let label = if folded { format!("Unfold {}", track.name) } else { format!("Fold {}", track.name) };
+            let chevron = widgets::sized_icon_button(&mut child, if folded { icons::RIGHT } else { icons::DOWN }, &label, true, 14.0, theme::SMALL_SIZE);
+            if chevron.clicked() {
+                toggle_fold(&mut self.heights, &mut self.collapsed, track.id);
+            }
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = draw::badge_colour(track.kind, audio);
@@ -890,10 +908,29 @@ impl Timeline {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.hidden, size).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
                 } else {
-                    let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
-                    if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
+                    // As in Premiere: S (solo) and M (mute), right to left.
+                    let label = format!("Solo {} (Ctrl-click: solo only this track)", track.name);
+                    if widgets::letter_toggle(ui, "S", &label, track.solo, widgets::SOLO, size).clicked() {
+                        let exclusive = ui.input(|i| i.modifiers.command);
+                        let (id, on) = (track.id, !track.solo || exclusive);
+                        editor.edit(if track.solo && !exclusive { "Unsolo track" } else { "Solo track" }, |p| p.set_track_solo(id, on, exclusive));
+                    }
+                    let label = if track.muted { format!("Unmute {}", track.name) } else { format!("Mute {}", track.name) };
+                    if widgets::letter_toggle(ui, "M", &label, track.muted, theme::AMBER, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
                 }
             });
+        }
+    }
+}
+
+/// Folds a track to the thinnest row, remembering the height it had by hand; or unfolds it back to that height.
+fn toggle_fold(heights: &mut HashMap<Id, f32>, collapsed: &mut HashMap<Id, Option<f32>>, id: Id) {
+    match collapsed.remove(&id) {
+        Some(Some(h)) => { heights.insert(id, h); }
+        Some(None) => { heights.remove(&id); }
+        None => {
+            collapsed.insert(id, heights.get(&id).copied());
+            heights.insert(id, geometry::MIN_ROW);
         }
     }
 }
@@ -941,6 +978,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn folding_a_track_and_back_keeps_its_height() {
+        let (mut heights, mut collapsed) = (HashMap::new(), HashMap::new());
+        let (a, b) = (Id::new(), Id::new());
+        heights.insert(a, 90.0);
+        toggle_fold(&mut heights, &mut collapsed, a);
+        toggle_fold(&mut heights, &mut collapsed, b);
+        assert_eq!((heights[&a], heights[&b]), (geometry::MIN_ROW, geometry::MIN_ROW));
+        toggle_fold(&mut heights, &mut collapsed, a);
+        toggle_fold(&mut heights, &mut collapsed, b);
+        assert_eq!(heights.get(&a), Some(&90.0));
+        assert_eq!(heights.get(&b), None, "a track at the usual height goes back to it");
+        assert!(collapsed.is_empty());
+    }
 
     #[test]
     fn every_tool_has_its_own_key() {
