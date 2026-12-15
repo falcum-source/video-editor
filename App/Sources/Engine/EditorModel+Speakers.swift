@@ -11,7 +11,9 @@ extension EditorModel {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
+        guard !Task.isCancelled, !isGone else { return false }
         await open()
+        guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         let original = transcripts.all, snapshot = project
         let report = progress.reporter()
         let missing = snapshot.untranscribedMedia(original)
@@ -34,7 +36,9 @@ extension EditorModel {
                 }
                 progress.attach(job)
                 do {
-                    let heard = try await job.value
+                    let heard = try await withTaskCancellationHandler {
+                        try await job.value
+                    } onCancel: { job.cancel() }
                     working[id] = Self.transcriptForSpeakerDetection(mediaID: id, locale: locale, heard: heard)
                 } catch TimelineTranscriber.Failure.silent {
                     continue
@@ -61,7 +65,9 @@ extension EditorModel {
                     }
                 }
                 progress.attach(job)
-                let readings = try await job.value
+                let readings = try await withTaskCancellationHandler {
+                    try await job.value
+                } onCancel: { job.cancel() }
                 let first = observations.count
                 var measured: [Int] = []
                 for index in indices {
@@ -110,6 +116,11 @@ extension EditorModel {
                 message = "Couldn’t distinguish voices reliably. Assign speakers in Transcript or use Timeline audio."
                 return false
             }
+            // An unchanged file can anchor a returning voice or reserve a number. Another window
+            // may have corrected it while we listened. saveDetected checks the replacements.
+            let inputs = Set(original.keys).union(missing).subtracting(changes.keys)
+            try transcripts.checkCurrent(inputs)
+            try Task.checkCancellation()
             if !changes.isEmpty { try transcripts.saveDetected(changes) }
             return true
         } catch {
