@@ -102,7 +102,8 @@ extension EditorModel {
                 let first = observations.count
                 var measured: [Int] = []
                 for index in indices {
-                    guard let reading = readings[index] else { continue }
+                    guard var reading = readings[index] else { continue }
+                    reading.sourceID = id
                     measured.append(index)
                     observations.append((reading, t.words[index].speaker))
                 }
@@ -148,7 +149,8 @@ extension EditorModel {
             if let notice = try Self.publishSpeakerDetection(result.changes, hasSpeaker: result.hasSpeaker,
                                                              timelineMedia: Set(ids),
                                                              inputs: Set(original.keys).union(missing),
-                                                             streams: sources.mapValues { $0.streams }, to: transcripts) {
+                                                             streams: sources.mapValues { $0.streams },
+                                                             chosen: Set(microphones.keys), to: transcripts) {
                 message = notice
                 return false
             }
@@ -167,7 +169,8 @@ extension EditorModel {
     /// caption creation, so the editor can review the words and label them manually first.
     static func publishSpeakerDetection(_ changes: [UUID: Transcript], hasSpeaker: Bool,
                                         timelineMedia: Set<UUID>, inputs: Set<UUID>,
-                                        streams: [UUID: [Int]] = [:], to store: TranscriptStore) throws -> String? {
+                                        streams: [UUID: [Int]] = [:], chosen: Set<UUID> = [],
+                                        to store: TranscriptStore) throws -> String? {
         try Task.checkCancellation()
         guard !timelineMedia.isEmpty else { return "No speech was found in the current timeline edit." }
         let updates = hasSpeaker ? changes : changes.filter {
@@ -181,7 +184,7 @@ extension EditorModel {
             // Preserve existing provenance as well as manual corrections. A legacy transcript
             // measured with Automatic does not become proof that those tracks were transcribed.
             let fresh = streams.filter { updates[$0.key] != nil && store.all[$0.key] == nil }
-            try store.saveDetected(updates, streams: fresh)
+            try store.saveDetected(updates, streams: fresh, chosen: chosen)
         }
         guard !hasSpeaker else { return nil }
         return "Couldn’t distinguish voices reliably. The words are saved. Assign speakers in Layout → Transcript → Speakers."
