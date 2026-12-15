@@ -1,0 +1,271 @@
+import EditorCore
+import SwiftUI
+
+struct CommandPalette: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var shortcuts: ShortcutSettings
+    let run: (String, ActionArgument?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var category: ActionCategory?
+    @State private var prompt: EditorAction?
+    @FocusState private var searching: Bool
+
+    init(model: EditorModel, run: @escaping (String, ActionArgument?) -> Void) {
+        self.model = model
+        _shortcuts = ObservedObject(wrappedValue: model.shortcuts)
+        self.run = run
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                if let prompt {
+                    CommandInput(model: model, action: prompt, back: { self.prompt = nil }) { argument in
+                        choose(prompt, argument)
+                    }
+                } else {
+                    filters
+                    results
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(PaletteColour.panel.ignoresSafeArea())
+            .navigationTitle("Command Palette")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.frame(minHeight: 44)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var filters: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search commands", text: $query)
+                    .focused($searching)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { searching = false }
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Search commands")
+                    .accessibilityIdentifier("commands.search")
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, 10)
+            .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
+            Menu {
+                Button("All commands") { category = nil }
+                ForEach(ActionCategory.allCases, id: \.self) { item in
+                    Button(item.title) { category = item }
+                }
+            } label: {
+                Label(category?.title ?? "All", systemImage: "line.3.horizontal.decrease")
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(PaletteColour.sky)
+                    .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
+            }
+            .accessibilityLabel("Command category")
+            .accessibilityValue(category?.title ?? "All commands")
+        }
+        .onAppear { searching = true }
+    }
+
+    private var results: some View {
+        let actions = model.searchActions(query).filter {
+            $0.id != "view.commandPalette" && (category == nil || $0.category == category)
+        }
+        return ScrollView {
+            LazyVStack(spacing: 3) {
+                if actions.isEmpty {
+                    ContentUnavailableView("No matching commands", systemImage: "magnifyingglass",
+                                           description: Text("Try another search or choose All commands."))
+                }
+                ForEach(actions) { action in
+                    row(action)
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .id(query)
+        .id(category)
+    }
+
+    private func row(_ action: EditorAction) -> some View {
+        let enabled = available(action)
+        let shortcut = shortcuts.shortcut(for: action.id)?.display
+        let needsInput = action.parameter?.required == true
+        let preview = action.id == "transcript.removeFillers"
+        return Button {
+            searching = false
+            if needsInput { prompt = action }
+            else { choose(action, nil) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: action.symbol)
+                    .foregroundStyle(PaletteColour.sky)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(action.title).font(.subheadline.weight(.medium))
+                    Text(preview ? "Transcript · Preview cuts" : action.category.title)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.footnote.monospaced())
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(PaletteColour.panel, in: RoundedRectangle(cornerRadius: 4))
+                }
+                if needsInput || preview {
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.48)
+        .accessibilityLabel(action.title)
+        .accessibilityValue([action.category.title, shortcut].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint(preview ? "Preview cuts before removing fillers." : action.summary)
+        .accessibilityIdentifier("command.\(action.id)")
+    }
+
+    private func available(_ action: EditorAction) -> Bool {
+        guard let parameter = action.parameter, parameter.required else { return action.isEnabled(model) }
+        // A missing required argument always fails. Check the context with a valid value before offering the prompt.
+        switch parameter.kind {
+        case .media:
+            guard let item = model.project.media.first else { return false }
+            return action.isEnabled(model, argument: .id(item.id))
+        case .time: return action.isEnabled(model, argument: .time(.zero))
+        case .number: return action.isEnabled(model, argument: .number(1))
+        default: return false
+        }
+    }
+
+    private func choose(_ action: EditorAction, _ argument: ActionArgument?) {
+        guard model.canPerform(actionID: action.id, argument: argument) else { return }
+        // The presenter closes this sheet and runs the command after the keyboard has gone.
+        run(action.id, argument)
+    }
+}
+
+private enum PaletteColour {
+    static let panel = Color(red: 0.106, green: 0.118, blue: 0.149)
+    static let card = Color(red: 0.15, green: 0.17, blue: 0.21)
+    static let sky = Color(red: 0.49, green: 0.75, blue: 1)
+}
+
+private struct CommandInput: View {
+    @ObservedObject var model: EditorModel
+    let action: EditorAction
+    let back: () -> Void
+    let submit: (ActionArgument) -> Void
+
+    @State private var input = ""
+    @State private var media: UUID?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Button(action: back) {
+                    Label("Commands", systemImage: "chevron.left").frame(minHeight: 44)
+                }
+                Label(action.title, systemImage: action.symbol).font(.headline)
+                Text(action.summary).font(.subheadline).foregroundStyle(.secondary)
+                if action.parameter?.kind == .media {
+                    Picker("Media", selection: $media) {
+                        Text("Choose media").tag(nil as UUID?)
+                        ForEach(model.project.media) { item in
+                            Text(item.name).tag(Optional(item.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                } else {
+                    numberField
+                }
+                Button {
+                    if let argument {
+                        typing = false
+                        submit(argument)
+                    }
+                } label: {
+                    Text("Run").fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(PaletteColour.panel)
+                        .background(PaletteColour.sky, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .disabled(argument == nil)
+                .opacity(argument == nil ? 0.45 : 1)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var numberField: some View {
+        let time = action.parameter?.kind == .time
+        let label = time ? "Time in seconds" : "Speed multiplier"
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField(label, text: $input)
+                .keyboardType(.decimalPad)
+                .focused($typing)
+                .onSubmit { typing = false }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
+                .accessibilityLabel(label)
+                .accessibilityIdentifier("commands.argument")
+                .onAppear { typing = true }
+            if time {
+                let rate = model.project.settings.frameRate
+                Text("Timeline end · \(rate.timecode(model.project.duration))")
+                    .monospacedDigit()
+            } else if let min = action.parameter?.minimum, let max = action.parameter?.maximum {
+                Text("\(min.formatted())× to \(max.formatted())× · 1× is normal speed")
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private var argument: ActionArgument? {
+        let value: ActionArgument
+        if action.parameter?.kind == .media {
+            guard let media else { return nil }
+            value = .id(media)
+        } else {
+            let text = input.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+            guard let number = Double(text), number.isFinite else { return nil }
+            if action.parameter?.kind == .time {
+                guard number >= 0, number <= model.project.duration.seconds else { return nil }
+                value = .time(model.project.settings.frameRate.snap(Time(seconds: number)))
+            } else {
+                value = .number(number)
+            }
+        }
+        return action.isEnabled(model, argument: value) ? value : nil
+    }
+}

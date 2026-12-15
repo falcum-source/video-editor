@@ -129,8 +129,6 @@ struct EditorView: View {
                 model.close()
             }
         }
-        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
-                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .alert("Destinova Studio", isPresented: Binding(
             get: { model.message != nil },
             set: { if !$0 { model.message = nil } }
@@ -139,6 +137,8 @@ struct EditorView: View {
         } message: {
             Text(model.message ?? "")
         }
+        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
     }
 
     private var resolution: String {
