@@ -771,6 +771,17 @@ private final class TimelineScroll: UIScrollView {
     }
 }
 
+extension TimelineSurface: UIGestureRecognizerDelegate {
+    // Capture Option at touch-down. Releasing it halfway through must never move the originals.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        tool == .select && event.modifierFlags.contains(.alternate)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touch.view is TimelineClip
+    }
+}
+
 private final class TimelineRuler: UIView {
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var left: CGFloat = 0
@@ -823,16 +834,5 @@ extension TimelineSurface: UIDropInteractionDelegate {
                 await model.importFromGallery(ids)
             }
         }
-    }
-}
-
-extension TimelineSurface: UIGestureRecognizerDelegate {
-    // Capture Option at touch-down. Releasing it halfway through must never move the originals.
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
-        tool == .select && event.modifierFlags.contains(.alternate)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view is TimelineClip
     }
 }
