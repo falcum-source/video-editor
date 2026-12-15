@@ -23,7 +23,7 @@ pub enum Action {
     DetectBeats, SplitAtScenes, RemoveSilences,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+    MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -33,19 +33,19 @@ pub enum Action {
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Window
     ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-    ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects,
-    SaveWorkspace,
+    ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+    WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
-    InsertSource, OverwriteSource, Lift, Extract,
+    InsertSource, OverwriteSource,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 108] = {
+    pub const ALL: [Action; 111] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive,
@@ -54,16 +54,17 @@ impl Action {
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
          DetectBeats, SplitAtScenes, RemoveSilences,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+         MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-         ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects, SaveWorkspace,
+         ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+         WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
-         InsertSource, OverwriteSource, Lift, Extract]
+         InsertSource, OverwriteSource]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -84,12 +85,12 @@ impl Action {
             RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
-            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", MaximizePanel => "Maximise panel under the mouse",
+            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
             WorkspaceEditing => "Editing", WorkspaceColor => "Color", WorkspaceAudio => "Audio", WorkspaceEffects => "Effects",
             SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
-            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", ClearInOut => "Clear in and out",
+            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out",
             ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
             RenderInToOut => "Render in to out", RenderAll => "Render all", DeleteRenderFiles => "Delete render files",
             PlayPause => "Play / stop", ShuttleBack => "Shuttle left", Stop => "Shuttle stop", ShuttleForward => "Shuttle right",
@@ -103,7 +104,7 @@ impl Action {
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions", ShowProxies => "Proxies",
-            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
+            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source",
         }
     }
 
@@ -118,21 +119,20 @@ impl Action {
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
             | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
+            | MarkOut | MarkClip | Lift | Extract | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
             | DeleteRenderFiles | ToggleSnap => "Sequence",
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             TogglePlaybackStats | FullScreen => "View",
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
-            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | MaximizePanel
+            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
             Shortcuts | CheckUpdates | About => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
             ShowCaptions | ShowProxies => "Window",
             InsertSource | OverwriteSource => "Clip",
-            Lift | Extract => "Sequence",
         }
     }
 
@@ -256,6 +256,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ClearInOut, CTRL_SHIFT, Key::X),
     k(Action::InsertSource, NONE, Key::Comma),
     k(Action::OverwriteSource, NONE, Key::Period),
+    k(Action::MarkClip, NONE, Key::X),
     k(Action::Lift, NONE, Key::Semicolon),
     k(Action::Extract, NONE, Key::Quote),
     k(Action::ZoomIn, NONE, Key::Equals),
@@ -279,15 +280,17 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToolSlip, NONE, Key::Y),
     k(Action::ToolSlide, NONE, Key::U),
     k(Action::FullScreen, NONE, Key::F11),
-    // Premiere's panel keys (Shift+2, the source monitor, and Shift+8/9 have no panel here), its workspace keys and
+    // Premiere's panel keys (Shift+8/9 have no panel here), its workspace keys and
     // ` to maximise the panel under the mouse.
     k(Action::ToggleProjectPanel, SHIFT, Key::Num1),
+    k(Action::ToggleSourcePanel, SHIFT, Key::Num2),
     k(Action::ToggleTimelinePanel, SHIFT, Key::Num3),
     k(Action::ToggleProgramPanel, SHIFT, Key::Num4),
     k(Action::ToggleControlsPanel, SHIFT, Key::Num5),
     k(Action::ToggleMixer, SHIFT, Key::Num6),
     k(Action::ToggleEffectsPanel, SHIFT, Key::Num7),
     k(Action::MaximizePanel, NONE, Key::Backtick),
+    k(Action::CommandPalette, CTRL_SHIFT, Key::P),
     k(Action::WorkspaceEditing, ALT_SHIFT, Key::Num1),
     k(Action::WorkspaceColor, ALT_SHIFT, Key::Num2),
     k(Action::WorkspaceAudio, ALT_SHIFT, Key::Num3),

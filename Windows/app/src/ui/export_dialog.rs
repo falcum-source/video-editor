@@ -151,6 +151,13 @@ impl ExportDialog {
         editor.pause();
         // Asked of Windows once per run of the app, then remembered.
         self.encoders = available_encoders();
+        // An HDR project exports in HDR unless another range was picked this time.
+        let range = crate::render::hdr::project_range(editor.root_project());
+        if range.is_hdr() && !self.choice.options.colour.is_hdr() {
+            if !self.choice.codec.can_be_ten_bit() { self.choice.codec = Codec::Hevc; }
+            self.choice.options.colour = ColourTags::for_range(range);
+            self.choice.options.ten_bit = true;
+        }
         self.stage = Some(Stage::Choosing);
     }
 

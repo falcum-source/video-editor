@@ -118,6 +118,10 @@ pub struct Timeline {
     heights: HashMap<Id, f32>,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
+    /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
+    readout: Option<String>,
+    /// Where the dragged edge or cut was when the drag began.
+    trim_base: Time,
     menu: Option<MenuFor>,
     marker_name: String,
     thumbs: thumbs::Thumbs,
@@ -153,7 +157,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -264,6 +268,15 @@ impl Timeline {
             let p = painter.with_clip_rect(areas.lanes);
             p.rect_filled(r, 0, theme::ACCENT.gamma_multiply(0.18));
             p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        if let (Some(text), Some(pos)) = (&self.readout, ui.input(|i| i.pointer.latest_pos())) {
+            let font = egui::FontId::monospace(theme::TEXT_SIZE);
+            let galley = painter.layout_no_wrap(text.clone(), font, theme::TEXT);
+            let at = egui::pos2((pos.x + 14.0).min(whole.max.x - galley.size().x - 10.0), (areas.ruler.max.y + 4.0).max(pos.y - 28.0));
+            let r = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
+            painter.rect_filled(r, 4, theme::BG.gamma_multiply(0.92));
+            painter.rect_stroke(r, 4, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+            painter.galley(at, galley, theme::TEXT);
         }
         self.hover(ui, &response, editor, &rows, areas);
         self.headers(ui, editor, &rows, areas);
@@ -387,6 +400,7 @@ impl Timeline {
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
+            self.readout = None;
         }
         if let (Some(drag), true) = (self.drag.clone(), response.dragged_by(egui::PointerButton::Primary)) {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -406,6 +420,7 @@ impl Timeline {
                 _ => {}
             }
             self.snap_line = None;
+            self.readout = None;
         }
     }
 
@@ -482,6 +497,11 @@ impl Timeline {
                     (Tool::Ripple, part) => Drag::Trim { clip: id, part, ripple: true, points },
                     (_, part) => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
                 };
+                self.trim_base = match &drag {
+                    Drag::Trim { part: Part::Start, .. } | Drag::Roll { .. } if self.tool == Tool::Roll && part == Part::Start => clip.start,
+                    Drag::Trim { part: Part::Start, .. } => clip.start,
+                    _ => clip.end(),
+                };
                 editor.begin_drag();
                 drag
             }
@@ -491,6 +511,11 @@ impl Timeline {
             }
             _ => Drag::Nothing,
         }
+    }
+
+    /// "00:00:04:12  +00:00:00:05": the edge's timecode and how far it moved from where the drag began.
+    fn edge_readout(&self, rate: editor_core::FrameRate, edge: Time) -> String {
+        format!("{}  {}", rate.timecode(edge), signed_timecode(rate, edge - self.trim_base))
     }
 
     fn continue_drag(&mut self, drag: &Drag, editor: &mut Editor, rows: &[Row], areas: Areas, pos: Pos2) {
@@ -545,6 +570,10 @@ impl Timeline {
                     (_, true) => editor.drag_update(|p| p.ripple_trim_end(clip, t).map(|_| ())),
                     (_, false) => editor.drag_update(|p| p.trim_group_end(clip, t).map(|_| ())),
                 };
+                if let Some(c) = editor.project().clip(clip) {
+                    let edge = if *part == Part::Start { c.start } else { c.end() };
+                    self.readout = Some(self.edge_readout(rate, edge));
+                }
             }
             Drag::Roll { left, points } => {
                 let s = snapped(points);
@@ -552,12 +581,14 @@ impl Timeline {
                 let t = rate.snap(s.unwrap_or(at).max(Time::ZERO));
                 let left = *left;
                 let _ = editor.drag_update(|p| p.roll(left, t).map(|_| ()));
+                if let Some(c) = editor.project().clip(left) { self.readout = Some(self.edge_readout(rate, c.end())); }
             }
             Drag::Slip { clip, origin } => {
                 // The media is dragged under the clip: right shows earlier frames, as in Premiere.
                 let offset = rate.snap(*origin - at);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
+                self.readout = Some(format!("Slip {}", signed_timecode(rate, -offset)));
             }
             Drag::Slide { clip, origin } => {
                 let offset = rate.snap(at - *origin);
@@ -901,6 +932,14 @@ fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_trim_readout_signs_how_far_an_edge_moved() {
+        let rate = editor_core::FrameRate::FPS30;
+        assert_eq!(super::signed_timecode(rate, Time::ZERO), "00:00:00:00");
+        assert_eq!(super::signed_timecode(rate, Time::seconds(1.0)), "+00:00:01:00");
+        assert_eq!(super::signed_timecode(rate, Time::seconds(-1.0)), "-00:00:01:00");
+    }
+
     use super::*;
 
     #[test]
@@ -908,4 +947,10 @@ mod tests {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
         assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
     }
+}
+
+/// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
+fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String {
+    let code = rate.timecode(Time(delta.0.abs()));
+    match delta.0 { 0 => code, d if d > 0 => format!("+{code}"), _ => format!("-{code}") }
 }

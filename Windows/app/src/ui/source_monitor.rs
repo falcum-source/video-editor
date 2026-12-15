@@ -9,7 +9,7 @@
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use crate::media::{Frame, FrameServer};
+use crate::media::{AudioPlayer, Frame, FrameServer, SoundClip};
 use editor_core::{EditError, Id, MediaKind, Project, SourceEditMode, Time, TrackKind};
 use egui::{Color32, Rect, RichText, Sense, TextureHandle, TextureOptions};
 use std::collections::HashMap;
@@ -79,10 +79,12 @@ impl Targets {
 
 /// Insert or Overwrite from a media file onto the patched tracks (at the timeline's marks, else the playhead). Gives
 /// the clips placed, picture first.
-pub fn source_edit(p: &mut Project, media: Id, mode: SourceEditMode, playhead: Time, targets: &Targets) -> Result<Vec<editor_core::Clip>, EditError> {
+/// With `fit_to_fill`, the marked part fills the timeline's in to out exactly, its speed changed (`NoMarks` without
+/// both timeline marks).
+pub fn source_edit(p: &mut Project, media: Id, mode: SourceEditMode, playhead: Time, targets: &Targets, fit_to_fill: bool) -> Result<Vec<editor_core::Clip>, EditError> {
     let video = targets.patched(p, TrackKind::Video);
     let audio = targets.patched(p, TrackKind::Audio);
-    p.source_edit(media, mode, playhead, video, audio, false)
+    p.source_edit(media, mode, playhead, video, audio, fit_to_fill)
 }
 
 /// A drag from the Source monitor let go at `time` on `track`: the marked part goes exactly there (the timeline's
@@ -117,8 +119,11 @@ pub struct SourceMonitor {
     shown: Option<Arc<Frame>>,
     /// The keyboard's I, O, Space and arrows go to the Source monitor (it was clicked last).
     pub focused: bool,
-    /// Insert / Overwrite chosen by its buttons, for the editor screen to carry out (with the targets).
-    pub asks: Vec<SourceEditMode>,
+    /// Insert / Overwrite (with fit to fill: true) chosen by its buttons, for the editor screen to carry out.
+    pub asks: Vec<(SourceEditMode, bool)>,
+    /// Its own sound player (made on first play), and the file it plays: the program's player stays the timeline's.
+    sound: Option<AudioPlayer>,
+    sound_file: Option<PathBuf>,
 }
 
 impl SourceMonitor {
@@ -137,7 +142,27 @@ impl SourceMonitor {
     }
 
     pub fn close(&mut self) {
-        *self = SourceMonitor { texture: self.texture.take(), ..Default::default() };
+        self.stop_sound();
+        *self = SourceMonitor { texture: self.texture.take(), sound: self.sound.take(), ..Default::default() };
+    }
+
+    pub fn is_playing(&self) -> bool { self.playing.is_some() }
+
+    /// Plays the file's sound from `from` (nothing for a file without sound).
+    fn start_sound(&mut self, from: Time, length: Time) {
+        let Some(path) = self.sound_file.clone() else { return };
+        let player = self.sound.get_or_insert_with(AudioPlayer::new);
+        player.play(vec![SoundClip::plain(path, Time::ZERO, length, Time::ZERO, 1.0, 1.0)], from);
+    }
+
+    fn stop_sound(&mut self) {
+        if let Some(player) = &mut self.sound { player.stop(); }
+    }
+
+    /// Stops playing (the picture stays on its frame).
+    pub fn pause(&mut self, p: &Project) {
+        if self.playing.take().is_some() { self.time = p.settings.frame_rate.snap(self.time); }
+        self.stop_sound();
     }
 
     fn length(&self, p: &Project) -> Time {
@@ -149,7 +174,7 @@ impl SourceMonitor {
         let length = self.length(p);
         if let Some((since, from)) = self.playing {
             let t = from + Time::seconds(since.elapsed().as_secs_f64());
-            if t >= length - p.frame() { self.playing = None; self.time = (length - p.frame()).max(Time::ZERO); } else { self.time = t; }
+            if t >= length - p.frame() { self.pause(p); self.time = (length - p.frame()).max(Time::ZERO); } else { self.time = t; }
         }
         self.time
     }
@@ -157,25 +182,35 @@ impl SourceMonitor {
     pub fn seek(&mut self, p: &Project, t: Time) {
         let last = (self.length(p) - p.frame()).max(Time::ZERO);
         self.time = p.settings.frame_rate.snap(t).clamped(Time::ZERO, last);
-        if self.playing.is_some() { self.playing = Some((Instant::now(), self.time)); }
+        if self.playing.is_some() {
+            self.playing = Some((Instant::now(), self.time));
+            let length = self.length(p);
+            self.start_sound(self.time, length);
+        }
     }
 
-    pub fn toggle_play(&mut self, p: &Project) {
-        if self.playing.take().is_some() { self.time = p.settings.frame_rate.snap(self.time); return; }
-        let length = self.length(p);
+    /// Plays or stops, with the file's sound; the Program monitor stops while the Source plays.
+    pub fn toggle_play(&mut self, editor: &mut Editor) {
+        let p = editor.project().clone();
+        if self.playing.is_some() { self.pause(&p); return; }
+        let length = self.length(&p);
         if length <= p.frame() { return; }
+        editor.pause();
         if self.time >= length - p.frame() { self.time = Time::ZERO; }
+        self.sound_file = self.media.and_then(|m| p.media_item(m)).filter(|i| i.kind == MediaKind::Audio || i.has_audio)
+            .map(|i| editor.media_path(i));
         self.playing = Some((Instant::now(), self.time));
+        self.start_sound(self.time, length);
     }
 
     pub fn step(&mut self, p: &Project, frames: i64) {
-        self.playing = None;
+        self.pause(p);
         let t = self.time + Time(p.frame().0 * frames);
         self.seek(p, t);
     }
 
     pub fn go_to_end(&mut self, p: &Project, end: bool) {
-        self.playing = None;
+        self.pause(p);
         let t = if end { self.length(p) } else { Time::ZERO };
         self.seek(p, t);
     }
@@ -209,6 +244,8 @@ impl SourceMonitor {
             self.focused = rect.contains(pos);
         }
         let rate = editor.project().settings.frame_rate;
+        // The Program monitor started playing: the Source stops (one sound at a time).
+        if editor.is_playing() && self.playing.is_some() { let p = editor.project().clone(); self.pause(&p); }
         let now = self.now(editor.project());
         if self.playing.is_some() { ui.ctx().request_repaint(); }
         let painter = ui.painter_at(rect);
@@ -328,6 +365,7 @@ impl SourceMonitor {
         widgets::tool_divider(&mut t);
         button(&mut t, icons::RIPPLE, "Insert (,): at the playhead, pushing what follows later", "insert");
         button(&mut t, icons::DOWN, "Overwrite (.): at the playhead, over what is there", "overwrite");
+        button(&mut t, icons::FIT, "Fit to fill: overwrite the timeline's in to out, the speed changed so the marked part fills it", "fit");
         t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
             if has_video && has_audio { drag_handle(ui, icons::FILM, "Drag only the picture onto the timeline", SourceDrag { media, video: true, audio: false }); }
@@ -341,11 +379,12 @@ impl SourceMonitor {
             Some("out") => self.mark_out(editor),
             Some("start") => self.go_to_end(&p, false),
             Some("back") => self.step(&p, -1),
-            Some("play") => self.toggle_play(&p),
+            Some("play") => self.toggle_play(editor),
             Some("fwd") => self.step(&p, 1),
             Some("end") => self.go_to_end(&p, true),
-            Some("insert") => self.asks.push(SourceEditMode::Insert),
-            Some("overwrite") => self.asks.push(SourceEditMode::Overwrite),
+            Some("insert") => self.asks.push((SourceEditMode::Insert, false)),
+            Some("overwrite") => self.asks.push((SourceEditMode::Overwrite, false)),
+            Some("fit") => self.asks.push((SourceEditMode::Overwrite, true)),
             _ => {}
         }
         if pressed.is_some() { self.focused = true; }
@@ -410,7 +449,7 @@ mod tests {
         p.set_source_in(media, Some(s(2.0))).unwrap();
         p.set_source_out(media, Some(s(5.0))).unwrap();
         let t = Targets::default();
-        let placed = source_edit(&mut p, media, SourceEditMode::Insert, s(1.0), &t).unwrap();
+        let placed = source_edit(&mut p, media, SourceEditMode::Insert, s(1.0), &t, false).unwrap();
         assert_eq!(placed.len(), 2);
         assert_eq!((placed[0].start, placed[0].duration, placed[0].source_start), (s(1.0), s(3.0), s(2.0)));
         assert!(placed[0].link_id.is_some() && placed[0].link_id == placed[1].link_id);
@@ -424,11 +463,26 @@ mod tests {
         let mut t = Targets::default();
         let a1 = track(&q, TrackKind::Audio, 0);
         t.toggle_patch(&q, a1);
-        let placed = source_edit(&mut q, media, SourceEditMode::Overwrite, s(1.0), &t).unwrap();
+        let placed = source_edit(&mut q, media, SourceEditMode::Overwrite, s(1.0), &t, false).unwrap();
         assert_eq!(placed.len(), 1);
         assert!(placed[0].muted);
         assert_eq!(q.duration(), s(11.0));
         assert!(q.problems().is_empty());
+    }
+
+    #[test]
+    fn fit_to_fill_fills_the_timeline_marks_at_a_new_speed() {
+        let (mut p, media) = project();
+        p.set_source_in(media, Some(s(2.0))).unwrap();
+        p.set_source_out(media, Some(s(6.0))).unwrap();
+        let t = Targets::default();
+        assert_eq!(source_edit(&mut p, media, SourceEditMode::Overwrite, s(0.0), &t, true).err(), Some(EditError::NoMarks));
+        p.set_in_point(Some(s(5.0)));
+        p.set_out_point(Some(s(7.0)));
+        let placed = source_edit(&mut p, media, SourceEditMode::Overwrite, s(0.0), &t, true).unwrap();
+        assert_eq!((placed[0].start, placed[0].duration, placed[0].source_start), (s(5.0), s(2.0), s(2.0)));
+        assert!((placed[0].speed - 2.0).abs() < 1e-9, "4 s of media in 2 s");
+        assert!(p.problems().is_empty());
     }
 
     #[test]
