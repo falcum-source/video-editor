@@ -33,7 +33,7 @@ extension Project {
 
     /// The media's length, or nil when it has none (a picture can be stretched to any length).
     func sourceLength(of clip: Clip) -> Time? {
-        guard let item = mediaItem(clip.mediaID), item.kind != .image else { return nil }
+        guard let item = mediaItem(clip.mediaID), item.kind != .image, item.kind != .title else { return nil }
         return item.duration
     }
 
@@ -51,7 +51,7 @@ extension Project {
     public static func fits(_ item: MediaItem, on kind: TrackKind) -> Bool {
         switch kind {
         case .video: return item.kind != .audio
-        case .audio: return item.kind == .audio || (item.kind == .video && item.hasAudio)
+        case .audio: return item.kind == .audio || (item.kind == .video && item.hasAudio)  // never a title
         }
     }
 
@@ -118,6 +118,8 @@ extension Project {
             if clip.start < range.start {
                 var left = clip
                 left.duration = range.start - clip.start
+                left.fadeOut = .zero
+                clampFades(&left)
                 out.append(left)
             }
             if clip.end > range.end {
@@ -126,6 +128,9 @@ extension Project {
                 right.sourceStart = clip.sourceTime(at: range.end)
                 right.start = range.end
                 right.duration = clip.end - range.end
+                right.fadeIn = .zero
+                right.transitionIn = nil
+                clampFades(&right)
                 out.append(right)
             }
         }
@@ -195,6 +200,7 @@ extension Project {
         var copy = tracks[at.track].clips[at.clip]
         copy.id = UUID()
         copy.start = copy.end
+        copy.transitionIn = nil
         return place(copy, track: at.track, mode: .ripple)
     }
 
@@ -221,6 +227,8 @@ extension Project {
         sound.id = UUID()
         sound.opacity = 1
         sound.transform = .identity
+        sound.color = .identity
+        sound.title = nil
         tracks[at.track].clips[at.clip].muted = true
         tracks[t].clips.append(sound)
         tracks[t].clips.sort { $0.start < $1.start }
@@ -251,10 +259,15 @@ extension Project {
         guard cut > clip.start, cut < clip.end else { throw EditError.outOfRange }
         var left = clip, right = clip
         left.duration = cut - clip.start
+        left.fadeOut = .zero
+        clampFades(&left)
         right.id = UUID()
         right.start = cut
         right.duration = clip.end - cut
         right.sourceStart = clip.sourceTime(at: cut)
+        right.fadeIn = .zero
+        right.transitionIn = nil
+        clampFades(&right)
         tracks[at.track].clips[at.clip] = left
         tracks[at.track].clips.insert(right, at: at.clip + 1)
         return (left.id, right.id)
@@ -284,6 +297,7 @@ extension Project {
         }
         clip.duration = clip.end - start
         clip.start = start
+        clampFades(&clip)
         tracks[at.track].clips[at.clip] = clip
         return clip
     }
@@ -305,6 +319,7 @@ extension Project {
         if let high { end = min(end, max(high, clip.start + frame)) }
         let delta = end - clip.end
         clip.duration = end - clip.start
+        clampFades(&clip)
         tracks[at.track].clips[at.clip] = clip
         if ripple {
             for i in tracks[at.track].clips.indices where i > at.clip { tracks[at.track].clips[i].start += delta }
@@ -332,6 +347,7 @@ extension Project {
                 clip.speed = max(Project.speedRange.lowerBound, Double(left.flicks) / Double(clip.duration.flicks))
             }
         }
+        clampFades(&clip)
         tracks[at.track].clips[at.clip] = clip
         if at.clip + 1 < tracks[at.track].clips.count {
             let overlap = clip.end - tracks[at.track].clips[at.clip + 1].start
@@ -350,9 +366,13 @@ extension Project {
         change(&clip)
         clip.id = old.id; clip.mediaID = old.mediaID
         clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
-        clip.volume = min(max(clip.volume, 0), 4)
-        clip.opacity = min(max(clip.opacity, 0), 1)
-        clip.transform.scale = min(max(clip.transform.scale, 0.01), 100)
+        clip.transitionIn = old.transitionIn
+        clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
+        clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
+        clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
+        clip.transform.scale = clip.transform.scale.isFinite ? min(max(clip.transform.scale, 0.01), 100) : old.transform.scale
+        clip.color = clip.color.clamped()
+        clampFades(&clip)
         tracks[at.track].clips[at.clip] = clip
     }
 
@@ -407,12 +427,17 @@ extension Project {
                 if !Project.fits(item, on: track.kind) { out.append("clip on the wrong kind of track \(track.name)") }
                 if clip.sourceStart < .zero { out.append("clip starts before its media on \(track.name)") }
                 // A sliver of slack for rounding to whole flicks.
-                if item.kind != .image, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
+                if clip.fadeIn < .zero || clip.fadeOut < .zero || clip.fadeIn + clip.fadeOut > clip.duration {
+                    out.append("fades longer than the clip on \(track.name)")
+                }
+                if (item.kind == .title) != (clip.title != nil) { out.append("title without words, or words on a non-title") }
+                if item.kind == .video || item.kind == .audio, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 cursor = clip.end
             }
         }
+        if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         return out
     }
 }

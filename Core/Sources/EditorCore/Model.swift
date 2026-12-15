@@ -1,6 +1,10 @@
 import Foundation
 
-public enum MediaKind: String, Codable, Sendable { case video, audio, image }
+public enum MediaKind: String, Codable, Sendable {
+    case video, audio, image
+    /// Text drawn by the app (a title): no file, and its words are on the clip (`Clip.title`).
+    case title
+}
 
 /// A file brought into a project. Clips point at it; the file itself is never changed.
 public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
@@ -54,13 +58,49 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var muted: Bool
     public var opacity: Double
     public var transform: ClipTransform
+    /// How long the picture (from and to black) and the sound (from and to silence) take to come in and go out.
+    /// Together never longer than the clip.
+    public var fadeIn: Time
+    public var fadeOut: Time
+    public var color: ColorAdjustment
+    /// How this clip takes over from the clip right before it on its track (only when the two touch).
+    public var transitionIn: Transition?
+    /// The words and their look, for a title clip.
+    public var title: TitleContent?
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
-                transform: ClipTransform = .identity) {
+                transform: ClipTransform = .identity, fadeIn: Time = .zero, fadeOut: Time = .zero,
+                color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil) {
         self.id = id; self.mediaID = mediaID; self.start = start; self.duration = duration
         self.sourceStart = sourceStart; self.speed = speed; self.volume = volume; self.muted = muted
-        self.opacity = opacity; self.transform = transform
+        self.opacity = opacity; self.transform = transform; self.fadeIn = fadeIn; self.fadeOut = fadeOut
+        self.color = color; self.transitionIn = transitionIn; self.title = title
+    }
+
+    // Projects saved before fades, colour, transitions and titles existed open with none of them.
+    private enum CodingKeys: String, CodingKey {
+        case id, mediaID, start, duration, sourceStart, speed, volume, muted, opacity, transform
+        case fadeIn, fadeOut, color, transitionIn, title
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        mediaID = try c.decode(UUID.self, forKey: .mediaID)
+        start = try c.decode(Time.self, forKey: .start)
+        duration = try c.decode(Time.self, forKey: .duration)
+        sourceStart = try c.decode(Time.self, forKey: .sourceStart)
+        speed = try c.decode(Double.self, forKey: .speed)
+        volume = try c.decode(Double.self, forKey: .volume)
+        muted = try c.decode(Bool.self, forKey: .muted)
+        opacity = try c.decode(Double.self, forKey: .opacity)
+        transform = try c.decode(ClipTransform.self, forKey: .transform)
+        fadeIn = try c.decodeIfPresent(Time.self, forKey: .fadeIn) ?? .zero
+        fadeOut = try c.decodeIfPresent(Time.self, forKey: .fadeOut) ?? .zero
+        color = try c.decodeIfPresent(ColorAdjustment.self, forKey: .color) ?? .identity
+        transitionIn = try c.decodeIfPresent(Transition.self, forKey: .transitionIn)
+        title = try c.decodeIfPresent(TitleContent.self, forKey: .title)
     }
 
     public var end: Time { start + duration }
@@ -116,11 +156,27 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public var media: [MediaItem]
     /// Video tracks first, the lowest layer first (a later video track is drawn over an earlier one), then audio tracks.
     public var tracks: [Track]
+    /// Named points on the timeline, in time order.
+    public var markers: [Marker]
+
+    private enum CodingKeys: String, CodingKey { case format, id, name, settings, media, tracks, markers }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decode(Int.self, forKey: .format)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        settings = try c.decode(ProjectSettings.self, forKey: .settings)
+        media = try c.decode([MediaItem].self, forKey: .media)
+        tracks = try c.decode([Track].self, forKey: .tracks)
+        markers = try c.decodeIfPresent([Marker].self, forKey: .markers) ?? []
+    }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {
         format = Project.currentFormat
         self.id = id; self.name = name; self.settings = settings
         media = []
+        markers = []
         tracks = [Track(kind: .video, name: "V1"), Track(kind: .audio, name: "A1")]
     }
 

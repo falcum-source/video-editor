@@ -404,7 +404,7 @@ final class RandomEditTests: XCTestCase {
                 let name = "seed \(seed) step \(step)"
                 do {
                     try h.perform(name) { p in
-                        switch Int.random(in: 0..<14, using: &dice) {
+                        switch Int.random(in: 0..<18, using: &dice) {
                         case 0, 1:
                             let item = media.randomElement(using: &dice)!
                             // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -426,11 +426,40 @@ final class RandomEditTests: XCTestCase {
                         case 9: if p.tracks.count < 8 { p.addTrack(Bool.random(using: &dice) ? .video : .audio) }
                         case 10: if let clip { try p.duplicate(clip.id) }
                         case 11: if let clip, p.tracks.count < 10 { try p.detachAudio(clip.id) }
+                        case 14:
+                            if let clip {
+                                try p.adjust(clip.id) {
+                                    $0.fadeIn = Time(seconds: Double.random(in: -1...12, using: &dice))
+                                    $0.fadeOut = Time(seconds: Double.random(in: -1...12, using: &dice))
+                                    $0.color.exposure = Double.random(in: -5...5, using: &dice)
+                                    $0.transitionIn = Transition()  // ignored: transitions go through setTransition
+                                }
+                            }
+                        case 15:
+                            if let clip {
+                                let t = Bool.random(using: &dice) ? nil
+                                    : Transition(kind: TransitionKind.allCases.randomElement(using: &dice)!,
+                                                 duration: Time(seconds: Double.random(in: 0...20, using: &dice)))
+                                try p.setTransition(clip.id, t)
+                            }
+                        case 16:
+                            let track = p.tracks.randomElement(using: &dice)!
+                            try p.insertTitle(TitleContent(text: "Hi", size: 5), inTrack: track.id, at: time,
+                                              duration: Time(seconds: Double.random(in: 0...8, using: &dice)))
+                        case 17:
+                            if let m = p.markers.randomElement(using: &dice), Bool.random(using: &dice) {
+                                p.updateMarker(m.id) { $0.time = time }
+                            } else {
+                                p.addMarker(at: time)
+                            }
                         case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                         default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                         }
                     }
                 } catch is EditError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                } catch is Project.LookError {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 }
@@ -441,6 +470,16 @@ final class RandomEditTests: XCTestCase {
                 let plan = RenderPlan.videoSegments(h.project)
                 XCTAssertEqual(plan.first?.range.start ?? .zero, .zero, name)
                 XCTAssertEqual(plan.last?.range.end ?? .zero, h.project.duration, name)
+                for (a, b) in zip(plan, plan.dropFirst()) { XCTAssertEqual(a.range.end, b.range.start, name) }
+                XCTAssertFalse(plan.contains { $0.range.duration <= .zero }, name)
+                for t in h.project.tracks.indices {
+                    let played = h.project.playedTransitions(trackIndex: t)
+                    for (a, b) in zip(played, played.dropFirst()) { XCTAssertLessThanOrEqual(a.window.end, b.window.start, name) }
+                    for p in played {
+                        XCTAssertGreaterThanOrEqual(p.window.start, p.outgoing.start, name)
+                        XCTAssertLessThanOrEqual(p.window.end, p.incoming.end, name)
+                    }
+                }
                 if h.project != before {
                     let after = h.project
                     XCTAssertTrue(h.undo(), name)

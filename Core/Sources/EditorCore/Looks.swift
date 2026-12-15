@@ -1,0 +1,237 @@
+import Foundation
+
+/// A colour with transparency, each part 0…1.
+public struct RGBA: Hashable, Codable, Sendable {
+    public var red: Double, green: Double, blue: Double, alpha: Double
+    public init(_ red: Double, _ green: Double, _ blue: Double, _ alpha: Double = 1) {
+        self.red = red; self.green = green; self.blue = blue; self.alpha = alpha
+    }
+    public static let white = RGBA(1, 1, 1), black = RGBA(0, 0, 0), clear = RGBA(0, 0, 0, 0)
+
+    func clamped() -> RGBA {
+        func c(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), 1) : 0 }
+        return RGBA(c(red), c(green), c(blue), c(alpha))
+    }
+}
+
+/// A clip's colour correction. The identity changes nothing.
+public struct ColorAdjustment: Hashable, Codable, Sendable {
+    /// Stops of light, −3…3.
+    public var exposure: Double = 0
+    /// 0…2, 1 unchanged.
+    public var contrast: Double = 1
+    /// 0 (grey)…2, 1 unchanged.
+    public var saturation: Double = 1
+    /// −1 (cooler, bluer)…1 (warmer).
+    public var temperature: Double = 0
+    /// −1 (greener)…1 (more magenta).
+    public var tint: Double = 0
+
+    public init(exposure: Double = 0, contrast: Double = 1, saturation: Double = 1, temperature: Double = 0,
+                tint: Double = 0) {
+        self.exposure = exposure; self.contrast = contrast; self.saturation = saturation
+        self.temperature = temperature; self.tint = tint
+    }
+    public static let identity = ColorAdjustment()
+    public var isIdentity: Bool { self == .identity }
+
+    func clamped() -> ColorAdjustment {
+        func c(_ v: Double, _ low: Double, _ high: Double, _ normal: Double) -> Double {
+            v.isFinite ? min(max(v, low), high) : normal
+        }
+        return ColorAdjustment(exposure: c(exposure, -3, 3, 0), contrast: c(contrast, 0, 2, 1),
+                               saturation: c(saturation, 0, 2, 1), temperature: c(temperature, -1, 1, 0),
+                               tint: c(tint, -1, 1, 0))
+    }
+}
+
+public enum TransitionKind: String, Codable, CaseIterable, Sendable {
+    case crossDissolve, dipToBlack, dipToWhite, wipeLeft, wipeRight
+
+    public var title: String {
+        switch self {
+        case .crossDissolve: return "Cross dissolve"
+        case .dipToBlack: return "Dip to black"
+        case .dipToWhite: return "Dip to white"
+        case .wipeLeft: return "Wipe left"
+        case .wipeRight: return "Wipe right"
+        }
+    }
+}
+
+/// How a clip takes over from the one before it. The change is centred on the cut: half of it before, half after.
+/// Where a file has no more picture past a clip's end (or before its start), its edge frame is held.
+public struct Transition: Hashable, Codable, Sendable {
+    public var kind: TransitionKind
+    public var duration: Time
+    public init(kind: TransitionKind = .crossDissolve, duration: Time = Time(seconds: 1)) {
+        self.kind = kind; self.duration = duration
+    }
+}
+
+public enum TextAlignment: String, Codable, CaseIterable, Sendable { case leading, center, trailing }
+
+/// The words of a title and how they look. Sizes are fractions of the frame's height, so a title looks the same in
+/// any project size.
+public struct TitleContent: Hashable, Codable, Sendable {
+    public var text: String
+    /// A font's PostScript name; when the device lacks it, the system font is used.
+    public var fontName: String
+    /// The letters' height, as a fraction of the frame's height.
+    public var size: Double
+    public var color: RGBA
+    public var alignment: TextAlignment
+    /// A box behind the text; `.clear` for none.
+    public var background: RGBA
+
+    public init(text: String = "Title", fontName: String = "HelveticaNeue-Bold", size: Double = 0.08,
+                color: RGBA = .white, alignment: TextAlignment = .center, background: RGBA = .clear) {
+        self.text = text; self.fontName = fontName; self.size = size; self.color = color
+        self.alignment = alignment; self.background = background
+    }
+
+    func clamped() -> TitleContent {
+        var t = self
+        t.size = size.isFinite ? min(max(size, 0.01), 1) : 0.08
+        t.color = color.clamped()
+        t.background = background.clamped()
+        return t
+    }
+}
+
+public enum MarkerColor: String, Codable, CaseIterable, Sendable { case red, orange, yellow, green, blue, purple }
+
+public struct Marker: Identifiable, Hashable, Codable, Sendable {
+    public var id: UUID
+    public var time: Time
+    public var name: String
+    public var color: MarkerColor
+    public init(id: UUID = UUID(), time: Time, name: String = "", color: MarkerColor = .blue) {
+        self.id = id; self.time = time; self.name = name; self.color = color
+    }
+}
+
+/// A transition as it is actually played: where it happens, between which two clips of a track.
+public struct PlayedTransition: Hashable, Sendable {
+    public var kind: TransitionKind
+    /// The clip going out and the one coming in (the later one, which holds the transition).
+    public var outgoing: Clip
+    public var incoming: Clip
+    /// The stretch of the timeline the change takes: centred on the cut.
+    public var window: TimeRange
+    public var trackIndex: Int
+
+    /// How far along the change is at a time in the window, 0…1.
+    public func progress(at time: Time) -> Double {
+        guard window.duration > .zero else { return 1 }
+        return min(max(Double((time - window.start).flicks) / Double(window.duration.flicks), 0), 1)
+    }
+}
+
+extension Project {
+    public enum LookError: Error, Equatable { case nothingBefore, notATitle }
+
+    /// Fades never longer than the clip, both on frames.
+    mutating func clampFades(_ clip: inout Clip) {
+        let rate = settings.frameRate
+        clip.fadeIn = rate.floor(clip.fadeIn.clamped(.zero, clip.duration))
+        clip.fadeOut = rate.floor(clip.fadeOut.clamped(.zero, clip.duration))
+        if clip.fadeIn + clip.fadeOut > clip.duration { clip.fadeOut = clip.duration - clip.fadeIn }
+    }
+
+    /// The transitions of one track that actually play: a clip's `transitionIn` counts when the clip before it on
+    /// its track ends exactly where it starts. Never longer than either clip, at least one frame, and never
+    /// overlapping each other: each window starts at or after the one before ends.
+    public func playedTransitions(trackIndex t: Int) -> [PlayedTransition] {
+        guard tracks.indices.contains(t) else { return [] }
+        let clips = tracks[t].clips
+        let rate = settings.frameRate
+        var out: [PlayedTransition] = []
+        for i in clips.indices.dropFirst() {
+            guard let transition = clips[i].transitionIn, clips[i - 1].end == clips[i].start else { continue }
+            // Never reaching back into the transition before (a short clip between two long transitions):
+            // the half before the cut fits between that one's end and the cut.
+            let free = clips[i].start - max(clips[i - 1].start, out.last?.window.end ?? .zero)
+            var d = rate.floor(min(transition.duration, clips[i - 1].duration, clips[i].duration,
+                                   Time(flicks: free.flicks * 2 + 1)))
+            while d > .zero, rate.floor(Time(flicks: d.flicks / 2)) > free { d -= rate.frame }
+            guard d >= rate.frame else { continue }
+            let start = clips[i].start - rate.floor(Time(flicks: d.flicks / 2))
+            out.append(PlayedTransition(kind: transition.kind, outgoing: clips[i - 1], incoming: clips[i],
+                                        window: TimeRange(start: start, duration: d), trackIndex: t))
+        }
+        return out
+    }
+
+    /// Gives a clip a transition from the clip right before it on its track, or takes it away (nil). The two must
+    /// touch. The length is kept within both clips.
+    public mutating func setTransition(_ clipID: UUID, _ transition: Transition?) throws {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        guard var transition else { tracks[at.track].clips[at.clip].transitionIn = nil; return }
+        guard at.clip > 0 else { throw LookError.nothingBefore }
+        let before = tracks[at.track].clips[at.clip - 1], clip = tracks[at.track].clips[at.clip]
+        guard before.end == clip.start else { throw LookError.nothingBefore }
+        let rate = settings.frameRate
+        transition.duration = max(rate.frame, rate.floor(min(transition.duration, before.duration, clip.duration)))
+        tracks[at.track].clips[at.clip].transitionIn = transition
+    }
+
+    /// Puts a title on a video track. It is a clip like any other: moved, trimmed and cut the same way.
+    @discardableResult
+    public mutating func insertTitle(_ content: TitleContent, inTrack trackID: UUID, at start: Time,
+                                     duration: Time = Project.stillDuration, mode: PlaceMode = .nearestFree) throws -> Clip {
+        let t = try trackIndex(trackID)
+        guard tracks[t].kind == .video else { throw EditError.wrongTrackKind }
+        guard !tracks[t].locked else { throw EditError.trackLocked }
+        let content = content.clamped()
+        let words = content.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let item = MediaItem(name: words.isEmpty ? "Title" : String(words.prefix(40)), kind: .title, fileName: "",
+                             duration: .zero)
+        media.append(item)
+        let length = max(frame, settings.frameRate.floor(duration))
+        return place(Clip(mediaID: item.id, start: start, duration: length, title: content), track: t, mode: mode)
+    }
+
+    /// Changes the words or look of a title clip.
+    public mutating func setTitle(_ clipID: UUID, _ content: TitleContent) throws {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        guard let item = mediaItem(tracks[at.track].clips[at.clip].mediaID), item.kind == .title else {
+            throw LookError.notATitle
+        }
+        let content = content.clamped()
+        tracks[at.track].clips[at.clip].title = content
+        let words = content.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        if let m = media.firstIndex(where: { $0.id == item.id }) {
+            media[m].name = words.isEmpty ? "Title" : String(words.prefix(40))
+        }
+    }
+
+    // MARK: Markers
+
+    @discardableResult
+    public mutating func addMarker(at time: Time, name: String = "", color: MarkerColor = .blue) -> Marker {
+        let marker = Marker(time: max(.zero, settings.frameRate.snap(time)), name: name, color: color)
+        markers.append(marker)
+        markers.sort { $0.time < $1.time }
+        return marker
+    }
+
+    public mutating func updateMarker(_ id: UUID, _ change: (inout Marker) -> Void) {
+        guard let i = markers.firstIndex(where: { $0.id == id }) else { return }
+        var marker = markers[i]
+        change(&marker)
+        marker.id = id
+        marker.time = max(.zero, settings.frameRate.snap(marker.time))
+        markers[i] = marker
+        markers.sort { $0.time < $1.time }
+    }
+
+    public mutating func removeMarker(_ id: UUID) { markers.removeAll { $0.id == id } }
+
+    /// The first marker after a time (for "next marker").
+    public func marker(after time: Time) -> Marker? { markers.first { $0.time > time } }
+    /// The last marker before a time.
+    public func marker(before time: Time) -> Marker? { markers.last { $0.time < time } }
+}
