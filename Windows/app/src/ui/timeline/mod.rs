@@ -529,6 +529,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
+                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -594,6 +595,7 @@ impl Timeline {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
+                self.readout = Some(format!("Slide {}", signed_timecode(rate, offset)));
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
