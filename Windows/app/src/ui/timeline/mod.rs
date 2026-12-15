@@ -14,7 +14,6 @@ pub mod geometry;
 mod profile;
 pub use profile::note_whole_frame;
 mod thumbs;
-mod track_looks;
 
 use super::media_bin::MediaDrag;
 use super::clipboard::Clipboard;
@@ -27,6 +26,7 @@ use crate::editor::looks::ClipProperty;
 use editor_core::{Id, MarkerColor, PlaceMode, Project, Time, TrackKind};
 use egui::{CursorIcon, Pos2, Rect, Sense};
 use geometry::{Part, Row, View};
+use std::collections::HashMap;
 
 /// The timeline's tools, as in Premiere Pro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -114,11 +114,8 @@ pub struct Timeline {
     scroll_y: f32,
     drag: Option<Drag>,
     pub tool: Tool,
-    /// The tracks' heights, collapsed rows and colours, kept beside the project (track_looks.rs), the project
-    /// folder they were read for and what was last written.
-    looks: track_looks::TrackLooks,
-    looks_for: Option<std::path::PathBuf>,
-    looks_saved: track_looks::TrackLooks,
+    /// Heights of the tracks resized by hand.
+    heights: HashMap<Id, f32>,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
@@ -160,7 +157,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, looks: Default::default(), looks_for: None, looks_saved: Default::default(), snap_line: None, readout: None, trim_base: Time::ZERO,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -228,9 +225,8 @@ impl Timeline {
             self.view.fit(editor.project().duration());
             self.fitted = true;
         }
-        self.keep_looks(ui, editor);
-        let looks = &self.looks;
-        let (rows, total) = geometry::sized_rows(editor.project(), |id| looks.height(id));
+        let heights = &self.heights;
+        let (rows, total) = geometry::sized_rows(editor.project(), |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -614,7 +610,7 @@ impl Timeline {
             }
             Drag::Box(b) => b.update(editor, rows, at, pos.y - areas.tracks.min.y + self.scroll_y),
             Drag::Resize { track, from, y } => {
-                self.looks.set_height(*track, geometry::clamp_row(from + pos.y - y));
+                self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
             }
             Drag::Nothing => {}
         }
@@ -837,17 +833,7 @@ impl Timeline {
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
-                if widgets::menu_item(ui, "Reset height", "", self.looks.has_height(id)) { self.looks.reset_height(id); }
-                let collapsed = self.looks.is_collapsed(id);
-                if widgets::menu_check(ui, "Collapse track", "", collapsed) { self.looks.toggle_collapsed(id); }
-                let colour = self.looks.colour(id);
-                ui.menu_button("Track colour", |ui| {
-                    if widgets::menu_check(ui, "None", "", colour.is_none()) { self.looks.set_colour(id, None); ui.close(); }
-                    for &l in editor_core::bins::MediaLabel::ALL {
-                        let text = egui::RichText::new(format!("■  {}", l.title())).color(track_looks::colour_of(l));
-                        if ui.add(egui::Button::new(text).selected(colour == Some(l))).clicked() { self.looks.set_colour(id, Some(l)); ui.close(); }
-                    }
-                });
+                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -866,39 +852,6 @@ impl Timeline {
         }
     }
 
-    /// For the build's screenshot ("track-headers"): V1 coloured and taller, the top video track collapsed, A1
-    /// soloed and armed for recording. The look isn't written to the demo's folder.
-    pub fn set_up_demo_headers(&mut self, editor: &mut Editor) {
-        let p = editor.project();
-        let videos: Vec<Id> = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id).collect();
-        let audio = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).map(|t| t.id);
-        self.looks = Default::default();
-        if let Some(&v1) = videos.first() { self.looks.set_colour(v1, Some(editor_core::bins::MediaLabel::Mango)); self.looks.set_height(v1, 80.0); }
-        if let Some(&top) = videos.last().filter(|_| videos.len() > 1) { self.looks.toggle_collapsed(top); }
-        if let Some(a1) = audio {
-            self.looks.set_colour(a1, Some(editor_core::bins::MediaLabel::Caribbean));
-            editor.change_track(a1, |t| t.solo = true);
-            editor.record_track = Some(a1);
-        }
-        self.looks_for = Some(editor.folder.clone());
-        self.looks_saved = self.looks.clone();
-    }
-
-    /// Reads the tracks' look for the project shown, and writes it back when it changed and no button is held.
-    fn keep_looks(&mut self, ui: &egui::Ui, editor: &Editor) {
-        if self.looks_for.as_deref() != Some(editor.folder.as_path()) {
-            self.looks = track_looks::TrackLooks::load(&editor.folder);
-            self.looks_saved = self.looks.clone();
-            self.looks_for = Some(editor.folder.clone());
-        }
-        if self.looks != self.looks_saved && !ui.input(|i| i.pointer.any_down()) {
-            let ids: Vec<Id> = editor.project().tracks.iter().map(|t| t.id).collect();
-            if !ids.is_empty() { self.looks.keep_only(&ids); }
-            self.looks.save(&editor.folder);
-            self.looks_saved = self.looks.clone();
-        }
-    }
-
     /// The track headers: the kind's icon, the track's name on a small badge, and its hide or mute and lock
     /// buttons. Real buttons over the painted timeline.
     fn headers(&mut self, ui: &mut egui::Ui, editor: &mut Editor, rows: &[Row], areas: Areas) {
@@ -912,17 +865,9 @@ impl Timeline {
             // The buttons sit in the header's top part on tall tracks, centred on short ones.
             let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
             let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
-            // The track's colour, a strip along the header's left edge.
-            if let Some(c) = self.looks.colour(track.id) {
-                ui.painter().with_clip_rect(clip).rect_filled(Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())), 0, track_looks::colour_of(c));
-            }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.spacing_mut().item_spacing.x = 4.0;
-            // Collapse to a thin row, and open again.
-            let collapsed = self.looks.is_collapsed(track.id);
-            let (icon, label) = if collapsed { (icons::RIGHT, format!("Expand {}", track.name)) } else { (icons::DOWN, format!("Collapse {}", track.name)) };
-            if widgets::toggle(&mut child, icon, &label, false, 14.0).clicked() { self.looks.toggle_collapsed(track.id); }
+            child.spacing_mut().item_spacing.x = 6.0;
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = draw::badge_colour(track.kind, audio);
@@ -935,8 +880,8 @@ impl Timeline {
             let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
             if widgets::toggle(&mut child, icon, &label, patched, 18.0).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                let size = if track.kind == TrackKind::Audio { 19.0 } else { 20.0 };
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let size = 20.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
@@ -945,14 +890,8 @@ impl Timeline {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.hidden, size).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
                 } else {
-                    // As Premiere's audio headers: record (arm for the voice-over), solo, mute.
-                    let armed = editor.record_track == Some(track.id);
-                    let label = if armed { format!("{}: voice-overs record here. Click to stop", track.name) } else { format!("Record voice-overs on {}", track.name) };
-                    if widgets::toggle(ui, icons::MIC, &label, armed, size).clicked() { editor.record_track = if armed { None } else { Some(track.id) }; }
                     let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
-                    let label = if track.solo { format!("Stop playing {} alone", track.name) } else { format!("Solo {}: hear only the solo tracks", track.name) };
-                    if solo_button(ui, track.solo, &label, size).clicked() { editor.change_track(track.id, |t| t.solo = !t.solo); }
                 }
             });
         }
@@ -975,16 +914,6 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
         };
         p.move_track(id, wanted - last)
     });
-}
-
-/// Premiere's "S" button: lit amber while the track is soloed.
-fn solo_button(ui: &mut egui::Ui, on: bool, label: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
-    let p = ui.painter();
-    if on { p.rect_filled(rect.shrink(2.0), 3, theme::AMBER); } else if r.hovered() { p.rect_filled(rect.shrink(2.0), 3, theme::HOVER); }
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, "S", theme::bold(11.0), if on { egui::Color32::BLACK } else { theme::TEXT_DIM });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
-    r.on_hover_text(label)
 }
 
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").

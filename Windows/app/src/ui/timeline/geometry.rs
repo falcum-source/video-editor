@@ -4,7 +4,7 @@
 use editor_core::{Clip, FrameRate, Id, Project, Time, TrackKind};
 use std::ops::Range;
 
-pub const HEADER_WIDTH: f32 = 220.0;
+pub const HEADER_WIDTH: f32 = 148.0;
 pub const RULER_HEIGHT: f32 = 32.0;
 pub const VIDEO_ROW: f32 = 56.0;
 pub const AUDIO_ROW: f32 = 46.0;

@@ -178,7 +178,6 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
-            "track-headers" => self.timeline.set_up_demo_headers(&mut self.editor),
             // The mixer in a real window of its own.
             "panel-window" => {
                 self.mixer.set_up_demo(&mut self.editor);
