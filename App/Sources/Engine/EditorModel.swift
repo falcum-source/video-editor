@@ -215,6 +215,34 @@ final class EditorModel: ObservableObject {
         return true
     }
 
+    /// `edit` on the whole project, even inside a nested sequence: for changes that need every timeline (media
+    /// housekeeping, the Project panel). One undo step; false (and nothing changes) if it isn't possible.
+    @discardableResult
+    func editProject(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
+        var next = history
+        do { try next.perform(name, change) } catch { return false }
+        guard next.project != history.project else { return true }
+        history = next
+        projectChanged()
+        return true
+    }
+
+    /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
+    /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
+    func amendWithoutUndo(_ change: (inout Project) -> Void) {
+        let before = rootProject
+        let wasShown = shown == project
+        history.amendEverywhere(change)
+        if let start = dragStart {
+            var amended = start
+            change(&amended)
+            dragStart = amended
+        }
+        guard rootProject != before else { return }
+        if wasShown, rootProject.media == before.media { shown = project }
+        projectChanged()
+    }
+
     /// From here to `endDrag` or `cancelDrag`, edits change the project (the timeline follows the finger) but the
     /// player keeps its timeline and nothing is saved.
     func beginDrag() {
@@ -354,6 +382,8 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         isOpen = true
+        // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift).
+        Task { @MainActor in await self.fillMediaDetails() }
     }
 
     @MainActor
@@ -434,6 +464,7 @@ final class EditorModel: ObservableObject {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
             waitingMedia.append((items, time, track))
         }
+        await fillMediaDetails()
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.

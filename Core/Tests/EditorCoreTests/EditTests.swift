@@ -423,7 +423,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<60, using: &dice) {
+                    switch Int.random(in: 0..<72, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -641,6 +641,7 @@ final class RandomEditTests: XCTestCase {
                     case 48...51: try TextEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // TranscriptTests.swift
                     case let k where (56...59).contains(k):   // AudioAnalysisTests.swift
                         try AudioAnalysisEdits.random(&p, kind: k, clip: clip, time: time, dice: &dice)
+                    case 68...71: try BinEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // BinTests.swift
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                     default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }
@@ -664,6 +665,9 @@ final class RandomEditTests: XCTestCase {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 } catch is GraphicError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                } catch is BinError {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 }

@@ -40,6 +40,16 @@ public struct History: Sendable {
         return result
     }
 
+    /// Changes the project in every state it has been and may be again (the undo and redo steps, the state before
+    /// a drag) without an undo step: for facts that don't depend on the edits, such as what was read from a media
+    /// file (`Project.setDetails`). `change` must leave a state it doesn't apply to as it is.
+    public mutating func amendEverywhere(_ change: (inout Project) -> Void) {
+        change(&project)
+        for i in undoSteps.indices { change(&undoSteps[i].project) }
+        for i in redoSteps.indices { change(&redoSteps[i].project) }
+        if dragStart != nil { change(&dragStart!) }
+    }
+
     /// A drag: every change until `endDrag` becomes one undo step.
     public mutating func beginDrag() { if dragStart == nil { dragStart = project } }
 
