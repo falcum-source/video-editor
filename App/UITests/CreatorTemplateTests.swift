@@ -20,7 +20,7 @@ final class CreatorTemplateTests: XCTestCase {
         XCTAssertFalse(undo.isEnabled)
         app.buttons["Add media"].tap()
         app.buttons["Graphic templates"].tap()
-        let creators = app.segmentedControls.buttons["Creators"]
+        let creators = app.buttons["Creators"]
         XCTAssertTrue(creators.waitForExistence(timeout: 5))
         creators.tap()
         let youtube = app.buttons["creator.youtube"]

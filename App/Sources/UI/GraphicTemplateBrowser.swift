@@ -4,22 +4,108 @@ import SwiftUI
 struct GraphicTemplateBrowser: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
-    @State private var creators = false
+    private enum Collection: Hashable {
+        case all, creators, category(TemplateCategory)
+    }
+
+    @State private var collection = Collection.all
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    private var templates: [GraphicTemplate] {
+        switch collection {
+        case .creators: return []
+        case .all: return EditorModel.searchTemplates(query)
+        case .category(let category):
+            return query.isEmpty ? EditorModel.graphicTemplates(in: category)
+                : EditorModel.searchTemplates(query, in: category)
+        }
+    }
+
+    private var creators: [CreatorPreset] {
+        if case .category = collection { return [] }
+        let words = query.split(whereSeparator: \.isWhitespace)
+        return CreatorPreset.allCases.filter { preset in
+            let tags = ([preset.title] + preset.labels).joined(separator: " ")
+            return words.allSatisfy { tags.localizedCaseInsensitiveContains(String($0)) }
+        }
+    }
+
+    private func tab(_ title: String, _ choice: Collection) -> some View {
+        let active = collection == choice
+        return Button {
+            searching = false
+            collection = choice
+        } label: {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(active ? Color.white : Color(red: 0.66, green: 0.71, blue: 0.80))
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(active ? Color(red: 0.13, green: 0.23, blue: 0.34) : Color.clear,
+                            in: .rect(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var filters: some View {
+        VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    tab("All", .all)
+                    tab("Creators", .creators)
+                    ForEach(EditorModel.templateCategories, id: \.self) { category in
+                        tab(category.title, .category(category))
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search templates", text: $query)
+                    .focused($searching)
+                    .submitLabel(.search)
+                    .onSubmit { searching = false }
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .frame(minHeight: 44)
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Clear template search")
+                }
+            }
+            .padding(.leading, 10)
+            .background(Color.white.opacity(0.06), in: .rect(cornerRadius: 5))
+        }
+        .padding(.horizontal, 12)
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                Picker("Template collection", selection: $creators) {
-                    Text("Essentials").tag(false)
-                    Text("Creators").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 12)
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 10)], spacing: 10) {
-                    if creators {
-                        ForEach(CreatorPreset.allCases, id: \.self) { preset in
+            let results = templates
+            let extras = creators
+            VStack(spacing: 0) {
+                filters
+                ScrollView {
+                    if results.isEmpty && extras.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 10)], spacing: 10) {
+                        ForEach(results, id: \.self) { template in
+                            NavigationLink {
+                                TemplateSettings(model: model, template: template) { dismiss() }
+                            } label: {
+                                card(template.title) {
+                                    TemplateSample(model: model, template: template, options: .defaults(for: template))
+                                        .aspectRatio(2, contentMode: .fit)
+                                }
+                            }
+                            .accessibilityLabel(template.title)
+                        }
+                        ForEach(extras, id: \.self) { preset in
                             NavigationLink {
                                 CreatorSettings(model: model, preset: preset) { dismiss() }
                             } label: {
@@ -30,22 +116,12 @@ struct GraphicTemplateBrowser: View {
                             .accessibilityLabel(preset.title)
                             .accessibilityIdentifier("creator.\(preset.rawValue)")
                         }
-                    } else {
-                        ForEach(EditorModel.graphicTemplates, id: \.self) { template in
-                            NavigationLink {
-                                TemplateSettings(model: model, template: template) { dismiss() }
-                            } label: {
-                                card(template.title) {
-                                    TemplateSample(template: template, options: .defaults(for: template))
-                                        .aspectRatio(2, contentMode: .fit)
-                                }
-                            }
-                            .accessibilityLabel(template.title)
-                        }
                     }
+                    .buttonStyle(.plain)
+                    .padding(12)
                 }
-                .buttonStyle(.plain)
-                .padding(12)
+                .id(collection)
+                .scrollDismissesKeyboard(.interactively)
             }
             .background(Color(red: 0.106, green: 0.118, blue: 0.149))
             .navigationTitle("Graphic templates")
@@ -98,15 +174,19 @@ private struct TemplateSettings: View {
         let aspect = CGFloat(settings.width) / CGFloat(max(1, settings.height))
         Form {
             Section {
-                TemplateSample(template: template, options: options, aspect: aspect, seconds: seconds)
+                TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false)
                     .aspectRatio(aspect, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: 240)
                     .listRowInsets(EdgeInsets())
             }
             Section {
                 fields
-                if template != .subscribeButton {
-                    ColorPicker("Accent colour", selection: accent, supportsOpacity: false)
+                if template != .subscribeButton && template != .liveBadge {
+                    ColorPicker("Accent colour", selection: tint(secondary: false), supportsOpacity: false)
+                }
+                if [.scoreboard, .subscribeButton, .liveBadge, .lowerThirdNeon, .lowerThirdSplit,
+                    .webcamNeon, .punchTitle, .victoryBanner].contains(template) {
+                    ColorPicker("Secondary colour", selection: tint(secondary: true))
                 }
             }
             .listRowBackground(Color(red: 0.137, green: 0.153, blue: 0.196))
@@ -138,17 +218,19 @@ private struct TemplateSettings: View {
     }
 
     @ViewBuilder private var fields: some View {
-        switch template {
-        case .lowerThird:
-            field("Name", $options.text)
-            field("Role", $options.detail)
-        case .killFeed:
-            field("First player", $options.text)
-            field("Second player", $options.detail)
-        case .subscribeButton, .facecamFrame:
-            field("Label", $options.text)
-        case .countdown, .progressBar:
-            EmptyView()
+        ForEach(template.fields) { field in
+            let value = Binding<String>(
+                get: { options[field: field.id] ?? field.defaultValue },
+                set: { options[field: field.id] = $0 }
+            )
+            LabeledContent(field.title) {
+                TextField(field.title, text: value, axis: field.multiline ? .vertical : .horizontal)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(field.multiline ? 1...6 : 1...1)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel(field.title)
+                    .accessibilityIdentifier("template.field.\(field.id)")
+            }
         }
         if template != .progressBar {
             Picker("Font", selection: $options.fontName) {
@@ -159,24 +241,21 @@ private struct TemplateSettings: View {
         }
     }
 
-    private func field(_ name: String, _ value: Binding<String>) -> some View {
-        LabeledContent(name) {
-            TextField(name, text: value)
-                .multilineTextAlignment(.trailing)
-                .frame(minHeight: 44)
-                .accessibilityLabel(name)
-        }
-    }
-
-    private var accent: Binding<Color> {
-        Binding(get: { options.accent.captionColor }, set: { color in
+    private func tint(secondary: Bool) -> Binding<Color> {
+        Binding(get: {
+            (secondary ? options.secondary ?? template.defaultSecondary : options.accent).captionColor
+        }, set: { color in
             let value = color.resolve(in: EnvironmentValues())
-            options.accent = RGBA(Double(value.red), Double(value.green), Double(value.blue))
+            let rgba = RGBA(Double(value.red), Double(value.green), Double(value.blue), Double(value.opacity))
+            if secondary { options.secondary = rgba } else { options.accent = rgba }
         })
     }
 
+    private var duration: EditorCore.Time? {
+        toEnd ? nil : EditorCore.Time(seconds: Double(seconds))
+    }
+
     private func add() {
-        let duration = toEnd ? nil : EditorCore.Time(seconds: Double(seconds))
         guard model.addTemplate(template, options: options, duration: duration, nest: nest) else {
             failure = model.message ?? "Couldn’t add the template here."
             model.message = nil
