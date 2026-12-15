@@ -76,7 +76,7 @@ public struct VoiceEnhanceRecipe: Hashable, Sendable {
     public var presence: Double, presenceFrequency: Double
     /// A high shelf at 10 kHz, dB.
     public var air: Double
-    /// The de-esser's share (0…1) and its threshold (dB of the band above 6.5 kHz).
+    /// The de-esser's share (0…1) and its threshold (dB of the band above 5.5 kHz).
     public var deEss: Double, deEssThreshold: Double
     /// Mouth-click softening (0…1).
     public var clicks: Double
@@ -100,7 +100,7 @@ public struct VoiceEnhanceRecipe: Hashable, Sendable {
     static func of(_ mic: VoiceMic) -> VoiceEnhanceRecipe {
         let general = VoiceEnhanceRecipe(hum: 1, rumble: 80, plosive: 0.6, noise: 0.6, dereverb: 0.35, mud: -3,
                                          mudFrequency: 300, warmth: 0, presence: 4, presenceFrequency: 4000,
-                                         air: 2.5, deEss: 1, deEssThreshold: -30, clicks: 0.5, level: 8,
+                                         air: 2.5, deEss: 1, deEssThreshold: -33, clicks: 0.5, level: 8,
                                          threshold: -22, ratio: 3)
         var r = general
         switch mic {
@@ -108,7 +108,7 @@ public struct VoiceEnhanceRecipe: Hashable, Sendable {
             break
         case .headset:
             // Close to the mouth: boomy (proximity effect), pops and lip noise, hardly any room.
-            r.rumble = 100; r.plosive = 0.9; r.noise = 0.55; r.dereverb = 0.15; r.mud = -4.5; r.mudFrequency = 280
+            r.rumble = 150; r.plosive = 0.9; r.noise = 0.55; r.dereverb = 0.15; r.mud = -4.5; r.mudFrequency = 280
             r.presence = 3; r.presenceFrequency = 3500; r.air = 1.5; r.clicks = 0.75
         case .deskMic:
             r.noise = 0.65; r.dereverb = 0.5; r.presence = 3; r.air = 2; r.plosive = 0.5; r.clicks = 0.4
@@ -311,7 +311,7 @@ public struct HumDetector: Sendable {
 /// call it directly). Everything is made in `init`; `process` never allocates or locks.
 ///
 /// The sound comes out `latency` samples late (the noise reduction's frame, about 21 ms at 48 kHz) at every
-/// strength, so a strength that moves never makes the sound jump. The strength is glided over about 15 ms and the
+/// strength, so a strength that moves never makes the sound jump. The strength is glided over about 40 ms and the
 /// stages follow it every `controlStep` samples; below 0.25 the result also crossfades to the (delayed) sound
 /// itself, and at exactly 0 the output is the input delayed by `latency`, bit for bit.
 public final class VoiceEnhancer {
@@ -375,6 +375,7 @@ public final class VoiceEnhancer {
     private let before: UnsafeMutablePointer<Float>
     private let pointers: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
     private let glide: Double
+    private var previous = Array(repeating: BiquadSection.identity, count: VoiceEnhancer.sectionCount)
 
     /// `recipe`: the mic's own when nil (another for experiments and tests).
     public init(mic: VoiceMic = .general, recipe: VoiceEnhanceRecipe? = nil, sampleRate: Double, channels: Int,
@@ -393,7 +394,7 @@ public final class VoiceEnhancer {
         denoiser = SpectralDenoiser(sampleRate: sr, channels: n, transform: transform)
         denoiser.amount = 0
         deEsser = DeEsser(sampleRate: sr, channels: n)
-        deEsser.set(frequency: 6500, threshold: self.recipe.deEssThreshold, range: 10)
+        deEsser.set(frequency: 5500, threshold: self.recipe.deEssThreshold, range: 10)
         limiter = PeakLimiter(sampleRate: sr)
         limiter.set(ceiling: Self.ceiling, releaseMs: 80, inputGain: 0)
         sections = Array(repeating: .identity, count: Self.sectionCount)
@@ -539,7 +540,21 @@ public final class VoiceEnhancer {
             humDetector.run(mono / Double(n))
         }
         humDetector.update(samples: m, sampleRate: sampleRate)
-        if s != computed || s0 != s { computeSections() }
+        let moving = computed.isFinite && s != computed
+        if moving {
+            for k in 0..<Self.sectionCount { previous[k] = sections[k] }
+        }
+        if s != computed { computeSections() }
+        // Avoid a gain step at each control boundary when automating a high shelf or a rumble filter.
+        func section(_ k: Int, at i: Int) -> BiquadSection {
+            let b = sections[k]
+            guard moving else { return b }
+            let a = previous[k]
+            let t = Double(i + 1) / Double(m)
+            return BiquadSection(b0: a.b0 + (b.b0 - a.b0) * t, b1: a.b1 + (b.b1 - a.b1) * t,
+                                  b2: a.b2 + (b.b2 - a.b2) * t, a1: a.a1 + (b.a1 - a.a1) * t,
+                                  a2: a.a2 + (b.a2 - a.a2) * t)
+        }
         let hum = min(1, 2 * s) * recipe.hum
         hum50.set(frequency: 50, harmonics: Double(DeHummer.maxHarmonics), amount: humDetector.weight50 * hum)
         hum60.set(frequency: 60, harmonics: Double(DeHummer.maxHarmonics), amount: humDetector.weight60 * hum)
@@ -551,7 +566,7 @@ public final class VoiceEnhancer {
         for i in 0..<m {
             var full = 0.0, low = 0.0
             for c in 0..<n {
-                let y = memory[c * Self.sectionCount].run(Double(pointers[c][i]), sections[0])
+                let y = memory[c * Self.sectionCount].run(Double(pointers[c][i]), section(0, at: i))
                 plosiveLow[c] += (y - plosiveLow[c]) * plosiveCoefficient
                 if abs(plosiveLow[c]) < 1e-20 { plosiveLow[c] = 0 }
                 pointers[c][i] = Float(y)
@@ -578,7 +593,7 @@ public final class VoiceEnhancer {
             let x = pointers[c], base = c * Self.sectionCount
             for i in 0..<m {
                 var y = Double(x[i])
-                for k in 1..<Self.sectionCount { y = memory[base + k].run(y, sections[k]) }
+                for k in 1..<Self.sectionCount { y = memory[base + k].run(y, section(k, at: i)) }
                 x[i] = Float(y)
             }
         }
@@ -634,10 +649,12 @@ public final class VoiceEnhancer {
         levelDb += (wantedLevel - levelDb) * (1 - exp(-Double(m) / (0.5 * sampleRate)))
 
         // Compressor (soft knee) with the leveller's gain, all channels alike.
-        let threshold = recipe.threshold, ratio = 1 + (recipe.ratio - 1) * s
+        let threshold = recipe.threshold
         let knee = 6.0
         for i in 0..<m {
             let t = Double(i + 1) / Double(m)
+            // Step changes to the compressor ratio can make audible ticks during automation.
+            let ratio = 1 + (recipe.ratio - 1) * (s0 + (s - s0) * t)
             let level = level0 + (levelDb - level0) * t
             let g0 = pow(10, level / 20)
             var peak = 0.0
@@ -666,7 +683,8 @@ public final class VoiceEnhancer {
         }
         let keep0 = keepDb
         if !inLong.isNaN {
-            let wanted = min(max(inLong - outLong, -12), 12)
+            // Headset pops can dominate the measured input and falsely inflate make-up gain.
+            let wanted = min(max(inLong - outLong, -12), mic == .headset ? 8 : 12)
             keepDb += (wanted - keepDb) * (1 - exp(-Double(m) / (0.7 * sampleRate)))
         }
         if keep0 != 0 || keepDb != 0 {

@@ -207,7 +207,7 @@ class VoiceEnhanceTests: XCTestCase {
     func testRumbleAndPlosivesComeDown() {
         let seconds = 3.0
         var input = voice(seconds: seconds)
-        // A "p": a 40 ms thump at 60 Hz… with a 30 Hz rumble under everything.
+        // A "p": a 40 ms thump at 90 Hz… with a 30 Hz rumble under everything.
         for i in input.indices {
             let t = Double(i) / rate
             input[i] += Float(0.02 * sin(2 * .pi * 30 * t))
