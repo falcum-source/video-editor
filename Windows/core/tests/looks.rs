@@ -1,0 +1,211 @@
+//! The rules of a clip's look (effects, keyframes, masks, titles, colour): edge cases, and the JSON they write. The
+//! same edits are compared with Swift's at random by agrees_with_swift.rs; these pin down what matters most.
+
+use editor_core::color::{AutoColorResult, ColorWheel, CurvePoint, LutReference, ToneCurve};
+use editor_core::masks::MaskMode;
+use editor_core::*;
+use serde_json::json;
+
+fn secs(s: f64) -> Time { Time::seconds(s) }
+
+/// A project at a frame rate with one ten-second video clip (and its sound), and the clip's id.
+fn one_clip(rate: FrameRate) -> (Project, Id) {
+    let mut p = Project::new("Looks");
+    p.settings.frame_rate = rate;
+    let item = MediaItem { id: Id::new(), name: "a".into(), kind: MediaKind::Video, file_name: "a.mp4".into(),
+        duration: secs(10.0), width: 1920, height: 1080, frame_rate: Some(rate), has_audio: true, extra: Default::default() };
+    p.media.push(item.clone());
+    let v1 = p.tracks[0].id;
+    let clip = p.insert(item.id, v1, Time::ZERO, PlaceMode::NearestFree, true).unwrap();
+    (p, clip.id)
+}
+
+fn sound_of(p: &Project) -> Id { p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clips[0].id }
+
+#[test]
+fn a_new_clip_writes_its_look_as_swift_does() {
+    let (p, clip) = one_clip(FrameRate::FPS30);
+    let c = p.clip(clip).unwrap();
+    // The identity colour leaves out the look and the grade; no keyframes is six empty lists.
+    assert_eq!(c.color, json!({"exposure": 0.0, "contrast": 1.0, "saturation": 1.0, "temperature": 0.0, "tint": 0.0}));
+    assert_eq!(c.keyframes, json!({"opacity": [], "volume": [], "scale": [], "x": [], "y": [], "rotation": []}));
+    assert_eq!(c.blend_mode, json!("normal"));
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn effects_stack_adds_moves_and_refuses_what_isnt_there() {
+    let (mut p, clip) = one_clip(FrameRate::NTSC30);
+    let blur = p.add_effect("gaussianBlur", clip).unwrap().id;
+    let glow = p.add_effect("glow", clip).unwrap().id;
+    assert_eq!(p.add_effect("sparkle", clip), Err(EditError::OutOfRange));
+    assert_eq!(p.add_effect("glow", sound_of(&p)), Err(EditError::WrongTrackKind));
+    p.set_effect_parameter("radius", blur, clip, 500.0, None).unwrap();
+    assert_eq!(p.clip(clip).unwrap().effect_list()[0].as_ref().unwrap().parameters["radius"].value, 100.0);
+    assert_eq!(p.set_effect_parameter("nothing", blur, clip, 1.0, None), Err(EditError::OutOfRange));
+    assert_eq!(p.set_effect_parameter("radius", blur, clip, f64::NAN, None), Err(EditError::OutOfRange));
+    // Moved past either end: kept inside the list.
+    p.move_effect(glow, clip, -5).unwrap();
+    p.move_effect(blur, clip, 99).unwrap();
+    let kinds: Vec<String> = p.clip(clip).unwrap().effect_list().into_iter().flatten().map(|e| e.kind).collect();
+    assert_eq!(kinds, ["glow", "gaussianBlur"]);
+    p.remove_effect(glow, clip).unwrap();
+    assert_eq!(p.remove_effect(glow, clip), Err(EditError::NoSuchEffect));
+    assert_eq!(EditError::NoSuchEffect.to_string(), "That effect is no longer there.");
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn effect_keyframes_on_ntsc_frames() {
+    let (mut p, clip) = one_clip(FrameRate::NTSC30);
+    let e = p.add_effect("vignette", clip).unwrap().id;
+    // A value at a time needs keyframes first; turning them on keeps the value, on a frame.
+    p.set_effect_keyframing(true, "intensity", e, clip, secs(1.0)).unwrap();
+    assert_eq!(p.set_effect_parameter("intensity", e, clip, 2.0, None), Err(EditError::OutOfRange));
+    assert_eq!(p.set_effect_parameter("intensity", e, clip, 2.0, Some(secs(11.0))), Err(EditError::OutOfRange));
+    p.set_effect_parameter("intensity", e, clip, 2.0, Some(secs(3.0))).unwrap();
+    let effect = p.clip(clip).unwrap().effect_list()[0].clone().unwrap();
+    let keys = effect.keys("intensity");
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].time, p.settings.frame_rate.snap(secs(1.0)));
+    let between = effect.value("intensity", secs(2.0));
+    assert!(between > 0.8 && between < 2.0, "{between}");
+    // Off: it keeps the value it has where it is turned off (past the end counts as the end).
+    p.set_effect_keyframing(false, "intensity", e, clip, secs(60.0)).unwrap();
+    let a = p.clip(clip).unwrap().effect_list()[0].clone().unwrap().parameters["intensity"].clone();
+    assert_eq!((a.value, a.keyframes.len()), (2.0, 0));
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn an_edit_that_changes_nothing_writes_nothing() {
+    let (mut p, clip) = one_clip(FrameRate::FPS25);
+    // A file from Swift writes whole numbers without ".0": reading and writing back must not count as a change.
+    p.tracks[0].clips[0].color = json!({"exposure": 0, "contrast": 1, "saturation": 1, "temperature": 0, "tint": 0});
+    let before = p.clone();
+    p.remove_lut_intensity_keyframe(clip, secs(1.0)).unwrap();
+    p.set_keyframe_easing(ClipProperty::Scale, clip, secs(1.0), Easing::Hold).unwrap();
+    p.set_blend_mode(BlendMode::Normal, clip).unwrap();
+    assert_eq!(p, before);
+}
+
+#[test]
+fn clip_keyframes_stay_in_range_and_on_the_clip() {
+    let (mut p, clip) = one_clip(FrameRate::NTSC30);
+    let sound = sound_of(&p);
+    p.set_keyframe(ClipProperty::Opacity, clip, secs(1.0), 7.0, Easing::Linear).unwrap();
+    assert_eq!(p.clip(clip).unwrap().keys_of(ClipProperty::Opacity)[0].value, 1.0);
+    // The clip's very end is still on it; a frame past it isn't.
+    let end = p.clip(clip).unwrap().end();
+    p.set_keyframe(ClipProperty::Opacity, clip, end, 0.0, Easing::Linear).unwrap();
+    assert_eq!(p.set_keyframe(ClipProperty::Opacity, clip, end + p.frame(), 0.0, Easing::Linear), Err(EditError::OutOfRange));
+    // A sound clip has only volume.
+    assert_eq!(p.set_keyframe(ClipProperty::Scale, sound, secs(1.0), 2.0, Easing::Linear), Err(EditError::WrongTrackKind));
+    p.set_keyframe(ClipProperty::Volume, sound, secs(1.0), 9.0, Easing::Linear).unwrap();
+    assert_eq!(p.clip(sound).unwrap().keys_of(ClipProperty::Volume)[0].value, 4.0);
+    // A custom curve out of range is kept in range.
+    let wild = Easing::CubicBezier { x1: -3.0, y1: 9.0, x2: 0.5, y2: 0.5 };
+    p.set_keyframe_easing(ClipProperty::Opacity, clip, secs(1.0), wild).unwrap();
+    assert_eq!(p.clip(clip).unwrap().keys_of(ClipProperty::Opacity)[0].easing, wild.normalized());
+    // Trimmed off the clip, a keyframe has no place on the timeline but still shapes the values.
+    p.trim_start(clip, secs(2.0)).unwrap();
+    let c = p.clip(clip).unwrap();
+    assert_eq!(c.keyframe_times().len(), 1);
+    let shaped = c.value_of(ClipProperty::Opacity, c.start);
+    assert!(shaped > 0.0 && shaped < 1.0, "{shaped}");
+    assert!(p.problems().is_empty());
+    p.clear_keyframes(ClipProperty::Opacity, clip).unwrap();
+    assert!(p.clip(clip).unwrap().clip_keyframes().opacity.is_empty());
+}
+
+#[test]
+fn masks_keep_their_numbers_in_range_and_their_keyframes() {
+    let (mut p, clip) = one_clip(FrameRate::FPS30);
+    let m = p.add_mask(MaskShape::Ellipse, clip).unwrap().id;
+    assert_eq!(p.add_mask(MaskShape::Ellipse, sound_of(&p)), Err(EditError::WrongTrackKind));
+    p.set_mask_keyframe(MaskParameter::Width, m, clip, secs(1.0), 9.0, Easing::Linear).unwrap();
+    p.update_mask(m, clip, |mask| {
+        mask.id = Id::new();
+        mask.feather.value = -4.0;
+        mask.amount = f64::INFINITY;
+        mask.mode = MaskMode::Blur;
+        mask.width.keyframes.clear();
+    }).unwrap();
+    let mask = p.clip(clip).unwrap().mask_list()[0].clone().unwrap();
+    assert_eq!((mask.id, mask.feather.value, mask.amount, mask.mode), (m, 0.0, Mask::DEFAULT_AMOUNT, MaskMode::Blur));
+    assert_eq!(mask.width.keyframes[0].value, 4.0);
+    p.remove_mask_keyframe(MaskParameter::Width, m, clip, secs(1.0)).unwrap();
+    assert_eq!(p.clip(clip).unwrap().mask_list()[0].as_ref().unwrap().width.value, 4.0);
+    p.remove_mask(m, clip).unwrap();
+    assert_eq!(p.remove_mask(m, clip), Err(EditError::NoSuchMask));
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn titles_are_kept_in_range_and_name_their_media() {
+    let (mut p, clip) = one_clip(FrameRate::FPS30);
+    let v1 = p.tracks[0].id;
+    let mut content = TitleContent::new("\n\nA title that is far longer than forty characters in all");
+    content.size = 5.0;
+    content.color = Rgba::new(2.0, -1.0, f64::NAN, 1.0);
+    content.animation.in_duration = secs(-1.0);
+    let title = p.insert_title(&content, v1, secs(20.0), Time::ZERO, PlaceMode::NearestFree).unwrap();
+    // At least a frame long.
+    assert_eq!(title.duration, p.frame());
+    let read = title.title_content().unwrap();
+    assert_eq!((read.size, read.color, read.animation.in_duration), (1.0, Rgba::new(1.0, 0.0, 0.0, 1.0), Time::ZERO));
+    assert_eq!(p.media_item(title.media_id).unwrap().name, "A title that is far longer than forty ch");
+    // What Swift leaves out when not set is left out.
+    let written = title.title.clone().unwrap();
+    assert!(written.get("outline").is_none() && written.get("words") == Some(&json!([])));
+    assert_eq!(p.set_title(clip, &TitleContent::new("x")), Err(EditError::NotATitle));
+    p.set_title(title.id, &TitleContent::new("")).unwrap();
+    assert_eq!(p.media_item(title.media_id).unwrap().name, "Title");
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn colour_is_kept_in_range_through_every_edit() {
+    let (mut p, clip) = one_clip(FrameRate::FPS30);
+    p.adjust(clip, |c| c.color = json!({"exposure": 9, "contrast": -1, "saturation": 1, "temperature": 0, "tint": 0})).unwrap();
+    let color = p.clip(clip).unwrap().color_adjustment();
+    assert_eq!((color.exposure, color.contrast), (3.0, 0.0));
+    assert_eq!(p.set_lut(Some(&LutReference::new("", "x", 1.0)), clip), Err(EditError::OutOfRange));
+    p.set_lut(Some(&LutReference::new("builtin.mono", "Mono", 4.0)), clip).unwrap();
+    p.set_lut_intensity_keyframing(true, clip, secs(1.0)).unwrap();
+    p.set_lut_intensity(0.25, clip, Some(secs(2.0))).unwrap();
+    let lut = p.clip(clip).unwrap().color_adjustment().lut.unwrap();
+    assert_eq!(lut.intensity_keyframes.iter().map(|k| k.value).collect::<Vec<_>>(), [1.0, 0.25]);
+    let mut grade = ColorGrade::default();
+    grade.lift = ColorWheel { red: 3.0, green: 0.0, blue: 0.0, luma: -2.0 };
+    grade.curves.luma = ToneCurve { points: vec![CurvePoint { x: 1.0, y: 1.0 }, CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 0.9 }] };
+    p.set_grade(&grade, clip).unwrap();
+    let graded = p.clip(clip).unwrap().color_adjustment().grade;
+    assert_eq!(graded.lift, ColorWheel { red: 1.0, green: 0.0, blue: 0.0, luma: -1.0 });
+    assert_eq!(graded.curves.luma.points, [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 0.9 }]);
+    // Auto colour keeps the wheels' own brightness.
+    p.apply_auto_color(&AutoColorResult { exposure: 0.5, gain: ColorWheel { red: 0.1, green: 0.0, blue: -0.1, luma: 0.9 },
+                                          lift: ColorWheel::NEUTRAL }, clip).unwrap();
+    let after = p.clip(clip).unwrap().color_adjustment();
+    assert_eq!((after.exposure, after.grade.gain.red, after.grade.gain.luma, after.grade.lift.luma), (0.5, 0.1, 0.0, -1.0));
+    assert_eq!(p.clips_using_lut("builtin.mono"), vec![clip]);
+    assert!(p.problems().is_empty());
+}
+
+#[test]
+fn unknown_fields_from_a_newer_app_are_kept() {
+    let (mut p, clip) = one_clip(FrameRate::FPS30);
+    p.tracks[0].clips[0].color = json!({"exposure": 1, "contrast": 1, "saturation": 1, "temperature": 0, "tint": 0, "film": {"grain": 2}});
+    p.tracks[0].clips[0].effects = vec![json!({"id": Id::new(), "kind": "glow", "enabled": true, "parameters": {}, "blend": "add"})];
+    p.set_lut(Some(&LutReference::new("builtin.mono", "Mono", 1.0)), clip).unwrap();
+    let effect = p.clip(clip).unwrap().effect_list()[0].clone().unwrap();
+    p.set_effect_enabled(effect.id, clip, false).unwrap();
+    let c = p.clip(clip).unwrap();
+    assert_eq!(c.color["film"], json!({"grain": 2}));
+    assert_eq!(c.effects[0]["blend"], json!("add"));
+    // A kind from a newer app is kept as it was saved, settings and all.
+    let newer = json!({"id": Id::new(), "kind": "hologram", "enabled": true, "parameters": {"shine": {"value": 3, "keyframes": []}}});
+    let read: Effect = serde_json::from_value(newer.clone()).unwrap();
+    assert!(read.info().is_none());
+    assert_eq!(read.parameters["shine"].value, 3.0);
+}
