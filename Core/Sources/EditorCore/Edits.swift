@@ -294,6 +294,7 @@ extension Project {
         if item.kind == .title {
             // A title placed again: the words and look of one already on the timeline.
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
+            clip.graphic = placedGraphic(of: mediaID)
         }
         guard linkSound, tracks[t].kind == .video, item.kind == .video || item.kind == .sequence, item.hasAudio else {
             return try transact { try $0.placeTogether([(clip, t)], mode: mode)[0] }
@@ -683,6 +684,7 @@ extension Project {
         out += linkProblems()
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         out += nestedProblems()
+        out += graphicProblems()
         return out
     }
 }
