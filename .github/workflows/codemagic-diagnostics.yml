@@ -51,37 +51,42 @@ jobs:
                   build = payload.get('build', payload)
               if build['appId'] != '6b215c4d350e9eb0fab9906d':
                   sys.exit('This build belongs to another app.')
-              def sources(data):
-                  if isinstance(data, dict):
-                      for value in data.values():
-                          yield from sources(value)
-                  elif isinstance(data, list):
-                      for value in data:
-                          yield from sources(value)
-                  elif isinstance(data, str):
-                      if data.startswith('https://api.codemagic.io/artifacts/') and 'xcodebuild.log' in data:
-                          with read(data) as log:
-                              yield from log
-                      elif 'error:' in data:
-                          yield from data.encode().splitlines()
-
+              import gzip, io, tarfile, zipfile
               def lines():
-                  yield from sources(payload)
-                  if seen:
-                      return
-                  print('Build artifact count', len(build.get('artefacts') or build.get('artifacts') or []))
-                  print('Build metadata fields', sorted(build.keys()))
-                  for suffix in ('', '/actions'):
-                      with read('https://codemagic.io/api/v3/builds/' + build_id + suffix) as response:
-                          info = json.load(response)
-                      print('Response fields', sorted(info.keys()) if isinstance(info, dict) else len(info))
-                      yield from sources(info)
-                      if seen:
-                          return
+                  for item in build.get('artefacts', []):
+                      url = item.get('url', '')
+                      name = item.get('name', '')
+                      print('Artifact fields', sorted(item))
+                      print('Extension', re.sub('[^a-z0-9.]', '', name.lower().split('.', 1)[-1])[:16])
+                      if not url.startswith('https://api.codemagic.io/artifacts/'):
+                          print('No authenticated artifact URL')
+                          continue
+                      if name.endswith(('.ipa', '.app', '.xcarchive')):
+                          continue
+                      with read(url) as response:
+                          raw = response.read(128 << 20)
+                      print('Artifact bytes', len(raw))
+                      stream = io.BytesIO(raw)
+                      if zipfile.is_zipfile(stream):
+                          with zipfile.ZipFile(stream) as archive:
+                              for entry in archive.infolist():
+                                  if entry.filename.endswith('.log') and entry.file_size <= 256 << 20:
+                                      with archive.open(entry) as log:
+                                          yield from log
+                      else:
+                          if raw.startswith(b'\x1f\x8b'):
+                              raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(256 << 20)
+                          if raw[257:262] == b'ustar':
+                              with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+                                  for entry in archive:
+                                      if entry.isfile() and entry.name.endswith('.log'):
+                                          yield from archive.extractfile(entry)
+                          else:
+                              yield from io.BytesIO(raw)
 
               seen = set()
               for line in lines():
-                  match = re.search(rb'([\w.+-]+\.(?:swift|metal):\d+:\d+: (?:fatal )?error: .+)', line)
+                  match = re.search(rb'([\w.+-]+\.(?:swift|metal):\d+(?::\d+)?: (?:fatal )?error: .+)', line)
                   if not match:
                       continue
                   error = match[1].decode('utf-8', 'replace').strip()
