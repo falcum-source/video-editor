@@ -17,7 +17,9 @@ struct EditorEffects: View {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
                     if controls || track.kind == .audio {
-                        Text(clip.title?.text ?? model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                        let words = clip.title?.text ?? ""
+                        let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
+                        Text(words.isEmpty ? name : words)
                             .font(.footnote.weight(.semibold)).lineLimit(1)
                     }
                     effectPanels(clip, on: track)
