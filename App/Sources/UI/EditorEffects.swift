@@ -134,13 +134,16 @@ struct EditorEffects: View {
         }
 
         if track.kind == .video {
+            if item.kind == .video || item.kind == .image {
+                PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
+            }
             adjustment("Scale", .scale, \.transform.scale, 0.1...4, percent: true)
             adjustment("Horizontal position", .x, \.transform.x, -1...1, percent: true)
             adjustment("Vertical position", .y, \.transform.y, -1...1, percent: true)
             adjustment("Rotation", .rotation, \.transform.rotation, -180...180)
             adjustment("Opacity", .opacity, \.opacity, 0...1, percent: true)
             preset("Reset picture settings") {
-                $0.transform = .identity
+                $0.transform = ClipTransform(fit: $0.transform.fit)
                 $0.opacity = 1
             }
         }
