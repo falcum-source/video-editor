@@ -3,19 +3,14 @@
 //! Swift writes them, kept in range as Swift keeps them. What is here only gives the screens the names they use;
 //! each edit is a change to one clip that the screen makes one undo step.
 
-use crate::scopes::analysis;
 use editor_core::{Easing, EditError, Id, Project, Time};
 
 pub use editor_core::color::{
     BuiltInLook, ColorAdjustment, ColorGrade, ColorMatch, ColorWheel, CurvePoint, HslSecondary, HueCurve,
-    LabStats as LabStatsValue, LutReference, ToneCurve, MAX_CURVE_POINTS as MAX_POINTS,
+    LutReference, ToneCurve, MAX_CURVE_POINTS as MAX_POINTS,
 };
 
 type EditResult<T> = Result<T, EditError>;
-
-impl From<analysis::LabStats> for LabStatsValue {
-    fn from(s: analysis::LabStats) -> Self { LabStatsValue { mean: s.mean, deviation: s.deviation } }
-}
 
 // MARK: Edits
 
