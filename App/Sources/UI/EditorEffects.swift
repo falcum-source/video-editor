@@ -9,14 +9,26 @@ struct EditorEffects: View {
     @State private var showColour = false
     @State private var cut: TransitionCut?
     @State private var activeAdjustment: String?
+    @State private var editTitle = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
-                    Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                    Text(clip.title?.text ?? model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
                         .font(.headline).lineLimit(1)
+                    if controls, clip.title != nil, !track.locked {
+                        Button {
+                            finishAdjustment()
+                            model.player.pause()
+                            editTitle = true
+                        } label: {
+                            Label("Edit title", systemImage: "textformat")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     if track.locked {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
@@ -76,6 +88,11 @@ struct EditorEffects: View {
         }
         .onDisappear { finishAdjustment() }
         .onChange(of: controls) { _, _ in finishAdjustment() }
+        .sheet(isPresented: $editTitle) {
+            if let clip = model.selectedClip, let title = clip.title {
+                TitleInspector(model: model, clipID: clip.id, content: title)
+            }
+        }
     }
 
     @ViewBuilder
@@ -110,6 +127,7 @@ struct EditorEffects: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(item.kind == .title)
             .accessibilityLabel("Clip speed")
             .accessibilityValue("\(clip.speed.formatted()) times")
         }

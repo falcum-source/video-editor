@@ -11,7 +11,9 @@ struct MediaTile: View {
             Color.black
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay {
-                    if let thumbnail {
+                    if item.kind == .title {
+                        Image(systemName: "textformat").foregroundStyle(.purple)
+                    } else if let thumbnail {
                         Image(uiImage: thumbnail).resizable().scaledToFit()
                     } else {
                         Image(systemName: item.kind == .audio ? "waveform" : "photo.on.rectangle")
@@ -19,7 +21,7 @@ struct MediaTile: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if item.kind != .image {
+                    if item.kind != .image && item.kind != .title {
                         Text(model.project.settings.frameRate.timecode(item.duration))
                             .font(.caption2.monospacedDigit())
                             .padding(3)
@@ -33,7 +35,7 @@ struct MediaTile: View {
         }
         .contentShape(Rectangle())
         .task(id: model.isOpen) {
-            guard model.isOpen, item.kind != .audio, thumbnail == nil else { return }
+            guard model.isOpen, item.kind != .audio, item.kind != .title, thumbnail == nil else { return }
             model.timelineThumbnail(for: item, at: .zero) { thumbnail = $0 }
         }
     }
