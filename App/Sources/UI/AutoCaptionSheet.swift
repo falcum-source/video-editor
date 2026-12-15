@@ -594,7 +594,7 @@ struct AutoCaptionSheet: View {
 
     private func submit(_ checked: GenerationReview, hiding previous: [Track] = []) {
         guard !busy else { return }
-        guard model.project == checked.project, checked.files == nil || checked.files == model.transcripts.all else {
+        guard CaptionInputs.match(model.project, checked.project), checked.files == nil || checked.files == model.transcripts.all else {
             error = "The timeline or transcript changed. Review the tracks again."
             return
         }
@@ -676,7 +676,7 @@ struct AutoCaptionSheet: View {
                     finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
                     return
                 }
-                guard model.project == checked.project else {
+                guard CaptionInputs.match(model.project, checked.project) else {
                     error = "The timeline changed. Review the tracks again."
                     return
                 }

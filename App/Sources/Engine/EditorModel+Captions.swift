@@ -85,7 +85,7 @@ extension EditorModel {
         // A drag takes every change into its own undo step: this waits for its end.
         while isDragging, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
         guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
-        guard project == timeline else {
+        guard CaptionInputs.match(project, timeline) else {
             message = "The timeline changed during recognition. Generate captions again."
             return false
         }

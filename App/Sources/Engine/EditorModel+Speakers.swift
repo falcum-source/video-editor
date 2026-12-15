@@ -139,7 +139,7 @@ extension EditorModel {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-            guard project == snapshot, transcripts.all == original,
+            guard CaptionInputs.match(project, snapshot), transcripts.all == original,
                   recorded.allSatisfy({ transcripts.sourceStreams($0) == saved[$0] &&
                       library.entry($0)?.asset.url == sources[$0]?.entry.asset.url }) else {
                 message = "The timeline or transcript changed. Try detecting speakers again."
