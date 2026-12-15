@@ -10,7 +10,7 @@ See [Auto censor in the engine reference](effects-and-keyframes.md#auto-censor).
 - [x] Review the sequence or selected sound clip using transcript word timings, seven languages’ word lists,
   extra words and exceptions. Play a match on the current timeline or skip it.
 - [x] Choose Bleep, Mute, Reverse or Project sound per word. Adjust bleep pitch and level.
-  The audio tap fades each edge over 3 ms. Multi-stream files use likely voice tracks and skip unknown layouts.
+  The audio tap fades each edge over 3 ms. Multi-stream files use confirmed microphones when available, otherwise likely voice tracks. Unknown layouts are skipped.
 - [x] Mask matching timed captions with stars, keeping the first letter or hiding every letter.
   Optional mouth blur uses Vision lip landmarks on linked video. Multiple faces or no usable path stop the edit.
 - [x] Apply reviewed changes in one undo step. Transcript changes refresh the review.
