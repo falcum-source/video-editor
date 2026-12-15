@@ -113,6 +113,8 @@ impl StudioApp {
             keys: Default::default(),
             importer: Default::default(),
         };
+        // Full preview frames are drawn on the window's own graphics device and shown from there.
+        program::set_render_state(cc.wgpu_render_state.clone());
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
         let ctx = cc.egui_ctx.clone();
         app.frames.set_waker(Box::new(move || ctx.request_repaint()));
