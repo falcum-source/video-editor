@@ -68,7 +68,7 @@ workflows:
           def clean(name):
               v = os.environ.get(name, "")
               v = v.strip().strip('"').strip("'").strip()
-              if not v: bad.append(f"{name} is missing (group app_store not added to this app, or empty)")
+              if not v: bad.append(f"{name} is missing (group apple not added to this app, or empty)")
               return v
           issuer = clean("APP_STORE_CONNECT_ISSUER_ID")
           key_id = clean("APP_STORE_CONNECT_KEY_IDENTIFIER")
