@@ -249,8 +249,8 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertEqual(item.videoComposition?.renderSize,
                        PreviewQuality.half.renderSize(project: projectSize, viewPixels: nil))
         XCTAssertEqual(built.videoComposition.renderSize, projectSize, "export keeps the project's size")
-        XCTAssertEqual(item.preferredForwardBufferDuration, 1)
-        XCTAssertFalse(engine.player.automaticallyWaitsToMinimizeStalling)
+        XCTAssertEqual(item.preferredForwardBufferDuration, 0.5)
+        XCTAssertTrue(engine.player.automaticallyWaitsToMinimizeStalling)
 
         engine.previewQuality = .full
         XCTAssertTrue(engine.player.currentItem === item, "the same item plays on")
@@ -331,6 +331,16 @@ extension PreviewSpeedTests {
 }
 
 extension PreviewSpeedTests {
+    func testPeriodicObserverTakesOverWhenTheDisplayLinkGoesQuiet() {
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: nil, now: 3))
+        for hz in [30.0, 60, 120] {
+            XCTAssertFalse(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 3 + 1 / hz))
+        }
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 3.08))
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 5.2))
+        XCTAssertFalse(PlayerEngine.needsPeriodicTick(lastDisplay: 5.2, now: 5.21))
+    }
+
     func testLastDrawableFrameUsesTheProjectGrid() {
         for rate in [FrameRate.fps24, .ntsc30, .fps60] {
             let frame = rate.frame

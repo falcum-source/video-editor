@@ -77,6 +77,7 @@ final class PlayerEngine: ObservableObject {
     /// While playing: moves the playhead once per frame of the screen (up to 120 Hz on ProMotion), in step with
     /// the display, so the timeline scrolling under it doesn't judder. The 60 Hz time observer is the fallback.
     private var displayLink: CADisplayLink?
+    private var lastDisplayTick: CFTimeInterval?
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
@@ -112,16 +113,18 @@ final class PlayerEngine: ObservableObject {
         self.previewQuality = previewQuality
         player = AVPlayer()
         player.actionAtItemEnd = .pause
-        // The media is on the device: waiting to buffer more would only delay the start; the compositor draws on
-        // demand anyway.
-        player.automaticallyWaitsToMinimizeStalling = false
+        // Let AVPlayer preserve playback intent through starvation. With automatic waiting disabled
+        // an empty buffer can become a pause, requiring another tap to continue.
+        player.automaticallyWaitsToMinimizeStalling = true
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60),
-                                                      queue: DispatchQueue.main) { [weak self] now in
-            guard let self = self, self.displayLink == nil else { return }
-            self.follow(now)
+                                                      queue: DispatchQueue.main) { [weak self] _ in
+            guard let self, self.isPlaying,
+                  Self.needsPeriodicTick(lastDisplay: self.lastDisplayTick, now: CACurrentMediaTime()) else { return }
+            // A callback queued before a seek can arrive after it completes. Read the current item now.
+            self.follow(self.player.currentTime())
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
@@ -172,10 +175,8 @@ final class PlayerEngine: ObservableObject {
         item.videoComposition = previewComposition(built.videoComposition)
         item.audioMix = built.audioMix
         item.audioTimePitchAlgorithm = .spectral
-        // Decoding stays about a second ahead: enough to play smoothly from local files, little enough that a
-        // seek or a new timeline doesn't throw away much decoding work (0, the default, lets the player choose,
-        // which is tuned for streaming).
-        item.preferredForwardBufferDuration = 1
+        // A short read-ahead for local edits limits discarded work when the user jumps or replays.
+        item.preferredForwardBufferDuration = 0.5
 
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
@@ -569,10 +570,17 @@ final class PlayerEngine: ObservableObject {
         refreshStats()
     }
 
+    /// Allow two missing ticks even at the display link's minimum 30 Hz before taking over.
+    static func needsPeriodicTick(lastDisplay: CFTimeInterval?, now: CFTimeInterval) -> Bool {
+        guard let lastDisplay else { return true }
+        return now - lastDisplay >= 2.0 / 30
+    }
+
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: DisplayLinkTarget { [weak self] in
             guard let self else { return }
+            self.lastDisplayTick = CACurrentMediaTime()
             self.follow(self.player.currentTime())
         }, selector: #selector(DisplayLinkTarget.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
@@ -583,6 +591,7 @@ final class PlayerEngine: ObservableObject {
     private func stopDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        lastDisplayTick = nil
     }
 
     private func setPlaying(_ new: Bool) {
