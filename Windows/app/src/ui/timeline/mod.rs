@@ -12,6 +12,7 @@ mod key_lines;
 pub use draw::marker_colour;
 pub mod geometry;
 mod profile;
+pub mod readouts;
 pub use profile::note_whole_frame;
 mod thumbs;
 
@@ -559,6 +560,7 @@ impl Timeline {
                 if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
                     let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::moving(rate, c.start, *from)); }
             }
             Drag::Trim { clip, part, ripple, points } => {
                 let s = snapped(points);
@@ -590,12 +592,13 @@ impl Timeline {
                 let offset = rate.snap(*origin - at);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
-                self.readout = Some(format!("Slip {}", signed_timecode(rate, -offset)));
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::slipping(rate, -offset, c)); }
             }
             Drag::Slide { clip, origin } => {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::sliding(rate, offset, c)); }
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -915,6 +918,11 @@ impl Timeline {
 }
 
 impl Timeline {
+    /// For the build's screenshot of the snap marker: a snap shown at the second clip's start.
+    pub fn set_up_snap_demo(&mut self, editor: &Editor) {
+        self.snap_line = editor.project().tracks.iter().flat_map(|t| &t.clips).nth(1).map(|c| c.start);
+    }
+
     /// For the build's screenshot of the headers: V2 folded and coloured, A1 armed and soloed.
     pub fn set_up_header_demo(&mut self, editor: &mut Editor) {
         let p = editor.project();
@@ -1004,7 +1012,4 @@ mod tests {
 }
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
-fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String {
-    let code = rate.timecode(Time(delta.0.abs()));
-    match delta.0 { 0 => code, d if d > 0 => format!("+{code}"), _ => format!("-{code}") }
-}
+fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String { readouts::signed(rate, delta) }

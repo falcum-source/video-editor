@@ -137,6 +137,12 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         let x = s.view.x(t);
         painter.with_clip_rect(a.lanes.union(a.ruler)).line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)],
             Stroke::new(1.0_f32, theme::AMBER));
+        // Two small triangles on the ruler mark the snap, as in Premiere.
+        let y = a.ruler.max.y;
+        painter.with_clip_rect(a.ruler).add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x - 5.0, y - 7.0), egui::pos2(x + 5.0, y - 7.0), egui::pos2(x, y)], theme::AMBER, Stroke::NONE));
+        painter.with_clip_rect(a.ruler).add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x - 5.0, a.ruler.min.y), egui::pos2(x + 5.0, a.ruler.min.y), egui::pos2(x, a.ruler.min.y + 7.0)], theme::AMBER, Stroke::NONE));
     }
     playhead(painter, s);
 }

@@ -176,6 +176,7 @@ impl EditorScreen {
                 }
             }
         }
+        if scene.name == "readouts" { self.timeline.set_up_snap_demo(&self.editor); self.shuttle = 4.0; }
         if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
             // The first video open in the Source monitor, its 2–6 s marked, shown at 3 s.
@@ -490,6 +491,7 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(&program, frame, self.shuttle);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -501,10 +503,12 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(&program, frame, self.shuttle);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            shuttle_badge(&child, frame, self.shuttle);
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -1227,4 +1231,14 @@ impl egui_dock::TabViewer for Viewer<'_> {
 /// The name of the file open in the Source monitor.
 fn s_name(s: &EditorScreen) -> Option<String> {
     s.source.media().and_then(|m| s.editor.project().media_item(m)).map(|m| m.name.clone())
+}
+
+/// J / L shuttling faster than normal or backwards: its speed in the Program monitor's top right corner.
+fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
+    let Some(text) = super::timeline::readouts::shuttle(speed) else { return };
+    let painter = ui.painter_at(frame);
+    let galley = painter.layout_no_wrap(text, theme::bold(16.0), theme::ACCENT);
+    let at = egui::pos2(frame.max.x - galley.size().x - 16.0, frame.min.y + 12.0);
+    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(8.0, 4.0)), 4, theme::BG.gamma_multiply(0.85));
+    painter.galley(at, galley, theme::ACCENT);
 }
