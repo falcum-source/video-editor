@@ -65,7 +65,8 @@ final class Exporter: ObservableObject {
                                       frameRate: rate, videoBitsPerSecond: bits,
                                       keyframeIntervalFrames: max(1, Int((2 * rate.framesPerSecond).rounded())),
                                       keyframeIntervalSeconds: 2, audio: settings.audio,
-                                      range: TimeRange(start: .zero, duration: built.duration), fileType: .mp4)
+                                      range: TimeRange(start: .zero, duration: built.duration), fileType: .mp4,
+                                      dynamicRange: Exporter.dynamicRange(of: built, codec: settings.codec))
         let job = try await MainActor.run { () throws -> ExportJob in
             let job = ExportJob(kind: .video)
             guard self.begin(job) else { throw Failure.busy }
@@ -80,6 +81,12 @@ final class Exporter: ObservableObject {
         } onCancel: {
             Task { @MainActor in job.cancel() }
         }
+    }
+
+    /// What a built timeline's frames are, for its file's tags: HDR only where the codec carries it.
+    static func dynamicRange(of built: BuiltTimeline, codec: ExportCodec) -> ProjectDynamicRange {
+        guard case .hdr(let transfer) = built.color, codec.supportsHDR else { return .sdr }
+        return transfer == .pq ? .pq : .hlg
     }
 
     @MainActor

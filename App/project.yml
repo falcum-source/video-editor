@@ -21,6 +21,15 @@ targets:
     sources: [Sources]
     dependencies:
       - package: EditorCore
+    # iCloud Documents (the owner turned it on for com.destinovacall.editor and made the container, Dec 15, 2026):
+    # archives in iCloud Drive (CloudArchives.swift). xcodegen writes this file and sets CODE_SIGN_ENTITLEMENTS.
+    entitlements:
+      path: Generated/Editor.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.ubiquity-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.icloud-services: [CloudDocuments]
+        com.apple.developer.icloud-container-environment: Production
     # Keys the build settings can't hold (lists and dictionaries). xcodegen writes this file when it makes the
     # project; Xcode merges it with the INFOPLIST_KEY_ settings below (GENERATE_INFOPLIST_FILE).
     info:
@@ -30,6 +39,9 @@ targets:
         # CURRENT_PROJECT_VERSION).
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # ProMotion on iPhone: without this key iPhone apps' animations are held to 60 Hz (iPads with ProMotion
+        # don't need it, and it does nothing on 60 Hz screens).
+        CADisableMinimumFrameDurationOnPhone: true
         # A project archive: one `.destinova` file (a zip; EditorCore's Archive/ProjectArchive.swift). Declared
         # here so AirDrop, Files and Mail open it in the app (AppSession.importArchive).
         UTExportedTypeDeclarations:
@@ -39,6 +51,11 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [destinova]
               public.mime-type: [application/vnd.destinova.project+zip]
+          # Clips copied in the editor (EditorCore's Clipboard.swift), on the system clipboard and in drags
+          # between the app's windows (EditorModel+Clipboard.swift).
+          - UTTypeIdentifier: com.destinova.studio.clips
+            UTTypeDescription: Destinova Studio Clips
+            UTTypeConformsTo: [public.data]
         CFBundleDocumentTypes:
           - CFBundleTypeName: Destinova Studio Project
             CFBundleTypeRole: Editor

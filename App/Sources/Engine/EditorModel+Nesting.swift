@@ -28,11 +28,11 @@ extension EditorModel {
 
     // MARK: Nesting
 
-    /// Turns clips (default: the selected clip, with its linked clips) into one compound clip, which is then
+    /// Turns clips (default: the selected clips, with their linked and grouped clips) into one compound clip, which is then
     /// selected. False when there is nothing to nest or a track is locked.
     @discardableResult
     func nestSelection(_ clipIDs: [UUID] = [], name: String? = nil) -> Bool {
-        let ids = clipIDs.isEmpty ? selection.map { [$0] } ?? [] : clipIDs
+        let ids = clipIDs.isEmpty ? selectedIDs : clipIDs
         guard !ids.isEmpty else { return false }
         var made: UUID?
         snapshotBefore("Nest")
@@ -114,10 +114,19 @@ extension EditorModel {
         return made
     }
 
-    /// The same, lined up where the files' sounds match best (their waveforms are made first if needed).
+    /// The same, lined up where the files' sounds match best: read at the analysis rate and cross-correlated
+    /// (AudioSync.swift; `audioAnalysis` shows the progress, `audioAnalysis.lastSync` how sure each match is, by
+    /// media id). When a file's sound can't be read that way, from the waveforms instead.
     @MainActor
     @discardableResult
     func createMulticamSyncedBySound(_ mediaIDs: [UUID], name: String? = nil) async -> UUID? {
+        if let offsets = await soundOffsets(mediaIDs) {
+            let made = createMulticam(mediaIDs, sync: .offsets(offsets), name: name)
+            if made != nil, audioAnalysis.lastSync.values.contains(where: { $0.confidence < AudioSyncResult.trustworthy }) {
+                message = "Some angles didn't match clearly by sound: check how they line up."
+            }
+            return made
+        }
         var waves: [Waveform] = []
         for id in mediaIDs {
             guard let item = project.mediaItem(id), let wave = await soundShape(of: item) else {
@@ -161,6 +170,29 @@ extension EditorModel {
     func setMulticamAudio(of clipID: UUID, angle: Int, followsVideo: Bool) -> Bool {
         guard let clip = project.clip(clipID) else { return false }
         return edit("Multicam sound") { try $0.setMulticamAudio(clip.mediaID, angle: angle, followsVideo: followsVideo) }
+    }
+
+    /// Where each file starts in the first file's time, from their sound; nil when one couldn't be read (or the
+    /// reading was cancelled, or another analysis is running).
+    @MainActor
+    private func soundOffsets(_ mediaIDs: [UUID]) async -> [Time]? {
+        let items = mediaIDs.compactMap { project.mediaItem($0) }
+        guard items.count == mediaIDs.count, items.count > 1, audioAnalysis.begin(.sync) else { return nil }
+        defer { audioAnalysis.end() }
+        let flag = audioAnalysis.flag
+        var signals: [AnalysisSignal] = []
+        for (i, item) in items.enumerated() {
+            guard let signal = await analysisAudio.signal(for: item, cancel: flag,
+                                                          progress: audioAnalysis.reporter(part: i, of: items.count)) else { return nil }
+            signals.append(signal)
+        }
+        let read = signals
+        let results = await Task.detached(priority: .utility) { AudioSync.offsets(read) }.value
+        guard !flag.isCancelled, results.allSatisfy({ $0 != nil }) else { return nil }
+        var sure: [UUID: AudioSyncResult] = [:]
+        for (id, r) in zip(mediaIDs, results) { sure[id] = r }
+        audioAnalysis.setLastSync(sure)
+        return results.map { $0!.offset }
     }
 
     @MainActor

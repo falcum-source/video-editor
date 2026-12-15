@@ -22,6 +22,12 @@ final class ActionTests: XCTestCase {
         for kind in TransitionKind.allCases { XCTAssertNotNil(ActionSpec.find("transitions.\(kind.rawValue)")) }
         for ramp in SpeedRampPreset.allCases { XCTAssertNotNil(ActionSpec.find("speed.ramp.\(ramp.rawValue)")) }
         for fit in FitMode.allCases { XCTAssertNotNil(ActionSpec.find("clip.fit.\(fit.rawValue)")) }
+        for layout in SplitLayout.allCases { XCTAssertNotNil(ActionSpec.find("clip.layout.\(layout.rawValue)")) }
+        for corner in LayoutCorner.allCases { XCTAssertNotNil(ActionSpec.find("clip.pip.\(corner.rawValue)")) }
+        XCTAssertNotNil(ActionSpec.find("clip.sceneEditDetection"))
+        XCTAssertNotNil(ActionSpec.find("markers.addSceneMarkers"))
+        XCTAssertNotNil(ActionSpec.find("clip.replaceWithMedia"))
+        XCTAssertNotNil(ActionSpec.find("media.replaceEverywhere"))
         XCTAssertNotNil(ActionSpec.find("effects.preset.hitShake"))
         XCTAssertNotNil(ActionSpec.find("trim.rollLeft"))
         XCTAssertNotNil(ActionSpec.find("playback.shuttleForward"))

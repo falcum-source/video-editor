@@ -119,7 +119,8 @@ extension EditorModel {
     func keyCommands(action selector: Selector) -> [UIKeyCommand] {
         EditorAction.all.compactMap { action -> UIKeyCommand? in
             guard let shortcut = shortcut(for: action.id) else { return nil }
-            let command = UIKeyCommand(title: action.title, image: UIImage(systemName: action.symbol), action: selector,
+            let command = UIKeyCommand(title: action.title, image: UIImage(systemName: action.symbol),
+                                       action: EditorModel.standardSelector(for: action.id) ?? selector,
                                        input: shortcut.keyCommandInput, modifierFlags: shortcut.keyCommandModifiers,
                                        propertyList: action.id)
             command.discoverabilityTitle = action.title
@@ -127,6 +128,22 @@ extension EditorModel {
             command.wantsPriorityOverSystemBehavior = true
             if !action.isEnabled(self) { command.attributes = .disabled }
             return command
+        }
+    }
+
+    /// The system's own edit action an action's key command uses instead of the responder's selector. Paste goes
+    /// through `UIResponderStandardEditActions.paste(_:)` (the editor's responder answers it with `model.paste()`,
+    /// or `paste(itemProviders:)` with `model.pasteMedia(_:)`): a paste the user starts that way reads the clipboard
+    /// without iOS asking "Allow Paste?"; through `selector` it would read it on its own. Copy, cut and select all
+    /// use the standard ones too, so the system's Edit menu and these commands don't both claim ⌘C, ⌘X and ⌘A (the
+    /// responder answers `copy(_:)` with `model.perform(actionID: "edit.copy")`, and so on).
+    static func standardSelector(for actionID: String) -> Selector? {
+        switch actionID {
+        case "media.paste": return #selector(UIResponderStandardEditActions.paste(_:))
+        case "edit.copy": return #selector(UIResponderStandardEditActions.copy(_:))
+        case "edit.cut": return #selector(UIResponderStandardEditActions.cut(_:))
+        case "edit.selectAll": return #selector(UIResponderStandardEditActions.selectAll(_:))
+        default: return nil
         }
     }
 

@@ -29,7 +29,9 @@ enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
     /// The size frames are drawn at for a project of `project` pixels, when the preview picture takes up
     /// `viewPixels` on the screen (nil: not known yet, then `.auto` draws the project's size). Never larger than
     /// the project, always even (video frames are made of 2×2 colour blocks) and at least 16 pixels a side.
-    func renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize {
+    /// `adaptive`: `.auto` only, the adaptive quality's share of that size (PerformanceMonitor.swift; 1: none). It
+    /// never takes the picture below a quarter of the project's size, or below the view's size if that is smaller.
+    func renderSize(project: CGSize, viewPixels: CGSize?, adaptive: CGFloat = 1) -> CGSize {
         guard project.width >= 1, project.height >= 1 else { return project }
         let scale: CGFloat
         switch self {
@@ -41,7 +43,9 @@ enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
             // The picture is fitted inside the view (`resizeAspect`), so the side that touches decides.
             let fitted = min(view.width / project.width, view.height / project.height)
             // Nearly the project's size: drawing it whole costs little more and saves scaling it twice.
-            scale = fitted >= 0.9 ? 1 : fitted
+            let usual = fitted >= 0.9 ? 1 : fitted
+            guard adaptive < 1, adaptive > 0 else { scale = usual; break }
+            scale = max(usual * adaptive, min(usual, 0.25))
         }
         return PreviewQuality.scaled(project, by: scale)
     }
@@ -72,6 +76,13 @@ struct PlaybackStats: Equatable, Sendable {
     var droppedFrames: Int = 0
     /// Frames drawn since the timeline was loaded.
     var framesDrawn: Int = 0
+    /// The slowest frame of the same stretch, asked-for to ready, in milliseconds (the average hides a single slow
+    /// frame, which is what is seen as a stutter). Frames are prepared a few ahead, so one can take somewhat longer
+    /// than a frame's time and still be on time; `droppedFrames` says whether frames were skipped.
+    var slowestRenderMilliseconds: Double = 0
+    /// The rate the player wants frames at (the project's frame rate times the shuttle speed's size; 0 when
+    /// unknown), to hold `framesPerSecond` against. Set by `PlayerEngine`.
+    var targetFramesPerSecond: Double = 0
 }
 
 let frameTimingLog = Logger(subsystem: "com.destinovacall.editor", category: "frame-timing")
@@ -86,6 +97,7 @@ final class RenderStats: @unchecked Sendable {
     private var windowStart: TimeInterval
     private var windowFrames = 0
     private var windowSeconds = 0.0
+    private var windowSlowest = 0.0
     private var dropped = 0
     private var drawn = 0
     /// The last composition time asked for while playing, to see frames skipped in between.
@@ -107,6 +119,7 @@ final class RenderStats: @unchecked Sendable {
             windowStart = now
             windowFrames = 0
             windowSeconds = 0
+            windowSlowest = 0
         }
     }
 
@@ -127,6 +140,7 @@ final class RenderStats: @unchecked Sendable {
         lock.lock()
         windowFrames += 1
         windowSeconds += seconds
+        windowSlowest = max(windowSlowest, seconds)
         drawn += 1
         let dropped = self.dropped
         lock.unlock()
@@ -139,12 +153,13 @@ final class RenderStats: @unchecked Sendable {
     func take(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PlaybackStats {
         lock.lock(); defer { lock.unlock() }
         let span = now - windowStart
-        var out = PlaybackStats(droppedFrames: dropped, framesDrawn: drawn)
+        var out = PlaybackStats(droppedFrames: dropped, framesDrawn: drawn, slowestRenderMilliseconds: windowSlowest * 1000)
         if span > 0 { out.framesPerSecond = Double(windowFrames) / span }
         if windowFrames > 0 { out.averageRenderMilliseconds = windowSeconds / Double(windowFrames) * 1000 }
         windowStart = now
         windowFrames = 0
         windowSeconds = 0
+        windowSlowest = 0
         return out
     }
 }

@@ -52,6 +52,12 @@ extension EditorModel {
     /// frames that can't be shown in time are skipped and the last one always lands.
     func editorSeek(_ time: Time) { player.seek(to: time) }
 
+    /// As `editorSeek`, for a finger dragging the playhead or the timeline: while the finger moves faster than
+    /// exact frames can be found, the picture may show a frame up to a quarter of a second from the playhead
+    /// (`PlayerEngine.scrub`), so it keeps up; the exact frame is shown as soon as the drag slows or stops. The
+    /// playhead itself is always exact. Use `editorSeek` for jumps (a tap, a marker, the arrow keys).
+    func editorScrub(_ time: Time) { player.scrub(to: time) }
+
     /// A small picture of a media file at a time in that file (the clip's source time, not the timeline's), for
     /// the timeline's clips. Calls `completion` on the main queue: at once when it is ready, else when it is made
     /// (nil for a sound, or when it can't be made). Pictures come at whole multiples of `ThumbnailCache.step`.
