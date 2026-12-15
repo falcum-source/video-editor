@@ -9,6 +9,13 @@ public enum EditError: Error, Equatable {
     case linkedClipInTheWay
     /// `link` needs clips at the same place and length, each on a track of its own.
     case notLinkable
+    /// A trim tool (roll, slip, slide, ripple trim) can't go even one frame further that way: the media, a
+    /// neighbouring clip or a clip's one-frame minimum stops it (TrimTools.swift).
+    case noRoom
+    /// A roll needs a clip that touches the next clip on its track.
+    case noEditPoint
+    /// Lift, extract and fit to fill need in and out marks on the timeline (Marks.swift).
+    case noMarks
 }
 
 /// How a clip takes its place when something is already there.

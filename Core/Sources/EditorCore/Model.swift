@@ -244,8 +244,16 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public var tracks: [Track]
     /// Named points on the timeline, in time order.
     public var markers: [Marker]
+    /// The timeline's in and out marks, on frames; nil when not set (Marks.swift).
+    public var inPoint: Time?
+    public var outPoint: Time?
+    /// In and out marks in media files, for the source viewer, one entry per marked file (Marks.swift).
+    public var sourceMarks: [SourceMarks]
 
-    private enum CodingKeys: String, CodingKey { case format, id, name, settings, media, tracks, markers }
+    private enum CodingKeys: String, CodingKey {
+        case format, id, name, settings, media, tracks, markers
+        case inPoint, outPoint, sourceMarks
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -256,6 +264,9 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         media = try c.decode([MediaItem].self, forKey: .media)
         tracks = try c.decode([Track].self, forKey: .tracks)
         markers = try c.decodeIfPresent([Marker].self, forKey: .markers) ?? []
+        inPoint = try c.decodeIfPresent(Time.self, forKey: .inPoint)
+        outPoint = try c.decodeIfPresent(Time.self, forKey: .outPoint)
+        sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {
@@ -263,6 +274,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         self.id = id; self.name = name; self.settings = settings
         media = []
         markers = []
+        sourceMarks = []
         tracks = [Track(kind: .video, name: "V1"), Track(kind: .audio, name: "A1")]
     }
 
