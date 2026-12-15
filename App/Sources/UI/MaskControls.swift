@@ -207,16 +207,23 @@ private struct MaskTrackingControl: View {
 
 private struct MaskSlider: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let mask: EditorCore.Mask
     let parameter: MaskParameter
     @State private var editing = false
 
     var body: some View {
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: mask[parameter].isAnimated) { time in
+            controls(at: time)
+        }
+    }
+
+    @ViewBuilder
+    private func controls(at time: Time) -> some View {
         let track = KeyframeTrack.mask(mask, parameter)
-        let value = track.value(in: clip, at: player.time)
-        let time = model.project.settings.frameRate.snap(player.time)
+        let value = track.value(in: clip, at: time)
         let outside = mask[parameter].isAnimated && !(clip.start...clip.end).contains(time)
         let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let name = "Mask \(parameter.title)"
