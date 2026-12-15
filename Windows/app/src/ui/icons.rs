@@ -41,7 +41,6 @@ pub const UNLOCK: &str = "\u{e10c}";
 pub const EYE: &str = "\u{e0ba}";
 pub const EYE_OFF: &str = "\u{e0bb}";
 pub const VOLUME: &str = "\u{e1ab}";
-pub const MUTED: &str = "\u{e1ac}";
 pub const LINK: &str = "\u{e102}";
 pub const UNLINK: &str = "\u{e19c}";
 pub const FOLDER: &str = "\u{e247}";
