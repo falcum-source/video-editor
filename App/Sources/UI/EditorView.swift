@@ -16,6 +16,7 @@ struct EditorView: View {
 
     @State private var tab = Tab.project
     @State private var cut: TransitionCut?
+    @AppStorage("workspace.splitEffects") private var splitEffects = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
@@ -30,6 +31,9 @@ struct EditorView: View {
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
             let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
             let height = size.height * CGFloat(monitorPercent) / 100
+            let separate = docked && showingBoth
+            let browserWidth = size.width * CGFloat(browserPercent) / 100
+            let sideWidth = min(max(208, browserWidth * 0.63), (size.width - 286) / 2)
 
             layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
@@ -39,17 +43,18 @@ struct EditorView: View {
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
                     } else {
                         HStack(spacing: 3) {
+                            if separate && browserRight { inspector(width: sideWidth) }
                             ForEach(docked ? [!browserRight, browserRight] : [false], id: \.self) { browser in
                                 if browser {
                                     VStack(spacing: 0) {
-                                        tabs(first: .project)
+                                        tabs(first: .project, separate: separate)
                                         if tab == .effects || tab == .controls {
-                                            effects
+                                            effectsPanel(controls: !separate && tab == .controls)
                                         } else {
                                             mediaList
                                         }
                                     }
-                                    .frame(width: size.width * CGFloat(browserPercent) / 100)
+                                    .frame(width: separate ? sideWidth : browserWidth)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
                                     VStack(spacing: 0) {
@@ -63,6 +68,7 @@ struct EditorView: View {
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
                                 }
                             }
+                            if separate && !browserRight { inspector(width: sideWidth) }
                         }
                         .frame(width: sideBySide ? width : nil, height: sideBySide ? nil : height)
                     }
@@ -132,15 +138,63 @@ struct EditorView: View {
         .padding(.trailing, 10)
     }
 
-    private var effects: some View {
-        EditorEffects(model: model, controls: tab == .controls) { tab = .controls }
+    private var showingBoth: Bool {
+        splitEffects && (tab == .effects || tab == .controls)
     }
 
-    private func tabs(first: Tab) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func effectsPanel(controls: Bool) -> some View {
+        EditorEffects(model: model, controls: controls, paired: showingBoth) {
+            if !showingBoth { tab = .controls }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private func inspector(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Effect Controls").font(.footnote.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button {
+                    splitEffects = false
+                    tab = .effects
+                } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Combine effects tabs")
+            }
+            .padding(.leading, 12)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
+            effectsPanel(controls: true)
+        }
+        .frame(width: width)
+    }
+
+    private var mobileEffects: some View {
+        GeometryReader { area in
+            let stacked = area.size.width < 356 && area.size.height > area.size.width
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                ForEach([false, true], id: \.self) { controls in
+                    if controls { Divider() }
+                    VStack(spacing: 0) {
+                        Text(controls ? "Effect Controls" : "Effects")
+                            .font(.caption.bold()).foregroundStyle(Color.accentColor)
+                            .accessibilityAddTraits(.isHeader)
+                        effectsPanel(controls: controls)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    private func tabs(first: Tab, separate: Bool = false) -> some View {
+        let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
-                ForEach([first, .effects, .controls], id: \.self) { item in
-                    let active = tab == item || (item == first && (tab == .project || tab == .timeline))
+                ForEach(items, id: \.self) { item in
+                    let active = item == first ? (tab == .project || tab == .timeline) : (tab == item || showingBoth)
                     Button {
                         tab = item
                     } label: {
@@ -172,7 +226,11 @@ struct EditorView: View {
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {
-                effects
+                if showingBoth {
+                    mobileEffects
+                } else {
+                    effectsPanel(controls: tab == .controls)
+                }
             } else {
                 EditorTools(model: model, showsTitles: !compact)
                     .frame(height: compact ? 44 : 56)
@@ -187,17 +245,28 @@ struct EditorView: View {
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(model.isImporting || !model.isOpen || model.exporter.isExporting)
             Divider()
+            Toggle("Show both effects panels", isOn: Binding(
+                get: { splitEffects },
+                set: { enabled in
+                    splitEffects = enabled
+                    if enabled { tab = .effects }
+                }
+            ))
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                Picker("Browser width", selection: $browserPercent) {
-                    ForEach([36, 42, 48], id: \.self) { Text("\($0)%").tag($0) }
+                Picker(showingBoth ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                    ForEach([36, 42, 48], id: \.self) { value in
+                        let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
+                        Text(showingBoth ? label : "\(value)%").tag(value)
+                    }
                 }
             }
             Button("Restore layout") {
+                splitEffects = false
                 timelineFirst = false
                 browserRight = false
                 monitorPercent = 50

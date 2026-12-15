@@ -4,6 +4,7 @@ import SwiftUI
 struct EditorEffects: View {
     @ObservedObject var model: EditorModel
     let controls: Bool
+    let paired: Bool
     let revealControls: () -> Void
     @State private var showColour = false
     @State private var cut: TransitionCut?
@@ -19,7 +20,7 @@ struct EditorEffects: View {
                     if track.locked {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
-                        if model.canHaveTransition(clip.id) {
+                        if !(paired && controls) && model.canHaveTransition(clip.id) {
                             Button {
                                 model.player.pause()
                                 cut = TransitionCut(id: clip.id)
