@@ -97,6 +97,7 @@ private struct TransportButtons: View {
             control("Redo", "arrow.uturn.forward", action: model.redo)
                 .disabled(!model.canRedo)
         }
+        .disabled(model.isDragging)
     }
 
     private func jump(forward: Bool) -> some View {
