@@ -552,12 +552,8 @@ impl EditorScreen {
         widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
-            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
-            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
+            // The dock's tab names the sequence; the toolbar starts with the tools.
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(6.0);
             let current = &mut self.timeline.tool;
             widgets::tool_group(ui, |ui| {
                 for tool in Tool::ALL {
