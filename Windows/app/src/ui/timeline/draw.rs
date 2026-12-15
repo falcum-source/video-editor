@@ -145,7 +145,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             let visible = area.intersect(p.clip_rect());
             let first = ((visible.min.x - area.min.x) / w).floor().max(0.0) as i64;
             let last = ((visible.max.x - area.min.x) / w).ceil() as i64;
-            let q = project.frame().max(s.view.span(w as f64));
+            let q = geometry::thumbnail_step(project.frame(), s.view.span(w as f64));
             for i in first..last {
                 let x = area.min.x + i as f32 * w;
                 let slot = Rect::from_min_size(egui::pos2(x, area.min.y), egui::vec2(w, area.height()));

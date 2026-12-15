@@ -116,7 +116,7 @@ impl StudioApp {
         let ctx = cc.egui_ctx.clone();
         app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
         if args.demo {
-            match store::create_demo() {
+            match if args.large { store::create_large_demo() } else { store::create_demo() } {
                 Ok((folder, project)) => {
                     app.open_project(folder, Some(project));
                     if let Screen::Editor(e) = &mut app.screen {
@@ -206,7 +206,8 @@ impl StudioApp {
 }
 
 impl eframe::App for StudioApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        timeline::note_whole_frame(frame.info().cpu_usage);
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);
