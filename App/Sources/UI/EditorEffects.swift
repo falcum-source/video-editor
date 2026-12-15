@@ -49,15 +49,11 @@ struct EditorEffects: View {
                             }
                             clipControls(clip, item: item, track: track)
                         } else if track.kind == .video {
-                            Text("Colour presets").font(.headline)
-                            preset("Monochrome") { $0.color = ColorAdjustment(contrast: 1.12, saturation: 0) }
-                            preset("Vivid") { $0.color = ColorAdjustment(contrast: 1.12, saturation: 1.3) }
-                            preset("Golden hour") {
-                                $0.color = ColorAdjustment(exposure: 0.15, saturation: 1.1, temperature: 0.45)
-                            }
-                            preset("Cool dusk") {
-                                $0.color = ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4)
-                            }
+                            Text("Colour presets").textCase(.uppercase).font(.caption2.bold()).tracking(1.2).foregroundStyle(.secondary)
+                            colourPreset("Monochrome", ColorAdjustment(contrast: 1.12, saturation: 0))
+                            colourPreset("Vivid", ColorAdjustment(contrast: 1.12, saturation: 1.3))
+                            colourPreset("Golden hour", ColorAdjustment(exposure: 0.15, saturation: 1.1, temperature: 0.45))
+                            colourPreset("Cool dusk", ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4))
                             Divider()
                             Button(action: revealControls) {
                                 Label("Motion", systemImage: "move.3d")
@@ -286,6 +282,15 @@ struct EditorEffects: View {
         model.endDrag(name)
     }
 
+    private func colourPreset(_ name: String, _ basic: ColorAdjustment) -> some View {
+        preset(name) { clip in
+            var colour = basic
+            colour.lut = clip.color.lut
+            colour.grade = clip.color.grade
+            clip.color = colour
+        }
+    }
+
     private func preset(_ name: String, change: @escaping (inout Clip) -> Void) -> some View {
         Button {
             model.adjustSelection(name, change)
@@ -323,6 +328,8 @@ struct EditorEffects: View {
             } else {
                 EffectBrowser(model: model, clip: clip, revealControls: revealControls)
             }
+            CreativeLookControl(model: model, clip: clip, controls: controls, revealControls: revealControls)
+                .id(clip.id)
         }
     }
 }
