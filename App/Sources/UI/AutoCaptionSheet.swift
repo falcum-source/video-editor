@@ -26,7 +26,7 @@ struct AutoCaptionButton: View {
     }
 }
 
-private struct AutoCaptionSheet: View {
+struct AutoCaptionSheet: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: CaptionProgress
     @Environment(\.dismiss) private var dismiss
