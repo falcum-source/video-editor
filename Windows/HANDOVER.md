@@ -66,9 +66,9 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 =======
 The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
-Done: 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
+Done: 15 export presets and queue, 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
 and win-design), 7 (win-docking).
-- win-parity: 15 export presets and an export queue.
+- win-parity: 15 done; multicam polish (angle names and meters, clean live cuts, click to switch, flatten), then a LUT browser.
 - win-screens: 17 captions (style presets, word highlight, SRT/VTT round trip); then keyframes on shape parameters.
 - win-analysis-ui: 16 proxies (background making with progress, Program toggle, relink to originals).
 - win-docking: 20 undo history panel, autosave status, crash-report window; 21 shortcut editor; keys in separate windows.
