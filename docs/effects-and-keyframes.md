@@ -479,6 +479,64 @@ struct PlaybackStats { var framesPerSecond: Double; var averageRenderMillisecond
 - The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
   unset on purpose, so preview and export both run at the project's rate (the first video sets it).
 
+## Render cache (Core: RenderCachePlan.swift; engine: RenderCache/, EditorModel+RenderCache.swift)
+Like Premiere's "Render In to Out": heavy stretches are drawn ahead of time, in the background, into small video
+files that the preview then plays as one plain picture. Export never uses them (it always draws everything).
+```swift
+// Core
+enum RenderStatus { case none, unrendered, rendering, rendered }        // none: light, plays live; unrendered: red
+struct RenderBarSegment { var range: TimeRange; var status: RenderStatus }
+struct RenderCacheSettings { width, height, maxUnitDuration (5 s), salt; static fileSize(projectWidth:projectHeight:scale:maxLongSide:) }
+struct RenderUnit { range, hash (64 hex), cost, isEmpty; var needsRender: Bool; func status(rendered:rendering:) }
+RenderCachePlan.units(project, settings:hashing:) -> [RenderUnit]      // every segment, cut every 5 s from its start; gaps whole
+RenderCachePlan.hash(segment, range:in:settings:) / cost(segment, in:) / renderThreshold (4)
+RenderCachePlan.bar(units, rendered:rendering:) / queue(units, playhead:rendered:within:all:) / evictions(files, limit:keep:)
+
+// EditorModel (observe `model.renderCache` for changes)
+model.renderStatus: [RenderBarSegment]          // the coloured bar over the timeline, no holes, in time order
+model.renderInToOut()                           // heavy units between the in and out marks (whole timeline if unset)
+model.renderAll()                               // every unit with a picture, light ones too
+model.stopRendering()
+model.autoRender: AutoRender                    // .off (default) or .whenIdle; device setting "renderCacheAuto"
+model.renderProgress: (range: TimeRange, progress: Double)?
+model.deleteRenderFiles()
+model.renderFilesBytes / model.allRenderFilesBytes: Int64
+model.renderCacheLimit: Int64                   // all projects together; default 5 GB ("renderCacheLimitGB")
+model.renderCache.waiting: Int                  // units asked for (or wanted when idle) not rendered yet
+```
+- Units: each render segment (the same clips on screen), longer ones cut every 5 s counted from the segment's
+  start. A unit's hash is SHA-256 of everything that decides its picture: its layers in order with their clips'
+  settings (effects, colour, look and grade, masks, transform and fit, opacity, blend mode, stabilisation, slow
+  motion, reverse, freeze, title and graphic), the keyframes that shape its values (those inside it in media time,
+  two frames either side, and the nearest one beyond on each side), the played transition, which media and which
+  part of it, the project's size and frame rate, the files' size and a salt (renderer version + app build). Left
+  out: clip, effect and mask ids, sound (volume, mute, audio effects, volume keyframes), names, markers, marks.
+- Times are counted from the unit's start, so a stretch that moves (a ripple, a move by whole frames) keeps its
+  hash and its file; a plain video's start and end don't count either (only its media time at the unit's start
+  and its speed), so a razor cut or a trim elsewhere in the clip keeps its other units. Fades, titles, graphics,
+  compound clips, moving pictures and remapped clips keep their start (and length) in the hash. A unit with a
+  transition is tied to its place on the timeline (some transitions draw by the timeline's time).
+- Cost (one plain video = 1): background removal +6, motion blur quality 1/2/3 +1.5/+4/+8, optical-flow slow
+  motion +6 (frame blending +1.5), stabilisation +3, each layer 1 (picture 0.3, title 0.5), transitions, colour,
+  masks and blend modes a little. `needsRender` from 4: those are red when not rendered.
+- Files: `Library/Caches/Render/<project id>/<hash>.mov` (written as `<hash>.partial.mov`, renamed when done), at
+  the preview quality's size (full: the project's, long side at most 1920; half and automatic: half; quarter: a
+  quarter), HEVC (H.264 where the device can't), picture only, a key frame every half second, no reordering.
+  Rendered from the original files at export quality (`CompositionBuilder.build` with no resolver) by the export
+  renderer (`ExportRenderer`, AVAssetReaderVideoCompositionOutput into AVAssetWriter) over the unit's stretch.
+  Least recently used files (any project) go past the limit, never the open project's current units.
+- Order: the unit under the playhead, then those ahead by distance, then those behind; one unit at a time; a
+  hash once. It pauses while a drag goes on, while a heavy stretch that isn't rendered plays, in the background
+  and when the device is hot; an export cancels it (it starts again after). `.whenIdle` starts 3 s after the last
+  edit or play, never in Low Power Mode. A unit that failed isn't tried again until asked or the project reopens.
+- Playing: the player's `MediaResolver` carries `rendered` (`EditorModel.previewMedia`). `CompositionBuilder`
+  then puts each rendered file on one extra video track at its unit's place and draws that stretch as that track
+  alone, one plain layer stretched to the frame (`RenderSubstitution`; the compositor's plain path). The clips'
+  tracks and all the sound stay as they are; frames there no longer ask for the clips' tracks, so they aren't
+  decoded. A file more than two frames off its unit's length is never played. A new file reaches the player
+  when it isn't playing or being dragged (`rebuildPlayer`). During a drag the files keep their places (so the live
+  preview can still swap the drawing in) and only units whose hash is unchanged are played from them.
+
 ## Projects home screen (Core: ProjectSummary.swift, ProjectSettingsChange.swift; engine: AppSession.swift, ProjectStore.swift, ProjectThumbnailer.swift, EditorModel+Project.swift)
 The app starts on the projects list; the editor shows while a project is open. One object holds both:
 ```swift
@@ -641,6 +699,61 @@ capability is on, `cloudArchivesAvailable()` is false and the interface hides th
    `CODE_SIGN_ENTITLEMENTS` in App/project.yml. Not added yet: signing would fail until step 1 is done.
 3. The folder appears in iCloud Drive once the app's build number goes up (NSUbiquitousContainers is already in
    the Info.plist).
+
+## Paste and drop media (engine: MediaTransfer.swift, EditorModel+Paste.swift)
+
+A GIF or picture copied in Safari, Discord, Messages or Photos, a video copied in Files or Photos, or any of them
+dragged in from another app in Split View or Slide Over, goes straight into the project: no saving to Photos first.
+
+```swift
+model.canPasteMedia: Bool                         // cheap, no prompt: only looks at the clipboard's kinds
+model.canPasteMedia(from: UIPasteboard) -> Bool
+@MainActor func pasteMedia(from: UIPasteboard = .general) async -> [UUID]   // reads the clipboard (see below)
+@MainActor func pasteMedia(_ providers: [NSItemProvider]) async -> [UUID]   // from UIPasteControl / PasteButton
+@MainActor func importDropped(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> [UUID]
+model.pasteProgress: GalleryImportProgress        // isRunning, fraction, current, total (as model.galleryImport)
+EditorModel.pasteableTypeIdentifiers: [String]    // UIPasteConfiguration(acceptableTypeIdentifiers:), .onDrop(of:)
+EditorModel.acceptedMediaTypes: [UTType]          // PasteButton(supportedContentTypes:), dropDestination
+```
+- All three give the new media items' ids, in order, and put them on the timeline as one undo step ("Add media"),
+  as any import: a video's sound on an audio track linked to it, the project's fit, and an empty project takes the
+  first video's frame rate. Paste goes at the playhead; a drop at `time` on `track` (snapped to a frame); with nil,
+  at the playhead on the first unlocked tracks. A track that is locked or of the wrong kind (a picture dropped on
+  an audio track) is passed over for the first that takes it. Several items follow one another.
+- Each item is read in its best form: an animated GIF as its own bytes (it keeps moving), then APNG and WebP, PNG
+  (transparency kept), HEIC, JPEG, movies (QuickTime, MPEG-4), sound, a file link (the Files app), a web link (only
+  pictures, videos and sound, at most 1 GB, the server's type checked first), and last a picture the system draws
+  (a TIFF; animation lost). A still that comes with a link to a GIF or video tries the link first.
+- Names: the item's own when it has one ("IMG_0042", a file's name), else "Pasted GIF 1", "Pasted picture 2",
+  "Pasted video 1", "Pasted sound 1" ("Dropped …" for drops), the next number not taken.
+- `message`: "Nothing to paste." (empty clipboard), "Nothing to paste: what is copied isn't a picture, video or
+  sound.", "Couldn't paste it: it is larger than 1 GB.", "…: the link doesn't lead to a picture, video or sound."
+  A file the importer can't read says so itself.
+- Action `media.paste` ⌘V (category Media). There is no copying and pasting of clips yet, so ⌘V is media's; when
+  clips get copy and paste, it stays one key: `media.paste` pastes media when the clipboard has some, else clips.
+
+**The "Allow Paste" prompt.** iOS asks the user the first time the app reads another app's clipboard on its own
+(`itemProviders`, `image`, `string`…). Looking at the kinds (`hasImages`, `hasURLs`, `types`,
+`contains(pasteboardTypes:)`, `detectPatterns`) asks nothing, and neither does a paste the user starts through the
+system: `UIPasteControl`, SwiftUI's `PasteButton`, the Edit menu's Paste or the ⌘V that goes to `paste(_:)`. The
+screens paste through those.
+
+### Suggested interface (ChatGPT's side)
+- **Paste buttons:** a `UIPasteControl` (iOS 16+; SwiftUI: `PasteButton(supportedContentTypes:
+  EditorModel.acceptedMediaTypes) { providers in Task { await model.pasteMedia(providers) } }`) in the media panel
+  and on the timeline toolbar. It shows only when the clipboard has something it takes, and never prompts. A
+  UIKit control's target sets `pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers:
+  EditorModel.pasteableTypeIdentifiers)` and answers `paste(itemProviders:)` with `model.pasteMedia(_:)`.
+- **⌘V:** `model.keyCommands(action:)` gives `media.paste` the standard `paste(_:)` selector, not the one passed
+  in. The editor's view controller sets the `pasteConfiguration` above and overrides `paste(itemProviders:)` (or
+  `paste(_:)` calling `model.pasteMedia()`), and `canPerformAction(_:withSender:)` returns `model.canPasteMedia`
+  for it. Leave it out while a text field is first responder, so text pastes there. `handleKeyPress` and the
+  command palette read the clipboard themselves, so iOS may ask the first time.
+- **Drop targets:** the timeline (`.onDrop(of: EditorModel.acceptedMediaTypes, …)` or a `UIDropInteraction`)
+  works out the time and track under the finger and calls `model.importDropped(providers, at: time, track: id)`;
+  the media panel and the preview call it with `at: nil, track: nil`. Show where it will land while hovering.
+- **Progress:** while `model.pasteProgress.isRunning`, a small bar (`fraction`) and "Pasting 2 of 3"; a web link
+  can take a while to download. Show `model.message` as for any import.
 
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
@@ -1467,6 +1580,7 @@ EditorAction.catalog                              // = ActionCatalog.standard
 ### The ids and default shortcuts (Premiere-like)
 
 - File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
+- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,

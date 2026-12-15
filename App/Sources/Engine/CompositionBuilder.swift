@@ -165,10 +165,16 @@ enum CompositionBuilder {
                               blend: blendOf[clip.id], previous: previousOf[clip.id])
         }
 
-        let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
+        var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID, finalQuality: finalQuality)
+        }
+
+        // The preview plays stretches rendered ahead of time as one plain picture (RenderCache/RenderSubstitution.swift).
+        if let rendered = resolver.rendered {
+            instructions = RenderSubstitution.apply(rendered, project: project, composition: composition, instructions: instructions,
+                                                    frame: project.settings.frameRate.frame, filler: fillerID)
         }
 
         let videoComposition = AVMutableVideoComposition()

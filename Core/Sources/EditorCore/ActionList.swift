@@ -6,7 +6,7 @@ import Foundation
 extension ActionSpec {
     public static let all: [ActionSpec] = {
         var list: [ActionSpec] = []
-        list += file + edit + trim + marks + playback + markers + clip + speed
+        list += file + media + edit + trim + marks + playback + markers + clip + speed
         list += effects + transitions + text + color + audio + tracks + sequence + transcript + view
         return list
     }()
@@ -32,6 +32,13 @@ extension ActionSpec {
                    effect: .interface, summary: "Opens the media picker to add videos, pictures and sound."),
         ActionSpec("file.save", "Save", .file, symbol: "externaldrive", shortcut: K("s", cmd), effect: .navigation,
                    summary: "Writes the project to the device now (it also saves by itself)."),
+    ]
+
+    // ⌘V: there is no copying and pasting of clips yet, so the key is media's. When clips get it, keep ⌘V here and
+    // let this action paste clips when the clipboard holds no media (one key, decided when it is pressed).
+    static let media: [ActionSpec] = [
+        ActionSpec("media.paste", "Paste Media", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
+                   summary: "Adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
     ]
 
     static let edit: [ActionSpec] = [
