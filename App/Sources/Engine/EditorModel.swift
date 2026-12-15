@@ -1,8 +1,12 @@
 import Combine
 import EditorCore
 import Foundation
+import os
 import PhotosUI
 import SwiftUI
+
+/// Why an import failed, for the device's log (Console app, or Xcode while debugging).
+let importLog = Logger(subsystem: "com.destinovacall.editor", category: "import")
 
 /// One open project: what the screens read and the only thing they call. Used from the main thread.
 final class EditorModel: ObservableObject {
@@ -30,6 +34,8 @@ final class EditorModel: ObservableObject {
     let voiceOver = VoiceOverRecorder()
     /// How far making captions has got; see EditorModel+Captions.swift.
     let captionProgress = CaptionProgress()
+    /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
+    let galleryImport = GalleryImportProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -72,8 +78,8 @@ final class EditorModel: ObservableObject {
     var isGone: Bool { wasSaved && saved == nil }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
-    /// How many imports are going on (one from the photo picker and one from the Files app can overlap).
-    private var imports = 0 {
+    /// How many imports are going on (the photo picker, the Files app and the gallery can overlap).
+    var imports = 0 {
         didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
     }
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over.
@@ -292,11 +298,23 @@ final class EditorModel: ObservableObject {
             // Deleted meanwhile: the rest needn't be fetched.
             if isGone { break }
             // The picker's file is gone the moment this returns: PickedFile is a copy of it.
-            guard let file = try? await item.loadTransferable(type: PickedFile.self) else {
-                message = "Couldn't open one of the chosen items."
+            let file: PickedFile
+            do {
+                guard let loaded = try await item.loadTransferable(type: PickedFile.self) else {
+                    let types = item.supportedContentTypes.map(\.identifier).joined(separator: ", ")
+                    importLog.error("Picker item has no type we read: \(types, privacy: .public)")
+                    message = "Couldn't open one of the chosen items: its kind of file (\(types)) isn't supported."
+                    continue
+                }
+                file = loaded
+            } catch {
+                let types = item.supportedContentTypes.map(\.identifier).joined(separator: ", ")
+                importLog.error("Picker item failed (\(types, privacy: .public)): \(String(describing: error), privacy: .public)")
+                message = "Couldn't open one of the chosen items: \(error.localizedDescription)"
                 continue
             }
-            if let media = await importOne(at: file.url) { added.append(media) }
+            // Our own temporary copy: moved in, not copied a second time.
+            if let media = await importOne(at: file.url, moving: true) { added.append(media) }
             file.remove()
         }
         await add(added)
@@ -320,20 +338,21 @@ final class EditorModel: ObservableObject {
 
     /// Copies one file into the project's media folder. nil, and a message for the user, if that fails.
     @MainActor
-    private func importOne(at url: URL) async -> MediaItem? {
+    func importOne(at url: URL, name: String? = nil, moving: Bool = false) async -> MediaItem? {
         do {
-            return try await library.importFile(at: url)
+            return try await library.importFile(at: url, name: name, moving: moving)
         } catch {
-            let name = url.lastPathComponent
-            message = EditorModel.isOutOfSpace(error) ? "Couldn't add \(name): the storage is full."
-                : "Couldn't open \(name)."
+            let shown = url.lastPathComponent
+            importLog.error("Import of \(shown, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            message = EditorModel.isOutOfSpace(error) ? "Couldn't add \(shown): the storage is full."
+                : "Couldn't open \(shown): \(error.localizedDescription)"
             return nil
         }
     }
 
     /// Opens newly imported media and puts it in the project.
     @MainActor
-    private func add(_ items: [MediaItem]) async {
+    func add(_ items: [MediaItem]) async {
         // Opened before the step is made: the player gets its new timeline the moment the project changes.
         await library.open(items)
         guard !isGone else {
