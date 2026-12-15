@@ -196,6 +196,16 @@ public final class SpectralDenoiser {
     public var amount: Double = 0.6
     /// dB at `amount` 1.
     public static let maxReduction = 30.0
+    /// 0…1: a light de-reverb in the same pass (0, the default, leaves the denoiser exactly as it was). A room's
+    /// late sound is taken to be each frequency's power of `reverbDelay` seconds ago, died away as a room of
+    /// `reverbTime` would; that share of the power now is taken off (spectral subtraction), at most
+    /// `maxReverbReduction` dB. A tail that dies away like the room loses it all; a steady sound only the
+    /// decayed share (about 6 dB down, so −2.6 dB at 1); an onset, which nothing before it explains, nothing.
+    public var dereverb: Double = 0
+    /// Seconds (RT60) the room is taken to die away over; how far back its late sound starts.
+    public static let reverbTime = 0.5
+    public static let reverbDelay = 0.05
+    public static let maxReverbReduction = 12.0
     /// How far the followed noise floor (the lows of the smoothed power) sits under the noise's mean power.
     public static let trackedBias: Float = 2
 
@@ -211,6 +221,13 @@ public final class SpectralDenoiser {
     private let lastGain: UnsafeMutablePointer<Float>
     private let smoothed: UnsafeMutablePointer<Float>
     private let tracked: UnsafeMutablePointer<Float>
+    /// Per channel: the last `reverbFrames` frames' power (two frames averaged), a ring at `historyAt`; and the
+    /// share of power a room keeps over that many frames.
+    private let history: UnsafeMutablePointer<Float>
+    private let historyAt: UnsafeMutablePointer<Int>
+    private let reverbFrames: Int
+    private let reverbShare: Float
+    private let reverbGains: UnsafeMutablePointer<Float>
     /// The learned profile at this frame size, or all −1 for none.
     private let profile: UnsafeMutablePointer<Float>
     private var hasProfile = false
@@ -244,6 +261,11 @@ public final class SpectralDenoiser {
         input = buffer(n * c); output = buffer(n * c); ready = buffer(hop * c)
         lastPower = buffer(bins * c); lastGain = buffer(bins * c, 1)
         smoothed = buffer(bins * c); tracked = buffer(bins * c, -1)
+        reverbFrames = max(1, Int((Self.reverbDelay * sampleRate / Double(n / 4)).rounded()))
+        history = buffer(bins * reverbFrames * c)
+        historyAt = .allocate(capacity: c); historyAt.initialize(repeating: 0, count: c)
+        reverbShare = Float(pow(10, -6 * Double(reverbFrames * (n / 4)) / sampleRate / Self.reverbTime))
+        reverbGains = buffer(bins, 1)
         profile = buffer(bins, -1)
         frame = buffer(n); re = buffer(bins); im = buffer(bins); gains = buffer(bins)
         rise = Float(pow(10, 0.3 * Double(n / 4) / sampleRate))
@@ -252,9 +274,9 @@ public final class SpectralDenoiser {
     }
 
     deinit {
-        [window, input, output, ready, lastPower, lastGain, smoothed, tracked, profile, frame, re, im, gains]
-            .forEach { $0.deallocate() }
-        warming.deallocate()
+        [window, input, output, ready, lastPower, lastGain, smoothed, tracked, profile, frame, re, im, gains, history,
+         reverbGains].forEach { $0.deallocate() }
+        warming.deallocate(); historyAt.deallocate()
     }
 
     /// Uses a learned profile (nil: follow the noise floor by itself). Off the audio thread.
@@ -276,6 +298,7 @@ public final class SpectralDenoiser {
         ready.update(repeating: 0, count: hop * channels)
         lastPower.update(repeating: 0, count: bins * channels)
         lastGain.update(repeating: 1, count: bins * channels)
+        history.update(repeating: 0, count: bins * reverbFrames * channels)
         warming.update(repeating: frameSize / hop, count: channels)
         filled = 0
     }
@@ -330,8 +353,22 @@ public final class SpectralDenoiser {
         let following = warming[c] == 0
         // The first whole frame starts the smoothed power afresh.
         let first = following && tracked[base] < 0
+        // The room's late sound, from the power `reverbFrames` frames ago (always kept, so turning it up later
+        // starts with what was there).
+        let room = Float(min(max(dereverb, 0), 1))
+        let past = history + (c * reverbFrames + historyAt[c]) * bins
+        historyAt[c] = historyAt[c] + 1 == reverbFrames ? 0 : historyAt[c] + 1
+        if room > 0 {
+            let floor = Float(pow(10, -Double(room) * Self.maxReverbReduction / 20))
+            for k in 0..<bins {
+                let p = 0.5 * (re[k] * re[k] + im[k] * im[k] + lastPower[base + k])
+                let late = room * reverbShare * past[k]
+                reverbGains[k] = p > 1e-20 ? max(1 - late / p, floor) : 1
+            }
+        }
         for k in 0..<bins {
             let p = re[k] * re[k] + im[k] * im[k]
+            past[k] = 0.5 * (p + lastPower[base + k])
             // The noise floor followed through the quiet moments: down at once, up slowly.
             if following {
                 let s = first ? p : smoothed[base + k] * 0.92 + p * 0.08
@@ -354,7 +391,12 @@ public final class SpectralDenoiser {
             let g = 0.25 * previous + 0.5 * gains[k] + 0.25 * next
             previous = gains[k]
             lastGain[base + k] = gains[k]
-            let applied = max(g, floorGain)
+            var applied = max(g, floorGain)
+            if room > 0 {
+                // Smoothed across neighbouring frequencies too.
+                let a = reverbGains[k > 0 ? k - 1 : k], b = reverbGains[k + 1 < bins ? k + 1 : k]
+                applied *= 0.25 * a + 0.5 * reverbGains[k] + 0.25 * b
+            }
             re[k] *= applied; im[k] *= applied
         }
         fft.inverse(re: re, im: im, output: frame)
