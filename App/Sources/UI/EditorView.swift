@@ -25,9 +25,9 @@ struct EditorView: View {
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
-    @State private var selectionModeProject: UUID?
     @State private var browsePhotos = true
     @State private var compactBrowser: Bool?
+    @State private var selectionModeProject: UUID?
 
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)

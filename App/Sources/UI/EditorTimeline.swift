@@ -21,9 +21,9 @@ struct EditorTimeline: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TimelineSurface { TimelineSurface(frame: .zero) }
     func updateUIView(_ view: TimelineSurface, context: Context) {
-        view.extendingSelection = context.environment.extendingClipSelection
         view.openCut = openCut
         view.update(model)
+        view.extendingSelection = context.environment.extendingClipSelection
     }
 }
 
