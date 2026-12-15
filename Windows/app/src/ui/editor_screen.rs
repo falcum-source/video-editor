@@ -70,6 +70,8 @@ pub struct EditorScreen {
     go: Option<Go>,
     /// Captions, proxies, stabilising, tracking and reversing.
     analysis: super::analysis_panels::AnalysisPanels,
+    /// The Source monitor beside the Program monitor, while a file is open in it.
+    source: super::source_monitor::SourceMonitor,
     /// The Audio Track Mixer, a tab of the right panel (`mixer_tab` when it shows).
     mixer: super::mixer::Mixer,
     mixer_tab: bool,
@@ -91,7 +93,7 @@ impl EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
-            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
+            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
             render_cache: Default::default(),
         }
@@ -118,6 +120,16 @@ impl EditorScreen {
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
+        if scene.name == "source" {
+            // The first video open in the Source monitor, its 2–6 s marked, shown at 3 s.
+            let p = self.editor.project();
+            if let Some(media) = p.media.iter().find(|m| m.kind == editor_core::MediaKind::Video).map(|m| m.id) {
+                self.editor.edit("Demo", |p| { p.set_source_in(media, Some(Time::seconds(2.0)))?; p.set_source_out(media, Some(Time::seconds(6.0))) });
+                self.source.open(&self.editor, media);
+                let p = self.editor.project().clone();
+                self.source.seek(&p, Time::seconds(3.0));
+            }
+        }
         if self.analysis.tab.is_some() { self.layout.right_open = true; }
         if scene.mixer {
             self.mixer.set_up_demo(&mut self.editor);
@@ -296,6 +308,17 @@ impl EditorScreen {
                     let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
                     let frame = self.preview.ui(&mut program, &mut self.editor, frames);
                     self.analysis.preview_overlay(&mut program, &self.editor, frame);
+                } else if self.source.is_open() {
+                    // As Premiere: the Source monitor on the left, the Program monitor on the right.
+                    let split = rect.left() + rect.width() / 2.0;
+                    let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
+                        egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
+                    ui.painter().vline(split - 0.5, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
+                    let mut source = ui.new_child(egui::UiBuilder::new().max_rect(left));
+                    self.source.ui(&mut source, left, &mut self.editor, frames, &self.preview.proxies);
+                    let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
+                    let frame = self.preview.ui(&mut program, &mut self.editor, frames);
+                    self.analysis.preview_overlay(&mut program, &self.editor, frame);
                 } else {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     let frame = self.preview.ui(&mut child, &mut self.editor, frames);
@@ -304,6 +327,7 @@ impl EditorScreen {
                 ui.advance_cursor_after_rect(rect);
             });
 
+        for mode in std::mem::take(&mut self.source.asks) { self.source_edit(mode); }
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         self.speed_window(ctx);
@@ -359,7 +383,10 @@ impl EditorScreen {
         }
         if close { self.layout.left_open = false; }
         match self.left_tab {
-            LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); },
+            LeftTab::Project => {
+                if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); }
+                if let Some(id) = self.bin.opened.take() { self.source.open(&self.editor, id); }
+            }
             LeftTab::Effects => if effects::ui(ui, &mut self.editor) { self.layout.right_open = true; },
         }
     }
@@ -503,6 +530,42 @@ impl EditorScreen {
 
     // MARK: Commands
 
+    /// The Source monitor is open and was clicked last: I, O, Space and the arrows are its.
+    fn source_has_keys(&self) -> bool { self.source.is_open() && self.source.focused }
+
+    /// A key meant for the Source monitor; false for the others.
+    fn source_key(&mut self, a: Action) -> bool {
+        use Action::*;
+        let p = self.editor.project().clone();
+        match a {
+            MarkIn => self.source.mark_in(&mut self.editor),
+            MarkOut => self.source.mark_out(&mut self.editor),
+            ClearInOut => self.source.clear_marks(&mut self.editor),
+            PlayPause => self.source.toggle_play(&p),
+            FrameBack => self.source.step(&p, -1),
+            FrameForward => self.source.step(&p, 1),
+            GoToStart => self.source.go_to_end(&p, false),
+            GoToEnd => self.source.go_to_end(&p, true),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Insert or Overwrite from the Source monitor onto the patched tracks; the playhead goes to the end of what was
+    /// placed, as in Premiere.
+    fn source_edit(&mut self, mode: editor_core::SourceEditMode) {
+        let Some(media) = self.source.media() else { return };
+        let targets = self.timeline.targets.clone();
+        let playhead = self.editor.playhead();
+        let mut placed = None;
+        self.editor.edit(mode.title(), |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets)
+            .map(|c| placed = c.first().map(|c| (c.id, c.end()))));
+        if let Some((id, end)) = placed {
+            super::multi_select::select_only(&mut self.editor, id);
+            self.editor.seek(end);
+        }
+    }
+
     /// Whether an action can be used now.
     fn can(&self, a: Action) -> bool {
         use Action::*;
@@ -525,7 +588,10 @@ impl EditorScreen {
             AddTransition => self.nearest_cut(TrackKind::Video).is_some(),
             AddAudioTransition => self.nearest_cut(TrackKind::Audio).is_some(),
             NextMarker | PreviousMarker => !p.markers.is_empty(),
+            MarkIn | MarkOut | ClearInOut | PlayPause | FrameBack | FrameForward | GoToStart | GoToEnd if self.source_has_keys() => true,
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
+            Lift | Extract => p.marked_range().is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
@@ -555,6 +621,7 @@ impl EditorScreen {
     /// Carries out an action (from a menu, a button, a key or a right-click menu).
     fn run(&mut self, a: Action, ctx: &egui::Context) {
         use Action::*;
+        if self.source_has_keys() && self.source_key(a) { return; }
         let e = &mut self.editor;
         let playhead = e.playhead();
         match a {
@@ -693,6 +760,17 @@ impl EditorScreen {
                 if a == Stabilize || a == TrackObject { self.color.active = false; self.mixer_tab = false; }
                 if matches!(a, AutoCaptions | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies) { self.mixer_tab = false; }
                 if self.analysis.run(a, &mut self.editor, ctx) { self.layout.right_open = true; }
+            }
+            InsertSource => self.source_edit(editor_core::SourceEditMode::Insert),
+            OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite),
+            Lift | Extract => {
+                let tracks = self.timeline.targets.targeted(self.editor.project());
+                if a == Lift {
+                    self.editor.edit("Lift", |p| p.lift(Some(&tracks)).map(|_| ()));
+                } else if self.editor.edit("Extract", |p| p.extract(Some(&tracks)).map(|_| ())) {
+                    // As Premiere: the playhead goes to where the gap closed.
+                    if let Some(i) = self.editor.project().in_point { self.editor.seek(i); }
+                }
             }
         }
     }

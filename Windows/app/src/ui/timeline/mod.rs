@@ -135,6 +135,8 @@ pub struct Timeline {
     last_rows: Vec<Row>,
     /// Commands chosen in its menus (or a double-click) for the editor screen to carry out.
     pub asks: Vec<Action>,
+    /// Where the Source monitor's clips go, and which tracks Lift and Extract take from (the headers' toggles).
+    pub targets: super::source_monitor::Targets,
     /// A clip was double-clicked: its Effect Controls should show.
     pub wants_controls: bool,
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
@@ -154,7 +156,7 @@ impl Default for Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
+            last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
@@ -682,7 +684,8 @@ impl Timeline {
     /// Media dragged from the bin and let go over a track.
     fn drop_target(&mut self, ui: &egui::Ui, response: &egui::Response, editor: &mut Editor, rows: &[Row], areas: Areas) {
         let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else { return };
-        if response.dnd_hover_payload::<MediaDrag>().is_some() && areas.lanes.contains(pos) {
+        let from_source = response.dnd_hover_payload::<super::source_monitor::SourceDrag>().is_some();
+        if (from_source || response.dnd_hover_payload::<MediaDrag>().is_some()) && areas.lanes.contains(pos) {
             let x = pos.x;
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
@@ -694,6 +697,17 @@ impl Timeline {
             let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
             let time = rate.snap(self.view.time(pos.x)).max(Time::ZERO);
             editor.place_media(payload.0, track, Some(time));
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::source_monitor::SourceDrag>() {
+            if !areas.lanes.contains(pos) { return; }
+            let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
+            let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
+            // Ctrl held: Insert, pushing what follows later; else Overwrite, as in Premiere.
+            let mode = if ui.input(|i| i.modifiers.ctrl) { editor_core::SourceEditMode::Insert } else { editor_core::SourceEditMode::Overwrite };
+            let targets = self.targets.clone();
+            let mut placed = None;
+            editor.edit(mode.title(), |p| super::source_monitor::source_drop(p, *drag, track, time, mode, &targets).map(|c| placed = c.first().map(|c| c.id)));
+            if let Some(id) = placed { multi_select::select_only(editor, id); }
         }
     }
 
@@ -813,9 +827,17 @@ impl Timeline {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(band.shrink2(egui::vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
             child.spacing_mut().item_spacing.x = 4.0;
+            // Source patching: the lit track is where the Source monitor's picture (or sound) goes.
+            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
             let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            child.label(egui::RichText::new(icon).size(theme::ICON_SIZE).color(theme::TEXT_DIM));
-            badge(&mut child, &track.name, draw::badge_colour(track.kind, audio));
+            let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
+            if widgets::toggle(&mut child, icon, &label, patched, 18.0).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            // Targeting: Lift and Extract take from the tracks whose badge is lit.
+            let targeted = self.targets.is_targeted(track.id);
+            let colour = draw::badge_colour(track.kind, audio);
+            let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
+            let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
+            if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let size = 18.0;
@@ -854,16 +876,17 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
 }
 
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").
-fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) {
+fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response {
     let font = egui::FontId::monospace(11.0);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
     job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
     let size = egui::vec2(galley.size().x + 10.0, 17.0);
-    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     ui.painter().rect_filled(rect, 2, colour);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    r
 }
 
 #[cfg(test)]
