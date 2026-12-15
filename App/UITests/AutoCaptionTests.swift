@@ -26,11 +26,20 @@ final class AutoCaptionTests: XCTestCase {
 
         let app = openDemoCaptions()
         let source = app.buttons["captions.source"]
+        let listen = app.buttons["captions.listen"]
         let language = app.buttons["Spoken language"]
         let generate = app.buttons["Generate captions"]
         XCTAssertEqual(source.value as? String, "Timeline audio")
         XCTAssertTrue(language.exists)
         XCTAssertTrue(generate.isEnabled)
+        listen.tap()
+        let mix = app.buttons["Full mix"]
+        XCTAssertTrue(mix.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Automatic"].isEnabled)
+        capture("Caption audio track choices", in: app)
+        mix.tap()
+        XCTAssertEqual(listen.value as? String, "Full mix")
+
         source.tap()
         let detect = app.buttons["Detect speakers"]
         XCTAssertTrue(detect.waitForExistence(timeout: 5))
@@ -39,6 +48,7 @@ final class AutoCaptionTests: XCTestCase {
 
         app.buttons["Labelled transcript"].tap()
         XCTAssertTrue(language.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(listen.exists)
         XCTAssertEqual(source.value as? String, "Labelled transcript")
         capture("Captions from a labelled transcript", in: app)
 
@@ -51,6 +61,7 @@ final class AutoCaptionTests: XCTestCase {
         source.tap()
         app.buttons["Timeline audio"].tap()
         XCTAssertTrue(language.waitForExistence(timeout: 5))
+        XCTAssertEqual(listen.value as? String, "Full mix")
         XCTAssertTrue(generate.isEnabled)
         app.buttons["Close"].tap()
     }
