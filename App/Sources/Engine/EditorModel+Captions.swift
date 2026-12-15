@@ -130,7 +130,14 @@ extension EditorModel {
             message = warning + " Open Auto captions and choose Timeline audio to listen again."
             return false
         }
-        let words = Project.captionWords(timelineTranscript)
+        let spoken = timelineTranscript
+        do {
+            try transcripts.checkCurrent(Set(spoken.map(\.mediaID)))
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+        let words = Project.captionWords(spoken)
         guard !words.isEmpty else {
             message = untranscribedMedia.isEmpty ? "No speech was found on the timeline."
                 : "Transcribe the timeline first (Text panel), then make captions from it."

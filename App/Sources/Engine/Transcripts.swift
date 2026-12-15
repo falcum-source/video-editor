@@ -29,13 +29,19 @@ final class TranscriptStore: ObservableObject {
     /// Keeps a transcript (replacing the one the file had).
     func save(_ transcript: Transcript) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try transcript.encoded().write(to: file(transcript.mediaID), options: .atomic)
+        let data = try transcript.encoded()
+        _ = try checkedOriginal(transcript.mediaID)
+        try data.write(to: file(transcript.mediaID), options: .atomic)
         all[transcript.mediaID] = transcript
+    }
+
+    func checkCurrent(_ mediaIDs: Set<UUID>) throws {
+        for id in mediaIDs { _ = try checkedOriginal(id) }
     }
 
     private struct StaleTranscript: LocalizedError {
         var errorDescription: String? {
-            "A saved transcript changed or couldn’t be read. Reopen the project before detecting speakers again."
+            "A saved transcript changed or couldn’t be read. Reopen the project before editing the transcript again."
         }
     }
 

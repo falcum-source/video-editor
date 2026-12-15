@@ -20,6 +20,7 @@ struct TranscriptPanel: View {
     @State private var jumpToFirstMatch = false
     @State private var matches: [ClosedRange<Int>] = []
     @State private var match = 0
+    @State private var removal: TranscriptRemoval?
     @State private var correcting = false
     @State private var speaker: Int?
     @State private var replacement = ""
@@ -143,6 +144,11 @@ struct TranscriptPanel: View {
         .onChange(of: censor) { _, shown in
             if shown { changedCensoredAudio = false }
         }
+        .sheet(item: $removal) { preview in
+            TranscriptRemovalPanel(model: model, store: store, preview: preview)
+                .presentationDetents([.height(430), .large])
+                .presentationCornerRadius(18)
+        }
         .sheet(isPresented: $cleanup) {
             let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
             TranscriptCleanup(model: model, language: code)
@@ -237,7 +243,7 @@ struct TranscriptPanel: View {
         query = ""
         jumpToFirstMatch = false
         let next = await Task.detached(priority: .userInitiated) {
-            let words = snapshot.source == nil ? snapshot.project.timelineWords(snapshot.files) : []
+            let words = snapshot.source == nil ? TimelineSpeech.words(snapshot.project, files: snapshot.files) : []
             return TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
                                       rate: snapshot.project.settings.frameRate)
         }.value
@@ -274,6 +280,13 @@ struct TranscriptPanel: View {
                     .padding(.horizontal, 8).frame(minHeight: 44)
                     .background(card, in: .rect(cornerRadius: 5))
                 if !query.isEmpty {
+                    if source == nil, !matches.isEmpty {
+                        Button {
+                            review(doc, runs: matches, term: query, ripple: true)
+                        } label: {
+                            Image(systemName: "checklist").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Review matches")
+                    }
                     Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
                     ForEach([-1, 1], id: \.self) { step in
                         Button {
@@ -313,6 +326,14 @@ struct TranscriptPanel: View {
         }
     }
 
+    private func review(_ doc: TranscriptDocument, runs: [ClosedRange<Int>], term: String?, ripple: Bool) {
+        guard source == nil, !runs.isEmpty, document?.id == doc.id, documentInput == input,
+              model.isOpen, !model.isDragging, !progress.isRunning else { return }
+        model.player.pause()
+        removal = TranscriptRemoval(project: model.project, path: model.timelinePath, files: store.all,
+                                    words: doc.timeline, selections: runs, query: term, ripple: ripple)
+    }
+
     private func jump(_ index: Int, in doc: TranscriptDocument) {
         guard !matches.isEmpty, document?.id == doc.id, documentInput == input else { return }
         jumpToFirstMatch = false
@@ -334,9 +355,9 @@ struct TranscriptPanel: View {
                 Button("Insert") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .insert) } }
                 Button("Overwrite") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .overwrite) } }
             } else {
-                Button("Lift") { edit(run, in: doc) { model.liftTranscriptRange(run) } }
+                Button("Lift") { review(doc, runs: [run], term: nil, ripple: false) }
                     .accessibilityHint("Leaves a gap across unlocked tracks.")
-                Button("Delete", role: .destructive) { edit(run, in: doc) { model.deleteTranscriptRange(run) } }
+                Button("Delete", role: .destructive) { review(doc, runs: [run], term: nil, ripple: true) }
                     .accessibilityHint("Closes the gap across unlocked tracks.")
             }
             Menu {
@@ -408,6 +429,7 @@ struct TranscriptPanel: View {
                 } else {
                     model.correctTranscriptWord(mediaID: word.mediaID, index: word.index, to: replacement)
                 }
+                showError()
             }
             .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
@@ -442,6 +464,7 @@ struct TranscriptPanel: View {
         } else {
             model.assignTimelineSpeaker(change.run, speaker: change.index)
         }
+        showError()
     }
 
     // The engine resolves word indices against the live timeline, even for an already open menu.

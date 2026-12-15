@@ -33,6 +33,31 @@ final class TranscriptPanelTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testReviewPhraseWithoutDeletingUncheckedWords() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let search = app.textFields["Find words"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("you hear\n")
+        let review = app.buttons["Review matches"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        let hit = app.buttons["transcript.match.1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete selected"].isEnabled)
+        hit.tap()
+        XCTAssertTrue(app.buttons["Delete selected"].isEnabled)
+        app.buttons["Leave gaps"].tap()
+        XCTAssertTrue(app.buttons["Lift selected"].exists)
+        capture(app, "Review phrase cuts and timing")
+        hit.tap()
+        XCTAssertFalse(app.buttons["Lift selected"].isEnabled)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["2 selected"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCorrectSpeakerForSelectedParagraph() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

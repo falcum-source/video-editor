@@ -85,6 +85,36 @@ final class AutoCaptionTests: XCTestCase {
         app.buttons["Close"].tap()
     }
 
+    #if DEBUG
+    @MainActor
+    func testGeneratingTheSameTranscriptTwiceKeepsTheOriginal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demoSpeakers"]
+        app.launch()
+        let button = app.buttons["Auto captions"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        func generate() {
+            button.tap()
+            app.buttons["captions.source"].tap()
+            app.buttons["Labelled transcript"].tap()
+            app.buttons["Generate captions"].tap()
+        }
+        generate()
+        XCTAssertTrue(app.buttons["Generate captions"].waitForNonExistence(timeout: 5))
+        generate()
+        let keep = app.buttons["Keep existing tracks visible"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        capture("Review repeated caption generation", in: app)
+        keep.tap()
+        let alert = app.alerts["Captions unavailable"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'already exist'")).firstMatch.exists)
+        alert.buttons["OK"].tap()
+    }
+    #endif
+
     @MainActor
     func testDemoCaptionStylesBeforeAskingForSpeechAccess() {
         let device = XCUIDevice.shared
