@@ -131,6 +131,13 @@ public struct RemapPiece: Hashable, Sendable {
     public var hold: Bool
     /// `source` is in the reversed copy of the file.
     public var reversedFile: Bool
+
+    public init(timeline: TimeRange, source: TimeRange, hold: Bool, reversedFile: Bool) {
+        self.timeline = timeline
+        self.source = source
+        self.hold = hold
+        self.reversedFile = reversedFile
+    }
 }
 
 extension Clip {

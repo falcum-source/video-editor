@@ -30,8 +30,10 @@ final class ProxyEngineTests: XCTestCase {
         let source = root.appendingPathComponent("big.mov")
         try await SampleMedia.makeVideo(at: source, width: 2560, height: 1440, seconds: 2, fps: 30, color: SampleMedia.demoRed)
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
-        let traits = try XCTUnwrap(await ProxyMaker.traits(of: track))
+        let trackFound = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(trackFound)
+        let traitsFound = await ProxyMaker.traits(of: track)
+        let traits = try XCTUnwrap(traitsFound)
         XCTAssertEqual(traits.width, 2560)
         XCTAssertEqual(traits.codec, .h264)
         XCTAssertTrue(ProxyPolicy.wantsProxy(traits, mode: .auto))
@@ -41,7 +43,8 @@ final class ProxyEngineTests: XCTestCase {
         try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, traits: traits,
                             longSide: ProxyPolicy.longSide, to: proxyURL, flag: JobFlag()) { _ in }
         let proxy = AVURLAsset(url: proxyURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let proxyTrack = try XCTUnwrap(try await proxy.loadTracks(withMediaType: .video).first)
+        let proxyTrackFound = try await proxy.loadTracks(withMediaType: .video).first
+        let proxyTrack = try XCTUnwrap(proxyTrackFound)
         let (size, proxyRange) = try await proxyTrack.load(.naturalSize, .timeRange)
         XCTAssertEqual(size, CGSize(width: 1280, height: 720))
         XCTAssertEqual(proxyRange.start.seconds, range.start.seconds, accuracy: 0.0001)
@@ -58,8 +61,10 @@ final class ProxyEngineTests: XCTestCase {
         let source = root.appendingPathComponent("big.mov")
         try await SampleMedia.makeVideo(at: source, width: 2560, height: 1440, seconds: 1, fps: 30, color: SampleMedia.demoBlue)
         let asset = AVURLAsset(url: source)
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
-        let traits = try XCTUnwrap(await ProxyMaker.traits(of: track))
+        let trackFound = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(trackFound)
+        let traitsFound = await ProxyMaker.traits(of: track)
+        let traits = try XCTUnwrap(traitsFound)
         let (transform, range) = try await track.load(.preferredTransform, .timeRange)
         let flag = JobFlag()
         flag.cancel()
