@@ -678,6 +678,7 @@ extension Project {
             }
         }
         out += linkProblems()
+        out += mixerProblems()
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         return out
     }

@@ -423,7 +423,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<39, using: &dice) {
+                    switch Int.random(in: 0..<46, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -610,6 +610,31 @@ final class RandomEditTests: XCTestCase {
                                 try p.setLUTIntensityKeyframing(Bool.random(using: &dice), of: clip.id, at: time)
                             } else {
                                 try p.setLUTIntensity(Double.random(in: -1...2, using: &dice), of: clip.id, at: time)
+                            }
+                        }
+                    case 43:
+                        // The mixer: faders, pan, master (sometimes not a number), mute and solo.
+                        let track = p.tracks.randomElement(using: &dice)!
+                        let v = Int.random(in: 0..<8, using: &dice) == 0 ? .nan : Double.random(in: -1...6, using: &dice)
+                        switch Int.random(in: 0..<5, using: &dice) {
+                        case 0: try p.setTrackVolume(track.id, to: v)
+                        case 1: try p.setTrackPan(track.id, to: v)
+                        case 2: try p.setMasterVolume(v)
+                        case 3: try p.setTrackMuted(track.id, Bool.random(using: &dice))
+                        default: try p.setTrackSolo(track.id, Bool.random(using: &dice), exclusive: Bool.random(using: &dice))
+                        }
+                    case 44:
+                        // Normalising a clip's loudness.
+                        if let clip { try p.changeClipGain(clip.id, by: Double.random(in: -30...30, using: &dice)) }
+                    case 45:
+                        // Noise reduction with a learned profile.
+                        if let clip {
+                            if let effect = clip.audioEffects.first(where: { $0.kind == .denoise }) {
+                                let profile = NoiseProfile(sampleRate: 48_000, frameSize: 8,
+                                                           power: (0..<5).map { _ in Float.random(in: 0...1, using: &dice) })
+                                try p.setNoiseProfile(Bool.random(using: &dice) ? profile : nil, of: effect.id, in: clip.id)
+                            } else {
+                                try p.addAudioEffect([.denoise, .deEss, .deHum].randomElement(using: &dice)!, to: clip.id)
                             }
                         }
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
