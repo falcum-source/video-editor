@@ -285,6 +285,26 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   Until then the old way still works (`EditorModel.initialEditor(demo:)`, `model.store.projects`,
   `EditorModel(project:store:)`).
 
+- The list on `EditorModel` (EditorModel+ProjectHome.swift), for any project on the device, open or not:
+  `projectModifiedDate(_ id:) -> Date?` (the summary's `modified`), `duplicateProject(_ id:) async throws -> Project`
+  (saves this model's project first when it is the one copied; returns the copy, not opened) and
+  `projectThumbnail(_ id:size:) async -> UIImage?` (`thumbnail.jpg` shrunk to `size` in points off the main thread;
+  without one, the first video or picture clip's frame, also for a closed project).
+
+## Importing other editors' projects (Core: Import/; engine: EditorModel+Import.swift, EditorModel+ProjectImport.swift)
+```swift
+@MainActor func previewProjectImport(from url: URL, frameRate: FrameRate?) async throws -> ImportedProject
+@MainActor func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String]
+@MainActor func relink(mediaID: UUID, to url: URL) async -> [String]?   // one file; nil with `message` set
+```
+- `previewProjectImport` reads the file (security-scoped is fine; an `.fcpxmld` folder's `Info.fcpxml`) and parses
+  it off the main thread; nothing is saved. `frameRate` only counts for an EDL. Errors are `EditorCore.ImportError`.
+- `relinkMatchingFiles` searches the folder and the folders in it (8 deep, at most 50 000 files) for each media
+  id's file name, ignoring case and, when the full name isn't there, the extension; it keeps the folder's access
+  open while it relinks each match through `relink(mediaID:to:)` (which copies the file into the project). It
+  returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
+  matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
+
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
 ```swift
