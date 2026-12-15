@@ -355,6 +355,18 @@ impl<'a> Drawer<'a> {
     }
 }
 
+/// For the preview: the whole frame at `t` drawn on the card exactly as the export draws it, `width` × `height`,
+/// with the pictures `media` gives. Returns the renderer's 8-bit frame (Rec. 709, `Rgba8Unorm`), which it draws
+/// into again next time: show it directly, or read it back with `GpuRenderer::read_rgba`.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // for the preview's Program monitor (ui/program.rs, on claude/win-gpu-decode)
+pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline: &Timeline, folder: &Path, luts: LutLibrary,
+                             width: u32, height: u32, frame: Time, t: Time, media: &mut dyn Media) -> wgpu::Texture {
+    let mut drawer = Drawer::new(project, folder, width, height, frame);
+    drawer.luts = luts;
+    drawer.gpu_frame(gpu, timeline, t, media)
+}
+
 /// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
 /// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor.
 fn export_gpu() -> Option<GpuRenderer> {

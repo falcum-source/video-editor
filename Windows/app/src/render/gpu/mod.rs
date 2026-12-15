@@ -227,6 +227,11 @@ impl GpuRenderer {
         for px in out.as_chunks_mut::<4>().0 { px.swap(0, 2); }
     }
 
+    /// A frame (from `render_frame`) read back as RGBA (opaque frames: straight and premultiplied are the same).
+    pub fn read_rgba(&mut self, frame: &wgpu::Texture, out: &mut Vec<u8>) {
+        *out = self.engine.read_texture(frame, 4);
+    }
+
     /// A frame (from `render_frame`) as the encoder's NV12 (BT.709 video range, as `export::picture::to_nv12`),
     /// worked out on the card and read back. Width and height must be even. Waits for it.
     pub fn read_nv12(&mut self, frame: &wgpu::Texture, out: &mut Vec<u8>) {
