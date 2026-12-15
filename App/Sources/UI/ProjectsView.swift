@@ -21,11 +21,12 @@ struct ProjectsView: View {
     }
 
     var body: some View {
+        let lastID = session.lastProjectID
         NavigationStack {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
                     ForEach(store.summaries) { project in
-                        card(project)
+                        card(project, lastOpened: project.id == lastID)
                     }
                 }
                 .padding()
@@ -114,17 +115,25 @@ struct ProjectsView: View {
         } catch { problem = error.localizedDescription }
     }
 
-    private func card(_ project: ProjectSummary) -> some View {
+    private func card(_ project: ProjectSummary, lastOpened: Bool) -> some View {
         let settings = project.settings
         let duration = settings.frameRate.timecode(project.duration)
         let modified = project.modified.formatted(date: .abbreviated, time: .omitted)
         let rate = settings.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))
         let clips = project.clipCount == 1 ? "1 clip" : "\(project.clipCount) clips"
+        let details: [String?] = [lastOpened ? "Last opened" : nil, duration, modified, clips,
+                                  "\(settings.width) by \(settings.height)", "\(rate) fps"]
         return VStack(spacing: 0) {
             Button { open(project.id) } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     ProjectCover(model: library, project: project)
                         .frame(height: 110)
+                        .overlay(alignment: .topLeading) {
+                            if lastOpened {
+                                Text("Last opened").font(.caption2.weight(.semibold))
+                                    .padding(5).background(.black.opacity(0.75))
+                            }
+                        }
                         .overlay(alignment: .bottomTrailing) {
                             Text(duration).font(.caption.monospacedDigit())
                                 .padding(5).background(.black.opacity(0.75))
@@ -135,7 +144,7 @@ struct ProjectsView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open \(project.name)")
-            .accessibilityValue("\(duration), \(modified), \(clips), \(settings.width) by \(settings.height), \(rate) fps")
+            .accessibilityValue(details.compactMap { $0 }.joined(separator: ", "))
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(modified)
