@@ -1,0 +1,365 @@
+import XCTest
+@testable import EditorCore
+
+func s(_ seconds: Double) -> Time { Time(seconds: seconds) }
+
+func makeProject() -> (Project, video: UUID, audio: UUID, image: UUID, v1: UUID, a1: UUID) {
+    var p = Project(name: "Test")
+    let video = MediaItem(name: "clip", kind: .video, fileName: "clip.mov", duration: s(10), width: 1920, height: 1080,
+                          frameRate: .fps30, hasAudio: true)
+    let audio = MediaItem(name: "song", kind: .audio, fileName: "song.m4a", duration: s(60), hasAudio: true)
+    let image = MediaItem(name: "photo", kind: .image, fileName: "photo.jpg", duration: .zero, width: 4000, height: 3000)
+    p.media = [video, audio, image]
+    return (p, video.id, audio.id, image.id, p.tracks[0].id, p.tracks[1].id)
+}
+
+final class TimeTests: XCTestCase {
+    func testFramesAreExact() {
+        for rate in [FrameRate.fps24, .fps25, .fps30, .fps50, .fps60, .ntsc24, .ntsc30, .ntsc60] {
+            XCTAssertEqual(rate.frame.flicks * rate.numerator, Time.perSecond * rate.denominator)
+        }
+        XCTAssertEqual(FrameRate.fps30.time(ofFrame: 30), s(1))
+        XCTAssertEqual(FrameRate.ntsc30.time(ofFrame: 30000), s(1001))
+    }
+
+    func testSnapAndTimecode() {
+        let r = FrameRate.fps30
+        XCTAssertEqual(r.snap(s(0.51)), r.time(ofFrame: 15))
+        XCTAssertEqual(r.floor(s(0.99)), r.time(ofFrame: 29))
+        XCTAssertEqual(r.ceil(s(0.01)), r.time(ofFrame: 1))
+        XCTAssertEqual(r.timecode(s(3723.5)), "01:02:03:15")
+    }
+
+    func testCodableIsOneNumber() throws {
+        let data = try JSONEncoder().encode([s(1)])
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "[705600000]")
+        XCTAssertEqual(try JSONDecoder().decode([Time].self, from: data), [s(1)])
+    }
+}
+
+final class EditTests: XCTestCase {
+    func testAppendAndWrongTrack() throws {
+        var (p, video, audio, image, v1, a1) = makeProject()
+        try p.append(media: video, toTrack: v1)
+        let still = try p.append(media: image, toTrack: v1)
+        XCTAssertEqual(still.start, s(10))
+        XCTAssertEqual(still.duration, Project.stillDuration)
+        XCTAssertThrowsError(try p.append(media: audio, toTrack: v1)) { XCTAssertEqual($0 as? EditError, .wrongTrackKind) }
+        try p.append(media: audio, toTrack: a1)
+        XCTAssertEqual(p.duration, s(60))
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testSplit() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.append(media: video, toTrack: v1)
+        let halves = try p.split(clip.id, at: s(4))
+        let left = p.clip(halves.left)!, right = p.clip(halves.right)!
+        XCTAssertEqual(left.id, clip.id)
+        XCTAssertEqual(left.range, TimeRange(start: .zero, duration: s(4)))
+        XCTAssertEqual(right.range, TimeRange(start: s(4), duration: s(6)))
+        XCTAssertEqual(right.sourceStart, s(4))
+        XCTAssertThrowsError(try p.split(clip.id, at: s(4)))
+        XCTAssertThrowsError(try p.split(clip.id, at: .zero))
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testSplitKeepsSourceWithSpeed() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.append(media: video, toTrack: v1)
+        XCTAssertEqual(try p.setSpeed(clip.id, 2).duration, s(5))
+        let halves = try p.split(clip.id, at: s(2))
+        XCTAssertEqual(p.clip(halves.right)!.sourceStart, s(4))
+        XCTAssertEqual(p.clip(halves.right)!.sourceDuration, s(6))
+    }
+
+    func testTrimStopsAtMediaAndNeighbours() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let b = try p.append(media: video, toTrack: v1)
+        // The second clip's left edge: in by 2 s, then out again as far as it goes (the first clip is in the way).
+        XCTAssertEqual(try p.trimStart(b.id, to: s(12)).sourceStart, s(2))
+        XCTAssertEqual(try p.trimStart(b.id, to: s(0)).start, s(10))
+        // The first clip's right edge can't pass its media's end or the next clip.
+        XCTAssertEqual(try p.trimEnd(a.id, to: s(6)).duration, s(6))
+        XCTAssertEqual(try p.trimEnd(a.id, to: s(30)).end, s(10))
+        // Never shorter than a frame.
+        XCTAssertEqual(try p.trimEnd(a.id, to: s(-5)).duration, FrameRate.fps30.frame)
+        XCTAssertEqual(try p.trimStart(b.id, to: s(99)).duration, FrameRate.fps30.frame)
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testTrimStartStopsAtMediaStart() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.insert(media: video, inTrack: v1, at: s(20))
+        try p.trimStart(a.id, to: s(23))
+        let back = try p.trimStart(a.id, to: s(5))
+        XCTAssertEqual(back.start, s(20))
+        XCTAssertEqual(back.sourceStart, .zero)
+        XCTAssertEqual(back.duration, s(10))
+    }
+
+    func testRippleTrimAndDelete() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let b = try p.append(media: video, toTrack: v1)
+        let c = try p.append(media: video, toTrack: v1)
+        try p.trimEnd(a.id, to: s(4), ripple: true)
+        XCTAssertEqual(p.clip(b.id)!.start, s(4))
+        XCTAssertEqual(p.clip(c.id)!.start, s(14))
+        try p.remove(b.id, ripple: true)
+        XCTAssertEqual(p.clip(c.id)!.start, s(4))
+        try p.remove(a.id)
+        XCTAssertEqual(p.clip(c.id)!.start, s(4))
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testMoveFindsNearestFreeSpace() throws {
+        var (p, video, _, image, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)            // 0–10
+        let b = try p.insert(media: video, inTrack: v1, at: s(13)) // 13–23: a 3 s gap before it
+        let still = try p.append(media: image, toTrack: v1)        // 23–28
+        // Dropped on top of the first clip: the 5 s picture doesn't fit the 3 s gap, so it goes after the last clip
+        // or before... the nearest free start is the end again.
+        XCTAssertEqual(try p.move(still.id, toTrack: v1, start: s(2)).start, s(23))
+        try p.trimEnd(still.id, to: s(25))                         // now 2 s long: it fits the gap
+        XCTAssertEqual(try p.move(still.id, toTrack: v1, start: s(9)).start, s(10))
+        XCTAssertEqual(try p.move(still.id, toTrack: v1, start: s(12.5)).start, s(11))
+        let v2 = p.addTrack(.video)
+        XCTAssertEqual(try p.move(still.id, toTrack: v2, start: s(3)).start, s(3))
+        XCTAssertEqual(p.tracks.map(\.name), ["V1", "V2", "A1"])
+        XCTAssertNotNil(p.clip(a.id)); XCTAssertNotNil(p.clip(b.id))
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testInsertRippleAndOverwrite() throws {
+        var (p, video, _, image, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let still = try p.insert(media: image, inTrack: v1, at: s(4), mode: .ripple)
+        XCTAssertEqual(p.tracks[0].clips.map(\.start), [.zero, s(4), s(9)])
+        XCTAssertEqual(p.tracks[0].clips[2].sourceStart, s(4))
+        XCTAssertEqual(p.clip(a.id)!.duration, s(4))
+        XCTAssertEqual(p.problems(), [])
+
+        // Overwrite across the picture's end and into the last piece.
+        try p.insert(media: image, inTrack: v1, at: s(8), mode: .overwrite)
+        XCTAssertEqual(p.tracks[0].clips.map(\.start), [.zero, s(4), s(8), s(13)])
+        XCTAssertEqual(p.clip(still.id)!.duration, s(4))
+        XCTAssertEqual(p.tracks[0].clips[3].sourceStart, s(8))
+        XCTAssertEqual(p.problems(), [])
+
+        // Overwrite in the middle of one clip cuts it in two.
+        var (q, video2, _, image2, w1, _) = makeProject()
+        try q.append(media: video2, toTrack: w1)
+        try q.insert(media: image2, inTrack: w1, at: s(2), mode: .overwrite)
+        XCTAssertEqual(q.tracks[0].clips.map(\.range.end), [s(2), s(7), s(10)])
+        XCTAssertEqual(q.problems(), [])
+    }
+
+    func testSpeedMakesRoom() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let b = try p.append(media: video, toTrack: v1)
+        XCTAssertEqual(try p.setSpeed(a.id, 0.5).duration, s(20))
+        XCTAssertEqual(p.clip(b.id)!.start, s(20))
+        XCTAssertEqual(try p.setSpeed(a.id, 1000).speed, 20)
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testAdjustCannotMoveTheClip() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        try p.adjust(a.id) { $0.volume = 9; $0.opacity = -1; $0.start = s(50); $0.transform.x = 0.25 }
+        let now = p.clip(a.id)!
+        XCTAssertEqual(now.volume, 4); XCTAssertEqual(now.opacity, 0)
+        XCTAssertEqual(now.start, .zero); XCTAssertEqual(now.transform.x, 0.25)
+    }
+
+    func testLockedTrack() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        p.tracks[0].locked = true
+        XCTAssertThrowsError(try p.remove(a.id)) { XCTAssertEqual($0 as? EditError, .trackLocked) }
+        XCTAssertThrowsError(try p.split(a.id, at: s(1)))
+        XCTAssertThrowsError(try p.removeTrack(v1)) { XCTAssertEqual($0 as? EditError, .lastTrack) }
+    }
+
+    func testSnap() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let points = p.snapPoints(extra: [s(3)])
+        XCTAssertEqual(points, [.zero, s(3), s(10)])
+        XCTAssertEqual(Project.snap(s(9.8), to: points, tolerance: s(0.25)), s(10))
+        XCTAssertEqual(Project.snap(s(3.1), to: points, tolerance: s(0.25)), s(3))
+        XCTAssertNil(Project.snap(s(6), to: points, tolerance: s(0.25)))
+        XCTAssertEqual(p.snapPoints(ignoring: a.id), [.zero])
+    }
+
+    func testNtscProjectStaysOnGrid() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .ntsc30
+        let a = try p.append(media: video, toTrack: v1)
+        let halves = try p.split(a.id, at: s(3.3333))
+        try p.trimEnd(halves.right, to: s(7.7777))
+        try p.setSpeed(halves.left, 1.37)
+        XCTAssertEqual(p.problems(), [])
+    }
+}
+
+final class HistoryTests: XCTestCase {
+    func testUndoRedo() throws {
+        let (p, video, _, _, v1, _) = makeProject()
+        var h = History(p)
+        let clip = try h.perform("Add") { try $0.append(media: video, toTrack: v1) }
+        try h.perform("Split") { _ = try $0.split(clip.id, at: s(5)) }
+        XCTAssertEqual(h.project.tracks[0].clips.count, 2)
+        XCTAssertEqual(h.undoName, "Split")
+        XCTAssertTrue(h.undo())
+        XCTAssertEqual(h.project.tracks[0].clips.count, 1)
+        XCTAssertEqual(h.redoName, "Split")
+        XCTAssertTrue(h.redo())
+        XCTAssertEqual(h.project.tracks[0].clips.count, 2)
+        h.undo(); h.undo()
+        XCTAssertEqual(h.project, p)
+        XCTAssertFalse(h.undo())
+    }
+
+    func testFailedEditChangesNothing() {
+        let (p, _, _, _, _, _) = makeProject()
+        var h = History(p)
+        XCTAssertThrowsError(try h.perform("Remove") { try $0.remove(UUID()) })
+        XCTAssertFalse(h.canUndo)
+        // An edit that changes nothing is no undo step either.
+        h.perform("Nothing") { _ in }
+        XCTAssertFalse(h.canUndo)
+    }
+
+    func testDragIsOneStep() throws {
+        let (p, video, _, _, v1, _) = makeProject()
+        var h = History(p)
+        let clip = try h.perform("Add") { try $0.append(media: video, toTrack: v1) }
+        h.beginDrag()
+        for t in stride(from: 1.0, through: 4.0, by: 0.5) {
+            try h.perform("Move") { _ = try $0.move(clip.id, toTrack: v1, start: s(t)) }
+        }
+        h.endDrag("Move")
+        XCTAssertEqual(h.undoSteps.count, 2)
+        h.undo()
+        XCTAssertEqual(h.project.clip(clip.id)!.start, .zero)
+        h.redo()
+        XCTAssertEqual(h.project.clip(clip.id)!.start, s(4))
+        h.beginDrag()
+        try h.perform("Move") { _ = try $0.move(clip.id, toTrack: v1, start: s(8)) }
+        h.cancelDrag()
+        XCTAssertEqual(h.project.clip(clip.id)!.start, s(4))
+        XCTAssertEqual(h.undoSteps.count, 2)
+    }
+}
+
+final class FileAndPlanTests: XCTestCase {
+    func testSaveAndLoad() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.append(media: video, toTrack: v1)
+        let data = try ProjectFile.encode(p)
+        XCTAssertEqual(try ProjectFile.decode(data), p)
+        var newer = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        newer["format"] = 99
+        let newerData = try JSONSerialization.data(withJSONObject: newer)
+        XCTAssertThrowsError(try ProjectFile.decode(newerData)) {
+            XCTAssertEqual($0 as? ProjectFile.Failure, .newerFormat(99))
+        }
+    }
+
+    func testRenderSegments() throws {
+        var (p, video, audio, image, v1, a1) = makeProject()
+        let v2 = p.addTrack(.video)
+        let base = try p.insert(media: video, inTrack: v1, at: s(2))       // V1 2–12
+        let over = try p.insert(media: image, inTrack: v2, at: s(10))      // V2 10–15
+        try p.insert(media: image, inTrack: v2, at: s(20))                 // V2 20–25
+        try p.append(media: audio, toTrack: a1)                            // A1 0–60
+        let plan = RenderPlan.videoSegments(p)
+        XCTAssertEqual(plan.map(\.range.start), [.zero, s(2), s(10), s(12), s(15), s(20), s(25)])
+        XCTAssertEqual(plan.last!.range.end, s(60))
+        XCTAssertEqual(plan.map { $0.layers.map(\.trackIndex) }, [[], [0], [0, 1], [1], [], [1], []])
+        XCTAssertEqual(plan[2].layers.map(\.clip.id), [base.id, over.id])
+        // No holes.
+        for (a, b) in zip(plan, plan.dropFirst()) { XCTAssertEqual(a.range.end, b.range.start) }
+        p.tracks[1].hidden = true
+        XCTAssertEqual(RenderPlan.videoSegments(p).map { $0.layers.count }, [0, 1, 0])
+        XCTAssertEqual(RenderPlan.videoSegments(Project(name: "Empty")).count, 0)
+    }
+}
+
+/// Thousands of random edits: whatever is done, the project must stay sound (no overlaps, on the frame grid, inside
+/// the media) and undo must bring back exactly what was there.
+final class RandomEditTests: XCTestCase {
+    struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            var x = state
+            x ^= x >> 33; x = x &* 0xff51afd7ed558ccd; x ^= x >> 33
+            return x
+        }
+    }
+
+    func testRandomEditsKeepTheProjectSound() throws {
+        for seed in 1...40 {
+            var dice = Dice(state: UInt64(seed))
+            var (p, video, audio, image, _, _) = makeProject()
+            p.settings.frameRate = [.fps30, .ntsc30, .fps24, .fps60][seed % 4]
+            var h = History(p)
+            let media = [video, audio, image]
+            for step in 0..<300 {
+                let before = h.project
+                let clips = before.tracks.flatMap(\.clips)
+                let clip = clips.randomElement(using: &dice)
+                let time = Time(seconds: Double.random(in: -2...80, using: &dice))
+                let name = "seed \(seed) step \(step)"
+                do {
+                    try h.perform(name) { p in
+                        switch Int.random(in: 0..<11, using: &dice) {
+                        case 0, 1:
+                            let item = media.randomElement(using: &dice)!
+                            let kind = Project.trackKind(for: p.mediaItem(item)!.kind)
+                            let track = p.tracks.filter { $0.kind == kind }.randomElement(using: &dice)!
+                            let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
+                            try p.insert(media: item, inTrack: track.id, at: time, mode: mode)
+                        case 2: if let clip { _ = try p.split(clip.id, at: time) }
+                        case 3: if let clip { try p.trimStart(clip.id, to: time) }
+                        case 4: if let clip { try p.trimEnd(clip.id, to: time, ripple: Bool.random(using: &dice)) }
+                        case 5: if let clip { try p.remove(clip.id, ripple: Bool.random(using: &dice)) }
+                        case 6:
+                            if let clip {
+                                let track = p.tracks.randomElement(using: &dice)!
+                                let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
+                                try p.move(clip.id, toTrack: track.id, start: time, mode: mode)
+                            }
+                        case 7: if let clip { try p.setSpeed(clip.id, Double.random(in: 0.01...30, using: &dice)) }
+                        case 8: p.splitAll(at: time)
+                        case 9: if p.tracks.count < 8 { p.addTrack(Bool.random(using: &dice) ? .video : .audio) }
+                        default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
+                        }
+                    }
+                } catch is EditError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                }
+                let problems = h.project.problems()
+                XCTAssertEqual(problems, [], name)
+                if !problems.isEmpty { return }
+                // The render plan covers the whole timeline without holes.
+                let plan = RenderPlan.videoSegments(h.project)
+                XCTAssertEqual(plan.first?.range.start ?? .zero, .zero, name)
+                XCTAssertEqual(plan.last?.range.end ?? .zero, h.project.duration, name)
+                if h.project != before {
+                    let after = h.project
+                    XCTAssertTrue(h.undo(), name)
+                    XCTAssertEqual(h.project, before, name)
+                    XCTAssertTrue(h.redo(), name)
+                    XCTAssertEqual(h.project, after, name)
+                }
+            }
+        }
+    }
+}

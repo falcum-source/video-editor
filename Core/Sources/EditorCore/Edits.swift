@@ -1,0 +1,348 @@
+import Foundation
+
+public enum EditError: Error, Equatable {
+    case noSuchClip, noSuchTrack, noSuchMedia, wrongTrackKind, trackLocked, outOfRange, lastTrack
+}
+
+/// How a clip takes its place when something is already there.
+public enum PlaceMode: Sendable {
+    /// Goes to the nearest free space that fits.
+    case nearestFree
+    /// Pushes everything from that point on later.
+    case ripple
+    /// Replaces what it covers.
+    case overwrite
+}
+
+extension Project {
+    /// The length a picture gets when first placed.
+    public static let stillDuration = Time(seconds: 5)
+    public static let speedRange = 0.05...20.0
+
+    var frame: Time { settings.frameRate.frame }
+
+    func trackIndex(_ id: UUID) throws -> Int {
+        guard let i = tracks.firstIndex(where: { $0.id == id }) else { throw EditError.noSuchTrack }
+        return i
+    }
+
+    func located(_ clipID: UUID) throws -> (track: Int, clip: Int) {
+        guard let at = locate(clipID) else { throw EditError.noSuchClip }
+        return at
+    }
+
+    /// The media's length, or nil when it has none (a picture can be stretched to any length).
+    func sourceLength(of clip: Clip) -> Time? {
+        guard let item = mediaItem(clip.mediaID), item.kind != .image else { return nil }
+        return item.duration
+    }
+
+    static func trackKind(for media: MediaKind) -> TrackKind { media == .audio ? .audio : .video }
+
+    // MARK: Tracks
+
+    /// Adds a track: a video track on top of the other video tracks, an audio track at the bottom.
+    @discardableResult
+    public mutating func addTrack(_ kind: TrackKind) -> UUID {
+        let count = tracks.filter { $0.kind == kind }.count
+        let track = Track(kind: kind, name: (kind == .video ? "V" : "A") + String(count + 1))
+        if kind == .video {
+            tracks.insert(track, at: tracks.firstIndex { $0.kind == .audio } ?? tracks.count)
+        } else {
+            tracks.append(track)
+        }
+        return track.id
+    }
+
+    public mutating func removeTrack(_ id: UUID) throws {
+        let i = try trackIndex(id)
+        guard tracks.filter({ $0.kind == tracks[i].kind }).count > 1 else { throw EditError.lastTrack }
+        tracks.remove(at: i)
+    }
+
+    // MARK: Placing
+
+    /// Where a clip of this length can start on the track, as near to `desired` as possible without overlapping.
+    public func nearestFreeStart(inTrack trackID: UUID, duration: Time, desired: Time, ignoring: UUID? = nil) -> Time {
+        guard let track = track(trackID) else { return max(.zero, desired) }
+        let want = max(.zero, settings.frameRate.snap(desired))
+        var best: Time?
+        func offer(_ low: Time, _ high: Time?) {   // a free stretch [low, high)
+            if let high, high - low < duration { return }
+            let start = high.map { want.clamped(low, $0 - duration) } ?? max(want, low)
+            if best == nil || abs(start.flicks - want.flicks) < abs(best!.flicks - want.flicks) { best = start }
+        }
+        var cursor = Time.zero
+        for clip in track.clips where clip.id != ignoring {
+            offer(cursor, clip.start)
+            cursor = clip.end
+        }
+        offer(cursor, nil)
+        return best ?? cursor
+    }
+
+    /// Clears a stretch of a track: clips inside it go, clips reaching into it are cut back, a clip around it is cut in two.
+    mutating func carve(track t: Int, _ range: TimeRange) {
+        var out: [Clip] = []
+        for clip in tracks[t].clips {
+            guard clip.range.overlaps(range) else { out.append(clip); continue }
+            if clip.start < range.start {
+                var left = clip
+                left.duration = range.start - clip.start
+                out.append(left)
+            }
+            if clip.end > range.end {
+                var right = clip
+                if clip.start < range.start { right.id = UUID() }
+                right.sourceStart = clip.sourceTime(at: range.end)
+                right.start = range.end
+                right.duration = clip.end - range.end
+                out.append(right)
+            }
+        }
+        tracks[t].clips = out
+    }
+
+    mutating func place(_ clip: Clip, track t: Int, mode: PlaceMode) -> Clip {
+        var clip = clip
+        clip.start = max(.zero, settings.frameRate.snap(clip.start))
+        switch mode {
+        case .nearestFree:
+            clip.start = nearestFreeStart(inTrack: tracks[t].id, duration: clip.duration, desired: clip.start)
+        case .overwrite:
+            carve(track: t, clip.range)
+        case .ripple:
+            // A clip the point falls inside is cut there, and its second half moves along with the rest.
+            if let inside = tracks[t].clips.first(where: { $0.range.contains(clip.start) && $0.start < clip.start }) {
+                _ = try? split(inside.id, at: clip.start)
+            }
+            for i in tracks[t].clips.indices where tracks[t].clips[i].start >= clip.start {
+                tracks[t].clips[i].start += clip.duration
+            }
+        }
+        tracks[t].clips.append(clip)
+        tracks[t].clips.sort { $0.start < $1.start }
+        return clip
+    }
+
+    /// Puts a media file on a track as a new clip, using all of it.
+    @discardableResult
+    public mutating func insert(media mediaID: UUID, inTrack trackID: UUID, at start: Time,
+                                mode: PlaceMode = .nearestFree) throws -> Clip {
+        guard let item = mediaItem(mediaID) else { throw EditError.noSuchMedia }
+        let t = try trackIndex(trackID)
+        guard tracks[t].kind == Project.trackKind(for: item.kind) else { throw EditError.wrongTrackKind }
+        guard !tracks[t].locked else { throw EditError.trackLocked }
+        let length = item.kind == .image ? Project.stillDuration : item.duration
+        let duration = max(frame, settings.frameRate.floor(length))
+        return place(Clip(mediaID: mediaID, start: start, duration: duration), track: t, mode: mode)
+    }
+
+    /// Puts a media file after the last clip of a track.
+    @discardableResult
+    public mutating func append(media mediaID: UUID, toTrack trackID: UUID) throws -> Clip {
+        let end = try tracks[trackIndex(trackID)].end
+        return try insert(media: mediaID, inTrack: trackID, at: end)
+    }
+
+    /// Moves a clip to a time, on its own track or another of the same kind.
+    @discardableResult
+    public mutating func move(_ clipID: UUID, toTrack trackID: UUID, start: Time,
+                              mode: PlaceMode = .nearestFree) throws -> Clip {
+        let from = try located(clipID)
+        let t = try trackIndex(trackID)
+        guard tracks[t].kind == tracks[from.track].kind else { throw EditError.wrongTrackKind }
+        guard !tracks[t].locked, !tracks[from.track].locked else { throw EditError.trackLocked }
+        var clip = tracks[from.track].clips.remove(at: from.clip)
+        clip.start = start
+        return place(clip, track: t, mode: mode)
+    }
+
+    // MARK: Cutting
+
+    /// Removes a clip. With `ripple`, what comes after it on the track closes the gap.
+    public mutating func remove(_ clipID: UUID, ripple: Bool = false) throws {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        let clip = tracks[at.track].clips.remove(at: at.clip)
+        if ripple {
+            for i in tracks[at.track].clips.indices where tracks[at.track].clips[i].start >= clip.end {
+                tracks[at.track].clips[i].start -= clip.duration
+            }
+        }
+    }
+
+    /// Cuts a clip in two at a timeline time. Gives the ids of both halves (the first keeps the clip's id).
+    @discardableResult
+    public mutating func split(_ clipID: UUID, at time: Time) throws -> (left: UUID, right: UUID) {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        let clip = tracks[at.track].clips[at.clip]
+        let cut = settings.frameRate.snap(time)
+        guard cut > clip.start, cut < clip.end else { throw EditError.outOfRange }
+        var left = clip, right = clip
+        left.duration = cut - clip.start
+        right.id = UUID()
+        right.start = cut
+        right.duration = clip.end - cut
+        right.sourceStart = clip.sourceTime(at: cut)
+        tracks[at.track].clips[at.clip] = left
+        tracks[at.track].clips.insert(right, at: at.clip + 1)
+        return (left.id, right.id)
+    }
+
+    /// Cuts every clip under a time (on tracks that aren't locked).
+    public mutating func splitAll(at time: Time) {
+        let cut = settings.frameRate.snap(time)
+        for track in tracks where !track.locked {
+            if let clip = track.clip(at: cut), clip.start < cut { _ = try? split(clip.id, at: cut) }
+        }
+    }
+
+    /// Drags a clip's left edge. It stops at the clip before it, at the start of the media and one frame before its end.
+    @discardableResult
+    public mutating func trimStart(_ clipID: UUID, to time: Time) throws -> Clip {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        var clip = tracks[at.track].clips[at.clip]
+        var low = at.clip > 0 ? tracks[at.track].clips[at.clip - 1].end : Time.zero
+        if sourceLength(of: clip) != nil {
+            low = max(low, settings.frameRate.ceil(clip.start - clip.sourceStart.scaled(by: 1 / clip.speed)))
+        }
+        let start = settings.frameRate.snap(time).clamped(low, clip.end - frame)
+        if sourceLength(of: clip) != nil {
+            clip.sourceStart = max(.zero, clip.sourceStart + (start - clip.start).scaled(by: clip.speed))
+        }
+        clip.duration = clip.end - start
+        clip.start = start
+        tracks[at.track].clips[at.clip] = clip
+        return clip
+    }
+
+    /// Drags a clip's right edge. It stops at the end of the media and, unless `ripple` (later clips move along), at
+    /// the next clip.
+    @discardableResult
+    public mutating func trimEnd(_ clipID: UUID, to time: Time, ripple: Bool = false) throws -> Clip {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        var clip = tracks[at.track].clips[at.clip]
+        var high: Time?
+        if let length = sourceLength(of: clip) {
+            high = clip.start + settings.frameRate.floor((length - clip.sourceStart).scaled(by: 1 / clip.speed))
+        }
+        let next = at.clip + 1 < tracks[at.track].clips.count ? tracks[at.track].clips[at.clip + 1].start : nil
+        if !ripple, let next { high = min(high ?? next, next) }
+        var end = max(settings.frameRate.snap(time), clip.start + frame)
+        if let high { end = min(end, max(high, clip.start + frame)) }
+        let delta = end - clip.end
+        clip.duration = end - clip.start
+        tracks[at.track].clips[at.clip] = clip
+        if ripple {
+            for i in tracks[at.track].clips.indices where i > at.clip { tracks[at.track].clips[i].start += delta }
+        }
+        return clip
+    }
+
+    /// Plays a clip faster or slower, keeping the same piece of the media. Later clips make room if it gets longer.
+    @discardableResult
+    public mutating func setSpeed(_ clipID: UUID, _ speed: Double) throws -> Clip {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        var clip = tracks[at.track].clips[at.clip]
+        guard let length = sourceLength(of: clip) else { return clip }   // a picture has no speed
+        let source = clip.sourceDuration
+        clip.speed = min(max(speed, Project.speedRange.lowerBound), Project.speedRange.upperBound)
+        clip.duration = max(frame, settings.frameRate.snap(source.scaled(by: 1 / clip.speed)))
+        // Rounding to whole frames must not make it play past the end of its media: a frame less, or (for a clip
+        // already one frame long) not quite as fast.
+        let left = length - clip.sourceStart
+        if clip.sourceDuration > left {
+            clip.duration = max(frame, settings.frameRate.floor(left.scaled(by: 1 / clip.speed)))
+            if clip.sourceDuration > left {
+                clip.speed = max(Project.speedRange.lowerBound, Double(left.flicks) / Double(clip.duration.flicks))
+            }
+        }
+        tracks[at.track].clips[at.clip] = clip
+        if at.clip + 1 < tracks[at.track].clips.count {
+            let overlap = clip.end - tracks[at.track].clips[at.clip + 1].start
+            if overlap > .zero {
+                for i in tracks[at.track].clips.indices where i > at.clip { tracks[at.track].clips[i].start += overlap }
+            }
+        }
+        return clip
+    }
+
+    /// Changes a clip's look or sound (volume, opacity, position…). Its place and length can't be changed this way.
+    public mutating func adjust(_ clipID: UUID, _ change: (inout Clip) -> Void) throws {
+        let at = try located(clipID)
+        let old = tracks[at.track].clips[at.clip]
+        var clip = old
+        change(&clip)
+        clip.id = old.id; clip.mediaID = old.mediaID
+        clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
+        clip.volume = min(max(clip.volume, 0), 4)
+        clip.opacity = min(max(clip.opacity, 0), 1)
+        clip.transform.scale = min(max(clip.transform.scale, 0.01), 100)
+        tracks[at.track].clips[at.clip] = clip
+    }
+
+    // MARK: Snapping
+
+    /// The times a dragged clip or edge can snap to: the start, every clip edge (but its own) and e.g. the playhead.
+    public func snapPoints(ignoring clipID: UUID? = nil, extra: [Time] = []) -> [Time] {
+        var points: Set<Time> = [.zero]
+        for track in tracks {
+            for clip in track.clips where clip.id != clipID {
+                points.insert(clip.start)
+                points.insert(clip.end)
+            }
+        }
+        points.formUnion(extra)
+        return points.sorted()
+    }
+
+    /// The nearest of `points` (sorted) within `tolerance`, if any.
+    public static func snap(_ time: Time, to points: [Time], tolerance: Time) -> Time? {
+        var low = 0, high = points.count
+        while low < high {
+            let mid = (low + high) / 2
+            if points[mid] < time { low = mid + 1 } else { high = mid }
+        }
+        var best: Time?
+        for i in [low - 1, low] where i >= 0 && i < points.count {
+            let distance = abs(points[i].flicks - time.flicks)
+            if distance <= tolerance.flicks, best == nil || distance < abs(best!.flicks - time.flicks) { best = points[i] }
+        }
+        return best
+    }
+
+    // MARK: Checking
+
+    /// What is wrong with the project, if anything: used by the tests after every edit.
+    public func problems() -> [String] {
+        var out: [String] = []
+        var seen = Set<UUID>()
+        var audioSeen = false
+        for track in tracks {
+            if track.kind == .audio { audioSeen = true } else if audioSeen { out.append("video track \(track.name) after an audio track") }
+            var cursor = Time.zero
+            for clip in track.clips {
+                if !seen.insert(clip.id).inserted { out.append("clip id used twice") }
+                if clip.start < cursor { out.append("clips overlap or are out of order on \(track.name)") }
+                if clip.duration < frame { out.append("clip shorter than a frame on \(track.name)") }
+                if clip.start != settings.frameRate.snap(clip.start) || clip.duration != settings.frameRate.snap(clip.duration) {
+                    out.append("clip off the frame grid on \(track.name)")
+                }
+                guard let item = mediaItem(clip.mediaID) else { out.append("clip without media on \(track.name)"); continue }
+                if Project.trackKind(for: item.kind) != track.kind { out.append("clip on the wrong kind of track \(track.name)") }
+                if clip.sourceStart < .zero { out.append("clip starts before its media on \(track.name)") }
+                // A sliver of slack for rounding to whole flicks.
+                if item.kind != .image, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 64) {
+                    out.append("clip runs past its media on \(track.name)")
+                }
+                cursor = clip.end
+            }
+        }
+        return out
+    }
+}
