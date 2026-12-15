@@ -288,6 +288,10 @@ public enum RenderCachePlan {
             "phase": ((range.start.flicks % frame) + frame) % frame,
         ]
         if segment.layers.contains(where: hasTransition) { root["at"] = range.start.flicks }
+        // HDR, or HDR clips drawn by the engine's own tone mapping, draw differently (left out for SDR, so the
+        // names of units made before HDR stay the same).
+        let pipeline = project.colorPipeline()
+        if pipeline != .sdr { root["color"] = pipeline.key }
         root["layers"] = segment.layers.map { layerPrint($0, range: range, project: project) }
         return (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? Data()
     }
