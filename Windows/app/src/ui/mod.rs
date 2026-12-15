@@ -18,6 +18,7 @@ mod media_bin;
 mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
+mod program;
 mod project_import;
 mod projects;
 mod shortcuts;
