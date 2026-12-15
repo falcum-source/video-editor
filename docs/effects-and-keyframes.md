@@ -1929,7 +1929,9 @@ public struct EffectPreset: Identifiable, Hashable, Codable, Sendable {
     public struct Key { public var offset: Time; public var value: Double; public var easing: Easing }
     public struct Item { public var kind: EffectKind; public var values: [String: Double]; public var keyframes: [String: [Key]] }
     public var id: String; public var name: String; public var items: [Item]
-    public var isTimed: Bool                           // has keyframes: placed at the playhead
+    public var speedRamp: SpeedRampPreset?             // video clips only; saved presets without it decode
+    public var isTimed: Bool                           // has keyframes or a slow-mo hit: placed at the playhead
+    public static let gamingPack: [EffectPreset]
     public static let builtIn: [EffectPreset]
     public static func builtIn(_ id: String) -> EffectPreset?
 }
@@ -1940,7 +1942,14 @@ extension Project {
 ```
 Built in (id, name): hitShake "Hit shake", glitchHit "Glitch hit", velocityPunch "Velocity punch", flashHit
 "Flash hit", beatPulse "Beat pulse", cinematicBars "Cinematic bars", vhsTape "VHS tape", fisheyeCam "Fisheye cam",
-neonCutout "Neon cut-out". The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
+neonCutout "Neon cut-out". Then the gaming pack (`EffectPreset.gamingPack`, also in `builtIn`): hitFlashShake "Hit flash +
+shake", slowMoPunch "Slow-mo punch" (with a slow-mo hit ramp), slowMoCinematic "Slow-mo cinematic" (ramp, bars,
+vignette, grain), cinematicLook, retroVhsGlitch, glitchTransition (glitch, RGB split and a flash peaking 0.2 s in),
+headshotPop, dreamGlow, invertFlash, warpSpeed, dizzyCam, bodycam, retroArcade, posterPop, beatFlash, mirrorSplit,
+kaleidoTrip (turning), dashBlur, replayLook, heartbeat, powerUp (glow and zoom building for a second to a flash),
+rgbWobble, screenTear. A preset's `speedRamp: SpeedRampPreset?` is put on video clips after the effects (whose
+keyframes are on media time, so they stay on the same moment as the clip stretches), as one edit; other clips get
+the effects alone. A slow-mo hit slows around where the preset is put, so such a preset `isTimed`. The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
 outside the clip counts as its nearest end) and stop at the clip's end. Refused on sound clips, locked tracks and
 empty presets.
 
@@ -2067,21 +2076,75 @@ func setShapeKeyframeEasing(_:_:of:in:at:) -> Bool
 func removeShapeKeyframe(_:of:in:at:) -> Bool
 ```
 
-### Templates
-`GraphicTemplate`: `lowerThird`, `subscribeButton`, `progressBar` (fills over the clip by itself), `countdown`
-(a ring with seconds counting down to 0 at the clip's end), `killFeed` (a gaming kill-feed banner: two names and an
-arrow), `facecamFrame` (a glowing border for a 4:3 camera picture in the lower left, with a label). A template is a
-few ordinary clips: each part on a video track of its own above the lowest one (new tracks on top where none is
-free), at the same place and length, linked, so they move and trim together and each stays editable; with `nest`,
-one compound clip. `TemplateOptions(text:detail:accent:fontName:)` gives the words and colour
-(`TemplateOptions.defaults(for:)`); `duration` nil: the template's own (to the end of the timeline for the progress
-bar and facecam frame).
+### Templates (Core: GraphicTemplates.swift, GraphicTemplateLayout.swift, GraphicTemplateLibrary.swift)
+`GraphicTemplate` is a library of 39 original designs made only of shapes and titles, in eight groups
+(`TemplateCategory`, `title` to show):
+
+- Lower thirds: `lowerThird` (dark bar, accent stripe), `lowerThirdNeon` (glowing outline, second colour line),
+  `lowerThirdSplit` (name block in the accent, role block under it), `lowerThirdMinimal` (a short line and words, no
+  box), `lowerThirdBadge` (a hexagon badge with a tag, name and handle).
+- Social: `subscribeButton`, `followReminder` (pill with a spinning star, channel under it), `likeSubscribeBar`
+  (three pills popping in turn: a row on wide frames, one above the other on tall ones), `socialHandle`.
+- Gaming: `killFeed`, `killFeedStack` (up to three rows, each a moment later), `scoreboard` (two teams, two scores,
+  a round pill), `roundBanner` (a band across the frame), `punchTitle` (a big word on a spinning star burst: "GG",
+  "ACE", "CLUTCH!" style), `victoryBanner` (slanted stripes sliding in, a score), `clipOfTheWeek`, `highlightTag`,
+  `playerCard` (name, title, stats).
+- Timers: `countdown` (ring, seconds to 0 at the clip's end), `countdown321` (big numbers, the ring beats every
+  second), `countUpTimer` (a clock pill with a label), `progressBar` (fills over the clip; along the top on tall
+  frames), `startingSoon` (a full screen with a minutes:seconds countdown).
+- Badges and alerts: `liveBadge` (red pill, blinking dot), `chatBubble` (name and message, broken into lines that
+  fit the bubble, typed in), `followerAlert`.
+- Titles: `introTitle`, `introTitleBold` (accent wipe, slanted block), `chapterHeader`, `sectionDivider`,
+  `quoteCard`.
+- Frames and screens: `facecamFrame`, `webcamNeon`, `webcamCorners` (corner brackets), `webcamNamePlate` (4:3
+  camera frames: in a corner of wide and square frames, across the top of tall ones), `endScreen` (two 16:9 places
+  for videos, a subscribe button and a title; side by side, or stacked on tall frames).
+- Callouts: `arrowCallout`, `circleCallout`, `emojiReaction` (an emoji on a burst, a caption).
+
+Each has `title`, `category`, `tags` (lower-case words to find it by), `defaultDuration` (nil: to the end of the
+timeline: the progress bar, timer and camera frames), `referenceDuration` (the length its moves are designed for),
+`defaultAccent` and `defaultSecondary`, and `fields`: the words it takes (`TemplateField`: `id`, `title` for a form,
+`defaultValue`, `multiline`). Field "text" and "detail" are `TemplateOptions.text` and `detail` (an empty one shows
+nothing); the others are `TemplateOptions.fields[id]` (a missing one shows its default). `TemplateOptions` also has
+`accent`, `secondary` (nil: the template's own) and `fontName`; `options[field: id]` reads and writes any field;
+`TemplateOptions.defaults(for:)` fills them all. Options saved before `secondary` and `fields` still decode.
+
+`GraphicTemplate.all(in:)` lists a group; `GraphicTemplate.search(_:in:)` finds templates whose title, group or tags
+hold every word typed (case and accents ignored, word starts), title matches first.
+
+**Layout for any frame.** A template is designed in units of the frame's shorter side, from its centre, so its
+boxes and letters are the same size in pixels in 16:9, 9:16 and 1:1, and it stays inside the frame's safe area
+(`TemplateAspect` from the frame's width / height: above 1.3 landscape, below 0.77 portrait, else square). Tall
+frames keep clear of the apps' buttons and captions (the bottom 0.42 and top 0.2 short sides). Boxes grow with their
+words, long words get smaller (down to a quarter) to fit, and some designs re-arrange (the like bar stacks, the end
+screen stacks, camera frames move to the top). `Project.addTemplate` uses the project's shape; `parts` takes any.
+
+**Length.** `parts(_:aspect:duration:)` scales every move in and out with the template's length: their own time at
+`referenceDuration`, stretched from half to twice as long, and at most a third of the length each, so in and out
+never meet. Shapes come in and go out by keyframes on their own numbers (reveal, opacity, width and height with a
+little overshoot, position, rotation); words by their `TitleAnimation`. Beats on the clock (the 3-2-1's ring, the
+live dot) stay one a second. A template is a few ordinary clips: each part on a video track of its own above the
+lowest one (new tracks on top where none is free), at the same place and length, linked, so they move and trim
+together and each stays editable; with `nest`, one compound clip. `TemplatePart.field` says which field a part's
+words come from.
 
 ```swift
+public enum GraphicTemplate { …39 cases…; title; category: TemplateCategory; tags: [String]; fields: [TemplateField]
+    defaultDuration: Time?; referenceDuration: Time; defaultAccent: RGBA; defaultSecondary: RGBA
+    static func all(in: TemplateCategory) -> [GraphicTemplate]
+    static func search(_ query: String, in: TemplateCategory? = nil) -> [GraphicTemplate]
+    func parts(_ options: TemplateOptions, aspect: Double = 16 / 9, duration: Time? = nil) -> [TemplatePart] }
+public enum TemplateCategory { lowerThirds, social, gaming, timers, badges, titles, frames, callouts; title }
+public enum TemplateAspect { landscape, portrait, square; ratio; title ("16:9"…); init(ratio:) }
+public struct TemplateField { id; title; defaultValue; multiline }
+public struct TemplateOptions { text; detail; accent; fontName; secondary: RGBA?; fields: [String: String]
+    subscript(field id: String) -> String?; static func defaults(for:) -> TemplateOptions }
+public struct TemplatePart { name; title; graphic; transform; field: String? }
 Project.addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, at: Time, duration: Time? = nil,
                     nest: Bool = false) throws -> [UUID]
-GraphicTemplate.parts(_ options: TemplateOptions, aspect: Double) -> [TemplatePart]   // for a preview
 EditorModel.graphicTemplates: [GraphicTemplate]
+EditorModel.templateCategories: [TemplateCategory]; EditorModel.graphicTemplates(in:); EditorModel.searchTemplates(_:in:)
+func templatePreview(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil) -> [TemplatePart]
 func addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil,
                  nest: Bool = false) -> Bool                           // at the playhead, the first part selected
 ```
@@ -2093,8 +2156,8 @@ animated WebP and HEIC sequences now import as pictures with `MediaItem.animatio
 length, and their frames play by the clip's own clock (`Clip.sourceTime(at:)`: a split clip goes on where it was;
 speed plays them faster), looping as the file says. `Project.animationFrame(of:at:)` gives the frame shown.
 
-Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a grid of the six with
-their names, then a short form for the words and an accent colour, and a "Keep together as one clip" switch for
+Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a search field, the groups as
+tabs and a grid of previews, then a form with the template's `fields`, accent and second colour, and a "Keep together as one clip" switch for
 `nest`), and Sticker (the photo picker or Files, pictures only). The inspector of a graphic: a shape list (add,
 remove, reorder; tap to edit), per shape the kind, fill colour or gradient (two colours, angle, radial switch),
 stroke colour and width, corner radius (rounded rectangle), sides and inner ratio (polygon, star), shadow, and
@@ -2343,7 +2406,10 @@ EditorAction.catalog                              // = ActionCatalog.standard
   when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
   `slowMoHit`).
 - Effects: `effects.preset.<EffectPreset.id>` (`hitShake`, `glitchHit`, `velocityPunch`, `flashHit`, `beatPulse`,
-  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`).
+  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`, and the gaming pack: `hitFlashShake`, `slowMoPunch`,
+  `slowMoCinematic`, `cinematicLook`, `retroVhsGlitch`, `glitchTransition`, `headshotPop`, `dreamGlow`,
+  `invertFlash`, `warpSpeed`, `dizzyCam`, `bodycam`, `retroArcade`, `posterPop`, `beatFlash`, `mirrorSplit`,
+  `kaleidoTrip`, `dashBlur`, `replayLook`, `heartbeat`, `powerUp`, `rgbWobble`, `screenTear`).
 - Transitions: `transitions.default` ⌘D (a one-second cross dissolve), `transitions.remove`,
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
 - Titles and captions: `text.addTitle` ⌘T (text), `text.captions`, `text.captionsFromTranscript`,
