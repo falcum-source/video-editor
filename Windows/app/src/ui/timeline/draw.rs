@@ -70,7 +70,8 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     painter.rect_filled(a.lanes, 0, LANE);
 
     let selected = s.editor.selection;
-    let linked: Vec<editor_core::Id> = selected.map(|id| project.linked_clips(id).iter().map(|c| c.id).collect()).unwrap_or_default();
+    // The clips that go with the selection (linked, grouped, or picked with Ctrl+click) show as picked too.
+    let linked: Vec<editor_core::Id> = s.editor.selected_ids();
     let lanes = painter.with_clip_rect(a.lanes);
     let headers = painter.with_clip_rect(a.headers);
     for row in s.rows {

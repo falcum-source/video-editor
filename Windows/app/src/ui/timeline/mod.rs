@@ -216,7 +216,10 @@ impl Timeline {
         if response.secondary_clicked() {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             self.menu = Some(match self.hit(editor.project(), &rows, areas, pos) {
-                Hit::Clip { id, .. } => { editor.selection = Some(id); MenuFor::Clip(id, self.view.time(pos.x)) }
+                Hit::Clip { id, .. } => {
+                    if !editor.selected_ids().contains(&id) { editor.select_only(Some(id)); }
+                    MenuFor::Clip(id, self.view.time(pos.x))
+                }
                 Hit::Ruler { marker: Some(id) } => {
                     self.marker_name = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
                     MenuFor::Marker(id)
@@ -338,8 +341,10 @@ impl Timeline {
                     editor.selection = Some(id);
                     editor.edit("Split", |p| p.split(id, at));
                 }
-                Hit::Clip { id, .. } => editor.selection = Some(id),
-                Hit::Lane { .. } | Hit::Nothing => editor.selection = None,
+                // Ctrl+click adds a clip to the selection (or takes it out).
+                Hit::Clip { id, .. } if ui.input(|i| i.modifiers.command) => editor.toggle_selected(id),
+                Hit::Clip { id, .. } => editor.select_only(Some(id)),
+                Hit::Lane { .. } | Hit::Nothing => editor.select_only(None),
                 Hit::Header { .. } => {}
             }
         }
@@ -400,8 +405,8 @@ impl Timeline {
                 let points = project.snap_points(Some(id), &extra);
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start).map(|c| (c.id, project.snap_points(Some(c.id), &extra)));
-                let copy = (alt && self.tool == Tool::Select && part == Part::Body).then(|| Clipboard::of(project, id));
-                editor.selection = Some(id);
+                let copy = (alt && self.tool == Tool::Select && part == Part::Body).then(|| Clipboard::of(project, &[id]));
+                if !editor.selected_ids().contains(&id) { editor.select_only(Some(id)); } else { editor.selection = Some(id); }
                 if self.tool == Tool::Razor { return Drag::Nothing; }
                 if track.locked {
                     editor.show_message("The track is locked: unlock it to change its clips.");
@@ -453,11 +458,17 @@ impl Timeline {
                     .unwrap_or(*home);
                 let (clip, start) = (*clip, start.max(Time::ZERO));
                 if let Some(board) = copy {
-                    if let Ok(new) = editor.drag_update(|p| board.paste(p, start, Some(target))) { editor.selection = Some(new); }
+                    if let Ok(new) = editor.drag_update(|p| board.paste(p, start, Some(target))) {
+                        // The copy of the dragged clip: the one on the track it was dragged to.
+                        let project = editor.project();
+                        let on_target = new.iter().copied().find(|&n| project.locate(n).is_some_and(|(t, _)| project.tracks[t].id == target));
+                        editor.select_only(on_target.or(new.first().copied()));
+                    }
                     return;
                 }
-                if editor.drag_update(|p| p.move_clip(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
-                    let _ = editor.drag_update(|p| p.move_clip(clip, *home, start, PlaceMode::NearestFree));
+                // A grouped clip takes its group along.
+                if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
+                    let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
             }
             Drag::Trim { clip, part, ripple, points } => {
@@ -467,9 +478,9 @@ impl Timeline {
                 let (clip, ripple) = (*clip, *ripple);
                 let _ = match (*part, ripple) {
                     (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
-                    (Part::Start, false) => editor.drag_update(|p| p.trim_start(clip, t).map(|_| ())),
+                    (Part::Start, false) => editor.drag_update(|p| p.trim_group_start(clip, t).map(|_| ())),
                     (_, true) => editor.drag_update(|p| p.ripple_trim_end(clip, t).map(|_| ())),
-                    (_, false) => editor.drag_update(|p| p.trim_end(clip, t, false).map(|_| ())),
+                    (_, false) => editor.drag_update(|p| p.trim_group_end(clip, t).map(|_| ())),
                 };
             }
             Drag::Roll { left, points } => {
@@ -614,13 +625,17 @@ impl Timeline {
                 let detach = clip.link_id.is_none() && on_video && !locked;
                 let can_transition = p.can_have_transition(id) && !locked;
                 let plays_own_sound = p.plays_own_sound(&clip);
-                editor.selection = Some(id);
+                let grouped = p.is_grouped(id);
+                if !editor.selected_ids().contains(&id) { editor.select_only(Some(id)); } else { editor.selection = Some(id); }
+                let several = editor.selected_ids().len() > editor.project().linked_clips(id).len();
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
+                if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {

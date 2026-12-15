@@ -633,7 +633,9 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
     // How often each kind of request was done and refused, shown with AGREE_STATS set: a request both sides always
     // refuse checks nothing.
     let mut stats: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
-    for seed in 1..=runs {
+    // AGREE_SEED repeats one run (the seed a failure names).
+    let only: Option<u64> = std::env::var("AGREE_SEED").ok().and_then(|v| v.parse().ok());
+    for seed in only.map(|s| s..=s).unwrap_or(1..=runs) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut rust = Session::default();
         let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((60, 1))][rng.below(4)];
@@ -679,6 +681,9 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                 let line = pa.lines().zip(pb.lines()).position(|(x, y)| x != y).unwrap_or(0);
                 let around = |p: &str| p.lines().skip(line.saturating_sub(12)).take(24).collect::<Vec<_>>().join("\n");
                 panic!("the projects differ\n--- rust\n{}\n--- swift\n{}\n{}", around(&pa), around(&pb), context());
+            }
+            if std::env::var("AGREE_DUMP").is_ok() && !rust.project().problems().is_empty() {
+                std::fs::write(std::env::var("AGREE_DUMP").unwrap(), serde_json::to_string_pretty(rust.project()).unwrap()).unwrap();
             }
             assert_eq!(rust.project().problems(), Vec::<String>::new(), "{}", context());
             let checked = swift.send(&json!({"op": "problems"}));

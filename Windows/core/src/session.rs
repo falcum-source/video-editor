@@ -491,54 +491,54 @@ impl Session {
                 out["clipIDs"] = json!(edit(perform(h, open, "Duplicate", |p| p.duplicate_clips(&ids, start, v, a, mode)))?);
             }
 
-            // The Project panel (bins.rs).
+            // The Project panel (bins.rs): the whole project's, so never inside the open nested sequence.
             "addBin" => {
                 let name = r.name.unwrap_or_default();
-                out["itemID"] = json!(perform_any(h, open, "New bin", |p| p.add_bin(&name, r.parent_id))?);
+                out["itemID"] = json!(perform_any(h, None, "New bin", |p| p.add_bin(&name, r.parent_id))?);
             }
-            "moveBin" => { let b = need(r.bin_id)?; perform_any(h, open, "Move bin", |p| p.move_bin(b, r.parent_id))?; }
-            "removeBin" => { let b = need(r.bin_id)?; perform_any(h, open, "Delete bin", |p| p.remove_bin(b))?; }
-            "moveToBin" => { let ids = need(r.item_ids)?; perform_any(h, open, "Move to bin", |p| p.move_to_bin(&ids, r.bin_id))?; }
+            "moveBin" => { let b = need(r.bin_id)?; perform_any(h, None, "Move bin", |p| p.move_bin(b, r.parent_id))?; }
+            "removeBin" => { let b = need(r.bin_id)?; perform_any(h, None, "Delete bin", |p| p.remove_bin(b))?; }
+            "moveToBin" => { let ids = need(r.item_ids)?; perform_any(h, None, "Move to bin", |p| p.move_to_bin(&ids, r.bin_id))?; }
             "renamePanelItem" => {
                 let (id, name) = (need(r.item_id)?, need(r.name)?);
-                perform_any(h, open, "Rename", |p| p.rename_panel_item(id, &name))?;
+                perform_any(h, None, "Rename", |p| p.rename_panel_item(id, &name))?;
             }
-            "setLabel" => { let ids = need(r.item_ids)?; perform_any(h, open, "Label", |p| p.set_label(r.label, &ids))?; }
+            "setLabel" => { let ids = need(r.item_ids)?; perform_any(h, None, "Label", |p| p.set_label(r.label, &ids))?; }
             "setRating" => {
                 let (ids, stars) = (need(r.item_ids)?, need(r.rating)?);
-                perform_any(h, open, "Rating", |p| p.set_rating(stars, &ids))?;
+                perform_any(h, None, "Rating", |p| p.set_rating(stars, &ids))?;
             }
-            "setFlag" => { let (ids, flag) = (need(r.item_ids)?, need(r.flag)?); perform_any(h, open, "Flag", |p| p.set_flag(flag, &ids))?; }
-            "setNotes" => { let (id, notes) = (need(r.item_id)?, need(r.notes)?); perform_any(h, open, "Notes", |p| p.set_notes(&notes, id))?; }
+            "setFlag" => { let (ids, flag) = (need(r.item_ids)?, need(r.flag)?); perform_any(h, None, "Flag", |p| p.set_flag(flag, &ids))?; }
+            "setNotes" => { let (id, notes) = (need(r.item_id)?, need(r.notes)?); perform_any(h, None, "Notes", |p| p.set_notes(&notes, id))?; }
             "makeSubclip" => {
                 let id = need(r.item_id)?;
                 let name = r.name.unwrap_or_default();
-                out["itemID"] = json!(perform_any(h, open, "Make subclip", |p| p.make_subclip(id, r.range, &name, r.bin_id, None))?);
+                out["itemID"] = json!(perform_any(h, None, "Make subclip", |p| p.make_subclip(id, r.range, &name, r.bin_id, None))?);
             }
             "makeSubclips" => {
                 let (id, ranges, names) = (need(r.media_id)?, need(r.ranges)?, r.names.unwrap_or_default());
-                let (bin, subclips) = perform_any(h, open, "Make subclips", |p| p.make_subclips(id, &ranges, &names, r.bin_name.as_deref(), None))?;
+                let (bin, subclips) = perform_any(h, None, "Make subclips", |p| p.make_subclips(id, &ranges, &names, r.bin_name.as_deref(), None))?;
                 out["itemID"] = json!(bin);
                 out["itemIDs"] = json!(subclips);
             }
             "setSubclipRange" => {
                 let (id, range) = (need(r.item_id)?, need(r.range)?);
-                perform_any(h, open, "Subclip range", |p| p.set_subclip_range(id, range))?;
+                perform_any(h, None, "Subclip range", |p| p.set_subclip_range(id, range))?;
             }
             "removePanelItems" => {
                 let ids = need(r.item_ids)?;
-                let gone = perform_any(h, open, "Remove from project", |p| p.remove_panel_items(&ids))?;
+                let gone = perform_any(h, None, "Remove from project", |p| p.remove_panel_items(&ids))?;
                 out["itemIDs"] = json!(gone.iter().map(|m| m.id).collect::<Vec<_>>());
             }
             "addSmartBin" => {
                 let filter = need(r.filter)?;
                 let name = r.name.unwrap_or_default();
                 let sort = r.sort.unwrap_or_default();
-                out["itemID"] = json!(perform_any(h, open, "New smart bin", |p| p.add_smart_bin(&name, filter, sort, r.parent_id))?);
+                out["itemID"] = json!(perform_any(h, None, "New smart bin", |p| p.add_smart_bin(&name, filter, sort, r.parent_id))?);
             }
             "updateSmartBin" => {
                 let (b, filter) = (need(r.bin_id)?, need(r.filter)?);
-                perform_any(h, open, "Smart bin", |p| p.update_smart_bin(b, filter, r.sort))?;
+                perform_any(h, None, "Smart bin", |p| p.update_smart_bin(b, filter, r.sort))?;
             }
             "insertItem" => {
                 let (id, t, time, mode) = (need(r.item_id)?, need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);

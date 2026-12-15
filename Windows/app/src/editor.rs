@@ -35,6 +35,8 @@ pub struct Editor {
     history: History,
     pub folder: PathBuf,
     pub selection: Option<Id>,
+    /// More clips picked with Ctrl+click; `selection` is the one the inspector shows.
+    pub also_selected: Vec<Id>,
     playhead: Time,
     playing: bool,
     audio: AudioPlayer,
@@ -60,7 +62,7 @@ impl Editor {
         let (imports_tx, imports_rx) = crossbeam_channel::unbounded();
         let saver = Saver::start(folder.clone(), waker.clone());
         Editor {
-            history: History::new(project), folder, selection: None, playhead: Time::ZERO, playing: false, audio,
+            history: History::new(project), folder, selection: None, also_selected: vec![], playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker,
         }
@@ -176,9 +178,46 @@ impl Editor {
         }
     }
 
+    /// Every selected clip with the clips that go with it (linked and grouped), in timeline order.
+    pub fn selected_ids(&self) -> Vec<Id> {
+        let picked: Vec<Id> = self.selection.into_iter().chain(self.also_selected.iter().copied()).collect();
+        self.project().selection_closure(&picked)
+    }
+
+    /// Ctrl+click: adds a clip to the selection, or takes it out.
+    pub fn toggle_selected(&mut self, id: Id) {
+        if self.selection == Some(id) {
+            self.selection = if self.also_selected.is_empty() { None } else { Some(self.also_selected.remove(0)) };
+        } else if let Some(i) = self.also_selected.iter().position(|&x| x == id) {
+            self.also_selected.remove(i);
+        } else if self.selection.is_none() {
+            self.selection = Some(id);
+        } else {
+            self.also_selected.push(id);
+        }
+    }
+
+    /// Selects one clip alone.
+    pub fn select_only(&mut self, id: Option<Id>) {
+        self.selection = id;
+        self.also_selected.clear();
+    }
+
     pub fn delete_selection(&mut self, ripple: bool) {
-        let Some(id) = self.selection else { return };
-        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove(id, ripple));
+        let ids = self.selected_ids();
+        if ids.is_empty() { return; }
+        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove_clips(&ids, ripple));
+    }
+
+    /// Makes the selected clips one group (they move, trim at the outer edges, copy and delete together).
+    pub fn group_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Group", |p| p.group(&ids));
+    }
+
+    pub fn ungroup_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Ungroup", |p| p.ungroup(&ids));
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -428,6 +467,8 @@ impl Editor {
     /// After every change: the selection, the sound and the saving follow the project.
     fn changed(&mut self) {
         if let Some(id) = self.selection { if self.project().clip(id).is_none() { self.selection = None; } }
+        let project = self.history.project();
+        self.also_selected.retain(|&id| project.clip(id).is_some());
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
         if self.playing {
             let mix = sound_clips(self.project(), &store::media_folder(&self.folder));

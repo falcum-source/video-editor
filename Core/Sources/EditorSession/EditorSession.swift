@@ -507,57 +507,57 @@ public final class EditorSession {
                 try $0.duplicate(clips: ids, to: start, videoTracks: r.videoTracks ?? 0, audioTracks: r.audioTracks ?? 0, mode: mode)
             }
 
-        // MARK: The Project panel (Bins.swift)
+        // MARK: The Project panel (Bins.swift): the whole project's, so never inside the open nested sequence.
         case "addBin":
-            out.itemID = try perform("New bin") { try $0.addBin(name: r.name ?? "", in: r.parentID) }
+            out.itemID = try history.perform("New bin") { try $0.addBin(name: r.name ?? "", in: r.parentID) }
         case "moveBin":
             let id = try need(r.binID)
-            try perform("Move bin") { try $0.moveBin(id, into: r.parentID) }
+            try history.perform("Move bin") { try $0.moveBin(id, into: r.parentID) }
         case "removeBin":
             let id = try need(r.binID)
-            try perform("Delete bin") { try $0.removeBin(id) }
+            try history.perform("Delete bin") { try $0.removeBin(id) }
         case "moveToBin":
             let ids = try need(r.itemIDs)
-            try perform("Move to bin") { try $0.moveToBin(ids, r.binID) }
+            try history.perform("Move to bin") { try $0.moveToBin(ids, r.binID) }
         case "renamePanelItem":
             let id = try need(r.itemID), name = try need(r.name)
-            try perform("Rename") { try $0.renamePanelItem(id, to: name) }
+            try history.perform("Rename") { try $0.renamePanelItem(id, to: name) }
         case "setLabel":
             let ids = try need(r.itemIDs)
-            try perform("Label") { try $0.setLabel(r.label, of: ids) }
+            try history.perform("Label") { try $0.setLabel(r.label, of: ids) }
         case "setRating":
             let ids = try need(r.itemIDs), stars = try need(r.rating)
-            try perform("Rating") { try $0.setRating(stars, of: ids) }
+            try history.perform("Rating") { try $0.setRating(stars, of: ids) }
         case "setFlag":
             let ids = try need(r.itemIDs), flag = try need(r.flag)
-            try perform("Flag") { try $0.setFlag(flag, of: ids) }
+            try history.perform("Flag") { try $0.setFlag(flag, of: ids) }
         case "setNotes":
             let id = try need(r.itemID), notes = try need(r.notes)
-            try perform("Notes") { try $0.setNotes(notes, of: id) }
+            try history.perform("Notes") { try $0.setNotes(notes, of: id) }
         case "makeSubclip":
             let id = try need(r.itemID)
-            out.itemID = try perform("Make subclip") { try $0.makeSubclip(of: id, range: r.range, name: r.name ?? "", in: r.binID) }
+            out.itemID = try history.perform("Make subclip") { try $0.makeSubclip(of: id, range: r.range, name: r.name ?? "", in: r.binID) }
         case "makeSubclips":
             let id = try need(r.mediaID), ranges = try need(r.ranges)
-            let made = try perform("Make subclips") {
+            let made = try history.perform("Make subclips") {
                 try $0.makeSubclips(of: id, ranges: ranges, names: r.names ?? [], inNewBin: r.binName)
             }
             out.itemID = made.bin
             out.itemIDs = made.subclips
         case "setSubclipRange":
             let id = try need(r.itemID), range = try need(r.range)
-            try perform("Subclip range") { try $0.setSubclipRange(id, range) }
+            try history.perform("Subclip range") { try $0.setSubclipRange(id, range) }
         case "removePanelItems":
             let ids = try need(r.itemIDs)
-            out.itemIDs = try perform("Remove from project") { try $0.removePanelItems(ids).map(\.id) }
+            out.itemIDs = try history.perform("Remove from project") { try $0.removePanelItems(ids).map(\.id) }
         case "addSmartBin":
             let filter = try need(r.filter)
-            out.itemID = try perform("New smart bin") {
+            out.itemID = try history.perform("New smart bin") {
                 try $0.addSmartBin(name: r.name ?? "", filter: filter, sort: r.sort ?? MediaSort(), in: r.parentID)
             }
         case "updateSmartBin":
             let id = try need(r.binID), filter = try need(r.filter)
-            try perform("Smart bin") { try $0.updateSmartBin(id, filter: filter, sort: r.sort) }
+            try history.perform("Smart bin") { try $0.updateSmartBin(id, filter: filter, sort: r.sort) }
         case "insertItem":
             let id = try need(r.itemID), track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
             out.clipID = try perform("Add clip") { try $0.insert(item: id, inTrack: track, at: time, mode: mode).id }

@@ -475,24 +475,26 @@ impl EditorScreen {
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
             Cut | Copy => {
-                if let Some(id) = e.selection {
-                    self.clipboard = super::clipboard::Clipboard::of(e.project(), id);
+                let ids = e.selected_ids();
+                if !ids.is_empty() {
+                    self.clipboard = super::clipboard::Clipboard::of(e.project(), &ids);
                     if a == Cut { e.delete_selection(false); }
                 }
             }
             Paste => {
                 let board = self.clipboard.clone();
-                let mut pasted = None;
-                if e.edit("Paste", |p: &mut Project| board.paste(p, playhead, None).map(|id| pasted = Some(id))) {
-                    e.selection = pasted;
+                let mut pasted = vec![];
+                if e.edit("Paste", |p: &mut Project| board.paste(p, playhead, None).map(|ids| pasted = ids)) {
+                    e.select_only(pasted.first().copied());
+                    e.also_selected = pasted.iter().skip(1).copied().collect();
                     // As in Premiere, the playhead moves to the end of what was pasted.
-                    if let Some(end) = pasted.and_then(|id| e.project().clip(id)).map(|c| c.end()) { e.seek(end); }
+                    if let Some(end) = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max() { e.seek(end); }
                 }
             }
             Redo => e.redo(),
             Delete => e.delete_selection(false),
             RippleDelete => e.delete_selection(true),
-            Deselect => e.selection = None,
+            Deselect => e.select_only(None),
             Split => e.split_at_playhead(),
             SplitAll => {
                 let cut = e.project().settings.frame_rate.snap(playhead);
