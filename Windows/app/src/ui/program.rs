@@ -318,7 +318,7 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         let mut rgba = vec![];
         g.read_rgba(tex, &mut rgba);
         (rgba.len() == c.width as usize * c.height as usize * 4)
-            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time }))
+            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None }))
     };
     match gpu {
         Gpu::Shared(g, state) => {
