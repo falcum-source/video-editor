@@ -15,6 +15,8 @@ enum CompositionBuilder {
     /// export always reads.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
                       media resolver: MediaResolver? = nil) -> BuiltTimeline? {
+        // No resolver: export (and thumbnails), which read the originals and want the best picture.
+        let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
         let duration = project.duration
         guard duration > .zero else { return nil }
@@ -144,7 +146,7 @@ enum CompositionBuilder {
         let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
-                                    filler: fillerID)
+                                    filler: fillerID, finalQuality: finalQuality)
         }
 
         let videoComposition = AVMutableVideoComposition()
