@@ -58,17 +58,13 @@ struct MixerParameter: View {
 // Observe the playback position only in the open automation editor.
 private struct MixerAutomation: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let channel: String
     let strip: MixStrip
     let effectID: UUID
     let parameter: EffectParameter
     @Environment(\.dismiss) private var dismiss
-    @State private var stopping = false
-
-    private var rate: FrameRate { model.project.settings.frameRate }
-    private var time: Time { rate.snap(player.time) }
-    private var key: String { parameter.key }
+    @State private var playing = false
 
     var body: some View {
         let effect = model.project.mixEffects(strip).first { $0.id == effectID }
@@ -80,8 +76,8 @@ private struct MixerAutomation: View {
                 }
                 Spacer()
                 Button { player.togglePlay() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
-                }.accessibilityLabel(player.isPlaying ? "Pause automation" : "Play automation")
+                    Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel(playing ? "Pause automation" : "Play automation")
                 Button("Done") { dismiss() }.frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("mixer.automation.done")
             }
@@ -89,8 +85,11 @@ private struct MixerAutomation: View {
             Divider()
             ScrollView {
                 if let effect {
-                    timeline
-                    automation(effect)
+                    MixerPlayhead(model: model, clock: player.clock, rate: model.project.settings.frameRate,
+                                  duration: model.project.duration)
+                        .disabled(model.isDragging || model.project.duration == .zero)
+                    MixerAutomationKeys(model: model, player: player, strip: strip, effect: effect,
+                                        parameter: parameter, rate: model.project.settings.frameRate)
                 } else {
                     Text("This insert was removed.")
                 }
@@ -101,10 +100,21 @@ private struct MixerAutomation: View {
         .padding(.top, 10)
         .background(Studio.panel)
         .tint(Studio.sky)
+        .onReceive(player.$isPlaying) { playing = $0 }
     }
+}
 
-    private var timeline: some View {
-        let last = max(1, rate.frameIndex(at: model.project.duration))
+// Only the frame counter and scrubber follow the display clock during playback.
+private struct MixerPlayhead: View {
+    let model: EditorModel
+    @ObservedObject var clock: PlayheadClock
+    let rate: FrameRate
+    let duration: Time
+
+    var body: some View {
+        let time = rate.snap(clock.time)
+        let player = model.player
+        let last = max(1, rate.frameIndex(at: duration))
         return VStack(spacing: 0) {
             HStack {
                 Button { step(-1) } label: {
@@ -130,17 +140,29 @@ private struct MixerAutomation: View {
             .accessibilityLabel("Automation playhead")
             .accessibilityValue(rate.timecode(time))
         }
-        .disabled(model.isDragging || model.project.duration == .zero)
     }
 
     private func step(_ delta: Int) {
-        player.pause()
-        player.step(by: delta, frameRate: rate)
+        model.player.pause()
+        model.player.step(by: delta, frameRate: rate)
     }
+}
 
-    @ViewBuilder private func automation(_ effect: AudioEffect) -> some View {
+// Player changes reach these controls immediately while paused, throttled during playback.
+private struct MixerAutomationKeys: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject var player: PlayerEngine
+    let strip: MixStrip
+    let effect: AudioEffect
+    let parameter: EffectParameter
+    let rate: FrameRate
+    @State private var stopping = false
+
+    var body: some View {
+        let key = parameter.key
+        let effectID = effect.id
         let keys = effect.parameters[key]?.keyframes ?? []
-        let at = time
+        let at = rate.snap(player.time)
         let value = effect.value(key, at: at)
         let selected = keys.first { rate.snap($0.time) == at }
         let previous = keys.last { rate.snap($0.time) < at }

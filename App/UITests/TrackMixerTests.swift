@@ -96,6 +96,16 @@ final class TrackMixerTests: XCTestCase {
         app.buttons["Stop animating"].tap()
         app.buttons["Remove all keyframes"].tap()
         XCTAssertTrue(easing.waitForNonExistence(timeout: 5))
+        let paused = time.label
+        app.buttons["Play automation"].tap()
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", paused), object: time)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 5), .completed)
+        XCTAssertFalse(key.isEnabled)
+        app.buttons["Pause automation"].tap()
+        XCTAssertTrue(key.isEnabled)
+        let jumped = time.label
+        app.buttons["Previous frame"].firstMatch.tap()
+        XCTAssertNotEqual(time.label, jumped)
         app.buttons["mixer.automation.done"].tap()
         XCTAssertTrue(key.waitForNonExistence(timeout: 5))
     }
