@@ -554,6 +554,8 @@ impl EditorScreen {
             AddAudioTransition => self.nearest_cut(TrackKind::Audio).is_some(),
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            Lift | Extract => p.in_point.is_some() && p.out_point.is_some(),
+            MarkClip => clip.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
@@ -669,6 +671,9 @@ impl EditorScreen {
             PreviousMarker => e.go_to_marker(false),
             MarkIn => { e.edit("Mark in", |p: &mut Project| { p.set_in_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
             MarkOut => { e.edit("Mark out", |p: &mut Project| { p.set_out_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
+            MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
+            Lift => { e.edit("Lift", |p: &mut Project| p.lift(None).map(|_| ())); }
+            Extract => { e.edit("Extract", |p: &mut Project| p.extract(None).map(|_| ())); }
             ClearInOut => {
                 e.edit("Clear in and out", |p: &mut Project| { p.set_in_point(None); p.set_out_point(None); Ok::<_, editor_core::EditError>(()) });
             }
