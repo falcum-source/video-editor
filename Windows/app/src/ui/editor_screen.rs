@@ -462,7 +462,7 @@ impl EditorScreen {
     }
 
     /// The program monitor: its toolbar (multicam, statistics, quality) and the picture.
-    fn program_panel(&mut self, ui: &mut egui::Ui, frames: &FrameServer) {
+    fn program_panel(&mut self, ui: &mut egui::Ui, frames: &FrameServer, waveforms: &Waveforms) {
         let pad = theme::PANEL_PAD;
         let quality = &mut self.layout.preview_quality;
         let stats = &mut self.layout.playback_stats;
@@ -492,7 +492,7 @@ impl EditorScreen {
             let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
                 egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
             let mut angles = ui.new_child(egui::UiBuilder::new().max_rect(left));
-            super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames);
+            super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames, waveforms);
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
@@ -1196,7 +1196,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
             Panel::Templates => s.templates.ui(ui, &mut s.editor),
             Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
-            Panel::Program => s.program_panel(ui, frames),
+            Panel::Program => s.program_panel(ui, frames, waveforms),
             Panel::Source => {
                 if s.source.is_open() {
                     let rect = ui.available_rect_before_wrap();
