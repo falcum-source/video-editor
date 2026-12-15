@@ -186,3 +186,35 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+
+## Linked clips: a video's picture and sound (Core: Links.swift, engine: EditorModel+Links.swift)
+
+A video with sound placed on a video track (`model.place`, imports, the gallery) goes on two tracks: its picture on
+the video track and its sound as a clip of its own on an audio track (A1, or the first free audio track, else a new
+one), linked by `Clip.linkID` (nil: not linked; old projects have no links and play a video clip's own sound).
+
+```swift
+public var linkID: UUID?                                    // on Clip; same id = one link group
+// Core (Project)
+public mutating func insert(media:inTrack:at:mode:linkSound: Bool = true) throws -> Clip   // gives the picture
+public func linkedClips(of clipID: UUID) -> [Clip]          // the clip first, then its linked clips
+public func linkedSound(of clip: Clip) -> Clip?             // a picture's linked sound clip
+public func playsOwnSound(_ clip: Clip) -> Bool             // false for a picture whose sound is a linked clip
+public mutating func unlink(_ clipID: UUID) throws          // the whole group; the picture becomes muted
+@discardableResult public mutating func link(_ clipIDs: [UUID]) throws -> UUID   // EditError.notLinkable
+// Engine (EditorModel)
+func linkedClips(of id: UUID) -> [Clip]
+var selectionIsLinked: Bool
+func soundClip(of id: UUID) -> Clip?                        // where volume, fades and audio effects belong
+func unlinkSelection()
+@discardableResult func linkSelection(_ ids: [UUID]) -> Bool
+```
+Move, trim (both edges), split, split-all, delete (and ripple delete), duplicate and speed act on the whole group,
+so its clips always start and end together. A ripple also moves the tracks of linked clips along. If any clip of
+the group is on a locked track the edit is refused (`trackLocked`); `EditError.linkedClipInTheWay` when a linked
+clip blocks it. `detachAudio` on a linked picture only unlinks. Audio effects can't go on a linked picture
+(`noSound`): put them on `soundClip(of:)`. `snapPoints(ignoring:)` ignores the linked clips too.
+
+For the timeline: draw the sound clip on its audio track; when one clip of a group is selected, show the whole
+group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
+"Unlink" / "Link" in the clip menu.

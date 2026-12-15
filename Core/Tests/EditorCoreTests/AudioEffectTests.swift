@@ -28,7 +28,7 @@ final class AudioEffectTests: XCTestCase {
 
     func testOldFilesOpenWithoutAudioEffects() throws {
         var (p, video, _, _, v1, _) = makeProject()
-        try p.append(media: video, toTrack: v1)
+        try p.append(media: video, toTrack: v1, linkSound: false)
         var json = try JSONSerialization.jsonObject(with: ProjectFile.encode(p)) as! [String: Any]
         var tracks = json["tracks"] as! [[String: Any]]
         var clips = tracks[0]["clips"] as! [[String: Any]]
@@ -43,7 +43,7 @@ final class AudioEffectTests: XCTestCase {
 
     func testAudioEffectsSurviveSaving() throws {
         var (p, video, audio, _, v1, a1) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         let song = try p.append(media: audio, toTrack: a1)
         let eq = try p.addAudioEffect(.equalizer, to: clip.id)
         try p.addAudioEffect(.reverb, to: song.id)
@@ -71,7 +71,7 @@ final class AudioEffectTests: XCTestCase {
         let silent = MediaItem(name: "silent", kind: .video, fileName: "s.mov", duration: s(10), width: 1920, height: 1080,
                                frameRate: .fps30, hasAudio: false)
         p.media.append(silent)
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         let song = try p.append(media: audio, toTrack: a1)
         let picture = try p.append(media: image, toTrack: v1)
         let quiet = try p.append(media: silent.id, toTrack: v1)
@@ -130,7 +130,7 @@ final class AudioEffectTests: XCTestCase {
 
     func testSetParameterAndKeyframes() throws {
         var (p, video, _, _, v1, _) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         let e = try p.addAudioEffect(.delay, to: clip.id)
         try p.setAudioEffectParameter("time", of: e.id, in: clip.id, to: 5000, at: nil)
         try p.setAudioEffectParameter("feedback", of: e.id, in: clip.id, to: 1, at: s(3))   // no keyframes: time unused
@@ -183,7 +183,7 @@ final class AudioEffectTests: XCTestCase {
 
     func testSplitAndDuplicateGiveNewIDs() throws {
         var (p, video, _, image, v1, _) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         let e = try p.addAudioEffect(.voiceEnhance, to: clip.id)
         try p.setAudioEffectKeyframing(true, parameter: "amount", of: e.id, in: clip.id, at: s(2))
         try p.setAudioEffectParameter("amount", of: e.id, in: clip.id, to: 1, at: s(6))
@@ -205,7 +205,7 @@ final class AudioEffectTests: XCTestCase {
 
     func testDetachAudioMovesTheEffects() throws {
         var (p, video, _, _, v1, _) = makeProject()
-        let clip = try p.append(media: video, toTrack: v1)
+        let clip = try p.append(media: video, toTrack: v1, linkSound: false)
         try p.addEffect(.glow, to: clip.id)
         let e = try p.addAudioEffect(.equalizer, to: clip.id)
         try p.setAudioEffectParameter("low", of: e.id, in: clip.id, to: 6, at: nil)
