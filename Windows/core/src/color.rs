@@ -375,7 +375,7 @@ impl LutReference {
         let mut r = self.clone();
         r.intensity = c(self.intensity, 0.0, 1.0, 1.0);
         let mut keys: Vec<Keyframe> = self.intensity_keyframes.iter().filter(|k| k.value.is_finite())
-            .map(|k| Keyframe { time: k.time, value: clamp(k.value, 0.0, 1.0), easing: k.easing.normalized() }).collect();
+            .map(|k| Keyframe { value: clamp(k.value, 0.0, 1.0), easing: k.easing.normalized(), ..*k }).collect();
         // Stable, as Swift's sort keeps equal times in order here (they are then merged, the last one kept).
         keys.sort_by_key(|k| k.time);
         let mut unique: Vec<Keyframe> = vec![];
