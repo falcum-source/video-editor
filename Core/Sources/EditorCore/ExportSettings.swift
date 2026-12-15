@@ -268,14 +268,49 @@ public struct ExportSettings: Hashable, Codable, Sendable {
     public var fileType: ExportFileType
     /// Measure the mix first, then bring it to this loudness with a true-peak limiter at −1 dBTP; nil: as mixed.
     public var loudnessTarget: LoudnessTarget? = nil
+    /// Captions tracks drawn into the picture (they are titles); false hides them in the export only.
+    public var includeCaptions: Bool = true
+    /// Also put the captions in the file as a soft subtitle track (tx3g / mov_text) that players can turn on and
+    /// off. Only where the device's writer takes one (the engine checks); otherwise the file has none.
+    public var embedSubtitles: Bool = false
+    /// The track the soft subtitles come from; nil: the top captions track.
+    public var subtitleTrackID: UUID? = nil
+    /// Write the markers into the file as chapters (a chapter text track).
+    public var embedChapters: Bool = false
 
     public init(codec: ExportCodec = .h264, resolution: ExportResolution = .project,
                 frameRate: ExportFrameRate = .project, bitrate: ExportBitrate = .auto(.high),
                 keyframeInterval: Double = 2, audio: ExportAudio = .aac(.kbps256), range: ExportRange = .whole,
-                fileType: ExportFileType = .mp4, loudnessTarget: LoudnessTarget? = nil) {
+                fileType: ExportFileType = .mp4, loudnessTarget: LoudnessTarget? = nil, includeCaptions: Bool = true,
+                embedSubtitles: Bool = false, subtitleTrackID: UUID? = nil, embedChapters: Bool = false) {
         self.codec = codec; self.resolution = resolution; self.frameRate = frameRate; self.bitrate = bitrate
         self.keyframeInterval = keyframeInterval; self.audio = audio; self.range = range; self.fileType = fileType
-        self.loudnessTarget = loudnessTarget
+        self.loudnessTarget = loudnessTarget; self.includeCaptions = includeCaptions
+        self.embedSubtitles = embedSubtitles; self.subtitleTrackID = subtitleTrackID; self.embedChapters = embedChapters
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case codec, resolution, frameRate, bitrate, keyframeInterval, audio, range, fileType, loudnessTarget
+        case includeCaptions, embedSubtitles, subtitleTrackID, embedChapters
+    }
+
+    // Settings saved before captions, subtitles and chapters were export options decode with their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ExportSettings()
+        codec = try c.decodeIfPresent(ExportCodec.self, forKey: .codec) ?? d.codec
+        resolution = try c.decodeIfPresent(ExportResolution.self, forKey: .resolution) ?? d.resolution
+        frameRate = try c.decodeIfPresent(ExportFrameRate.self, forKey: .frameRate) ?? d.frameRate
+        bitrate = try c.decodeIfPresent(ExportBitrate.self, forKey: .bitrate) ?? d.bitrate
+        keyframeInterval = try c.decodeIfPresent(Double.self, forKey: .keyframeInterval) ?? d.keyframeInterval
+        audio = try c.decodeIfPresent(ExportAudio.self, forKey: .audio) ?? d.audio
+        range = try c.decodeIfPresent(ExportRange.self, forKey: .range) ?? d.range
+        fileType = try c.decodeIfPresent(ExportFileType.self, forKey: .fileType) ?? d.fileType
+        loudnessTarget = try c.decodeIfPresent(LoudnessTarget.self, forKey: .loudnessTarget)
+        includeCaptions = try c.decodeIfPresent(Bool.self, forKey: .includeCaptions) ?? true
+        embedSubtitles = try c.decodeIfPresent(Bool.self, forKey: .embedSubtitles) ?? false
+        subtitleTrackID = try c.decodeIfPresent(UUID.self, forKey: .subtitleTrackID)
+        embedChapters = try c.decodeIfPresent(Bool.self, forKey: .embedChapters) ?? false
     }
 
     /// The file type it will really be written as: .mov when the codec or the sound can't go in an .mp4.
