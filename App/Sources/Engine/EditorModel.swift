@@ -140,8 +140,13 @@ final class EditorModel: ObservableObject {
     /// A drag is going on (between `beginDrag` and its end).
     var isDragging: Bool { dragStart != nil }
 
-    init(project: Project, store: ProjectStore = .shared) {
+    /// A model the export queue makes to render a snapshot of a project (ExportQueueRunner.swift): it never saves,
+    /// never builds a preview, and leaves the project's proxies and media files alone (the editor's model does that).
+    let exportOnly: Bool
+
+    init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
         self.store = store
+        self.exportOnly = exportOnly
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
         self.library = library
         player = PlayerEngine()
@@ -167,7 +172,11 @@ final class EditorModel: ObservableObject {
         voiceOver.onStoppedByItself = { [weak self] in
             Task { @MainActor in self?.stopVoiceOver() }
         }
-        mediaManager.attach(to: self)
+        if !exportOnly { mediaManager.attach(to: self) }
+        // The export queue picks up what was left waiting when the app last ended (the user's own projects only).
+        if !exportOnly, store === ProjectStore.shared {
+            Task { @MainActor in ExportQueueRunner.shared.startIfNeeded() }
+        }
     }
 
     /// Opens the project's media and gives the player its timeline. Safe to call twice: a later call waits for the
@@ -397,9 +406,15 @@ final class EditorModel: ObservableObject {
     @MainActor
     private func openMedia() async {
         await library.open(project.media)
-        mediaManager.projectOpened(project.media)
+        if !exportOnly { mediaManager.projectOpened(project.media) }
         filler = await SampleMedia.filler()
         mediaIsOpen = true
+        if exportOnly {
+            // Only what an export needs: reversed copies; no preview, no saving, no media details.
+            prepareReversedMedia()
+            isOpen = true
+            return
+        }
         projectChanged()
         prepareReversedMedia()
         isOpen = true
@@ -563,7 +578,7 @@ final class EditorModel: ObservableObject {
         if selectedClipIDs.contains(where: { project.clip($0) == nil }) {
             selectedClipIDs = selectedClipIDs.filter { project.clip($0) != nil }
         }
-        if mediaIsOpen, shown != project {
+        if mediaIsOpen, !exportOnly, shown != project {
             let before = shown
             shown = project
             let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
@@ -581,6 +596,7 @@ final class EditorModel: ObservableObject {
             if !swapped { player.load(built) }
             if mediaIsOpen { prepareReversedMedia() }
         }
+        if exportOnly { return }
         if saved != rootProject { scheduleSave() } else { cancelSave() }
     }
 
@@ -666,6 +682,8 @@ final class EditorModel: ObservableObject {
     /// Saves now if anything changed since the last save (not during a drag: its end saves).
     func saveNow() {
         cancelSave()
+        // A snapshot being exported must never be written over the project.
+        guard !exportOnly else { return }
         // Never the half-moved state of a drag: the end of the drag saves.
         guard dragStart == nil, saved != rootProject else { return }
         do {

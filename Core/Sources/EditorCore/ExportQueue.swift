@@ -46,6 +46,9 @@ public struct ExportQueueItem: Identifiable, Hashable, Codable, Sendable {
     public var ended: Date?
     /// Which batch it belongs to: items queued while others were waiting share one, for the overall progress.
     public var batch: Int
+    /// The file's name in the exports folder, set when it starts (so a half-written file can be found after the app
+    /// was ended).
+    public var outputName: String?
 
     public init(id: UUID = UUID(), projectID: UUID, projectName: String, title: String, presetID: String? = nil,
                 settings: ExportSettings, snapshot: Project? = nil, duration: Time, status: ExportQueueStatus = .waiting,
@@ -189,6 +192,10 @@ public struct ExportQueue: Hashable, Codable, Sendable {
         item.ended = nil
         if case .finished = item.status { item.settings.sizeTarget?.correction = 1 }
         add(item, at: i)
+    }
+
+    public mutating func setOutputName(_ id: UUID, _ name: String) {
+        update(id) { $0.outputName = name }
     }
 
     /// The engine starts an export.

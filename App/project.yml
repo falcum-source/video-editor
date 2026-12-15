@@ -66,6 +66,12 @@ targets:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerName: Destinova Studio
             NSUbiquitousContainerSupportedFolderLevels: One
+        # The export queue's continued-processing tasks (iOS 26 and later, Export/ExportBackgroundTime.swift): one
+        # identifier per run, under this prefix. Drawing in the background also needs the
+        # com.apple.developer.background-tasks.continued-processing.gpu entitlement, left out until the owner turns
+        # that capability on for the app id (signing would fail without it).
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.destinovacall.editor.export.*
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.destinovacall.editor
