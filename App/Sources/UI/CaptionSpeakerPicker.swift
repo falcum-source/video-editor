@@ -14,25 +14,13 @@ struct CaptionSpeakerPicker: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
 
-    // Shorter transcripts can contain placeholder names inserted before a named speaker.
-    private var speakerNames: [Int: String] {
-        var names = model.captionSpeakerNames
-        for transcript in model.transcripts.all.values {
-            for (id, name) in transcript.speakers.prefix(64).enumerated()
-            where names[id] == "Speaker \(id + 1)" && !name.isEmpty {
-                names[id] = name
-            }
-        }
-        return names
-    }
-
     private var locked: Bool {
         guard let location = model.project.locate(clip.id) else { return true }
         return model.project.tracks[location.track].locked
     }
 
     var body: some View {
-        let names = speakerNames
+        let names = model.captionSpeakerNames
         let words = clip.title?.words ?? []
         let assigned = Set(words.map(\.speaker))
         let current = assigned.count == 1 ? words.first?.speaker : nil
