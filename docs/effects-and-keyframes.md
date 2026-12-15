@@ -679,26 +679,19 @@ session.dismissRecovery(_:)
   same folder and writes the version as the project. Show an alert or a banner on the projects list when
   `recoveries` isn't empty.
 
-### iCloud Drive (needs the owner to turn it on)
+### iCloud Drive
 ```swift
 session.cloudArchivesAvailable() async -> Bool
 session.saveArchiveToCloud(_ id: UUID, options:, progress:) async throws -> URL
 session.cloudArchives() async -> [CloudArchives.Item]      // name, isDownloaded, byteCount, modified
 session.importCloudArchive(_ item:, progress:) async throws -> ArchiveImport
 ```
-A "Destinova Studio" folder in iCloud Drive for archives only (live projects stay on the device). Until the
-capability is on, `cloudArchivesAvailable()` is false and the interface hides these. To turn it on (app id
-`com.destinovacall.editor`):
-1. Apple Developer portal, Certificates, Identifiers & Profiles: Identifiers, `com.destinovacall.editor`, tick
-   **iCloud** (with CloudKit support off is fine: only iCloud Documents is used). Under iCloud Containers create
-   `iCloud.com.destinovacall.editor` and assign it to the app id. Save; regenerate the provisioning profiles
-   (App Store and development) so they include it.
-2. Then in this repository: an entitlements file with `com.apple.developer.icloud-container-identifiers` =
-   [`iCloud.com.destinovacall.editor`], `com.apple.developer.icloud-services` = [`CloudDocuments`],
-   `com.apple.developer.ubiquity-container-identifiers` = [`iCloud.com.destinovacall.editor`], set as
-   `CODE_SIGN_ENTITLEMENTS` in App/project.yml. Not added yet: signing would fail until step 1 is done.
-3. The folder appears in iCloud Drive once the app's build number goes up (NSUbiquitousContainers is already in
-   the Info.plist).
+A "Destinova Studio" folder in iCloud Drive for archives only (live projects stay on the device).
+`cloudArchivesAvailable()` is false when the person isn't signed in to iCloud (or has iCloud Drive off); hide
+these then. The owner turned iCloud on for `com.destinovacall.editor` and made the container
+`iCloud.com.destinovacall.editor` (Dec 15, 2026); App/project.yml writes the entitlements
+(`Generated/Editor.entitlements`: container ids, CloudDocuments, Production environment). The folder appears in
+iCloud Drive from the first build with them (NSUbiquitousContainers is in the Info.plist).
 
 ## Paste and drop media (engine: MediaTransfer.swift, EditorModel+Paste.swift)
 
