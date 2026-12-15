@@ -46,7 +46,7 @@ pub fn run(folder: Option<PathBuf>) -> String {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     out.push(format!("Processor: {threads} threads"));
     // The renderer alone.
-    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("it failed the safety check (a test drawing in a separate copy of the app)".to_string()) };
+    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("there is no hardware graphics card, or it failed the safety check (a test drawing in a separate copy of the app)".to_string()) };
     match card {
         Ok(mut r) => {
             if let Some(a) = &r.adapter { out.push(format!("Graphics card: {} ({:?}, {:?})", a.name, a.device_type, a.backend)); }
@@ -58,6 +58,11 @@ pub fn run(folder: Option<PathBuf>) -> String {
             out.push(format!("Graphics card: none usable ({e}). Everything is drawn on the processor."));
         }
     }
+    // A made-up project, so every machine gives comparable numbers without any files.
+    out.push(String::new());
+    out.push("2a. Export of a made-up 1080p project, one moving video clip with 5 effects and a colour grade, 10 seconds \
+              (drawn; nothing written)".into());
+    out.extend(made_up_export().into_iter().map(|l| format!("   {l}")));
     // The project.
     let folder = folder.or_else(latest_project);
     let Some(folder) = folder else {
@@ -131,6 +136,52 @@ fn preview(project: &editor_core::Project, folder: &Path) -> Vec<String> {
             lines.push(format!("Graphics card: {ms:.1} ms a frame ({:.0} frames a second), read back included", 1000.0 / ms.max(1e-6)));
         }
         (Err(e), _) | (_, Err(e)) => lines.push(format!("Graphics card: {e}")),
+    }
+    lines
+}
+
+/// The made-up project's export, on the processor and on the card.
+fn made_up_export() -> Vec<String> {
+    use editor_core::{Clip, FrameRate, MediaItem, MediaKind, Project};
+    let mut p = Project::new("Benchmark");
+    p.settings.width = 1920;
+    p.settings.height = 1080;
+    p.settings.frame_rate = FrameRate::FPS30;
+    let mut item = MediaItem::new("Pattern", MediaKind::Video, "pattern.mp4", Time::seconds(10.0));
+    item.width = 1920;
+    item.height = 1080;
+    let mut clip = Clip::new(item.id, Time::ZERO, Time::seconds(10.0));
+    let effect = |kind: &str, values: serde_json::Value| {
+        let parameters: serde_json::Map<String, serde_json::Value> = values.as_object().into_iter().flatten()
+            .map(|(k, v)| (k.clone(), serde_json::json!({"value": v, "keyframes": []}))).collect();
+        serde_json::json!({"kind": kind, "parameters": parameters})
+    };
+    clip.effects = vec![
+        effect("gaussianBlur", serde_json::json!({"radius": 4})),
+        effect("vignette", serde_json::json!({"intensity": 0.6, "radius": 1})),
+        effect("filmGrain", serde_json::json!({"amount": 0.3, "size": 1.5})),
+        effect("rgbSplit", serde_json::json!({"amount": 3, "angle": 0})),
+        effect("glow", serde_json::json!({"intensity": 0.4, "radius": 12})),
+    ];
+    clip.color = serde_json::json!({"exposure": 0.3, "contrast": 1.1, "saturation": 1.2,
+                                    "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.7}});
+    p.tracks[0].clips.push(clip);
+    p.media.push(item);
+    let range = TimeRange::new(Time::ZERO, Time::seconds(10.0));
+    let mut lines = vec![];
+    for card in [false, true] {
+        let label = if card { "Graphics card" } else { "Processor" };
+        let gpu = if card {
+            match export::card_renderer() {
+                Some(g) => Some(g),
+                None => { lines.push(format!("{label}: no usable hardware graphics card")); continue; }
+            }
+        } else { None };
+        match export::time_export(&p, Path::new("."), range, &mut export::PatternMedia, gpu) {
+            Ok((frames, secs)) => lines.push(format!("{label}: {frames} frames in {secs:.2} s, {:.1} frames a second ({:.1} ms a frame)",
+                                                     frames as f64 / secs.max(1e-9), secs * 1000.0 / frames.max(1) as f64)),
+            Err(e) => lines.push(format!("{label}: failed: {e}")),
+        }
     }
     lines
 }

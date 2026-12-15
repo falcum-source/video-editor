@@ -438,6 +438,36 @@ pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, me
     Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
 }
 
+/// For `--benchmark`: every video is a moving 1080p pattern made in memory (no files, no decoding), so the timing
+/// is the drawing alone and comparable between machines.
+pub(crate) struct PatternMedia;
+
+struct Pattern { picture: Picture, frame: Option<i64> }
+
+impl VideoSource for Pattern {
+    fn advance(&mut self, source_time: Time) {
+        let n = (source_time.as_seconds() * 30.0).floor() as i64;
+        if self.frame == Some(n) { return; }
+        self.frame = Some(n);
+        let (w, h) = (self.picture.width as usize, self.picture.height as usize);
+        for (i, px) in self.picture.bgra.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let v = (((x + n * 8) / 64 + y / 64) % 2) as u8;
+            px.copy_from_slice(&[(x * 255 / w as i64) as u8, (y * 255 / h as i64) as u8, 90 + 120 * v, 255]);
+        }
+    }
+    fn picture(&self) -> Option<&Picture> { self.frame.map(|_| &self.picture) }
+}
+
+impl Media for PatternMedia {
+    fn video(&mut self, _: &Path, _: Time) -> Result<Box<dyn VideoSource>, String> {
+        Ok(Box::new(Pattern { picture: Picture::new(1920, 1080), frame: None }))
+    }
+    fn still(&mut self, _: &Path, _: u32) -> Result<Picture, String> { Err("no pictures".into()) }
+    fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
+    fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound".into()) }
+}
+
 /// The export's card renderer, as an export would get it (None without a hardware graphics card).
 pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
 
