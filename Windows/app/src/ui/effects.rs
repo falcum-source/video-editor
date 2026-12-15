@@ -120,12 +120,18 @@ fn card(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, 
         (theme::RAISED, theme::LINE)
     };
     let p = ui.painter();
-    p.rect(rect, theme::RADIUS, fill, egui::Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    widgets::gradient_rect(p, rect, theme::RADIUS as f32 + 1.0, fill.lerp_to_gamma(Color32::WHITE, 0.03), fill.lerp_to_gamma(Color32::BLACK, 0.12));
+    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
     let text = if enabled || on { theme::TEXT } else { Color32::from_rgb(196, 200, 210) };
-    let inner = Rect::from_min_max(rect.min + egui::vec2(8.0, 0.0), rect.max - egui::vec2(8.0, 0.0));
-    p.text(egui::pos2(inner.min.x, inner.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(theme::ICON_SIZE + 1.0), colour);
-    let plus = p.text(egui::pos2(inner.max.x, inner.center().y), Align2::RIGHT_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE), if hovered { theme::ACCENT } else { theme::TEXT_DIM });
-    let room = (plus.min.x - inner.min.x - 26.0).max(10.0);
+    let inner = Rect::from_min_max(rect.min + egui::vec2(6.0, 0.0), rect.max - egui::vec2(8.0, 0.0));
+    // The icon on a small tile of its colour.
+    let tile = Rect::from_min_size(egui::pos2(inner.min.x, inner.center().y - 10.0), egui::vec2(20.0, 20.0));
+    p.rect_filled(tile, theme::RADIUS, colour.gamma_multiply(0.16));
+    p.text(tile.center(), Align2::CENTER_CENTER, icon, FontId::proportional(theme::ICON_SIZE - 1.0), colour);
+    let plus_at = egui::pos2(inner.max.x - 7.0, inner.center().y);
+    if hovered { p.circle_filled(plus_at, 9.0, theme::ACCENT_DIM); }
+    let plus = p.text(plus_at, Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE - 1.0), if hovered { theme::ACCENT } else { theme::TEXT_FAINT });
+    let room = (plus.min.x - inner.min.x - 30.0).max(10.0);
     let galley = p.layout(name.to_string(), FontId::proportional(theme::TEXT_SIZE), text, room);
     let galley = if galley.rows.len() > 1 {
         // Too narrow for the whole name on one line: cut it short rather than spill out of the card.
@@ -133,7 +139,7 @@ fn card(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, 
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         p.layout_job(job)
     } else { galley };
-    p.galley(egui::pos2(inner.min.x + 22.0, inner.center().y - galley.size().y / 2.0), galley, text);
+    p.galley(egui::pos2(tile.max.x + 8.0, inner.center().y - galley.size().y / 2.0), galley, text);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
     r
 }
