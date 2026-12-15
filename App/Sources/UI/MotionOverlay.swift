@@ -18,6 +18,9 @@ struct MotionPreviewLink: View {
                 PictureLayoutButton(model: model, clip: clip).id(clip.id)
             }
             MotionPathTools(model: model, clip: clip)
+            if let item = model.project.mediaItem(clip.mediaID), item.kind != .adjustment {
+                MotionAnalysisButton(model: model, clip: clip, video: item.kind == .video).id("analysis-\(clip.id)")
+            }
         }
         .onReceive(player.clock.$time.map { !range.contains($0) }.removeDuplicates()) { value in
             if outside != value { outside = value }

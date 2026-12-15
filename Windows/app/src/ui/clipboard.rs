@@ -1,95 +1,49 @@
-//! Copy, cut and paste of a clip (with the clips linked to it), and Alt+drag copies, as in Premiere: a pasted copy
-//! goes in at the playhead on the tracks it came from and overwrites what is there.
-// TODO(core): this is an edit rule and belongs in the core (and Core/ in Swift) as `Project::paste`; it is built here
-// from public core edits (`lift` with marks) until it is.
+//! Copy, cut and paste of clips (with the clips linked and grouped with them), and Alt+drag copies, as in Premiere:
+//! the core's clipboard (`editor_core::ClipClipboard`), pasted over what is there.
 
-use editor_core::{EditError, Id, Project, Time, TrackKind};
-use serde_json::json;
+use editor_core::{ClipClipboard, EditError, Id, PlaceMode, Project, Time, TrackKind};
 
-/// What was copied: a clip and the clips linked to it, each with its track, the copied clip first.
+/// What was copied, if anything, and where its earliest clip started.
 #[derive(Clone, Debug, Default)]
 pub struct Clipboard {
-    clips: Vec<(editor_core::Clip, Id, TrackKind)>,
+    board: Option<ClipClipboard>,
+    origin: Time,
 }
 
 impl Clipboard {
-    pub fn is_empty(&self) -> bool { self.clips.is_empty() }
+    pub fn is_empty(&self) -> bool { self.board.as_ref().is_none_or(|b| b.is_empty()) }
 
-    /// The clip `id` and its linked clips as they are now.
-    pub fn of(project: &Project, id: Id) -> Clipboard {
-        let clips = project.linked_clips(id).into_iter()
-            .filter_map(|c| project.locate(c.id).map(|(t, _)| (c.clone(), project.tracks[t].id, project.tracks[t].kind)))
-            .collect();
-        Clipboard { clips }
-    }
+    /// The clip `id` and the clips that go with it (linked and grouped) as they are now.
+    pub fn of(project: &Project, id: Id) -> Clipboard { Clipboard::of_many(project, &[id]) }
 
-    /// Several clips (and everything linked to them), the earliest first, each keeping its place relative to it.
+    /// Several clips and the clips that go with them, keeping their places relative to each other.
     pub fn of_many(project: &Project, ids: &[Id]) -> Clipboard {
-        let mut clips: Vec<(editor_core::Clip, Id, TrackKind)> = vec![];
-        for &id in ids {
-            for (clip, home, kind) in Clipboard::of(project, id).clips {
-                if !clips.iter().any(|(c, _, _)| c.id == clip.id) { clips.push((clip, home, kind)); }
-            }
-        }
-        clips.sort_by_key(|(c, _, _)| c.start);
-        Clipboard { clips }
+        let origin = project.selection_closure(ids).iter().filter_map(|&id| project.clip(id)).map(|c| c.start).min()
+            .unwrap_or(Time::ZERO);
+        Clipboard { board: project.copy_clips(ids).ok(), origin }
     }
 
-    /// Where the first (earliest) copied clip starts: what `paste`'s `start` refers to.
-    pub fn first_start(&self) -> Option<Time> { self.clips.first().map(|(c, _, _)| c.start) }
+    /// Where the first (earliest) copied clip started: what `paste`'s `start` refers to.
+    pub fn first_start(&self) -> Option<Time> { self.board.as_ref().map(|_| self.origin) }
 
-    /// Puts a copy in at `start` (the copied clip's start; linked clips keep their place beside it), over whatever
-    /// is there. With `track`, the copied clip goes on that track (of its kind) instead of its own. Gives the new
-    /// clip's id.
+    /// Puts a copy in at `start` (the earliest copied clip's start) over whatever is there. Gives the new clip's id.
     #[cfg(test)]
     pub fn paste(&self, p: &mut Project, start: Time, track: Option<Id>) -> Result<Id, EditError> {
         self.paste_many(p, start, track).map(|ids| ids[0])
     }
 
-    /// As `paste`, giving the id of every clip put in (the copied clips first, in their order).
+    /// As `paste`, giving the id of every clip put in, in timeline order. With `track`, the copied clips of the first
+    /// clip's kind start from that track instead of their own.
     pub fn paste_many(&self, p: &mut Project, start: Time, track: Option<Id>) -> Result<Vec<Id>, EditError> {
-        let Some((first, _, _)) = self.clips.first() else { return Err(EditError::NoSuchClip) };
-        let start = p.settings.frame_rate.snap(start).max(Time::ZERO);
-        // Linked clips that would start before zero push the whole group later.
-        let earliest = self.clips.iter().map(|(c, _, _)| start + (c.start - first.start)).min().unwrap_or(start);
-        let shift = start - first.start + (Time::ZERO - earliest).max(Time::ZERO);
-        // Each group of linked clips gets its own new link.
-        let mut links: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
-        let (marks_in, marks_out) = (p.in_point, p.out_point);
-        let mut placed = vec![];
-        for (i, (clip, home, kind)) in self.clips.iter().enumerate() {
-            let track_id = if i == 0 { track.unwrap_or(*home) } else { *home };
-            let t = p.tracks.iter().position(|t| t.id == track_id).ok_or(EditError::NoSuchTrack)?;
-            if p.tracks[t].locked { return Err(EditError::TrackLocked); }
-            if p.tracks[t].kind != *kind { return Err(EditError::WrongTrackKind); }
-            if p.media_item(clip.media_id).is_none() { return Err(EditError::NoSuchMedia); }
-            let mut copy = clip.clone();
-            copy.id = Id::new();
-            copy.start = clip.start + shift;
-            copy.link_id = clip.link_id.map(|old| *links.entry(old).or_default());
-            copy.transition_in = None;
-            for list in [&mut copy.effects, &mut copy.masks, &mut copy.audio_effects] {
-                for item in list.iter_mut() {
-                    if let Some(obj) = item.as_object_mut() { obj.insert("id".into(), json!(Id::new())); }
-                }
-            }
-            placed.push((copy, track_id));
+        let board = self.board.as_ref().ok_or(EditError::NothingToPaste)?;
+        let kind = board.attribute_source().map(|(c, _)| if board.is_sound(c.id) { TrackKind::Audio } else { TrackKind::Video });
+        let (mut video, mut audio) = (None, None);
+        if let Some(id) = track {
+            let t = p.track(id).ok_or(EditError::NoSuchTrack)?;
+            if Some(t.kind) != kind { return Err(EditError::WrongTrackKind); }
+            if t.kind == TrackKind::Video { video = Some(id) } else { audio = Some(id) }
         }
-        // Clear where each copy goes (cutting clips across its ends), then put it there.
-        for (copy, track_id) in &placed {
-            p.in_point = Some(copy.start);
-            p.out_point = Some(copy.end());
-            let lifted = p.lift(Some(&[*track_id]));
-            p.in_point = marks_in;
-            p.out_point = marks_out;
-            lifted?;
-        }
-        for (copy, track_id) in placed.iter().cloned() {
-            let Some(t) = p.tracks.iter_mut().find(|t| t.id == track_id) else { return Err(EditError::NoSuchTrack) };
-            t.clips.push(copy);
-            t.clips.sort_by_key(|c| c.start);
-        }
-        Ok(placed.iter().map(|(c, _)| c.id).collect())
+        p.paste(board, start, video, audio, PlaceMode::Overwrite)
     }
 }
 
@@ -106,7 +60,6 @@ mod tests {
         let mut p = demo();
         let linked = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.link_id.is_some()).unwrap().clone();
         let board = Clipboard::of(&p, linked.id);
-        assert_eq!(board.clips.len(), 2);
         let before: usize = p.tracks.iter().map(|t| t.clips.len()).sum();
         let at = Time::seconds(30.0);
         let id = board.paste(&mut p, at, None).unwrap();

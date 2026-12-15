@@ -99,6 +99,7 @@ extension EditorModel {
             return nil
         }
         while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !isGone, !flag.isCancelled else { return nil }
         guard proEdit("Detect beats", { try $0.setBeatGrid(found, for: mediaID) }) else { return nil }
         return beatGrid(of: mediaID)
     }
@@ -167,25 +168,25 @@ extension EditorModel {
     /// Trims the clips (the selected one and the ones after it on its track by default) so each lasts `every`
     /// beats and every cut lands on a beat; what follows moves along ("Cut to the beat", one undo step).
     @discardableResult
-    func cutToBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool {
+    func cutToBeats(_ clipIDs: [UUID] = [], every: Int = 1, beatSource: UUID? = nil) -> Bool {
         let targets = clipIDs.isEmpty ? defaultBeatTargets() : clipIDs
         guard !targets.isEmpty else { return false }
-        guard !project.timelineBeats(excluding: Set(targets)).isEmpty else {
+        guard !project.timelineBeats(clipIDs: beatSource.map { [$0] }, excluding: Set(targets)).isEmpty else {
             message = "Detect the beats of a music clip on the timeline first."
             return false
         }
         var trimmed: [UUID] = []
-        let done = proEdit("Cut to the beat") { trimmed = try $0.cutToBeats(targets, every: every) }
+        let done = proEdit("Cut to the beat") { trimmed = try $0.cutToBeats(targets, every: every, beatSource: beatSource) }
         if done, trimmed.isEmpty { message = "None of these clips reaches a beat." }
         return done && !trimmed.isEmpty
     }
 
     /// Cuts the clips (the selected one by default) on every `every`th beat ("Split at beats", one undo step).
     @discardableResult
-    func splitAtBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool {
+    func splitAtBeats(_ clipIDs: [UUID] = [], every: Int = 1, beatSource: UUID? = nil) -> Bool {
         let targets = clipIDs.isEmpty ? (selection.map { [$0] } ?? []) : clipIDs
         guard !targets.isEmpty else { return false }
-        return proEdit("Split at beats") { try $0.splitAtBeats(targets, every: every) }
+        return proEdit("Split at beats") { try $0.splitAtBeats(targets, every: every, beatSource: beatSource) }
     }
 
     // MARK: Sync by sound
