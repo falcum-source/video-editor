@@ -19,6 +19,9 @@ final class TranscriptPanelTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.buttons["Transcript"].tap()
         XCTAssertTrue(app.buttons["Transcribe"].waitForExistence(timeout: 5))
+        let guidance = app.staticTexts["Select words, then choose Assign speaker in Word options to label the voices."]
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Word options"].exists)
         capture(app, "Transcribe timeline")
         app.buttons["Transcript source"].tap()
         app.buttons["Tone"].tap()
