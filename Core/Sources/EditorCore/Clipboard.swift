@@ -260,6 +260,10 @@ extension Project {
                     clip.rewindow(from: .zero, to: length)
                     clip.duration = length
                     clip.start = s
+                    // A clip shorter than a frame here grows to one: at its media's end it starts that much earlier.
+                    if let source = sourceLength(of: clip), clip.sourceStart + clip.sourceDuration > source {
+                        clip.sourceStart = max(.zero, source - clip.sourceDuration)
+                    }
                     clampFades(&clip)
                     if let end = previousEnd, clip.start < end { continue }   // shorter than a frame here
                 }
