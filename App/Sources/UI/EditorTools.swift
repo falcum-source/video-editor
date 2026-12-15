@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
+    let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
@@ -65,6 +66,16 @@ struct EditorTools: View {
                 tool("Track", "rectangle.stack.badge.plus")
             }
             .accessibilityLabel("Add track")
+
+            Button {
+                model.player.pause()
+                openVoiceOver()
+            } label: {
+                tool("Voice", "mic.fill")
+            }
+            .accessibilityLabel("Voice-over")
+            .accessibilityHint("Opens recording controls at the playhead.")
+            .disabled(model.isImporting)
 
             Button {
                 model.player.pause()
