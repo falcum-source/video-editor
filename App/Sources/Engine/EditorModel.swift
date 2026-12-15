@@ -574,7 +574,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The project's name without what a file name can't hold.
-    private static func fileName(for name: String) -> String {
+    static func fileName(for name: String) -> String {
         // "/" and ":" can't be in a file name here; the others can't on Windows, where the video may well end up.
         let unwanted = "/\\:*?\"<>|".unicodeScalars
         var cleaned = String.UnicodeScalarView()
