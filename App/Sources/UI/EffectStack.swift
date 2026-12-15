@@ -113,16 +113,23 @@ struct EffectStack: View {
 
 private struct EffectParameterSlider: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let effect: Effect
     let parameter: EffectParameter
     @State private var editing = false
 
     var body: some View {
-        let playhead = model.project.settings.frameRate.snap(player.time)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
+                        animated: animated) { playhead in
+            controls(at: playhead)
+        }
+    }
+
+    @ViewBuilder
+    private func controls(at playhead: Time) -> some View {
         let outside = animated && !(clip.start...clip.end).contains(playhead)
-        let source = clip.sourceTime(at: player.time)
+        let source = clip.sourceTime(at: playhead)
         let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
         let current = effect.value(parameter.key, at: source)
         let value = isQuality ? current.rounded() : current
