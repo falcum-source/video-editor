@@ -12,6 +12,7 @@ in Rust (Windows/cutout/src/sam2.rs), as it is in Python in sam2_base.py:
   sam2_encoder.onnx           image 1×3×1024×1024 (RGB 0…1) → feat0, feat1, vision, vision_pos
   sam2_decoder_multi.onnx     clicks (0 or 1 point) or tracking: three candidate masks, the best one kept
   sam2_decoder_single.onnx    two or more points: one mask
+  sam2_decoder_candidates.onnx  a click's three candidate masks and their predicted IoU
   sam2_mask_pointer.onnx      a hand-corrected mask → its object pointer
   sam2_memory_encoder.onnx    a frame's result → its memory
   sam2_memory_attention.onnx  the current frame conditioned on up to 7 memories and 16 object pointers
@@ -129,6 +130,26 @@ class Decoder(torch.nn.Module):
         return low, high, best_iou, ptr, score
 
 
+class Candidates(torch.nn.Module):
+    """All three of a click's candidate masks (part, larger part, whole) with their predicted IoU, so the caller can
+    choose (the engine picks the one that best matches the edge model's object under the click)."""
+
+    def __init__(self, m):
+        super().__init__()
+        self.m = m
+
+    def forward(self, pix_feat, feat0, feat1, points, labels):
+        out = self.m._forward_sam_heads(
+            backbone_features=pix_feat,
+            point_inputs={"point_coords": points, "point_labels": labels},
+            mask_inputs=None,
+            high_res_features=[feat0, feat1],
+            multimask_output=True,
+        )
+        low_multi, _, ious, _, _, _, score = out
+        return low_multi, ious, score
+
+
 class NoMem(torch.nn.Module):
     """vision + no_mem_embed, for a first click (directly_add_no_mem_embed)."""
 
@@ -222,6 +243,9 @@ def graphs(model):
          {"points": {1: "n"}, "labels": {1: "n"}}),
         ("sam2_decoder_single", Decoder(model, False), (v, f0, f1, pts2, labels2),
          ["pix_feat", "feat0", "feat1", "points", "labels"], ["low_res", "high_res", "iou", "obj_ptr", "object_score"],
+         {"points": {1: "n"}, "labels": {1: "n"}}),
+        ("sam2_decoder_candidates", Candidates(model), (v, f0, f1, pts, labels),
+         ["pix_feat", "feat0", "feat1", "points", "labels"], ["low_res", "iou", "object_score"],
          {"points": {1: "n"}, "labels": {1: "n"}}),
         ("sam2_mask_pointer", MaskPointer(model), (v, f0, f1, (torch.rand(1, 1, 1024, 1024) > 0.7).float()),
          ["vision", "feat0", "feat1", "mask"], ["obj_ptr", "object_score"], {}),

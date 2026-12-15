@@ -18,6 +18,7 @@ MEM_SLOTS, PTR_SLOTS, NUM_MASKMEM, MAX_PTRS = 7, 16, 7, 16
 
 class Sam2Onnx:
     def __init__(self, folder):
+        self.folder = folder
         s = lambda n: ort.InferenceSession(f"{folder}/{n}.onnx", providers=["CPUExecutionProvider"])
         self.encoder, self.no_memory = s("sam2_encoder"), s("sam2_no_memory")
         self.multi, self.single = s("sam2_decoder_multi"), s("sam2_decoder_single")
