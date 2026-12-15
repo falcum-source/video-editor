@@ -647,7 +647,7 @@ mod tests {
         let x: Vec<f32> = (0..4800).map(|i| (0.5 * (PI / 2.0 * i as f64 + PI / 4.0).sin()) as f32).collect();
         let mut m = LoudnessMeter::new(48_000.0, 1, false, true);
         m.process(&x);
-        assert!((m.sample_peak() - 20.0 * (0.5f64 * 0.7071).log10()).abs() < 0.05);
+        assert!((m.sample_peak() - 20.0 * (0.5f64 * std::f64::consts::FRAC_1_SQRT_2).log10()).abs() < 0.05);
         assert!((m.true_peak() - 20.0 * 0.5f64.log10()).abs() < 0.3, "{}", m.true_peak());
     }
 

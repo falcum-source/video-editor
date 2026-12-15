@@ -7,6 +7,10 @@ use std::f64::consts::PI;
 pub fn decibels_to_gain(db: f64) -> f64 { 10f64.powf(db / 20.0) }
 
 /// A smoothing coefficient: how much of the old value is kept each sample to reach ~63 % in `seconds`.
+/// The filters' usual Q (Butterworth), written as the iPad writes it so the two compute the same curves.
+#[allow(clippy::approx_constant)]
+pub const Q: f64 = 0.7071;
+
 pub fn smoothing(seconds: f64, rate: f64) -> f64 { if seconds <= 0.0 { 0.0 } else { (-1.0 / (seconds * rate)).exp() } }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -447,20 +451,20 @@ mod tests {
 
     #[test]
     fn filters_pass_and_cut() {
-        let lp = Coefficients::new(Shape::LowPass, 1000.0, 0.7071, 0.0, RATE);
+        let lp = Coefficients::new(Shape::LowPass, 1000.0, Q, 0.0, RATE);
         assert!((lp.response(20.0, RATE) - 1.0).abs() < 0.01);
-        assert!((lp.response(1000.0, RATE) - 0.7071).abs() < 0.01, "-3 dB at the corner");
+        assert!((lp.response(1000.0, RATE) - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.01, "-3 dB at the corner");
         assert!(lp.response(8000.0, RATE) < 0.02);
-        let hp = Coefficients::new(Shape::HighPass, 1000.0, 0.7071, 0.0, RATE);
+        let hp = Coefficients::new(Shape::HighPass, 1000.0, Q, 0.0, RATE);
         assert!(hp.response(50.0, RATE) < 0.01 && (hp.response(15_000.0, RATE) - 1.0).abs() < 0.01);
         // A bell of +6 dB doubles its own frequency, leaves the rest.
         let peak = Coefficients::new(Shape::Peak, 1000.0, 1.0, 6.0, RATE);
         assert!((peak.response(1000.0, RATE) - 1.995).abs() < 0.01);
         assert!((peak.response(20.0, RATE) - 1.0).abs() < 0.01);
         // Shelves.
-        let low = Coefficients::new(Shape::LowShelf, 120.0, 0.7071, -12.0, RATE);
+        let low = Coefficients::new(Shape::LowShelf, 120.0, Q, -12.0, RATE);
         assert!((low.response(10.0, RATE) - 0.251).abs() < 0.01 && (low.response(10_000.0, RATE) - 1.0).abs() < 0.01);
-        let high = Coefficients::new(Shape::HighShelf, 8000.0, 0.7071, 12.0, RATE);
+        let high = Coefficients::new(Shape::HighShelf, 8000.0, Q, 12.0, RATE);
         assert!((high.response(20.0, RATE) - 1.0).abs() < 0.01 && (high.response(20_000.0, RATE) - 3.98).abs() < 0.1);
         // 0 dB peak and shelves change nothing.
         for s in [Shape::Peak, Shape::LowShelf, Shape::HighShelf] {
@@ -477,7 +481,7 @@ mod tests {
     #[test]
     fn biquad_runs_per_channel() {
         let mut b = Biquad::new(2);
-        b.coefficients = Coefficients::new(Shape::LowPass, 200.0, 0.7071, 0.0, RATE);
+        b.coefficients = Coefficients::new(Shape::LowPass, 200.0, Q, 0.0, RATE);
         let mut x = sine(8000.0, 1.0, 4800, 2);
         b.process(&mut x, 2);
         assert!(peak(&x[4800..]) < 0.01);

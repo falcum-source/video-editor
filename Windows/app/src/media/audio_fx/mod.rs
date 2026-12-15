@@ -194,14 +194,14 @@ impl Processor {
                 let now = [v[0], v[1], v[2], v[3]];
                 if now == *last { return; }
                 *last = now;
-                low.coefficients = Coefficients::new(Shape::LowShelf, 120.0, 0.7071, v[0], rate);
+                low.coefficients = Coefficients::new(Shape::LowShelf, 120.0, dsp::Q, v[0], rate);
                 mid.coefficients = Coefficients::new(Shape::Peak, v[2], 1.0, v[1], rate);
-                high.coefficients = Coefficients::new(Shape::HighShelf, 8000.0, 0.7071, v[3], rate);
+                high.coefficients = Coefficients::new(Shape::HighShelf, 8000.0, dsp::Q, v[3], rate);
             }
             Processor::Filter { filter, shape, last } => {
                 if v[0] == *last { return; }
                 *last = v[0];
-                filter.coefficients = Coefficients::new(*shape, v[0], 0.7071, 0.0, rate);
+                filter.coefficients = Coefficients::new(*shape, v[0], dsp::Q, 0.0, rate);
             }
             Processor::Compressor(c) => c.set(v[0], v[1], v[2], v[3], v[4]),
             Processor::Gate(g) => g.set(v[0]),
@@ -219,10 +219,10 @@ impl Processor {
                 let a = v[0];
                 if a == *last { return; }
                 *last = a;
-                high_pass.coefficients = Coefficients::new(Shape::HighPass, 80.0 + 40.0 * a, 0.7071, 0.0, rate);
+                high_pass.coefficients = Coefficients::new(Shape::HighPass, 80.0 + 40.0 * a, dsp::Q, 0.0, rate);
                 mud.coefficients = Coefficients::new(Shape::Peak, 300.0, 1.0, -4.0 * a, rate);
                 presence.coefficients = Coefficients::new(Shape::Peak, 3500.0, 0.8, 6.0 * a, rate);
-                air.coefficients = Coefficients::new(Shape::HighShelf, 10_000.0, 0.7071, 2.0 * a, rate);
+                air.coefficients = Coefficients::new(Shape::HighShelf, 10_000.0, dsp::Q, 2.0 * a, rate);
                 let threshold = -(12.0 + 12.0 * a);
                 let ratio = 1.0 + 2.0 * a;
                 // About half of what the compression takes off at the threshold's level comes back.

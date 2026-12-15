@@ -50,7 +50,7 @@ impl DeEsser {
         if (frequency, threshold_db, range) == self.last { return; }
         self.last = (frequency, threshold_db, range);
         self.frequency = frequency;
-        self.detector = Section::high_pass(frequency, 0.7071, self.rate);
+        self.detector = Section::high_pass(frequency, super::dsp::Q, self.rate);
         self.threshold = 10f64.powf(threshold_db / 20.0);
         self.range = range.max(0.0);
         self.shelf_cut = 0.0;

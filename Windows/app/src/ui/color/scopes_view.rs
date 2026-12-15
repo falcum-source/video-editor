@@ -31,9 +31,6 @@ impl Grader {
         &self.luts.as_ref().expect("made above").1
     }
 
-    /// Forgets the tables read (a look was imported or deleted).
-    pub fn forget(&mut self) { self.luts = None; }
-
     /// A small RGBA frame with a clip's colour (`color`, as the project keeps it) at a moment of its media.
     pub fn grade(&mut self, project_folder: &Path, pixels: &FramePixels, color: &Value, source_time: Time) -> FramePixels {
         let c = crate::render::look::ColorAdjustment::read(color);

@@ -264,10 +264,6 @@ pub struct ColorCurves {
 }
 
 impl ColorCurves {
-    pub fn is_identity(&self) -> bool {
-        self.luma.is_identity() && self.red.is_identity() && self.green.is_identity() && self.blue.is_identity()
-            && self.hue_vs_saturation.is_identity()
-    }
     fn clamped(&self) -> ColorCurves {
         ColorCurves { luma: self.luma.clamped(), red: self.red.clamped(), green: self.green.clamped(),
                       blue: self.blue.clamped(), hue_vs_saturation: self.hue_vs_saturation.clamped() }
@@ -313,8 +309,6 @@ impl Default for HslSecondary {
 }
 
 impl HslSecondary {
-    pub fn is_identity(&self) -> bool { !self.show_mask && self.hue_shift == 0.0 && self.saturation == 1.0 && self.brightness == 0.0 }
-
     fn clamped(&self) -> HslSecondary {
         let mut s = *self;
         s.hue = if self.hue.is_finite() { self.hue - 360.0 * (self.hue / 360.0).floor() } else { 30.0 };
@@ -384,10 +378,6 @@ pub struct ColorGrade {
 
 impl ColorGrade {
     fn is_default(&self) -> bool { *self == ColorGrade::default() }
-    pub fn is_identity(&self) -> bool {
-        self.color_match.is_none() && self.curves.is_identity() && self.lift.is_neutral() && self.gamma.is_neutral()
-            && self.gain.is_neutral() && self.secondary.is_none_or(|s| s.is_identity())
-    }
     fn clamped(&self) -> ColorGrade {
         ColorGrade {
             color_match: self.color_match.map(|m| m.clamped()), curves: self.curves.clamped(),
