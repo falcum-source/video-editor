@@ -70,7 +70,8 @@ impl LookWorker {
     /// frame size; `original`: the file's width at one pixel per project pixel, in frame widths.
     pub fn look_of(&mut self, clip: &Clip, frame: &Arc<Frame>, time: Time, size: (u32, u32), original: f64,
                    media_folder: &std::path::Path) -> Looked {
-        if render::changes_nothing(&ClipLook::read(clip)) { return Looked::Plain; }
+        // A picture left on the graphics card has no bytes to draw on here (the card renderer draws those).
+        if render::changes_nothing(&ClipLook::read(clip)) || frame.card.is_some() { return Looked::Plain; }
         let key = Key { picture: Arc::as_ptr(frame) as usize, look: look_hash(clip), source: clip.source_time(time) };
         if let Some(found) = self.done.lock().pictures.get(&key) { return Looked::Ready(found.clone()); }
         if self.asked != Some(key) {

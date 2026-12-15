@@ -116,6 +116,8 @@ impl StudioApp {
         };
         // Full preview frames are drawn on the window's own graphics device and shown from there.
         program::set_render_state(cc.wgpu_render_state.clone());
+        // Decoded video stays on the graphics card, where the card renderer takes it without a copy.
+        program::enable_cards(&app.frames);
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
         let ctx = cc.egui_ctx.clone();
         app.frames.set_waker(Box::new(move || ctx.request_repaint()));

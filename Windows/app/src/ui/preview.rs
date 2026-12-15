@@ -132,7 +132,7 @@ pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTr
 
 impl Preview {
     /// The picture on screen (for the Color panel's scopes).
-    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
+    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone().filter(|f| f.card.is_none() && !f.rgba.is_empty()) }
 
     /// Gives where the project's frame is drawn (for what is drawn over the picture).
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
@@ -169,7 +169,8 @@ impl Preview {
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
         if let Some(cached) = self.cached.clone() {
-            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+            // A rendered file's picture left on the graphics card can't be uploaded: the layers are drawn instead.
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width).filter(|f| f.card.is_none()) {
                 self.waiting = None;
                 self.show_whole(ui, painter, area, frame);
                 if !cfg!(windows) {
@@ -284,7 +285,8 @@ impl Preview {
         }
         let source = clip.source_time(t);
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
-        let frame = frames.frame(&path, source, editor.is_playing(), width);
+        // (A picture on the graphics card has no bytes to upload; with those on, this path isn't taken.)
+        let frame = frames.frame(&path, source, editor.is_playing(), width).filter(|f| f.card.is_none());
         if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
