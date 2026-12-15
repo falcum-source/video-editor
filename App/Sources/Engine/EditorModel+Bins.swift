@@ -219,12 +219,14 @@ extension EditorModel {
 
     // MARK: File details
 
-    /// Reads the dates and codecs of media that doesn't have them yet (and the size and frame rate of videos from
-    /// before those were read) and keeps them in the project, with no undo step. Runs after opening and importing.
+    /// Reads the dates and codecs of media that doesn't have them yet (and the size, frame rate and HDR colour of
+    /// videos from before those were read) and keeps them in the project, with no undo step. Runs after opening and
+    /// importing. The files are read off the main thread (`MediaDetailsReader.read` isn't main-actor isolated).
     @MainActor
     func fillMediaDetails() async {
         let missing = rootProject.media.filter { item in
-            item.hasFile && !item.fileName.isEmpty && rootProject.panel.entry(item.id)?.details == nil
+            item.hasFile && !item.fileName.isEmpty
+                && (rootProject.panel.entry(item.id)?.details == nil || (item.kind == .video && item.color == nil))
         }
         guard !missing.isEmpty else { return }
         var found: [(id: UUID, fileName: String, result: MediaDetailsReader.Result)] = []
@@ -246,6 +248,7 @@ extension EditorModel {
                     project.media[m].height = h
                 }
                 if project.media[m].frameRate == nil, let rate = entry.result.frameRate { project.media[m].frameRate = rate }
+                if project.media[m].color == nil, let color = entry.result.color { project.media[m].color = color }
             }
         }
     }

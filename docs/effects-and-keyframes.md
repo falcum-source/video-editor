@@ -1107,7 +1107,8 @@ graphics sit at reference white (203 nits, BT.2408) and HDR highlights go above 
 // Core
 enum TransferFunction { case sdr, hlg, pq }
 struct MediaColorInfo { transfer, primaries (.rec709/.p3/.rec2020), dolbyVision: Bool, bitDepth: Int?; isHDR; title }
-MediaItem.color: MediaColorInfo?    // read at import (videos); nil for older projects (taken as SDR); MediaItem.isHDR
+MediaItem.color: MediaColorInfo?    // read at import (videos); for older projects read on open, no undo step
+                                    // (fillMediaDetails); nil until then (taken as SDR); MediaItem.isHDR
 enum ProjectDynamicRange { case sdr, hlg, pq; title; isHDR }
 ProjectSettings.dynamicRange (default .sdr), .dynamicRangeChosen   // written to the file only when set
 Project.suggestedDynamicRange: ProjectDynamicRange?   // HDR to offer; nil once picked, or when the first video is SDR
