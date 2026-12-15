@@ -59,10 +59,12 @@ struct EditorEffects: View {
                                 $0.color = ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4)
                             }
                             Divider()
-                            Text("Picture").font(.headline)
-                            preset("Zoom in") { $0.transform.scale = 1.25 }
-                            preset("Turn right") { $0.transform.rotation = 90 }
-                            preset("Half opacity") { $0.opacity = 0.5 }
+                            Button(action: revealControls) {
+                                Label("Motion", systemImage: "move.3d")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Open motion controls")
                         } else {
                             preset("Half volume") { $0.volume = 0.5 }
                             preset("Full volume") { $0.volume = 1 }
@@ -137,18 +139,25 @@ struct EditorEffects: View {
         }
 
         if track.kind == .video {
+            Text("Motion").font(.headline)
             if item.kind == .video || item.kind == .image {
                 PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
             }
-            adjustment("Scale", .scale, \.transform.scale, 0.1...4, percent: true)
-            adjustment("Horizontal position", .x, \.transform.x, -1...1, percent: true)
-            adjustment("Vertical position", .y, \.transform.y, -1...1, percent: true)
-            adjustment("Rotation", .rotation, \.transform.rotation, -180...180)
-            adjustment("Opacity", .opacity, \.opacity, 0...1, percent: true)
-            preset("Reset picture settings") {
-                $0.transform = ClipTransform(fit: $0.transform.fit)
-                $0.opacity = 1
+            MotionPreviewLink(model: model, player: model.player, clip: clip)
+            adjustment("Scale", .scale, 0.01...4, percent: true)
+            adjustment("Horizontal position", .x, -1...1, percent: true)
+            adjustment("Vertical position", .y, -1...1, percent: true)
+            adjustment("Rotation", .rotation, -180...180)
+            adjustment("Opacity", .opacity, 0...1, percent: true)
+            Button {
+                model.player.pause()
+                if !clip.range.contains(model.player.time) { model.editorSeek(clip.start) }
+                ClipValues.apply([.scale: 1, .x: 0, .y: 0, .rotation: 0, .opacity: 1],
+                                 to: clip.id, at: model.player.time, name: "Reset motion", model: model)
+            } label: {
+                Text("Reset motion").frame(maxWidth: .infinity, minHeight: 44)
             }
+            .buttonStyle(.bordered)
         }
 
         Divider()
@@ -162,8 +171,7 @@ struct EditorEffects: View {
                 set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
             ))
             .frame(minHeight: 44)
-            // NEEDS ENGINE: the audio mix must sample clip.volume(at:) for preview and export.
-            adjustment("Volume", .volume, \.volume, 0...4, percent: true)
+            adjustment("Volume", .volume, 0...4, percent: true)
                 .disabled(clip.muted)
             if track.kind == .video {
                 action("Detach audio", id: clip.id, detach: true)
@@ -276,10 +284,10 @@ struct EditorEffects: View {
     }
 
     @ViewBuilder
-    private func adjustment(_ name: String, _ property: ClipProperty, _ path: WritableKeyPath<Clip, Double>,
+    private func adjustment(_ name: String, _ property: ClipProperty,
                             _ limits: ClosedRange<Double>, percent: Bool = false) -> some View {
         if let clip = model.selectedClip {
-            ClipAdjustment(model: model, player: model.player, clip: clip, property: property, path: path,
+            ClipAdjustment(model: model, player: model.player, clip: clip, property: property,
                            name: name, limits: limits, percent: percent) { editing in
                 if editing {
                     model.player.pause()

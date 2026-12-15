@@ -360,6 +360,8 @@ struct EditorView: View {
                     .overlay {
                         if let activeMask {
                             MaskOverlay(model: model, player: model.player, maskID: activeMask)
+                        } else {
+                            MotionOverlay(model: model, player: model.player)
                         }
                     }
             }
