@@ -183,9 +183,6 @@ pub struct Clip {
     /// For a graphic (a title clip drawn as shapes, graphics.rs): its shapes, under the title's words.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub graphic: Option<crate::graphics::GraphicContent>,
-    /// For a clip of HDR video: how it is brought down to SDR (HDR.swift); None: automatic. Kept as read.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tone_mapping: Option<Value>,
     /// Clips with the same group id are one group (groups.rs); None: not grouped.
     #[serde(rename = "groupID", skip_serializing_if = "Option::is_none", default)]
     pub group_id: Option<Id>,
@@ -202,7 +199,7 @@ impl Clip {
             fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
             speed_ramp: None, reversed: false, freeze: false, slow_motion_quality: SlowMotionQuality::FrameSampling,
-            multicam_angle: None, stabilization: None, graphic: None, tone_mapping: None, group_id: None,
+            multicam_angle: None, stabilization: None, graphic: None, group_id: None,
             extra: Default::default(),
         }
     }
