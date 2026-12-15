@@ -8,6 +8,7 @@ struct ProjectsView: View {
     @StateObject private var library: EditorModel
     @State private var creating = false
     @State private var importRequest: ProjectImportRequest?
+    @State private var archiving: ProjectSummary?
     @State private var renaming: ProjectSummary?
     @State private var deleting: ProjectSummary?
     @State private var name = ""
@@ -65,6 +66,9 @@ struct ProjectsView: View {
                 importRequest = nil
                 open(project.id)
             }
+        }
+        .sheet(item: $archiving) { project in
+            ArchiveExportSheet(session: session, project: project)
         }
         .sheet(isPresented: $creating) {
             NewProjectView { name, settings in
@@ -187,6 +191,7 @@ struct ProjectsView: View {
                         name = project.name
                         renaming = project
                     }
+                    Button("Export archive", systemImage: "archivebox") { archiving = project }
                     Button("Duplicate", systemImage: "plus.square.on.square") { copying = project.id }
                     Button("Delete", systemImage: "trash", role: .destructive) { deleting = project }
                 } label: {
