@@ -24,7 +24,7 @@ mod store;
 pub mod ui;
 
 #[allow(unused_imports)]
-pub use ui::{about_text, update_banner};
+pub use ui::{about_text, build_label, check_window, open_check_window, update_banner, update_notice};
 
 use parking_lot::Mutex;
 use release::Release;

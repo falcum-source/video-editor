@@ -111,6 +111,12 @@ const PRESETS: [Preset; 8] = [
     Preset { name: "Draft 720p", size: SizePreset::Sd, quality: Quality::Small, codec: Codec::H264, container: Container::Mp4 },
 ];
 
+/// The presets as plain values, for the self-test: name, size choice, quality, codec, file type.
+#[allow(dead_code)]
+pub(crate) fn presets() -> Vec<(&'static str, SizePreset, Quality, Codec, Container)> {
+    PRESETS.iter().map(|p| (p.name, p.size, p.quality, p.codec, p.container)).collect()
+}
+
 /// Seconds between key frames offered (0: the encoder chooses).
 const KEYFRAMES: [(f64, &str); 5] = [(0.0, "Automatic"), (0.5, "Every ½ s"), (1.0, "Every second"), (2.0, "Every 2 s"), (5.0, "Every 5 s")];
 

@@ -68,6 +68,8 @@ pub struct Engine {
     out_layout: wgpu::BindGroupLayout,
     out_pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
+    /// Pipelines compiled on another thread after start-up, so the first frame with a blur or a wipe doesn't wait.
+    compiled: Option<std::sync::mpsc::Receiver<(&'static str, wgpu::ComputePipeline)>>,
     slots: Vec<Option<Slot>>,
     luts: Vec<(wgpu::Texture, wgpu::TextureView)>,
     /// By the table's address; the table is kept so the address stays its own.
@@ -82,6 +84,15 @@ pub struct Engine {
     params_buf: Option<wgpu::Buffer>,
     data_buf: Option<wgpu::Buffer>,
 }
+
+/// Every pass, for `warm_up` and the background compile.
+const ENTRIES: [&str; 47] = [
+    "in_rgba8", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
+    "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
+    "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "pad", "colourise", "outline_under",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "halve", "place", "light_leak", "luma_fade", "finish",
+    "blend", "fill", "encode", "nv12", "p010",
+];
 
 const SHADERS: [&str; 2] = [include_str!("shaders/common.wgsl"), include_str!("shaders/passes.wgsl")];
 
@@ -149,32 +160,45 @@ impl Engine {
         });
         let mut engine = Engine {
             device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
-            pipelines: HashMap::new(), slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
+            pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
             dummy_words, ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
         // The passes every frame uses, made now so a card that can't run them is found out here.
         for entry in ["in_rgba8", "copy", "colour", "place", "blend", "fill", "finish"] { engine.pipeline(entry); }
         engine.pipeline("encode");
         let error = pollster_free_wait(engine.device.pop_error_scope());
-        match error {
-            Some(e) => Err(format!("The graphics card can't run the picture renderer: {e}")),
-            None => Ok(engine),
-        }
+        if let Some(e) = error { return Err(format!("The graphics card can't run the picture renderer: {e}")); }
+        // Tests keep one card busy with many renderers in turn; a compile thread each would only slow them.
+        if !cfg!(test) { engine.compile_the_rest(); }
+        Ok(engine)
+    }
+
+    /// Starts compiling every pipeline not made yet on a thread of its own. A pass needed before its pipeline arrives
+    /// compiles it here as before; the thread's copy is then dropped.
+    pub fn compile_the_rest(&mut self) {
+        let (send, receive) = std::sync::mpsc::channel();
+        let missing: Vec<&'static str> = ENTRIES.into_iter().filter(|e| !self.pipelines.contains_key(e)).collect();
+        let (device, module, layout) = (self.device.clone(), self.module.clone(), self.pipeline_layout.clone());
+        let (out_module, out_layout) = (self.out_module.clone(), self.out_pipeline_layout.clone());
+        let started = std::thread::Builder::new().name("render pipelines".into()).spawn(move || {
+            for entry in missing {
+                let output = matches!(entry, "encode" | "nv12" | "p010");
+                let (module, layout) = if output { (&out_module, &out_layout) } else { (&module, &layout) };
+                let p = make_pipeline(&device, module, layout, entry);
+                if send.send((entry, p)).is_err() { return; }
+            }
+        });
+        if started.is_ok() { self.compiled = Some(receive); }
     }
 
     fn pipeline(&mut self, entry: &'static str) -> &wgpu::ComputePipeline {
         let output = matches!(entry, "encode" | "nv12" | "p010");
         let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
+        if let Some(compiled) = &self.compiled {
+            for (name, p) in compiled.try_iter() { self.pipelines.entry(name).or_insert(p); }
+        }
         let device = &self.device;
-        self.pipelines.entry(entry).or_insert_with(|| {
-            trace(|| format!("pipeline {entry}"));
-            let p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry), layout: Some(layout), module, entry_point: Some(entry),
-                compilation_options: Default::default(), cache: None,
-            });
-            trace(|| format!("pipeline {entry} made"));
-            p
-        })
+        self.pipelines.entry(entry).or_insert_with(|| make_pipeline(device, module, layout, entry))
     }
 
     // MARK: Pictures
@@ -397,14 +421,50 @@ impl Engine {
         }
     }
 
-    /// At the end of a frame: pictures nobody has used for a while are let go.
+    /// At the end of a frame: pictures nobody has used for a while are let go. A size and format this frame used at
+    /// all is kept a second (a wipe that comes and goes shouldn't make new pictures each time); one it didn't use, as
+    /// after the export size changed or a 4K clip left the screen, goes after a few frames.
     pub fn end_frame(&mut self) {
+        let used: std::collections::HashSet<((u32, u32), wgpu::TextureFormat)> =
+            self.slots.iter().flatten().filter(|s| s.idle == 0).map(|s| (s.size, s.format)).collect();
         for s in &mut self.slots {
             let Some(slot) = s else { continue };
             if slot.in_use { continue; }
             slot.idle += 1;
-            if slot.idle > 30 { *s = None; }
+            let keep = if used.contains(&(slot.size, slot.format)) { 30 } else { 3 };
+            if slot.idle > keep { *s = None; }
         }
+    }
+
+    /// Lets go of every picture not in use, for when no frames are coming (the preview paused, an export finished).
+    pub fn trim(&mut self) {
+        for s in &mut self.slots {
+            if s.as_ref().is_some_and(|s| !s.in_use && !s.held) { *s = None; }
+        }
+    }
+
+    /// Bytes of working pictures held (in use or kept for reuse), and how many.
+    pub fn pool_bytes(&self) -> (u64, usize) {
+        let per = |f: wgpu::TextureFormat| match f {
+            wgpu::TextureFormat::Rgba16Float => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
+            wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
+        };
+        let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();
+        (live.iter().map(|s| s.size.0 as u64 * s.size.1 as u64 * per(s.format)).sum(), live.len())
+    }
+
+    /// Every pass's pipeline made now (each is compiled the first time it is used otherwise). Gives how long it took.
+    pub fn warm_up(&mut self) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        for entry in ENTRIES { self.pipeline(entry); }
+        start.elapsed()
+    }
+
+    #[cfg(test)]
+    pub fn pool_kinds(&self) -> String {
+        let mut kinds = std::collections::BTreeMap::new();
+        for s in self.slots.iter().flatten() { *kinds.entry(format!("{}x{} {:?}", s.size.0, s.size.1, s.format)).or_insert(0) += 1; }
+        format!("{kinds:?}")
     }
 
     #[cfg(test)]
@@ -540,6 +600,17 @@ impl Engine {
 /// A line to the test log that survives a crash: the test harness holds back what tests print until they end,
 /// and a crashed process never ends. Only in Windows test builds, where the card tests run on GitHub's machines.
 #[inline]
+fn make_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &'static str)
+                 -> wgpu::ComputePipeline {
+    trace(|| format!("pipeline {entry}"));
+    let p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry), layout: Some(layout), module, entry_point: Some(entry),
+        compilation_options: Default::default(), cache: None,
+    });
+    trace(|| format!("pipeline {entry} made"));
+    p
+}
+
 pub fn trace(_msg: impl FnOnce() -> String) {
     #[cfg(all(test, windows))]
     {
