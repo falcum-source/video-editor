@@ -320,8 +320,10 @@ extension Transcript {
         let kept = words.compactMap { w -> TranscriptWord? in
             guard w.end > range.start, w.start < range.end else { return nil }
             let start = max(w.start, range.start), end = min(w.end, range.end)
-            return TranscriptWord(text: w.text, start: start - range.start, duration: end - start,
-                                  confidence: w.confidence, speaker: w.speaker)
+            var clipped = w
+            clipped.start = start - range.start
+            clipped.duration = end - start
+            return clipped
         }
         var out = Transcript(mediaID: mediaID, locale: locale, words: kept, speakers: speakers)
         out.format = format

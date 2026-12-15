@@ -366,6 +366,8 @@ extension Project {
             points.append((t, follower.sourceTime(at: t), s.box))
         }
         guard !points.isEmpty else { throw EditError.outOfRange }
+        // The target's samples arrive in media order. Anchor in timeline order even on reverse playback.
+        if points[0].time > points[points.count - 1].time { points.reverse() }
         let anchorTime = settings.frameRate.snap(anchor).clamped(points[0].time, points[points.count - 1].time)
         guard let anchorBox = path.box(at: target.sourceTime(at: anchorTime)) else { throw EditError.outOfRange }
         let thing = framePoint(of: target, pictureX: anchorBox.centerX, pictureY: anchorBox.centerY, at: anchorTime)
@@ -377,7 +379,8 @@ extension Project {
             xs.append((p.sourceTime, clampValue(at.x + offset.x, ClipProperty.x.range)))
             ys.append((p.sourceTime, clampValue(at.y + offset.y, ClipProperty.y.range)))
         }
-        // In follower media time, which runs backwards for no clip: the order stays.
+        // Keyframe reduction and splicing both require ascending follower media times.
+        if xs[0].time > xs[xs.count - 1].time { xs.reverse(); ys.reverse() }
         let span = xs[0].time...xs[xs.count - 1].time
         var keyframes = follower.keyframes
         keyframes.x = KeyframeReducer.splice(keyframes.x, KeyframeReducer.reduce(xs, tolerance: Project.trackTolerance / 2), over: span)

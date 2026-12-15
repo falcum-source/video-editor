@@ -66,3 +66,26 @@ struct TimelineClipWindow: Equatable {
         rows = (first..<end).clamped(to: 0..<rowCount)
     }
 }
+
+/// Extra ticks on either side let playback translate one strip without rasterising
+/// the labels on every frame. Recenter after a seek or before reaching the edge.
+struct TimelineTickWindow: Equatable {
+    let origin: CGFloat
+    let width: CGFloat
+    let rate: FrameRate
+    let duration: Time
+    let pointsPerSecond: CGFloat
+
+    init(scale: TimelineScale, left: CGFloat, width: CGFloat) {
+        origin = left - 256
+        self.width = width + 512
+        rate = scale.rate
+        duration = scale.duration
+        pointsPerSecond = scale.pointsPerSecond
+    }
+
+    func covers(scale: TimelineScale, left: CGFloat, width: CGFloat) -> Bool {
+        self.width == width + 512 && rate == scale.rate && duration == scale.duration &&
+        pointsPerSecond == scale.pointsPerSecond && left >= origin && left + width <= origin + self.width
+    }
+}

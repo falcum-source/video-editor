@@ -195,6 +195,28 @@ final class TrackingTests: XCTestCase {
                                           of: target.id, anchor: s(3))) { XCTAssertEqual($0 as? EditError, .outOfRange) }
     }
 
+    func testAttachWithReversedTargetOrFollower() throws {
+        for reverseTarget in [false, true] {
+            for reverseFollower in [false, true] {
+                var (p, video, _, _, v1, _) = makeProject()
+                let target = try p.insert(media: video, inTrack: v1, at: .zero, linkSound: false)
+                let v2 = p.addTrack(.video)
+                let follower = try p.insert(media: video, inTrack: v2, at: .zero, linkSound: false)
+                _ = try p.setReversed(target.id, reverseTarget)
+                _ = try p.setReversed(follower.id, reverseFollower)
+                let path = TrackedPath((0...10).map { i in
+                    TrackSample(time: s(Double(i)), box: PictureBox(centerX: Double(i) * 0.02,
+                                                                   centerY: 0, width: 0.1, height: 0.1))
+                })
+                try p.attach(follower.id, to: path, of: target.id, anchor: s(4))
+                let attached = try XCTUnwrap(p.clip(follower.id))
+                XCTAssertEqual(attached.transform(at: s(4)).x, 0, accuracy: 0.001)
+                XCTAssertEqual(attached.transform(at: s(5)).x, reverseTarget ? -0.02 : 0.02, accuracy: 0.001)
+                XCTAssertEqual(p.problems(), [])
+            }
+        }
+    }
+
     func testMaskPathReadsKeyframes() throws {
         var (p, video, _, _, v1, _) = makeProject()
         let clip = try p.append(media: video, toTrack: v1)
