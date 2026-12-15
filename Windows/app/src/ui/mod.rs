@@ -20,7 +20,7 @@ mod detect; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod m
 mod menu;
 mod preview;
 mod program;
-mod render_cache_ui;
+pub(crate) mod render_cache_ui;
 mod project_import;
 mod projects;
 mod shortcuts;
