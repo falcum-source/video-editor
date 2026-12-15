@@ -26,8 +26,8 @@ struct ProjectCover: View {
     }
 }
 
-// NEEDS ENGINE: remove these defaults once the store reports dates, supplies artwork
-// for closed projects and can duplicate media independently of the original.
+// Done in the engine: EditorModel+ProjectHome.swift (dates from the store's summaries, copies with their media,
+// pictures of closed projects too).
 protocol ProjectHomeSupport {
     @MainActor func duplicateProject(_ id: UUID) async throws -> Project
     @MainActor func projectModifiedDate(_ id: UUID) -> Date?
@@ -35,27 +35,3 @@ protocol ProjectHomeSupport {
 }
 
 extension EditorModel: ProjectHomeSupport {}
-
-extension ProjectHomeSupport where Self: EditorModel {
-    @MainActor func projectModifiedDate(_ id: UUID) -> Date? { nil }
-
-    @MainActor func duplicateProject(_ id: UUID) async throws -> Project {
-        throw ProjectCopyUnavailable()
-    }
-
-    @MainActor func projectThumbnail(_ id: UUID, size: CGSize) async -> UIImage? {
-        guard id == project.id else { return nil }
-        for track in project.tracks where track.kind == .video && !track.hidden {
-            guard let clip = track.clips.first, let item = project.mediaItem(clip.mediaID),
-                  item.kind == .video || item.kind == .image else { continue }
-            return await withCheckedContinuation { result in
-                timelineThumbnail(for: item, at: clip.sourceStart) { result.resume(returning: $0) }
-            }
-        }
-        return nil
-    }
-}
-
-private struct ProjectCopyUnavailable: LocalizedError {
-    var errorDescription: String? { "This version cannot copy project media yet." }
-}

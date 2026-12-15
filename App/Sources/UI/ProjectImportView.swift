@@ -153,25 +153,11 @@ struct ProjectImportView: View {
     }
 }
 
-// NEEDS ENGINE: Read security-scoped files or a package's Info.fcpxml off the main thread,
-// then call ProjectImporter.importProject. Keep folder access open through all matching relinks.
+// Done in the engine: EditorModel+ProjectImport.swift (files read off the main thread; the folder's access stays
+// open through all matching relinks).
 protocol ProjectFileAccess {
     @MainActor func previewProjectImport(from url: URL, frameRate: FrameRate?) async throws -> ImportedProject
     @MainActor func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String]
 }
 
 extension EditorModel: ProjectFileAccess {}
-
-extension ProjectFileAccess {
-    func previewProjectImport(from url: URL, frameRate: FrameRate?) async throws -> ImportedProject {
-        throw NSError(domain: "ProjectImport", code: 1, userInfo: [
-            NSLocalizedDescriptionKey: "This build cannot read project files yet."
-        ])
-    }
-
-    func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String] {
-        throw NSError(domain: "ProjectImport", code: 2, userInfo: [
-            NSLocalizedDescriptionKey: "Folder matching is not available in this build. Use Locate for each file."
-        ])
-    }
-}
