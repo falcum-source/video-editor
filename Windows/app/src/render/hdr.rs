@@ -35,7 +35,8 @@ pub fn project_range(_project: &Project) -> ProjectDynamicRange { ProjectDynamic
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HdrSource {
     pub transfer: TransferFunction,
-    to_709: Matrix,
+    /// Into Rec. 709 primaries (also read by the GPU renderer, gpu/layer.rs `hdr`).
+    pub(crate) to_709: Matrix,
     /// Into 0…1 for an SDR output; None for an HDR one (highlights kept above 1).
     pub mapping: Option<HdrToneMapping>,
 }

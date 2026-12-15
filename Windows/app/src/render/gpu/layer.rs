@@ -331,6 +331,20 @@ fn outline(e: &mut Engine, t: Tex, width: f32, glow: f32, intensity: f32, colour
     out
 }
 
+// MARK: HDR (render/hdr.rs)
+
+/// An HDR file's picture read as what it is (`HdrSource::apply`), before anything else; consumes `t`.
+pub fn hdr(e: &mut Engine, t: Tex, h: &crate::render::hdr::HdrSource) -> Tex {
+    use editor_core::hdr::TransferFunction;
+    let transfer = match h.transfer { TransferFunction::Sdr => 0, TransferFunction::Pq => 1, TransferFunction::Hlg => 2 };
+    let mut p = Params::new().u(0, transfer).b(1, h.mapping.is_some())
+        .f(2, h.mapping.map_or(1.0, |m| m.drawn().knee() as f32));
+    for (r, row) in h.to_709.iter().enumerate() {
+        for (k, v) in row.iter().enumerate() { p = p.f(4 + r * 4 + k, *v); }
+    }
+    e.then("hdr_in", t, p)
+}
+
 // MARK: Colour (render/color.rs, render::adjust)
 
 const TABLE: usize = 1024;

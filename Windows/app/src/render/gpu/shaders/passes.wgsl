@@ -554,6 +554,64 @@ fn outline_over(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, s + u * (1.0 - s.a));
 }
 
+// MARK: HDR (render/hdr.rs, editor_core::hdr)
+
+fn pq_decode_value(e: f32) -> f32 {
+    let m1 = 2610.0 / 16384.0;
+    let m2 = 2523.0 / 4096.0 * 128.0;
+    let c1 = 3424.0 / 4096.0;
+    let c2 = 2413.0 / 4096.0 * 32.0;
+    let c3 = 2392.0 / 4096.0 * 32.0;
+    let p = pow(clamp(e, 0.0, 1.0), 1.0 / m2);
+    return 10000.0 * pow(max(p - c1, 0.0) / (c2 - c3 * p), 1.0 / m1);
+}
+
+fn hlg_inverse_oetf(v: f32) -> f32 {
+    let a = 0.17883277;
+    let b = 1.0 - 4.0 * a;
+    let c = 0.5 - a * log(4.0 * a);
+    let x = max(v, 0.0);
+    if (x <= 0.5) { return x * x / 3.0; }
+    return (exp((x - c) / a) + b) / 12.0;
+}
+
+// `HdrToneMapping::curve`: the same below the knee, then rolled off towards 1.
+fn tone_curve(x: f32, k: f32) -> f32 {
+    if (x <= k) { return x; }
+    if (k >= 1.0) { return 1.0; }
+    return k + (1.0 - k) * (1.0 - exp(-(x - k) / (1.0 - k)));
+}
+
+// An HDR file's picture, read as Rec. 709 by the input pass, read again as what it is (`HdrSource::apply`).
+// 0: transfer (0 SDR, 1 PQ, 2 HLG), 1: tone-mapped, 2: the knee, 4–6, 8–10, 12–14: the matrix into Rec. 709.
+@compute @workgroup_size(8, 8)
+fn hdr_in(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let code = clamp(to_display3(s.rgb / a), vec3<f32>(0.0), vec3<f32>(1.0));
+    var l: vec3<f32>;
+    switch (pu(0u)) {
+        case 1u: {
+            l = vec3<f32>(pq_decode_value(code.r), pq_decode_value(code.g), pq_decode_value(code.b)) / 203.0;
+        }
+        case 2u: {
+            let e = vec3<f32>(hlg_inverse_oetf(code.r), hlg_inverse_oetf(code.g), hlg_inverse_oetf(code.b));
+            let ys = 0.2627 * e.r + 0.6780 * e.g + 0.0593 * e.b;
+            l = e * (1000.0 * pow(max(ys, 0.0), 0.2) / 203.0);
+        }
+        default: { l = to_linear3(code); }
+    }
+    var rgb = max(vec3<f32>(dot(vec3<f32>(pf(4u), pf(5u), pf(6u)), l), dot(vec3<f32>(pf(8u), pf(9u), pf(10u)), l),
+                            dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), l)), vec3<f32>(0.0));
+    if (pu(1u) != 0u) {
+        let m = max(max(rgb.r, rgb.g), rgb.b);
+        if (m > 0.0) { rgb = rgb * (tone_curve(m, pf(2u)) / m); }
+    }
+    put(id, vec4<f32>(rgb * a, a));
+}
+
 // MARK: Colour (render/color.rs)
 
 fn lut_apply(rgb: vec3<f32>, base: u32, l: texture_3d<f32>) -> vec3<f32> {

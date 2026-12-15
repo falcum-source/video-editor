@@ -158,6 +158,33 @@ fn cut_outs_get_their_outline() {
 }
 
 #[test]
+fn hdr_clips_are_read_and_tone_mapped_alike() {
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, HdrToneMapping, TransferFunction};
+    let luts = LutLibrary::new(None);
+    // Code values across the whole range, so the highlights (PQ above 0.58, HLG above 0.75) are covered.
+    let img = Image::generate(96, 64, |x, y| {
+        let v = (x as f32 + 96.0 * (y % 4) as f32) / (96.0 * 4.0);
+        let c = [v, (v * 0.8 + 0.1).min(1.0), 1.0 - v].map(crate::render::color::to_linear);
+        [c[0], c[1], c[2], 1.0]
+    });
+    let cases = [
+        (TransferFunction::Pq, ColorPrimariesKind::Rec2020, Some(HdrToneMapping::Natural)),
+        (TransferFunction::Pq, ColorPrimariesKind::Rec2020, Some(HdrToneMapping::Highlights)),
+        (TransferFunction::Pq, ColorPrimariesKind::P3, Some(HdrToneMapping::Clip)),
+        (TransferFunction::Hlg, ColorPrimariesKind::Rec2020, Some(HdrToneMapping::Natural)),
+        (TransferFunction::Hlg, ColorPrimariesKind::Rec2020, None),
+    ];
+    for (transfer, primaries, mapping) in cases {
+        for look_json in [json!({}), json!({"exposure": -0.5, "saturation": 1.3})] {
+            let base = ClipLook::read(&clip_with(vec![effect("vignette", json!({"intensity": 0.4, "radius": 1}))], look_json.clone(), vec![], "normal"));
+            let look = ClipLook { hdr: Some(HdrSource::new(transfer, primaries, mapping)), ..base };
+            check(&format!("{transfer:?} {primaries:?} {mapping:?} {look_json}"), &[layer(&img, &look, &luts, SIZE)], SIZE, 0.002);
+        }
+    }
+}
+
+#[test]
 fn colour_is_drawn_alike() {
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 3);
