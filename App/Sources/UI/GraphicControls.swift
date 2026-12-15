@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 
@@ -76,11 +77,12 @@ struct GraphicControls: View {
 
 private struct ShapeAdjustment: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
     let shape: GraphicShape
     @State private var selected = GraphicParameter.width
     @State private var dragging = false
+    @State private var displayedFrame: Time?
 
     private var parameters: [GraphicParameter] {
         GraphicParameter.allCases.filter { parameter in
@@ -96,10 +98,20 @@ private struct ShapeAdjustment: View {
 
     var body: some View {
         let parameter = parameters.contains(selected) ? selected : .width
-        let now = model.project.settings.frameRate.snap(player.time)
+        let rate = model.project.settings.frameRate
+        let now = displayedFrame ?? rate.snap(player.time)
         let value = shape.value(parameter, at: clip.sourceTime(at: now))
         let keys = shape.parameters[parameter.rawValue]?.keyframes ?? []
         let near = KeyframeTrack.neighbours(keys, in: clip, at: now, project: model.project)
+        let animated = !keys.isEmpty
+        // An unanimated control needs only the clip boundaries for keyframe availability.
+        let start = clip.start, end = clip.end
+        let frames = player.clock.$time.map { stamp -> Time in
+            let frame = rate.snap(stamp)
+            if frame < start { return start - rate.frame }
+            if frame > end { return end + rate.frame }
+            return animated ? frame : start
+        }.removeDuplicates()
         let inside = (clip.start...clip.end).contains(now)
         let rotation = parameter == .rotation
         let span = max(360, abs(value))
@@ -127,7 +139,7 @@ private struct ShapeAdjustment: View {
             }), in: limits, onEditingChanged: edit)
             .frame(minHeight: 44)
             .accessibilityLabel("Shape \(parameter.title)")
-            .disabled(!inside && !keys.isEmpty)
+            .disabled(!inside && animated)
             HStack(spacing: 0) {
                 arrow(near.previous, forward: false)
                 Button {
@@ -171,6 +183,9 @@ private struct ShapeAdjustment: View {
                 .accessibilityLabel("Shape keyframe options")
                 .accessibilityValue(near.current?.easing.title ?? "")
             }
+        }
+        .onReceive(frames) { frame in
+            if displayedFrame != frame { displayedFrame = frame }
         }
         .onDisappear { edit(false) }
     }
