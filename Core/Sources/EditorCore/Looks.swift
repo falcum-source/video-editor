@@ -8,6 +8,15 @@ public struct RGBA: Hashable, Codable, Sendable {
     }
     public static let white = RGBA(1, 1, 1), black = RGBA(0, 0, 0), clear = RGBA(0, 0, 0, 0)
 
+    /// Blended `amount` (0…1) of the way towards `other`.
+    public func mixed(with other: RGBA, amount: Double) -> RGBA {
+        let t = min(max(amount.isFinite ? amount : 0, 0), 1)
+        if t == 0 { return self }
+        if t == 1 { return other }
+        func m(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
+        return RGBA(m(red, other.red), m(green, other.green), m(blue, other.blue), m(alpha, other.alpha))
+    }
+
     func clamped() -> RGBA {
         func c(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), 1) : 0 }
         return RGBA(c(red), c(green), c(blue), c(alpha))

@@ -214,8 +214,8 @@ public var outline: RGBA?; public var outlineWidth: Double          // 0…0.5, 
 public var shadow: RGBA?; public var shadowRadius: Double           // 0…2, default 0.15
 public var shadowOffsetX, shadowOffsetY: Double                     // −1…1, right and down (default 0, 0.06)
 public var uppercase: Bool                                          // shown in capitals; `displayText`
-public var highlight: RGBA?                                         // colour of the word being said
-public var highlightBackground: RGBA?                               // box behind the word being said
+public var highlight: RGBA?                                         // colour of the word being said (crossfades)
+public var highlightBackground: RGBA?                               // box behind the word being said (glides)
 public var emphasisColor: RGBA?                                     // colour (and a little bigger) for emphasised words
 public var animation: TitleAnimation
 public var words: [TitleWord]                                       // timing per word; empty = spread over the clip
@@ -234,6 +234,25 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+```swift
+TitleWordState { opacity, scale, offsetX, offsetY, rotation, emphasis, isCurrent
+                 highlight: Double                 // 0…1, the colour's blend towards `highlight` (`highlighted`: ≥ 0.5)
+                 visibleCharacters: Int?; nextCharacterOpacity: Double }   // typewriter: the next letter fading in
+TitleFrameState { opacity, scale, offsetX, offsetY, words, box: TitleHighlightBox? }
+TitleHighlightBox { from: Int?; to: Int; progress: Double }   // eased; from nil: grows in on the first word
+func forDrawing(_ content: TitleContent) -> TitleFrameState   // drops what the look doesn't draw, rounds blends
+RGBA.mixed(with:amount:)
+```
+Everything is worked out from the time alone and moves smoothly (no value leaps from one frame to the next, tested at
+60 fps and finer for every caption look, also with words of 45 ms): no linear ramps. The highlight colour crossfades
+between words (sine in-out, 0.1 s, 0.06 s at least, less for quick words so a word said in 120 ms still fully lights);
+the box behind the word being said glides from the word before with an ease-out (0.15 s, at most 0.8 of the word's
+time, so it lands before the next), fading across a line break instead and growing in on the first word; it follows
+the word's own pop. Karaoke: the word being said grows with a pop and settles back eased as the next starts; a page
+comes in with a quick fade and rise (0.16 s, at most a quarter of the clip) rather than cutting. Word pop and punch:
+eased fades (opacity in the first 40% / 50% of the pop), punch's shake dies away squared. Typewriter: each letter
+fades in (without timing, the whole text types with a sine in-out over the in-time; with timing, at an even speed
+while each word is said). Whole-title pop and bounce fade in eased.
 
 ## Linked clips: a video's picture and sound (Core: Links.swift, engine: EditorModel+Links.swift)
 
