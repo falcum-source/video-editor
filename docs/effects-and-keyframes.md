@@ -590,6 +590,74 @@ with readable text), `savedToPhotos`. Only one export runs at a time; a second o
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
 
+## Stills, GIFs, subtitles and chapters (Core: StillExport.swift, SubtitleExport.swift, SoftSubtitles.swift, Chapters.swift; engine: Export/StillRenderer.swift, Export/ExportTextTracks.swift, EditorModel+ExportExtras.swift)
+Every picture is drawn by the same compositor as export (all effects, titles, captions), at exactly the asked
+frame (AVAssetImageGenerator with the video composition and zero tolerance).
+```swift
+// Stills
+StillExportSettings(format: StillImageFormat, resolution: ExportResolution, quality: Double)
+    // .png, .jpeg, .heic; .project = the project's full size; quality 0…1 for JPEG/HEIC
+model.stillFormats: [StillImageFormat]                 // HEIC only where ImageIO writes it
+model.exportStill(at: Time? = nil, settings:) async throws -> URL   // nil: the playhead, on the open timeline
+FrameSequenceSettings(still:, interval: seconds, range: ExportRange, contactSheetColumns: Int?)
+    .times(in: project) -> [Time]                      // start, then every interval, on frames; at most 1000
+model.exportFrames(_ settings, progress: ((Double) -> Void)?) async throws -> [URL]  // the sheet last
+model.saveImagesToPhotos(_ urls) async throws          // add-only permission, as photos
+
+// Animated pictures
+AnimatedExportSettings(format: .gif/.apng/.webP, width: 16…2048, fps: 1…50, loopCount: 0 = for ever,
+                       colorQuality: .low/.medium/.high, dithering: Bool, range: ExportRange)
+    .frames(in: project) -> [(time, delay)]            // delays on the format's steps (GIF 1/100 s), adding up
+    .estimatedFileSize(project:) -> Int64              // rough
+model.animatedFormats: [AnimatedImageFormat]           // WebP only where ImageIO can write it (see below)
+model.animatedExportEstimate(_ settings) -> Int64?
+model.exportAnimated(settings:) -> ExportJob           // kind .animated: progress, cancel, shareURL, saveToPhotos()
+
+// Subtitles
+SubtitleFormat: .srt, .webVTT, .plainText              // .title, .fileExtension
+model.subtitleTracks: [Track]                          // tracks with titles, top first (captions tracks included)
+model.subtitleText(format:, track: UUID? = nil, keepStyling: false, range: .whole) -> String
+model.exportSubtitles(format:, track:, keepStyling:, range:) throws -> URL   // UTF-8 file named after the project
+Project.captionTracks, subtitleCues(SubtitleOptions), subtitleText(format:options:), hidingCaptions()
+
+// Chapters
+model.youTubeChapters(range: .whole) -> (text: String, warnings: [ChapterWarning])   // warning.message
+Project.chapters(range:) -> [Chapter]                  // from the markers, timed from the range's start
+
+// New ExportSettings fields (older saved settings decode with these defaults)
+includeCaptions: Bool = true      // false: captions tracks are hidden in the export only
+embedSubtitles: Bool = false      // soft subtitle track (tx3g / mov_text), from subtitleTrackID (nil: top captions track)
+subtitleTrackID: UUID? = nil
+embedChapters: Bool = false       // the markers as a chapter track
+model.canEmbedSubtitles(_ fileType) / canEmbedChapters(_ fileType) -> Bool
+```
+- **Captions tracks** are the video tracks `addCaptions` makes: named "Captions…" with title clips. Without a
+  track id, subtitles come from the top one. Any track with titles can be chosen by id.
+- **SRT**: numbered cues, `00:01:02,345 --> 00:01:04,000`, times rounded to the millisecond. Blank lines in a
+  caption are removed (they would end the cue). Plain SRT keeps the text as typed; with styling, emphasised words
+  are `<b>`, a colour other than white is `<font color>`, and `<`, `>`, `&` are written as entities.
+- **WebVTT**: `WEBVTT`, cues with `.` before the milliseconds; `<`, `>`, `&` are always escaped. With styling: a
+  STYLE block with a class per colour, `<b>` for emphasis, capitals when the title shows them, and the caption's
+  place and alignment as `line:` and `align:` cue settings.
+- **Transcript**: the words only; a new paragraph after a pause of 2 s or more.
+- **Ranges**: cues are cut to the range and timed from its start (plus `SubtitleOptions.offset`), like the video.
+- **YouTube chapters**: one line per marker, `MM:SS Name` (`H:MM:SS` from an hour). The first line is always
+  00:00: an "Intro" is added when no marker is in the first second (warning `.addedStart`). Warnings for no
+  markers, fewer than 3 chapters and chapters shorter than 10 s. Unnamed markers are "Chapter 1", "Chapter 2"….
+- **Soft subtitles and chapter tracks**: 3GPP timed text samples (`TimedText`, tested in the core) over the whole
+  range, empty samples in the gaps. The chapter track is a disabled text track linked to the video with a
+  `chapterList` track association. Each is added only when `AVAssetWriter.canAdd` takes it on the device
+  (`canEmbedSubtitles` asks once per file type); otherwise the video is written without it. Players show the
+  subtitles as a plain white track (no styling); chapters show in QuickTime Player, Apple TV app and VLC.
+  YouTube reads chapters from the description, not the file: use `youTubeChapters`.
+- **Colour quality** (animated): low posterises to 4 levels per channel (64 colours), medium to 6 (216 colours,
+  one GIF palette), high leaves it to the encoder. Dithering adds Core Image dither noise first. GIF is always
+  cut to 256 colours per frame by ImageIO.
+- **Not checked on a device yet**: animated WebP writing (ImageIO reads WebP on iOS 14+; writing isn't
+  documented, so it is offered only when `CGImageDestinationCopyTypeIdentifiers` lists it), the tx3g sample
+  description through `CMTextFormatDescriptionCreateFromBigEndianTextDescriptionData`, `.subtitle` and `.text`
+  writer inputs in .mp4, and the chapter association. App/Tests/ExportExtrasTests.swift checks these on the Mac.
+
 ## Colour grading, LUTs and scopes (Core: ColorGrade.swift, CubeLUT.swift, BuiltInLooks.swift, ColorScopes.swift, ColorEdits.swift; engine: Color/, EditorModel+Color.swift)
 
 `clip.color` (`ColorAdjustment`) keeps the basic correction and gains two parts (both decode from older files; a
@@ -1248,3 +1316,111 @@ stroke colour and width, corner radius (rounded rectangle), sides and inner rati
 sliders for position, size, rotation, opacity and reveal, each with a keyframe diamond as in Effect Controls; for
 a countdown the mode, format and start. Draw a graphic clip on the timeline with a small shape icon and its media
 name; a moving picture with a "GIF" badge.
+
+## Actions and shortcuts (Core: Actions.swift, ActionList.swift, KeyShortcuts.swift; engine: EditorActions.swift, EditorModel+Actions.swift, ShortcutSettings.swift)
+
+Every editing command is an action with a stable id. Menus, hardware-keyboard shortcuts, Pencil and trackpad
+gestures, a command palette and (later) the auto-edit assistant (docs/later-ideas.md) all run them the same way, so
+a command behaves the same wherever it is started. Ids never change; a changed meaning gets a new id.
+
+```swift
+// Core (Foundation only)
+public struct ActionSpec { id, title, category: ActionCategory, symbol /* SF Symbol */, summary,
+                           shortcut: KeyShortcut?, parameter: ActionParameter?, effect: ActionEffect }
+public static let ActionSpec.all: [ActionSpec]          // menu order; ActionSpec.find(id)
+public enum ActionEffect { case edit /* one undo step */, navigation, background /* analysis, then one undo step */, interface }
+public enum ActionArgument { case number(Double), integer(Int), text(String), choice(String), time(Time), flag(Bool), id(UUID) }
+public struct ActionParameter { name, kind /* number integer text choice time flag clip media track marker */,
+                                summary, minimum, maximum, choices, defaultValue, required }
+public struct KeyShortcut { key /* "k", "=", or a NamedKey raw value: "leftArrow" */, modifiers: KeyModifiers; display /* "⇧⌘Z" */ }
+public struct ShortcutMap   // defaults + the user's changes; shortcut(for:), action(for:), conflicts, set(_:for:replacing:), reset, resetAll
+public struct ActionCatalog // ActionCatalog.standard.json(): every action and its argument, JSON-Schema-like
+
+// App (EditorModel)
+model.actions: [EditorAction]                     // EditorAction: id, title, category, symbol, defaultShortcut,
+model.actionsByCategory                           //   isEnabled(model, argument:), perform(model, argument:)
+model.canPerform(actionID:argument:) -> Bool      // for greying out
+model.perform(actionID:argument:) -> Bool         // false (nothing changed) when not possible now
+model.performAndWait(actionID:argument:) async -> Bool   // waits for background work
+model.searchActions(_ query) -> [EditorAction]    // command palette
+model.interfaceRequests: AnyPublisher<EditorInterfaceRequest, Never>   // .interface actions: the screens act
+model.shortcut(for:), model.setShortcut(_:for:replacing:) throws -> [String], resetShortcut(for:), resetShortcuts()
+model.shortcuts: ShortcutSettings                 // ObservableObject; saved in UserDefaults ("editorShortcuts")
+model.action(forKey:modifiers:), model.action(for: UIKey), model.handleKeyPress(_ UIKey) -> Bool
+model.keyCommands(action: Selector) -> [UIKeyCommand], model.perform(keyCommand:)
+EditorAction.catalog                              // = ActionCatalog.standard
+```
+
+- An action acts on the selected clip and the playhead unless its parameter names a clip (`clip`), media item,
+  marker or track. A parameter with a default can be left out; a `required` one can't (the action is then not
+  possible). Arguments outside the parameter's range or choices are refused.
+- `perform` returns false and changes nothing when the action isn't possible now (no selection, nothing under the
+  playhead…), so a key press can be passed on. Background actions (stabilise, blur faces, auto reframe, captions,
+  auto colour, normalise, transcribe, remove fillers, voice-over) return true when the work starts; the edit lands
+  as one undo step when it ends, with `model.message` saying why if it couldn't.
+- `.interface` actions (export, import, zoom, command palette, shortcuts editor) change nothing in the engine: they
+  ask the screens through `model.interfaceRequests` (`actionID`, `argument`).
+- Shortcuts: `setShortcut` throws `ShortcutError.conflict(ids)` when other actions have the key; ask the user and
+  set again with `replacing: true` (the others lose it, their ids come back). `.reserved` for keys iPadOS keeps
+  (⌘H, ⌘Tab, ⌘Space, ⇧⌘3/4/5, ⌥⌘D, ⌘Q). Only changes from the defaults are saved, so a new default reaches users
+  who didn't change that action. "+" is Shift and the "=" key, a capital letter is Shift and the letter.
+
+### The ids and default shortcuts (Premiere-like)
+
+- File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
+- Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
+  `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
+  `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
+  `edit.deselect` ⇧⌘A.
+- Trim: `trim.rippleStartToPlayhead` Q, `trim.rippleEndToPlayhead` W, `trim.rollLeft` ⌥←, `trim.rollRight` ⌥→,
+  `trim.slipLeft` ⌥, , `trim.slipRight` ⌥. , `trim.slideLeft` ⌥⇧, , `trim.slideRight` ⌥⇧. (argument: frames, 1).
+- Marks: `marks.in` I, `marks.out` O, `marks.clip` X, `marks.clearIn` ⌥I, `marks.clearOut` ⌥O, `marks.clear` ⌥X,
+  `marks.goToIn` ⇧I, `marks.goToOut` ⇧O.
+- Playback: `playback.playPause` Space, `playback.shuttleBackward` J, `playback.stop` K, `playback.shuttleForward` L,
+  `playback.stepBackward` ←, `playback.stepForward` → (argument: frames), `playback.stepBackward5` ⇧←,
+  `playback.stepForward5` ⇧→, `playback.previousEdit` ↑, `playback.nextEdit` ↓, `playback.goToStart` Home,
+  `playback.goToEnd` End, `playback.goToTime` (argument: time).
+- Markers: `markers.add` M (argument: name), `markers.next` ⇧M, `markers.previous` ⇧⌘M, `markers.remove` ⌥M (the
+  marker at the playhead, or the one given).
+- Clip: `clip.unlink` ⌘L, `clip.freezeFrame` (seconds, 2), `clip.stabilize`, `clip.removeStabilization`,
+  `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`.
+- Speed: `speed.set` (speed, required), `speed.normal`, `speed.half`, `speed.double`, `speed.reverse` (flag; switches
+  when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
+  `slowMoHit`).
+- Effects: `effects.preset.<EffectPreset.id>` (`hitShake`, `glitchHit`, `velocityPunch`, `flashHit`, `beatPulse`,
+  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`).
+- Transitions: `transitions.default` ⌘D (a one-second cross dissolve), `transitions.remove`,
+  `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
+- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
+- Colour: `color.auto`, `color.resetGrade`.
+- Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place).
+- Tracks: `tracks.addVideo`, `tracks.addAudio`.
+- Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`.
+- Transcript: `transcript.transcribe`, `transcript.removeFillers`.
+- View (interface): `view.zoomIn` =, `view.zoomOut` -, `view.zoomToFit` \, `view.commandPalette` ⇧⌘P,
+  `view.shortcuts` ⌥⌘K.
+
+There are no tool modes (select, razor, slip… as in Premiere's V, C, Y) in the timeline yet; if the screens add
+them, ask for `tool.*` actions.
+
+### Suggested interface (ChatGPT's side)
+
+- **Keyboard:** the editor's root view controller (or a `UIHostingController` subclass) returns
+  `model.keyCommands(action: #selector(runKeyCommand(_:)))` from `keyCommands` and calls
+  `model.perform(keyCommand:)` in `runKeyCommand`; rebuild them when `model.shortcuts` changes. As an alternative,
+  `pressesBegan` calls `model.handleKeyPress(press.key)` and passes the press on when it returns false. Leave both
+  out while a text field is first responder (titles, marker names, search).
+- **⌘-hold overlay:** iPadOS shows the key commands' titles by itself when ⌘ is held (the commands carry the
+  action's title and symbol); disabled ones are greyed.
+- **Command palette (⇧⌘P, or a toolbar button):** a search field over `model.searchActions(query)`, each row with
+  the symbol, title, `model.shortcut(for:)?.display` and the category; not-possible ones greyed
+  (`action.isEnabled(model)`). Actions with a required parameter open a small prompt for it.
+- **Menus:** `model.actionsByCategory` gives the menu bar on iPad (`UIMenuBuilder`) and the timeline's context menus.
+- **Settings → Shortcuts:** the actions by category, each with its shortcut; tap to record a key (`KeyShortcut(press:)`
+  from `pressesBegan`), `setShortcut`; on `.conflict(ids)` ask "⌘D is used by Apply Default Transition. Replace?"
+  and set again with `replacing: true`; a reset per row and "Restore defaults" (`resetShortcuts()`); mark
+  `model.shortcuts.conflicts`.
+- **Pencil and trackpad:** gestures run actions too, e.g. Pencil double-tap → `edit.split`, squeeze → the command
+  palette, two-finger swipe → `playback.previousEdit` / `nextEdit`.
+- **Interface requests:** `.onReceive(model.interfaceRequests)` opens the export sheet, the importer, the palette or
+  the shortcuts editor, and zooms the timeline.
