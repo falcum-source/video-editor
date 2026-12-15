@@ -22,6 +22,9 @@
 //! picture (optical flow; only the clip's own movement is blurred), Remove background (no segmentation model on
 //! Windows: the picture is left as it is) and titles' word-by-word animation.
 
+// Elsewhere than on Windows the export isn't built into the app, so most of this is only reached by the tests.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 pub mod blend;
 pub mod blur;
 pub mod color;
@@ -39,7 +42,7 @@ pub use image::Image;
 pub use look::ClipLook;
 pub use lut::LutLibrary;
 
-use color::{to_display, to_linear, Basic, GradeOps};
+use color::{to_display_fast, to_linear_fast, Basic, GradeOps};
 use editor_core::{Clip, FitMode, Time};
 
 /// The picture's pixels per pixel of a 1080-high frame where its fit mode puts it (`Compositor.pixelScale`): sizes
@@ -78,8 +81,8 @@ pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, lut
     img.map_colour(|mut rgb| {
         if let Some(b) = &basic { rgb = b.apply(rgb); }
         if let Some(g) = &grade {
-            let shown = g.apply(rgb.map(to_display));
-            rgb = shown.map(to_linear);
+            let shown = g.apply(rgb.map(to_display_fast));
+            rgb = shown.map(to_linear_fast);
         }
         rgb
     });
@@ -163,7 +166,7 @@ mod tests {
         let mut clip = Clip::new(Default::default(), Time::ZERO, Time::seconds(1.0));
         clip.color = json!({"exposure": 2});
         clip.masks.push(json!({"shape": "rectangle", "inverted": true, "width": {"value": 4, "keyframes": []},
-                               "height": {"value": 4, "keyframes": []}}));
+                               "height": {"value": 4, "keyframes": []}, "feather": {"value": 0, "keyframes": []}}));
         let look = ClipLook::read(&clip);
         let mut img = Image::filled(4, 4, [0.1, 0.1, 0.1, 1.0]);
         process(&mut img, &look, Time::ZERO, 1.0, &LutLibrary::new(None));

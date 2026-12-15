@@ -205,7 +205,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         0 | 1 => {
             let media = match rng.below(8) {
                 0 => Target::SequenceMedia(rng.below(4)),
-                1 => Target::MulticamMedia(rng.below(4)),
+                1 | 2 => Target::MulticamMedia(rng.below(4)),
                 _ => Target::Media(rng.below(8)),
             };
             (json!({"op": "place", "time": rng.time(30)}), vec![("mediaID", media)])
@@ -343,7 +343,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if rng.chance(5) { request["sync"] = json!("sound"); }
             (request, vec![("mediaIDs", Target::Medias(bits))])
         }
-        42 => (json!({"op": "switchAngle", "angle": rng.below(4) as i64 - i64::from(rng.chance(5)), "time": rng.time(30)}),
+        21 | 42 => (json!({"op": "switchAngle", "angle": rng.below(4) as i64 - i64::from(rng.chance(5)), "time": rng.time(30)}),
                vec![("clipID", if rng.chance(85) { Target::Multicam(rng.below(4)) } else { clip })]),
         43 => (json!({"op": "setMulticamAudio", "angle": rng.below(4), "followsVideo": rng.chance(40)}),
                vec![("sequenceID", Target::Sequence(rng.below(4)))]),
@@ -435,7 +435,6 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
             let context = || format!("seed {seed}, step {step}:\n{}", log.join("\n"));
             let tally = stats.entry(rust_request["op"].as_str().unwrap_or("").to_string()).or_default();
             if rust_answer["ok"] == true { tally.0 += 1 } else { tally.1 += 1 }
-            if std::env::var("DEBUG_OP").ok().as_deref() == rust_request["op"].as_str() && rust_answer["ok"] != true { eprintln!("REFUSED {} {}", rust_request, rust_answer["error"]); }
             assert_eq!(rust_answer["ok"], swift_answer["ok"], "one side refused: rust {rust_answer:.300} swift {swift_answer:.300}\n{}", context());
             if let Some(state) = swift_answer.get("state") {
                 swift_project = serde_json::from_value(state["project"].clone()).unwrap();

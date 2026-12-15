@@ -46,15 +46,38 @@ const ENCODE_STEPS: usize = 8192;
 /// than the power and within a hundredth of a step of it.
 #[inline]
 pub fn encode_255(l: f32) -> f32 {
-    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| (0..=ENCODE_STEPS).map(|i| to_display(i as f32 / ENCODE_STEPS as f32) * 255.0).collect());
+    let table = encode_table();
     // The steepest part of the curve (near black) is straight, so the table is exact there.
-    if !(l > 0.0) { return 0.0; }
+    if l.is_nan() || l <= 0.0 { return 0.0; }
     if l >= 1.0 { return 255.0; }
     let x = l * ENCODE_STEPS as f32;
     let i = (x as usize).min(ENCODE_STEPS - 1);
     let f = x - i as f32;
     table[i] + (table[i + 1] - table[i]) * f
+}
+
+fn encode_table() -> &'static [f32; ENCODE_STEPS + 1] {
+    static TABLE: OnceLock<Box<[f32; ENCODE_STEPS + 1]>> = OnceLock::new();
+    TABLE.get_or_init(|| Box::new(std::array::from_fn(|i| to_display(i as f32 / ENCODE_STEPS as f32) * 255.0)))
+}
+
+/// `to_display` by the same table for 0…1 (the grade runs this for every pixel), exactly outside it.
+#[inline]
+pub fn to_display_fast(l: f32) -> f32 {
+    if (0.0..=1.0).contains(&l) { encode_255(l) / 255.0 } else { to_display(l) }
+}
+
+const DECODE_STEPS: usize = 4096;
+
+/// `to_linear` from a fine table for 0…1, exactly outside it.
+#[inline]
+pub fn to_linear_fast(v: f32) -> f32 {
+    static TABLE: OnceLock<Box<[f32; DECODE_STEPS + 1]>> = OnceLock::new();
+    if !(0.0..=1.0).contains(&v) { return to_linear(v); }
+    let table = TABLE.get_or_init(|| Box::new(std::array::from_fn(|i| to_linear(i as f32 / DECODE_STEPS as f32))));
+    let x = v * DECODE_STEPS as f32;
+    let i = (x as usize).min(DECODE_STEPS - 1);
+    table[i] + (table[i + 1] - table[i]) * (x - i as f32)
 }
 
 /// Rec. 709 luma weights (the grade's).
@@ -549,9 +572,15 @@ mod tests {
     #[test]
     fn the_light_curve_goes_both_ways() {
         for v in [0.0f32, 0.01, 0.05, 0.081, 0.2, 0.5, 0.9, 1.0, 1.3, -0.2] {
-            assert!((to_display(to_linear(v)) - v).abs() < 1e-5, "{v}");
+            // Rec. 709's two pieces meet only to a few ten-thousandths (its constants are rounded).
+            assert!((to_display(to_linear(v)) - v).abs() < 5e-4, "{v}");
         }
         assert!((to_linear(0.5) - 0.2596).abs() < 1e-3);
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            assert!((to_display_fast(v) - to_display(v)).abs() < 2e-4 && (to_linear_fast(v) - to_linear(v)).abs() < 2e-4, "{v}");
+        }
+        assert_eq!((to_display_fast(1.5), to_linear_fast(-0.5)), (to_display(1.5), to_linear(-0.5)));
         for i in 0..=255u8 {
             let l = linear_table()[i as usize];
             assert!((encode_255(l) - i as f32).abs() < 0.02, "{i}");
@@ -567,8 +596,10 @@ mod tests {
         let luts = LutLibrary::new(None);
         assert!(GradeOps::new(&ColorAdjustment::default(), Time::ZERO, &luts).is_none());
         // A look at intensity 0, or one that can't be found, does nothing either.
-        let mut c = ColorAdjustment::default();
-        c.lut = Some(LutRef { id: "builtin.warmFilm".into(), intensity: 0.0, intensity_keys: vec![] });
+        let mut c = ColorAdjustment {
+            lut: Some(LutRef { id: "builtin.warmFilm".into(), intensity: 0.0, intensity_keys: vec![] }),
+            ..Default::default()
+        };
         assert!(GradeOps::new(&c, Time::ZERO, &luts).is_none());
         c.lut = Some(LutRef { id: "C0FFEE00-0000-4000-8000-000000000000".into(), intensity: 1.0, intensity_keys: vec![] });
         assert!(GradeOps::new(&c, Time::ZERO, &luts).is_none());
@@ -630,18 +661,15 @@ mod tests {
         let steep = [(0.0, 0.0), (0.4, 0.05), (0.5, 0.95), (1.0, 1.0)];
         for i in 0..=100 { let v = tone_value(&steep, i as f64 / 100.0); assert!((-1e-9..=1.0 + 1e-9).contains(&v)); }
 
-        let mut curves = Curves::default();
-        curves.red = ToneCurve { points: vec![(0.0, 1.0), (1.0, 0.0)] };
+        let curves = Curves { red: ToneCurve { points: vec![(0.0, 1.0), (1.0, 0.0)] }, ..Default::default() };
         let ops = CurveOps::new(&curves);
         assert!(close(ops.apply([0.25, 0.5, 0.75]), [0.75, 0.5, 0.75], 1e-4));
         // The luma curve moves every channel by the same amount.
-        let mut curves = Curves::default();
-        curves.luma = ToneCurve { points: vec![(0.0, 0.1), (1.0, 1.1)] };
+        let curves = Curves { luma: ToneCurve { points: vec![(0.0, 0.1), (1.0, 1.1)] }, ..Default::default() };
         let out = CurveOps::new(&curves).apply([0.2, 0.4, 0.6]);
         assert!(close(out, [0.3, 0.5, 0.7], 1e-4), "{out:?}");
         // Hue vs saturation: red's saturation doubled, green's left.
-        let mut curves = Curves::default();
-        curves.hue_vs_saturation = HueCurve { points: vec![(0.0, 0.0)] };
+        let curves = Curves { hue_vs_saturation: HueCurve { points: vec![(0.0, 0.0)] }, ..Default::default() };
         let red = CurveOps::new(&curves).apply([0.8, 0.2, 0.2]);
         let y = luma([0.8, 0.2, 0.2]);
         assert!(close(red, [y; 3], 1e-5));
@@ -740,8 +768,10 @@ mod tests {
     fn the_grade_in_order() {
         let luts = LutLibrary::new(None);
         // A built-in look at half intensity is halfway between.
-        let mut c = ColorAdjustment::default();
-        c.lut = Some(LutRef { id: "builtin.blackAndWhite".into(), intensity: 0.5, intensity_keys: vec![] });
+        let mut c = ColorAdjustment {
+            lut: Some(LutRef { id: "builtin.blackAndWhite".into(), intensity: 0.5, intensity_keys: vec![] }),
+            ..Default::default()
+        };
         let ops = GradeOps::new(&c, Time::ZERO, &luts).unwrap();
         let input = [0.8f32, 0.2, 0.4];
         let full = BuiltInLook::BlackAndWhite.transform([0.8, 0.2, 0.4]);

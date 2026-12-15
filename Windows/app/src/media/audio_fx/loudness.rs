@@ -230,9 +230,9 @@ mod tests {
         // Just before the hold's jump it is still held; the jump takes 5 ms.
         assert!((l.gain(s(11.995)) - 2.0).abs() < 1e-9);
         assert!((l.gain(s(12.0)) - 1.0).abs() < 1e-9);
-        // Smoothstep from 1 to 4 (the 9 is kept inside 0…4), followed closely.
+        // Smoothstep from 1 to 9, followed closely, then kept inside 0…4 (as the iPad clamps after easing).
         let u: f64 = 0.3;
-        let expected = 1.0 + 3.0 * u * u * (3.0 - 2.0 * u);
+        let expected = (1.0 + 8.0 * u * u * (3.0 - 2.0 * u)).min(4.0);
         assert!((l.gain(s(12.3)) - expected).abs() < 0.01, "{} {expected}", l.gain(s(12.3)));
         assert_eq!(l.gain(s(13.5)), 4.0);
         // Static volume 0 but keyframes heard: still heard (as on the iPad).

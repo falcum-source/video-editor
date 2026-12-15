@@ -49,12 +49,8 @@ pub const TAB_HEIGHT: f32 = 26.0;
 /// The menu bar and the status bar.
 pub const MENU_HEIGHT: f32 = 24.0;
 pub const STATUS_HEIGHT: f32 = 22.0;
-/// The space between the panels: a 1-pixel line.
-pub const GAP: f32 = 1.0;
 /// Corner radius of buttons, fields and cards.
 pub const RADIUS: u8 = 3;
-/// Kept for callers written for the touch layout: now the desktop control height.
-pub const TOUCH: f32 = CONTROL;
 /// Room inside a panel, at its sides.
 pub const PANEL_PAD: i8 = 6;
 

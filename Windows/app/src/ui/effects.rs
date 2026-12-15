@@ -71,7 +71,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         }
         if let (Some(kind), Some(clip)) = (chosen, target) {
             let duration = clip.transition_in.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
-            editor.set_transition(clip.id, Some(Transition { kind, duration }));
+            editor.set_transition(clip.id, Some(Transition::new(kind, duration)));
         }
         if target.is_none() {
             ui.add_space(4.0);

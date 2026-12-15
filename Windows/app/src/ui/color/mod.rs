@@ -46,6 +46,8 @@ struct Measuring {
     clip: Id,
     reference: Option<Id>,
     since: Instant,
+    /// The clip's frame once it has come (kept, so a reference from the same file can be read next).
+    source: Option<FramePixels>,
 }
 
 impl ColorPanel {
@@ -159,12 +161,12 @@ impl ColorPanel {
     fn start_measuring(&mut self, editor: &mut Editor, clip: Id, reference: Option<Id>) {
         if self.measuring.is_some() || editor.is_dragging() { return; }
         editor.pause();
-        self.measuring = Some(Measuring { clip, reference, since: Instant::now() });
+        self.measuring = Some(Measuring { clip, reference, since: Instant::now(), source: None });
     }
 
     /// Asks for the frames Auto or Match measure, and once they are there, measures them and makes the change.
     fn keep_measuring(&mut self, ctx: &egui::Context, editor: &mut Editor, frames: &FrameServer) {
-        let Some(m) = &self.measuring else { return };
+        let Some(m) = &mut self.measuring else { return };
         if editor.selection != Some(m.clip) { self.measuring = None; return; }
         let (clip_id, reference) = (m.clip, m.reference);
         let timed_out = m.since.elapsed() > MEASURE_WAIT;
@@ -176,7 +178,8 @@ impl ColorPanel {
         basic.lut = None;
         basic.grade = Default::default();
         let own = if reference.is_some() { basic.encode() } else { serde_json::Value::Null };
-        let source = measured_frame(editor, frames, &mut self.grader, &clip, &own);
+        if m.source.is_none() { m.source = measured_frame(editor, frames, &mut self.grader, &clip, &own); }
+        let source = m.source.clone();
         let target = match (reference, &source) {
             (Some(r), Some(_)) => editor.project().clip(r).cloned().and_then(|r| measured_frame(editor, frames, &mut self.grader, &r, &r.color)),
             _ => None,
@@ -313,7 +316,7 @@ pub(super) fn slider(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &Col
         r.widget_info(|| egui::WidgetInfo::slider(true, slid, name));
         r
     }).inner;
-    let mut write = |editor: &mut Editor, v: f64| {
+    let write = |editor: &mut Editor, v: f64| {
         let mut next = color.clone();
         set(&mut next, v);
         commit(editor, id, name, &next);

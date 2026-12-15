@@ -141,8 +141,8 @@ impl<'a> Drawer<'a> {
             render::process(&mut img, &look, source_time, scale, &self.luts);
 
             // Placed by its (animated) settings, blurred along its own movement when it has a motion blur.
-            let mut placed = place::motion_blurred(&img, (w, h), t, self.frame, look.shutter_angle(source_time),
-                                                   look.keys.animates_placement(), |at| look.keys.transform(clip, at), original);
+            let shutter = look.keys.animates_placement().then(|| (self.frame, look.shutter_angle(source_time)));
+            let mut placed = place::motion_blurred(&img, (w, h), t, shutter, |at| look.keys.transform(clip, at), original);
             drop(img);
             if let (Some(p), Some(ltr)) = (tr.moving, layer.transition) {
                 match transitions::apply(&placed, ltr.kind, ltr.role == Role::Incoming, p, t) {

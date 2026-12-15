@@ -689,7 +689,7 @@ mod tests {
         let mut out = img.clone();
         apply(&effect("lensDistortion", json!({"amount": 0, "zoom": 2})), &mut out, &ctx());
         let expected = img.sample(2.25, 2.25);
-        for k in 0..4 { assert!((out.at(0, 0)[k] - expected[k]).abs() < 1e-5); }
+        assert!(out.at(0, 0).iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5));
         // Camera shake keeps the picture covering the frame.
         let mut out = Image::filled(30, 20, [1.0; 4]);
         apply(&effect("cameraShake", json!({"amount": 24, "rotation": 2})), &mut out, &ctx());
@@ -735,7 +735,8 @@ mod tests {
             x ^ (x >> 33)
         };
         assert_eq!(motion::hash(1), h1);
-        assert_eq!(motion::slope(0, 0), (0 % 20001) as f64 / 10000.0 - 1.0);
+        // hash(0) is 0, so slope 0 is the bottom of its range.
+        assert_eq!(motion::slope(0, 0), -1.0);
         // The glitch step changes `rate` times a second.
         assert_eq!(motion::glitch_step(Time::seconds(1.01), 12.0, 1.0), motion::glitch_step(Time::seconds(1.05), 12.0, 1.0));
         assert_ne!(motion::glitch_step(Time::seconds(1.01), 12.0, 1.0), motion::glitch_step(Time::seconds(1.1), 12.0, 1.0));

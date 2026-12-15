@@ -382,6 +382,8 @@ impl Timeline {
                 let Some((t, _)) = project.locate(id) else { return Drag::Nothing };
                 let track = project.tracks[t].clone();
                 let points = project.snap_points(Some(id), &extra);
+                // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
+                let before = track.clips.iter().find(|c| c.end() == clip.start).map(|c| (c.id, project.snap_points(Some(c.id), &extra)));
                 editor.selection = Some(id);
                 if self.tool == Tool::Razor { return Drag::Nothing; }
                 if track.locked {
@@ -397,9 +399,8 @@ impl Timeline {
                     },
                     (Tool::Roll, Part::End) => Drag::Roll { left: id, points },
                     (Tool::Roll, Part::Start) => {
-                        // The cut before this clip: rolled from the clip that ends where this one starts.
-                        match track.clips.iter().find(|c| c.end() == clip.start) {
-                            Some(left) => Drag::Roll { left: left.id, points: project.snap_points(Some(left.id), &extra) },
+                        match before {
+                            Some((left, points)) => Drag::Roll { left, points },
                             None => {
                                 editor.show_message("There's no clip just before this one to roll against.");
                                 return Drag::Nothing;
@@ -589,8 +590,9 @@ impl Timeline {
                 let on_video = p.locate(id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video);
                 let at = p.settings.frame_rate.snap(at);
                 let can_split = at > clip.start && at < clip.end() && !locked;
-                let detach = clip.link_id.is_none() && on_video && p.plays_own_sound(&clip) && !locked;
+                let detach = clip.link_id.is_none() && on_video && !locked;
                 let can_transition = p.can_have_transition(id) && !locked;
+                let plays_own_sound = p.plays_own_sound(&clip);
                 editor.selection = Some(id);
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
@@ -599,7 +601,7 @@ impl Timeline {
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
                 if item(ui, Action::AddTransition, can_transition) { self.asks.push(Action::AddTransition); }
                 ui.separator();
-                if item(ui, Action::DetachAudio, detach) { self.asks.push(Action::DetachAudio); }
+                if item(ui, Action::DetachAudio, detach && plays_own_sound) { self.asks.push(Action::DetachAudio); }
                 if item(ui, Action::Unlink, clip.link_id.is_some() && !locked) { self.asks.push(Action::Unlink); }
                 ui.separator();
                 if item(ui, Action::Delete, !locked) { self.asks.push(Action::Delete); }

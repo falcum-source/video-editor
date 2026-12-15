@@ -9,8 +9,7 @@ use crate::editor::{Editor, Waker};
 use crate::export::{Codec, ExportJob, ExportSettings, Quality};
 use crossbeam_channel::Receiver;
 use editor_core::{FrameRate, Project};
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, RichText};
+use egui::{Color32, RichText};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -189,7 +188,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             heading(ui, "Video");
             ui.label("Format");
             ui.horizontal(|ui| {
-                ui.radio(true, "MP4");
+                let _ = ui.radio(true, "MP4");
                 ui.add_enabled(false, egui::RadioButton::new(false, "MOV")).on_disabled_hover_text(NOT_YET);
             });
             ui.end_row();
@@ -239,7 +238,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             ui.end_row();
             ui.label("Export");
             ui.horizontal(|ui| {
-                ui.radio(true, "Video and sound");
+                let _ = ui.radio(true, "Video and sound");
                 ui.add_enabled(false, egui::RadioButton::new(false, "Sound only (M4A, WAV)")).on_disabled_hover_text(NOT_YET);
             });
             ui.end_row();
@@ -247,7 +246,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             heading(ui, "Range");
             ui.label("Export");
             ui.vertical(|ui| {
-                ui.radio(true, "Entire sequence");
+                let _ = ui.radio(true, "Entire sequence");
                 let marked = p.in_point.is_some() || p.out_point.is_some();
                 ui.add_enabled(false, egui::RadioButton::new(false, "In to out")).on_disabled_hover_text(if marked { NOT_YET } else { "Set in and out marks (I, O) first" });
                 ui.add_enabled(false, egui::RadioButton::new(false, "Selected clip")).on_disabled_hover_text(NOT_YET);

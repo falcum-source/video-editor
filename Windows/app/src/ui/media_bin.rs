@@ -17,7 +17,10 @@ pub struct MediaBin {
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
-    match kind { MediaKind::Video => icons::FILM, MediaKind::Audio => icons::MUSIC, MediaKind::Image => icons::IMAGE, MediaKind::Title => icons::TYPE }
+    match kind {
+        MediaKind::Video => icons::FILM, MediaKind::Audio => icons::MUSIC, MediaKind::Image => icons::IMAGE, MediaKind::Title => icons::TYPE,
+        MediaKind::Adjustment => icons::SPARKLES, MediaKind::Sequence => icons::LAYERS,
+    }
 }
 
 /// The colour of a kind's icon, the same as its clips'.
@@ -27,11 +30,16 @@ pub fn kind_colour(kind: MediaKind) -> egui::Color32 {
         MediaKind::Audio => egui::Color32::from_rgb(110, 220, 180),
         MediaKind::Image => egui::Color32::from_rgb(190, 150, 255),
         MediaKind::Title => egui::Color32::from_rgb(200, 140, 240),
+        MediaKind::Adjustment => egui::Color32::from_rgb(240, 190, 110),
+        MediaKind::Sequence => egui::Color32::from_rgb(120, 180, 250),
     }
 }
 
 pub fn kind_name(kind: MediaKind) -> &'static str {
-    match kind { MediaKind::Video => "Video", MediaKind::Audio => "Sound", MediaKind::Image => "Picture", MediaKind::Title => "Title" }
+    match kind {
+        MediaKind::Video => "Video", MediaKind::Audio => "Sound", MediaKind::Image => "Picture", MediaKind::Title => "Title",
+        MediaKind::Adjustment => "Adjustment layer", MediaKind::Sequence => "Nested sequence",
+    }
 }
 
 impl MediaBin {

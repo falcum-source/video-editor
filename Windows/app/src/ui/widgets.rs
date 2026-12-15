@@ -5,12 +5,6 @@ use super::{icons, theme};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, FontId, Response, RichText, Sense, Ui, WidgetInfo, WidgetType};
 
-/// A button with an icon and a word. Screen readers read `label`.
-pub fn tool_button(ui: &mut Ui, icon: &str, text: &str, label: &str, enabled: bool) -> Response {
-    let caption = if icon.is_empty() { text.to_string() } else if text.is_empty() { icon.to_string() } else { format!("{icon}  {text}") };
-    plain_button(ui, &caption, label, enabled)
-}
-
 /// A button with only an icon, of a given width (and the control height), without a background until hovered.
 /// The name is the tooltip and what screen readers read.
 pub fn sized_icon_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, width: f32, size: f32) -> Response {
@@ -34,13 +28,6 @@ pub fn flat_tool(ui: &mut Ui, icon: &str, text: &str, label: &str, enabled: bool
     let r = ui.add_enabled(enabled, Button::new(rich).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL)));
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r.on_hover_text(label)
-}
-
-/// The width `flat_tool` takes.
-pub fn flat_tool_width(ui: &Ui, icon: &str, text: &str, words: bool) -> f32 {
-    let caption = if words && !text.is_empty() { format!("{icon} {text}") } else { icon.to_string() };
-    let w = ui.painter().layout_no_wrap(caption, FontId::proportional(theme::TEXT_SIZE), Color32::WHITE).size().x;
-    (w + 2.0 * ui.spacing().button_padding.x).max(theme::CONTROL)
 }
 
 /// A tool that stays down while chosen (the timeline's Select, Razor, Ripple… tools).

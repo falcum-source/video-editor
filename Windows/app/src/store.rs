@@ -168,7 +168,7 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
     // A cut in the beach clip, with a cross dissolve where its halves meet.
     let first = p.tracks[0].clips[0].id;
     let (_, right) = p.split(first, secs(5.0)).map_err(fail)?;
-    p.set_transition(right, Some(Transition { kind: TransitionKind::CrossDissolve, duration: secs(1.0) })).map_err(fail)?;
+    p.set_transition(right, Some(Transition::new(TransitionKind::CrossDissolve, secs(1.0)))).map_err(fail)?;
     // A title on a track above the pictures.
     let v2 = p.add_track(TrackKind::Video);
     let words = p.insert(title.id, v2, secs(1.0), PlaceMode::NearestFree, false).map_err(fail)?;

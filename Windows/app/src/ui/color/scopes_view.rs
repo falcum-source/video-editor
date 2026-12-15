@@ -81,8 +81,8 @@ impl ScopesView {
         choices(ui, &mut self.kind, &options, "Scope");
         let kind = self.kind;
         // The picture on screen, while the playhead is on a picture (not over a gap or titles only).
-        let picture = super::super::preview::layers_at(editor.project(), editor.playhead()).picture.cloned();
-        let (frame, label) = match shown.filter(|_| picture.is_some()) {
+        let under = super::super::preview::layers_at(editor.project(), editor.playhead()).picture.cloned();
+        let (frame, label) = match shown.filter(|_| under.is_some()) {
             Some(f) => (Some(f), "The frame on screen, with its colour"),
             None => match &self.pattern {
                 Some(p) => (Some(p.clone()), "Test pattern with the clip's colour (no picture here)"),
@@ -90,7 +90,7 @@ impl ScopesView {
             },
         };
         // The clip whose colour the frame gets: the picture at the playhead (or, for the test pattern, the selection).
-        let clip = picture.or_else(|| editor.selected_clip().cloned());
+        let clip = under.or_else(|| editor.selected_clip().cloned());
         let width = ui.available_width();
         let height = if kind == ScopeKind::Vectorscope { width.min(260.0) } else { (width / 1.65).min(220.0) };
         let (outer, r) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());

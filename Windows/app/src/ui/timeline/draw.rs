@@ -38,6 +38,8 @@ fn clip_colour(kind: MediaKind, audio_index: usize) -> Color32 {
         MediaKind::Video => Color32::from_rgb(29, 74, 122),
         MediaKind::Image => Color32::from_rgb(62, 58, 128),
         MediaKind::Title => Color32::from_rgb(104, 58, 146),
+        MediaKind::Adjustment => Color32::from_rgb(122, 92, 40),
+        MediaKind::Sequence => Color32::from_rgb(40, 96, 132),
         MediaKind::Audio => if audio_index.is_multiple_of(2) { Color32::from_rgb(24, 92, 82) } else { Color32::from_rgb(36, 92, 52) },
     }
 }

@@ -4,7 +4,7 @@
 //! With a loudness target, the finished mix goes through a gain and the true-peak limiter (`FinishedMix`).
 
 use super::audio_fx::{AudioEffect, EffectChain, Loudness, TruePeakLimiter, VolumeCurve};
-use editor_core::{Clip, MediaKind, Project, Time, TimeRange, Track, TrackKind};
+use editor_core::{Clip, Project, Time, TimeRange, Track, TrackKind};
 use std::path::{Path, PathBuf};
 
 /// The mix's sample rate.
@@ -19,46 +19,19 @@ pub fn sample_index(t: Time) -> i64 { t.0.div_euclid(FLICKS_PER_SAMPLE) }
 // The mixer (Mixer.swift)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The faders' range: silence to +12 dB.
-pub const VOLUME_RANGE: (f64, f64) = (0.0, 4.0);
+// The mixer's rules are the core's (editor_core::mixer, as Mixer.swift); these name them for the screens and the
+// mix.
 
-fn clamp_volume(v: f64) -> f64 { if v.is_finite() { v.clamp(VOLUME_RANGE.0, VOLUME_RANGE.1) } else { 1.0 } }
-
-// The mixer's settings are newer than this app's model: read from the fields it keeps as they were saved.
-/// A track's fader (1 = as recorded).
-pub fn track_volume(track: &Track) -> f64 { clamp_volume(track.extra.get("volume").and_then(|v| v.as_f64()).unwrap_or(1.0)) }
-/// A track's pan, −1 left … 1 right.
-pub fn track_pan(track: &Track) -> f64 {
-    let p = track.extra.get("pan").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    if p.is_finite() { p.clamp(-1.0, 1.0) } else { 0.0 }
-}
-pub fn track_solo(track: &Track) -> bool { track.extra.get("solo").and_then(|v| v.as_bool()).unwrap_or(false) }
-/// The master fader.
-pub fn master_volume(project: &Project) -> f64 {
-    clamp_volume(project.extra.get("masterVolume").and_then(|v| v.as_f64()).unwrap_or(1.0))
-}
-
-/// Whether a track is heard: not muted, and soloed if any track is.
-pub fn is_audible(project: &Project, track: &Track) -> bool {
-    !track.muted && (!project.tracks.iter().any(track_solo) || track_solo(track))
-}
-
-/// What the mix does to a track's sound: its fader times the master, 0 when it isn't heard.
-pub fn mix_gain(project: &Project, track: &Track) -> f64 {
-    if is_audible(project, track) { track_volume(track) * master_volume(project) } else { 0.0 }
-}
+/// What the mix does to a track's sound: its fader times the master, 0 when it isn't heard (muted, or soloed out).
+pub fn mix_gain(project: &Project, track: &Track) -> f64 { project.mix_gain(track) }
 
 /// The left and right gains of a pan, a balance with equal power: centred both are 1; turned right, the left side
 /// fades out along a quarter cosine (and the other way round).
-pub fn pan_gains(pan: f64) -> (f64, f64) {
-    let p = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
-    let half_pi = std::f64::consts::FRAC_PI_2;
-    (if p > 0.0 { (p * half_pi).cos() } else { 1.0 }, if p < 0.0 { (-p * half_pi).cos() } else { 1.0 })
-}
+pub fn pan_gains(pan: f64) -> (f64, f64) { editor_core::mixer::pan_gains(pan) }
 
 /// A linear gain in dB (−∞ for 0), and back.
-pub fn decibels(gain: f64) -> f64 { if gain > 0.0 { 20.0 * gain.log10() } else { f64::NEG_INFINITY } }
-pub fn gain_from_decibels(db: f64) -> f64 { if db.is_finite() { 10f64.powf(db / 20.0) } else { 0.0 } }
+pub fn decibels(gain: f64) -> f64 { editor_core::mixer::decibels(gain) }
+pub fn gain_from_decibels(db: f64) -> f64 { editor_core::mixer::gain(db) }
 
 /// Where a track sits in the mix.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,7 +44,7 @@ pub struct TrackMix {
 
 impl TrackMix {
     pub const UNITY: TrackMix = TrackMix { gain: 1.0, pan: 0.0 };
-    pub fn of(project: &Project, track: &Track) -> TrackMix { TrackMix { gain: mix_gain(project, track), pan: track_pan(track) } }
+    pub fn of(project: &Project, track: &Track) -> TrackMix { TrackMix { gain: mix_gain(project, track), pan: track.pan } }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -431,8 +404,7 @@ pub fn measure(project: &Project, folder: &Path, open: Box<OpenSound<'_>>, range
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::{MediaItem, TrackKind};
-    use serde_json::json;
+    use editor_core::{MediaItem, MediaKind};
 
     /// A file that holds one steady value on both channels.
     struct Steady { level: f32, next: i64, end: i64 }
@@ -451,6 +423,7 @@ mod tests {
 
     fn project(tracks: &[(f64, f64)]) -> Project {
         let mut p = Project::new("Mix");
+        p.tracks.clear();
         let item = MediaItem { id: Default::default(), name: "a".into(), kind: MediaKind::Audio, file_name: "a.wav".into(),
             duration: s(100.0), width: 0, height: 0, frame_rate: None, has_audio: true, extra: Default::default() };
         for &(start, len) in tracks {
@@ -472,16 +445,17 @@ mod tests {
     fn mixer_rules() {
         let mut p = project(&[(0.0, 1.0), (0.0, 1.0)]);
         assert_eq!(mix_gain(&p, &p.tracks[0]), 1.0);
-        p.tracks[0].extra.insert("volume".into(), json!(2.0));
-        p.extra.insert("masterVolume".into(), json!(0.5));
+        p.tracks[0].volume = 2.0;
+        p.master_volume = 0.5;
         assert_eq!(mix_gain(&p, &p.tracks[0]), 1.0);
-        p.tracks[1].extra.insert("solo".into(), json!(true));
+        p.tracks[1].solo = true;
         assert_eq!(mix_gain(&p, &p.tracks[0]), 0.0, "soloed out");
         assert_eq!(mix_gain(&p, &p.tracks[1]), 0.5);
         p.tracks[1].muted = true;
         assert_eq!(mix_gain(&p, &p.tracks[1]), 0.0, "muted wins over solo");
-        p.tracks[0].extra.insert("volume".into(), json!(99.0));
-        assert_eq!(track_volume(&p.tracks[0]), 4.0);
+        p.tracks[1].muted = false;
+        p.tracks[1].volume = 99.0;
+        assert_eq!(mix_gain(&p, &p.tracks[1]), 2.0, "faders stop at +12 dB");
         assert_eq!(pan_gains(0.0), (1.0, 1.0));
         let (l, r) = pan_gains(1.0);
         assert!(l.abs() < 1e-12 && r == 1.0);
@@ -494,8 +468,8 @@ mod tests {
     #[test]
     fn mixes_tracks_with_fader_and_pan() {
         let mut p = project(&[(0.0, 1.0), (0.5, 1.0)]);
-        p.tracks[1].extra.insert("pan".into(), json!(1.0));
-        p.tracks[1].extra.insert("volume".into(), json!(0.5));
+        p.tracks[1].pan = 1.0;
+        p.tracks[1].volume = 0.5;
         let mut mix = OfflineMix::new(&p, Path::new("/m"), open_steady(0.25));
         let mut out = vec![];
         mix.render(0, 48_000 * 2, &mut out);

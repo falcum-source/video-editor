@@ -250,13 +250,13 @@ fn transition_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Transition from the clip before"));
     if kind != current.map(|t| t.kind) {
         let duration = current.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
-        editor.set_transition(id, kind.map(|kind| Transition { kind, duration }));
+        editor.set_transition(id, kind.map(|kind| Transition::new(kind, duration)));
     }
     if let Some(t) = clip.transition_in {
         ui.add_space(4.0);
-        let kind = t.kind;
+        // A new length keeps the transition's kind and curve.
         param(ui, editor, "Length", t.duration.as_seconds(), 0.1..=clip.duration.as_seconds().max(0.1), 1.0, |v| format!("{v:.2} s"),
-            move |p, v| p.set_transition(id, Some(Transition { kind, duration: Time::seconds(v) })));
+            move |p, v| p.set_transition(id, Some(Transition { duration: Time::seconds(v), ..t })));
     }
 }
 

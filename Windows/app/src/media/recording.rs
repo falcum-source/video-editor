@@ -87,6 +87,7 @@ impl WavWriter {
     pub fn create(path: &Path, rate: u32, channels: u16) -> std::io::Result<WavWriter> {
         let mut out = BufWriter::new(File::create(path)?);
         out.write_all(&wav_header(rate, channels, 0))?;
+        out.flush()?;
         Ok(WavWriter { out, rate, channels: channels.max(1), data_bytes: 0, since_header: 0 })
     }
 

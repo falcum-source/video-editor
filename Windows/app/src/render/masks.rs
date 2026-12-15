@@ -92,7 +92,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn mask(v: serde_json::Value) -> Mask { Mask::read(&v).unwrap() }
+    /// A mask from its saved form, a rectangle unless it says otherwise.
+    fn mask(mut v: serde_json::Value) -> Mask {
+        if v.get("shape").is_none() { v["shape"] = json!("rectangle"); }
+        Mask::read(&v).unwrap()
+    }
 
     #[test]
     fn shapes_cover_their_inside() {
@@ -137,7 +141,7 @@ mod tests {
         assert_eq!((a[0], a[50 * 100 + 75]), (1.0, 0.0));
 
         let mut img = Image::filled(100, 100, [1.0; 4]);
-        cut(&mut img, &[left.clone()], 1.0, Time::ZERO);
+        cut(&mut img, &[left], 1.0, Time::ZERO);
         assert_eq!((img.at(25, 50), img.at(75, 50)), ([1.0; 4], [0.0; 4]));
         // No cutting masks: nothing changes.
         let mut img = Image::filled(4, 4, [1.0; 4]);

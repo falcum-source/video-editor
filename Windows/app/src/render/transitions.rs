@@ -139,7 +139,7 @@ pub fn apply(p: &Placed, kind: K, incoming: bool, e: f64, time: Time) -> Option<
                 out.img = blur::bloom(&out.img, 30.0 * pixel_scale, 1.2 * k);
                 out.img.px.iter_mut().for_each(|v| {
                     let a = v[3];
-                    for c in 0..3 { v[c] = k * a + v[c] * (1.0 - k); }
+                    for c in v.iter_mut().take(3) { *c = k * a + *c * (1.0 - k); }
                 });
             }
             Some(out)

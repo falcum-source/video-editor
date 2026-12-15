@@ -9,20 +9,24 @@ use editor_core::{Clip, FrameRate, MediaKind, Project, Time, TimeRange};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// The sound side's interface for the screens (meters, mixer, loudness, voice-over, waveforms): the parts the
+// screens don't call yet would otherwise be reported as unused.
+#[allow(dead_code)]
 pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod maths;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub mod mix;
+#[allow(dead_code)]
 pub mod recording;
+#[allow(dead_code)]
 pub mod waveform;
-pub use recording::{RecordError, Recording, VoiceRecorder};
-pub use waveform::{Waveform, Waveforms};
 #[cfg(windows)]
 mod windows_impl;
 #[cfg(windows)]
 use windows_impl as imp;
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod stand_in;
 #[cfg(not(windows))]
 use stand_in as imp;
@@ -111,6 +115,7 @@ pub struct ClipEffects {
 
 impl SoundClip {
     /// Just a file's sound with a volume and fades, on track 0 (no keyframes, effects or mixer).
+    #[allow(dead_code)]
     pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
         SoundClip {
             path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
@@ -167,6 +172,7 @@ pub struct ChannelLevel {
 
 impl ChannelLevel {
     /// At or over full scale since the last reading.
+    #[allow(dead_code)]
     pub fn clipped(&self) -> bool { self.peak >= 0.0 }
 }
 
@@ -191,6 +197,7 @@ impl AudioLevels {
 /// project's mix over `range` (None: the whole timeline), as export mixes it. Reads every file of the stretch:
 /// call it on a background thread. `progress` gets 0…1; `cancelled` is asked as it goes (then it gives Err).
 /// Elsewhere than Windows nothing can be read: Err.
+#[allow(dead_code)]
 pub fn measure_loudness(project: &Project, media_folder: &Path, range: Option<TimeRange>, progress: &mut dyn FnMut(f64),
                         cancelled: &dyn Fn() -> bool) -> Result<audio_fx::LoudnessReport, String> {
     let range = range.unwrap_or(TimeRange::new(Time::ZERO, project.duration()));
@@ -200,11 +207,13 @@ pub fn measure_loudness(project: &Project, media_folder: &Path, range: Option<Ti
 
 /// The gain in dB that brings a measured mix to a loudness target (None for silence): for the export's finish
 /// (`mix::FinishedMix`) or for turning clips up and down.
+#[allow(dead_code)]
 pub fn normalising_gain(report: &audio_fx::LoudnessReport, target: audio_fx::LoudnessTarget) -> Option<f64> {
     report.gain_to(target)
 }
 
 /// Opens a file's sound for the 48 kHz mix (`mix::OfflineMix`), from a time of the file. Windows only.
+#[allow(dead_code)]
 pub fn open_sound_source(path: &Path, from: Time) -> Result<Box<dyn mix::SoundSource>, String> {
     imp::open_sound_source(path, from)
 }
@@ -232,9 +241,12 @@ impl AudioPlayer {
 
     /// The meters since the last call (about 20 times a second): left and right peak and RMS, the momentary
     /// loudness and each track's peak. Silent while stopped.
+    #[allow(dead_code)]
     pub fn meters(&self) -> AudioLevels { self.inner.meters() }
 
     /// The highest peak (dBFS) since `reset_peak_hold`, for a "peak hold" number.
+    #[allow(dead_code)]
     pub fn peak_hold(&self) -> f64 { self.inner.peak_hold() }
+    #[allow(dead_code)]
     pub fn reset_peak_hold(&self) { self.inner.reset_peak_hold() }
 }

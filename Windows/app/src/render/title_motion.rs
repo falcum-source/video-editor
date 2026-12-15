@@ -162,12 +162,12 @@ mod tests {
         let d = s(2.0);
         let a = anim(TitleIn::Fade, TitleOut::SlideDown);
         assert_eq!(state(&a, Time::ZERO, d, 0).opacity, 0.0);
-        assert_eq!(state(&a, s(0.2), d, 0).opacity, 0.5);
+        assert!((state(&a, s(0.2), d, 0).opacity - 0.5).abs() < 1e-9);
         assert!(state(&a, s(1.0), d, 0).is_at_rest());
         let end = state(&a, s(1.8), d, 0);
         assert!((end.opacity - 0.5).abs() < 1e-9 && (end.offset_y - 0.6).abs() < 1e-9);
         // Pop starts small, scale up from 0.8, slide up from below, bounce from above.
-        assert_eq!(state(&anim(TitleIn::Pop, TitleOut::None), Time::ZERO, d, 0).scale, 0.5);
+        assert!((state(&anim(TitleIn::Pop, TitleOut::None), Time::ZERO, d, 0).scale - 0.5).abs() < 1e-9);
         assert_eq!(state(&anim(TitleIn::ScaleUp, TitleOut::None), Time::ZERO, d, 0).scale, 0.8);
         assert_eq!(state(&anim(TitleIn::SlideUp, TitleOut::None), Time::ZERO, d, 0).offset_y, 1.2);
         assert_eq!(state(&anim(TitleIn::Bounce, TitleOut::None), Time::ZERO, d, 0).offset_y, -1.5);

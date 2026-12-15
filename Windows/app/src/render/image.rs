@@ -133,17 +133,18 @@ impl Image {
     fn from_bytes(width: usize, height: usize, bytes: &[u8], order: [usize; 3], premultiplied: bool) -> Image {
         let table = linear_table();
         let mut out = Image::new(width, height);
-        if bytes.len() < width * height * 4 { return out; }
-        out.map(|x, y, _| {
-            let s = &bytes[(y * width + x) * 4..][..4];
-            let a8 = s[3];
-            if a8 == 0 { return [0.0; 4]; }
-            let a = a8 as f32 / 255.0;
-            let lin = |v: u8| -> f32 {
-                if a8 == 255 || !premultiplied { table[v as usize] } else { to_linear((v as f32 / 255.0 / a).min(1.0)) }
-            };
-            let (r, g, b) = (lin(s[order[0]]), lin(s[order[1]]), lin(s[order[2]]));
-            [r * a, g * a, b * a, a]
+        if width == 0 || bytes.len() < width * height * 4 { return out; }
+        out.px.par_chunks_mut(width * ROWS).zip(bytes.par_chunks(width * 4 * ROWS)).for_each(|(dst, src)| {
+            for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                let a8 = s[3];
+                if a8 == 255 {
+                    *d = [table[s[order[0]] as usize], table[s[order[1]] as usize], table[s[order[2]] as usize], 1.0];
+                } else if a8 != 0 {
+                    let a = a8 as f32 / 255.0;
+                    let lin = |v: u8| if premultiplied { to_linear((v as f32 / 255.0 / a).min(1.0)) } else { table[v as usize] };
+                    *d = [lin(s[order[0]]) * a, lin(s[order[1]]) * a, lin(s[order[2]]) * a, a];
+                }
+            }
         });
         out
     }
@@ -158,10 +159,15 @@ impl Image {
         let w = self.width;
         if w == 0 || out.len() < self.px.len() * 4 { return; }
         out[..self.px.len() * 4].par_chunks_mut(w * 4 * ROWS).zip(self.px.par_chunks(w * ROWS)).for_each(|(bytes, px)| {
-            for (d, p) in bytes.chunks_exact_mut(4).zip(px) {
+            for (d, p) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(px) {
                 let a = p[3].clamp(0.0, 1.0);
                 if a <= 0.0 {
                     d.copy_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                if a >= 1.0 {
+                    for k in 0..3 { d[order[k]] = (encode_255(p[k]) + 0.5) as u8; }
+                    d[3] = 255;
                     continue;
                 }
                 for k in 0..3 {

@@ -9,7 +9,7 @@ use rayon::prelude::*;
 /// blurs; three box blurs for larger ones, which is within a percent or two of a Gaussian and doesn't slow down as
 /// the blur grows.
 pub fn gaussian(img: &Image, sigma: f32) -> Image {
-    if img.is_empty() || !(sigma >= 0.3) { return img.clone(); }
+    if img.is_empty() || sigma.is_nan() || sigma < 0.3 { return img.clone(); }
     let rows = blur_rows(img, sigma);
     blur_rows(&rows.transposed(), sigma).transposed()
 }
@@ -79,7 +79,7 @@ fn box_row(src: &[[f32; 4]], dst: &mut [[f32; 4]], r: usize) {
 /// (a unit vector, y down): `CIMotionBlur`. Done as two passes of √n reads each (a coarse comb, then a fine one),
 /// which together read n evenly spaced points, so a long blur stays quick.
 pub fn along_line(img: &Image, radius: f32, dx: f32, dy: f32) -> Image {
-    if img.is_empty() || !(radius >= 0.5) { return img.clone(); }
+    if img.is_empty() || radius.is_nan() || radius < 0.5 { return img.clone(); }
     let n = (2.0 * radius).ceil() as usize + 1;
     let k = (n as f32).sqrt().ceil().max(1.0) as usize;
     let total = k * k;
@@ -103,7 +103,7 @@ pub fn along_line(img: &Image, radius: f32, dx: f32, dy: f32) -> Image {
 /// A blur along lines from each pixel towards `centre` (x, y down): `CIZoomBlur`. A pixel at the corners of the
 /// picture is blurred over `amount` pixels, nearer the centre over less. Two passes, like `along_line`.
 pub fn zoom(img: &Image, centre: (f32, f32), amount: f32) -> Image {
-    if img.is_empty() || !(amount >= 0.5) { return img.clone(); }
+    if img.is_empty() || amount.is_nan() || amount < 0.5 { return img.clone(); }
     let half_diagonal = 0.5 * (img.width as f32).hypot(img.height as f32);
     // The share of its distance to the centre a pixel is blurred over.
     let share = (amount / half_diagonal).min(1.0);
@@ -157,11 +157,11 @@ pub fn grow(img: &Image, radius: usize) -> Image {
         let mut out = Image::new(src.width, src.height);
         out.px.par_chunks_mut(w * ROWS).zip(src.px.par_chunks(w * ROWS)).for_each(|(dst, rows)| {
             for (d_row, s_row) in dst.chunks_mut(w).zip(rows.chunks(w)) {
-                for x in 0..w {
+                for (x, d) in d_row.iter_mut().enumerate() {
                     let (a, b) = (x.saturating_sub(radius), (x + radius).min(w - 1));
                     let mut m = [0.0f32; 4];
                     for p in &s_row[a..=b] { for c in 0..4 { m[c] = m[c].max(p[c]); } }
-                    d_row[x] = m;
+                    *d = m;
                 }
             }
         });

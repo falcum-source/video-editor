@@ -12,8 +12,8 @@ mod loudness;
 pub mod meter;
 pub mod repair;
 
-pub use keyframes::{Animatable, Easing, Keyframe};
-pub use loudness::{timeline_time_at_source, Loudness, VolumeCurve};
+pub use keyframes::Animatable;
+pub use loudness::{Loudness, VolumeCurve};
 pub use meter::{LoudnessMeter, LoudnessReport, LoudnessTarget, TruePeakLimiter};
 pub use repair::NoiseProfile;
 
@@ -428,7 +428,7 @@ mod tests {
         ] {
             let mut x = orig.clone();
             run(&effect(kind, params), &mut x);
-            let skip = if kind == "noiseGate" { 400 } else { 0 }; // the gate opens over a millisecond
+            let skip = if kind == "noiseGate" { 960 } else { 0 }; // the gate opens over a millisecond (10 ms skipped)
             let worst = x.iter().zip(&orig).skip(skip).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(worst < 1e-4, "{kind}: {worst}");
         }

@@ -77,6 +77,17 @@ fn draw_into(out: &mut Image, src: &Image, m: &Affine, weight: f32) {
         m = m.for_smaller(picture.width as f64 / half.width as f64);
         picture = std::borrow::Cow::Owned(half);
     }
+    // Not scaled or turned and on whole pixels (most video): copied, nothing to read between pixels.
+    let whole = |v: f64| (v - v.round()).abs() < 1e-9;
+    if m.a == 1.0 && m.d == 1.0 && m.b == 0.0 && m.c == 0.0 && whole(m.tx) && whole(m.ty) {
+        let (dx, dy) = (m.tx.round() as isize, m.ty.round() as isize);
+        let picture = &*picture;
+        out.map(|x, y, p| {
+            let s = picture.or_clear(x as isize - dx, y as isize - dy);
+            [p[0] + s[0] * weight, p[1] + s[1] * weight, p[2] + s[2] * weight, p[3] + s[3] * weight]
+        });
+        return;
+    }
     let Some(inv) = m.inverse() else { return };
     let area = Rect::of(&m, picture.width as f64, picture.height as f64).grown(1.0).pixels(out.width, out.height);
     let (x0, y0, x1, y1) = area;
@@ -94,14 +105,16 @@ fn draw_into(out: &mut Image, src: &Image, m: &Affine, weight: f32) {
 const MAX_SAMPLES: usize = 16;
 
 /// The picture placed by the clip's settings at `time`, blurred along its own movement over the shutter
-/// (`shutter` degrees of one `frame`) when the clip's place is `animated` (`MotionBlur.place`). `transform` gives
-/// the clip's (animated) settings at a timeline time.
-pub fn motion_blurred(src: &Image, size: (usize, usize), time: Time, frame: Time, shutter: f64,
-                      animated: bool, transform: impl Fn(Time) -> ClipTransform, original: f64) -> Placed {
+/// when the clip's place is animated (`MotionBlur.place`). `shutter`: one frame and the share of it the shutter is
+/// open, in degrees; None when there is no motion blur or the place isn't animated. `transform` gives the clip's
+/// (animated) settings at a timeline time.
+pub fn motion_blurred(src: &Image, size: (usize, usize), time: Time, shutter: Option<(Time, f64)>,
+                      transform: impl Fn(Time) -> ClipTransform, original: f64) -> Placed {
     let place_at = |t: &ClipTransform| placement((src.width as f64, src.height as f64), (size.0 as f64, size.1 as f64), t, original);
     let still = place_at(&transform(time));
-    if !(shutter > 0.0) || !animated || src.is_empty() { return place(src, size, &still); }
-    let open = frame.scaled(shutter / 360.0);
+    let Some((frame, angle)) = shutter.filter(|s| s.1 > 0.0) else { return place(src, size, &still) };
+    if src.is_empty() { return place(src, size, &still); }
+    let open = frame.scaled(angle / 360.0);
     let first = time - open.scaled(0.5);
     let at = |share: f64| place_at(&transform(first + open.scaled(share)));
     // How far the picture's corners travel while the shutter is open (through the middle, for turns).
@@ -159,7 +172,7 @@ mod tests {
         // Moving right a frame width per second, at 10 frames a second: 8 pixels a frame in a 80-pixel frame.
         let moving = |t: Time| plain(0.25, t.as_seconds() - 0.5);
         let frame = Time::seconds(0.1);
-        let p = motion_blurred(&src, (80, 16), Time::seconds(0.5), frame, 180.0, true, moving, 0.0);
+        let p = motion_blurred(&src, (80, 16), Time::seconds(0.5), Some((frame, 180.0)), moving, 0.0);
         // A 4-pixel open shutter: the trailing and leading edges are partly see-through, the middle solid.
         let a: Vec<f32> = (30..50).map(|x| p.img.at(x, 8)[3]).collect();
         assert!(a.iter().any(|v| *v > 0.05 && *v < 0.95), "{a:?}");
@@ -167,9 +180,9 @@ mod tests {
         let total: f32 = (0..80).map(|x| p.img.at(x, 8)[3]).sum();
         assert!((total - 4.0).abs() < 0.1, "{total}");
         // Not animated, or no shutter: placed once.
-        let still = motion_blurred(&src, (80, 16), Time::seconds(0.5), frame, 180.0, false, moving, 0.0);
+        let still = motion_blurred(&src, (80, 16), Time::seconds(0.5), None, moving, 0.0);
         assert_eq!(still, place(&src, (80, 16), &placement((4.0, 4.0), (80.0, 16.0), &moving(Time::seconds(0.5)), 0.0)));
-        let none = motion_blurred(&src, (80, 16), Time::seconds(0.5), frame, 0.0, true, moving, 0.0);
+        let none = motion_blurred(&src, (80, 16), Time::seconds(0.5), Some((frame, 0.0)), moving, 0.0);
         assert_eq!(none, still);
     }
 }
