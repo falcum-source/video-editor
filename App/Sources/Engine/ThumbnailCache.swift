@@ -20,7 +20,9 @@ final class ThumbnailCache {
 
     init(library: MediaLibrary) {
         self.library = library
+        // By bytes: a 240-pixel-high picture of a wide video is about 400 KB, so 600 of them could take 250 MB.
         cache.countLimit = 600
+        cache.totalCostLimit = CacheBudget.device.thumbnails
     }
 
     /// A picture of a media file at a time in it (a picture file: any time). Returns it at once when it is
@@ -43,13 +45,25 @@ final class ThumbnailCache {
         }
         waiting[key] = [completion]
 
+        // While the device is hot, pictures are made once it has cooled down (PerformanceMonitor.swift).
+        BackgroundWork.shared.whenAllowed { [weak self] in
+            if Thread.isMainThread {
+                self?.make(item, index: index, key: key)
+            } else {
+                DispatchQueue.main.async { self?.make(item, index: index, key: key) }
+            }
+        }
+        return nil
+    }
+
+    private func make(_ item: MediaItem, index: Int64, key: String) {
         if item.kind == .image {
             let url = library.url(item)
             queue.async { [weak self] in
                 let picture = ThumbnailCache.still(url)
                 DispatchQueue.main.async { self?.finish(key, picture) }
             }
-            return nil
+            return
         }
 
         var at = Time(flicks: index * ThumbnailCache.step.flicks)
@@ -60,13 +74,23 @@ final class ThumbnailCache {
         generator(for: item).generateCGImageAsynchronously(for: at.cm) { [weak self] picture, _, _ in
             DispatchQueue.main.async { self?.finish(key, picture) }
         }
-        return nil
     }
 
     func removeAll() {
         for generator in generators.values { generator.cancelAllCGImageGeneration() }
         generators.removeAll()
         cache.removeAllObjects()
+    }
+
+    /// A memory warning: the pictures go (the timeline asks again for those it shows); the generators of files
+    /// that aren't being read go too.
+    func trim() {
+        cache.removeAllObjects()
+        let busy = Set(waiting.keys.compactMap { $0.split(separator: "#").first.map(String.init) })
+        for (id, generator) in generators where !busy.contains(id.uuidString) {
+            generator.cancelAllCGImageGeneration()
+            generators[id] = nil
+        }
     }
 
     private func generator(for item: MediaItem) -> AVAssetImageGenerator {
@@ -85,7 +109,7 @@ final class ThumbnailCache {
     }
 
     private func finish(_ key: String, _ picture: CGImage?) {
-        if let picture = picture { cache.setObject(picture, forKey: key as NSString) }
+        if let picture = picture { cache.setObject(picture, forKey: key as NSString, cost: picture.bytesPerRow * picture.height) }
         let callbacks = waiting.removeValue(forKey: key) ?? []
         for callback in callbacks { callback(picture) }
     }

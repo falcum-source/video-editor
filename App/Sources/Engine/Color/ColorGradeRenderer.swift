@@ -81,12 +81,26 @@ enum ColorGradeRenderer {
     }
 }
 
-/// A colour cube ready for Core Image.
-final class ColorCube {
+/// A colour cube ready for Core Image. Made once per look or colour match and kept (`LUTLibrary`, `CubeCache`), so
+/// the table isn't rebuilt per frame. It also keeps one CIColorCube filter set up with the table: every frame of
+/// every clip with this cube goes through it, so Core Image gets the very same filter and cube data each time
+/// rather than a new filter handed 4 MB (a 64³ cube) per frame. A CIFilter isn't safe across threads and the
+/// compositor draws on several, so the filter is only touched under a lock, and only to make the frame's recipe
+/// (`outputImage`); the drawing itself happens later, outside it.
+final class ColorCube: @unchecked Sendable {
     let side: Int
     let data: Data
+    private let lock = NSLock()
+    private let filter: CIFilter?
 
-    init(side: Int, data: Data) { self.side = side; self.data = data }
+    init(side: Int, data: Data) {
+        self.side = side
+        self.data = data
+        let filter = CIFilter(name: "CIColorCube")
+        filter?.setValue(side, forKey: "inputCubeDimension")
+        filter?.setValue(data, forKey: "inputCubeData")
+        self.filter = filter
+    }
 
     convenience init(_ lut: CubeLUT) {
         // Core Image's cube is limited in size (64 is safe on every device); a 65 table is sampled to 64.
@@ -97,7 +111,17 @@ final class ColorCube {
 
     /// Applied to a picture already in the grade's space, so it is given no colour space of its own.
     func apply(to image: CIImage) -> CIImage {
-        image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": side, "inputCubeData": data])
+        if let filter {
+            let out: CIImage? = lock.withLock {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                let out = filter.outputImage
+                // The filter keeps no frame alive between uses.
+                filter.setValue(nil, forKey: kCIInputImageKey)
+                return out
+            }
+            if let out { return out }
+        }
+        return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": side, "inputCubeData": data])
     }
 }
 

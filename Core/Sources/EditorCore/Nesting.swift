@@ -185,6 +185,8 @@ extension Project {
             for (i, clip) in picked {
                 var moved = clip
                 moved.start -= start
+                // Groups end at the sequence's edge: inside, the clips are no group (Groups.swift).
+                moved.groupID = nil
                 // A transition only from a clip that comes along.
                 if i == 0 || !chosen.contains(tracks[t].clips[i - 1].id) { moved.transitionIn = nil }
                 clips.append(moved)
@@ -194,6 +196,8 @@ extension Project {
             if tracks[t].kind == .video { videoFrom.append(tracks[t].id) } else { audioFrom.append(tracks[t].id) }
             tracks[t].clips.removeAll { chosen.contains($0.id) }
         }
+        // A group whose other clips went into the sequence is one clip: no group any more.
+        pruneGroups()
 
         let seq = NestedSequence(name: name ?? "Nested sequence \(nested.count + 1)", tracks: inner)
         nested.append(seq)
@@ -275,6 +279,7 @@ extension Project {
             used.insert(tracks[t].id)
             for var clip in track.clips {
                 clampFades(&clip)
+                clip.groupID = nil
                 tracks[t].clips.append(clip)
                 placed.append(clip.id)
             }
@@ -354,8 +359,9 @@ extension Project {
             }
             var kept = track.kind == .video ? picture : sound
             if let multicam { kept = kept && multicam.plays(track, angle: compound.multicamAngle ?? 0) }
-            let copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
+            var copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
                              muted: track.muted, hidden: track.hidden)
+            copy.volume = track.volume; copy.pan = track.pan
             out.append((copy, kept))
         }
         return out
@@ -384,6 +390,10 @@ extension Project {
             if compound.volume != 1 {
                 for i in t.clips.indices { t.clips[i].volume *= compound.volume }
             }
+            // The mixer (Mixer.swift): heard through the compound clip's track, its fader, pan and solo.
+            t.volume = min(t.volume * track.volume, Mixer.volumeRange.upperBound)
+            if t.pan == 0 { t.pan = track.pan }
+            t.solo = track.solo
             return t
         }
     }
@@ -395,12 +405,14 @@ extension Project {
     public func flattenedForPlayback() -> Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
+        var hosts: [(child: UUID, host: UUID)] = []
         func walk(_ timeline: [Track], depth: Int) {
             guard depth < 32 else { return }   // a cycle (never made by the edits) can't hang playing
             for track in timeline {
                 for clip in track.clips where isCompoundClip(clip) {
                     let inner = expandedTracks(of: clip, on: track, among: timeline)
                     for t in inner { if t.kind == .video { video.append(t) } else { audio.append(t) } }
+                    hosts += inner.map { ($0.id, track.id) }   // routing and effects of the host (MixRouting.swift)
                     walk(inner, depth: depth + 1)
                 }
             }
@@ -410,6 +422,7 @@ extension Project {
         let firstAudio = out.tracks.firstIndex { $0.kind == .audio } ?? out.tracks.count
         out.tracks.insert(contentsOf: video, at: firstAudio)
         out.tracks.append(contentsOf: audio)
+        out.inheritMix(hosts)
         return out
     }
 

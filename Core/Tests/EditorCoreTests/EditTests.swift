@@ -423,7 +423,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<45, using: &dice) {
+                    switch Int.random(in: 0..<88, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -613,6 +613,44 @@ final class RandomEditTests: XCTestCase {
                             }
                         }
                     case 39...44: try NestEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // NestingTests.swift
+                    case 45:
+                        // The mixer: faders, pan, master (sometimes not a number), mute and solo.
+                        let track = p.tracks.randomElement(using: &dice)!
+                        let v = Int.random(in: 0..<8, using: &dice) == 0 ? .nan : Double.random(in: -1...6, using: &dice)
+                        switch Int.random(in: 0..<5, using: &dice) {
+                        case 0: try p.setTrackVolume(track.id, to: v)
+                        case 1: try p.setTrackPan(track.id, to: v)
+                        case 2: try p.setMasterVolume(v)
+                        case 3: try p.setTrackMuted(track.id, Bool.random(using: &dice))
+                        default: try p.setTrackSolo(track.id, Bool.random(using: &dice), exclusive: Bool.random(using: &dice))
+                        }
+                    case 46:
+                        // Normalising a clip's loudness.
+                        if let clip { try p.changeClipGain(clip.id, by: Double.random(in: -30...30, using: &dice)) }
+                    case 47:
+                        // Noise reduction with a learned profile.
+                        if let clip {
+                            if let effect = clip.audioEffects.first(where: { $0.kind == .denoise }) {
+                                let profile = NoiseProfile(sampleRate: 48_000, frameSize: 8,
+                                                           power: (0..<5).map { _ in Float.random(in: 0...1, using: &dice) })
+                                try p.setNoiseProfile(Bool.random(using: &dice) ? profile : nil, of: effect.id, in: clip.id)
+                            } else {
+                                try p.addAudioEffect([.denoise, .deEss, .deHum].randomElement(using: &dice)!, to: clip.id)
+                            }
+                        }
+                    case 48...51: try TextEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // TranscriptTests.swift
+                    case let k where (56...59).contains(k):   // AudioAnalysisTests.swift
+                        try AudioAnalysisEdits.random(&p, kind: k, clip: clip, time: time, dice: &dice)
+                    case 68...71: try BinEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // BinTests.swift
+                    case let k where (76...79).contains(k):   // CaptionRulesTests.swift
+                        try CaptionEdits.random(&p, kind: k, clip: clip, time: time, dice: &dice)
+                    // Replace with clip, layouts and scene cuts (SceneToolTests.swift).
+                    case 60: try SceneEdits.random(&p, case: 60, clip: clip, time: time, media: media, dice: &dice)
+                    case 61: try SceneEdits.random(&p, case: 61, clip: clip, time: time, media: media, dice: &dice)
+                    case 62: try SceneEdits.random(&p, case: 62, clip: clip, time: time, media: media, dice: &dice)
+                    case 63: try SceneEdits.random(&p, case: 63, clip: clip, time: time, media: media, dice: &dice)
+                    case 52...55: try ClipboardEdits.random(&p, clip: clip, time: time, dice: &dice)   // ClipboardTests.swift
+                    case 84...87: try MixRoutingEdits.random(&p, time: time, dice: &dice)   // MixRoutingTests.swift
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                     default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }
@@ -633,6 +671,12 @@ final class RandomEditTests: XCTestCase {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 } catch is NestError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                } catch is GraphicError {
+                    XCTAssertEqual(h.project, before, name)
+                    continue
+                } catch is BinError {
                     XCTAssertEqual(h.project, before, name)
                     continue
                 }
