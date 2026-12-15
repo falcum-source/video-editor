@@ -39,7 +39,7 @@ jobs:
                   return super().redirect_request(req, fp, code, msg, headers, url)
 
           def read(url):
-              if not url.startswith('https://api.codemagic.io/'):
+              if not url.startswith(('https://api.codemagic.io/', 'https://codemagic.io/api/v3/')):
                   sys.exit('Unexpected artifact host.')
               request = urllib.request.Request(url)
               request.add_unredirected_header('x-auth-token', token)
@@ -51,22 +51,47 @@ jobs:
                   build = payload.get('build', payload)
               if build['appId'] != '6b215c4d350e9eb0fab9906d':
                   sys.exit('This build belongs to another app.')
-              artifacts = build.get('artefacts') or build.get('artifacts') or []
-              url = next((a['url'] for a in artifacts if a.get('name', '').split('/')[-1] == 'xcodebuild.log'), None)
-              if not url:
-                  sys.exit('No xcodebuild.log artifact found.')
+              def sources(data):
+                  if isinstance(data, dict):
+                      for value in data.values():
+                          yield from sources(value)
+                  elif isinstance(data, list):
+                      for value in data:
+                          yield from sources(value)
+                  elif isinstance(data, str):
+                      if data.startswith('https://api.codemagic.io/artifacts/') and 'xcodebuild.log' in data:
+                          with read(data) as log:
+                              yield from log
+                      elif 'error:' in data:
+                          yield from data.encode().splitlines()
+
+              def lines():
+                  yield from sources(payload)
+                  if seen:
+                      return
+                  print('Build artifact count', len(build.get('artefacts') or build.get('artifacts') or []))
+                  print('Build metadata fields', sorted(build.keys()))
+                  for suffix in ('', '/actions'):
+                      with read('https://codemagic.io/api/v3/builds/' + build_id + suffix) as response:
+                          info = json.load(response)
+                      print('Response fields', sorted(info.keys()) if isinstance(info, dict) else len(info))
+                      yield from sources(info)
+                      if seen:
+                          return
+
               seen = set()
-              with read(url) as log:
-                  for line in log:
-                      match = re.search(rb'([\w.+-]+\.(?:swift|metal):\d+:\d+: (?:fatal )?error: .+)', line)
-                      if not match:
-                          continue
-                      error = match[1].decode('utf-8', 'replace').strip()
-                      if error not in seen:
-                          print('Compiler |', error[:800])
-                          seen.add(error)
-                      if len(seen) == 100:
-                          break
+              for line in lines():
+                  match = re.search(rb'([\w.+-]+\.(?:swift|metal):\d+:\d+: (?:fatal )?error: .+)', line)
+                  if not match:
+                      continue
+                  error = match[1].decode('utf-8', 'replace').strip()
+                  if error not in seen:
+                      print('Compiler |', error[:800])
+                      seen.add(error)
+                  if len(seen) == 100:
+                      break
+              if not seen:
+                  sys.exit('No source diagnostics in the available build records.')
               print('Distinct source errors shown', len(seen))
           except urllib.error.HTTPError as error:
               sys.exit('Codemagic request failed with HTTP ' + str(error.code))
