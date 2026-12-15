@@ -24,6 +24,7 @@ pub mod flow;
 pub mod frames;
 pub mod job;
 pub mod proxies;
+pub mod reframe;
 pub mod reverse;
 pub mod scenes;
 pub mod silence;
