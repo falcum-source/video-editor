@@ -50,17 +50,19 @@ pub struct ProxiesPanel {
     custom: Option<(PathBuf, Arc<dyn ProxyMaker>)>,
     /// Settings are written when they change, not when they are read.
     persist: bool,
+    /// When offline originals were last looked for.
+    last_recheck: std::time::Instant,
 }
 
 impl Default for ProxiesPanel {
-    fn default() -> Self { ProxiesPanel { manager: None, settings: ProxySettings::load(), sources: vec![], custom: None, persist: true } }
+    fn default() -> Self { ProxiesPanel { manager: None, settings: ProxySettings::load(), sources: vec![], custom: None, persist: true, last_recheck: std::time::Instant::now() } }
 }
 
 impl ProxiesPanel {
     /// A panel with its own cache folder and maker, its settings not kept on disk.
     #[cfg(test)]
     pub fn with_maker(cache: PathBuf, maker: Arc<dyn ProxyMaker>, settings: ProxySettings) -> ProxiesPanel {
-        ProxiesPanel { manager: None, settings, sources: vec![], custom: Some((cache, maker)), persist: false }
+        ProxiesPanel { manager: None, settings, sources: vec![], custom: Some((cache, maker)), persist: false, last_recheck: std::time::Instant::now() }
     }
 
     fn manager(&mut self) -> &ProxyManager {
@@ -84,13 +86,41 @@ impl ProxiesPanel {
         if fresh || sources != self.sources {
             self.manager().set_sources(sources.clone());
             self.sources = sources;
+            self.last_recheck = std::time::Instant::now();
+        } else if self.last_recheck.elapsed().as_secs() >= 3 {
+            // An offline original that is back (a drive plugged in, a file relinked under the same name).
+            self.last_recheck = std::time::Instant::now();
+            let back: Vec<Id> = self.sources.iter().filter(|s| self.is_offline(s.id) && s.path.is_file()).map(|s| s.id).collect();
+            if !back.is_empty() { self.manager().recheck(&back); }
         }
     }
 
-    /// The ready proxy the preview should play for a media item, if any.
+    /// The ready proxy the preview should play for a media item, if any: when proxies are used for the preview, or
+    /// always when the original is offline (there is nothing else to play).
     pub fn proxy_for(&self, media_id: Id) -> Option<PathBuf> {
+        let m = self.manager.as_ref()?;
+        if m.is_offline(media_id) { return m.ready_file(media_id); }
         if !self.settings.use_for_preview { return None; }
-        self.manager.as_ref()?.preview_file(media_id)
+        m.preview_file(media_id)
+    }
+
+    /// Whether a media item's original is missing and its proxy stands in for it.
+    pub fn is_offline(&self, media_id: Id) -> bool { self.manager.as_ref().is_some_and(|m| m.is_offline(media_id)) }
+
+    pub fn use_for_preview(&self) -> bool { self.settings.use_for_preview }
+
+    /// "Making 2 of 5 · 40%" while proxies are waiting or being made.
+    pub fn queue_summary(&self) -> Option<String> {
+        let statuses: Vec<ProxyStatus> = self.sources.iter().map(|s| self.status(s.id)).collect();
+        let busy = statuses.iter().filter(|s| s.is_busy()).count();
+        if busy == 0 { return None; }
+        let done = statuses.iter().filter(|s| s.is_ready()).count();
+        let making = statuses.iter().find_map(|s| if let ProxyStatus::Making(p) = s { Some(*p) } else { None });
+        let total = done + busy;
+        Some(match making {
+            Some(p) => format!("Making {} of {total} · {:.0}%", done + 1, p * 100.0),
+            None => format!("{busy} waiting"),
+        })
     }
 
     pub fn status(&self, media_id: Id) -> ProxyStatus { self.manager.as_ref().map_or(ProxyStatus::None, |m| m.status(media_id)) }
@@ -152,6 +182,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut ProxiesPanel) {
     }
 
     widgets::section(ui, "Videos");
+    if let Some(summary) = state.queue_summary() {
+        ui.label(RichText::new(summary).size(theme::SMALL_SIZE).color(theme::ACCENT));
+    }
     let videos: Vec<(Id, String)> = state.sources.iter().map(|s| {
         let name = editor.project().media_item(s.id).map(|m| m.name.clone()).unwrap_or_else(|| s.file_name.clone());
         (s.id, name)
@@ -192,7 +225,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut ProxiesPanel) {
                     if let ProxyStatus::Making(p) = status {
                         ui.add(egui::ProgressBar::new(p as f32).desired_width(70.0).desired_height(10.0));
                     }
-                    ui.label(RichText::new(status_text(status)).size(theme::SMALL_SIZE).color(colour));
+                    let text = if state.is_offline(*id) { "Proxy only: original missing".to_string() } else { status_text(status) };
+                    let colour = if state.is_offline(*id) { theme::AMBER } else { colour };
+                    ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(colour))
+                        .on_hover_text("The original file isn't there: the preview plays its proxy, but exporting needs the original (File > Relink media…)");
                 });
             });
         }
@@ -265,6 +301,32 @@ mod tests {
         p.delete_all();
         assert_eq!(p.proxy_for(id), None);
         assert_eq!(p.status(id), ProxyStatus::None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_proxy_stands_in_for_a_missing_original_until_it_is_back() {
+        let dir = temp("offline");
+        let mut p = panel(&dir, ProxySettings { mode: ProxyMode::Auto, use_for_preview: false });
+        let src = p.sources[0].clone();
+        p.manager().wait_idle();
+        assert!(p.status(src.id).is_ready());
+        assert_eq!(p.proxy_for(src.id), None, "proxies off for the preview");
+        // The original goes missing; a manager opening the project again finds the proxy by the item's id.
+        std::fs::remove_file(&src.path).unwrap();
+        let mut q = ProxiesPanel::with_maker(dir.join("cache"), Arc::new(FakeMaker), ProxySettings { mode: ProxyMode::Off, use_for_preview: false });
+        q.manager().set_sources(vec![src.clone()]);
+        q.sources = vec![src.clone()];
+        q.manager().wait_idle();
+        assert!(q.is_offline(src.id));
+        assert!(q.proxy_for(src.id).is_some(), "the only picture there is, whatever the settings");
+        // Back under the same name and size: it is the original again.
+        std::fs::write(&src.path, b"original").unwrap();
+        q.manager().recheck(&[src.id]);
+        q.manager().wait_idle();
+        assert!(!q.is_offline(src.id));
+        assert_eq!(q.proxy_for(src.id), None);
+        assert_eq!(q.queue_summary(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

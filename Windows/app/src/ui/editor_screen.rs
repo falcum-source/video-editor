@@ -289,7 +289,8 @@ impl EditorScreen {
         self.workspace_area(ctx, frames, waveforms);
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
-        self.relink.ui(ctx, &mut self.editor);
+        let proxies = &self.analysis.proxies;
+        self.relink.ui(ctx, &mut self.editor, |id| proxies.is_offline(id));
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
@@ -467,7 +468,11 @@ impl EditorScreen {
         let quality = &mut self.layout.preview_quality;
         let stats = &mut self.layout.playback_stats;
         let multicam = &mut self.multicam_view;
+        let proxies = &mut self.analysis.proxies;
         widgets::panel_header(ui, &[], 0, |ui| {
+            let on = proxies.use_for_preview();
+            let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
+            if widgets::tool_toggle(ui, icons::LAYERS, label, on).clicked() { proxies.set_use_for_preview(!on); }
             let label = "Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it";
             if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
@@ -497,6 +502,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
+            proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -509,11 +515,13 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
+            proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             shuttle_badge(&child, frame, self.shuttle);
+            proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -1249,4 +1257,18 @@ fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
     let at = egui::pos2(frame.max.x - galley.size().x - 16.0, frame.min.y + 12.0);
     painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(8.0, 4.0)), 4, theme::BG.gamma_multiply(0.85));
     painter.galley(at, galley, theme::ACCENT);
+}
+
+/// "Proxy" in the Program monitor's corner while the picture shown comes from a proxy.
+fn proxy_tag(ui: &egui::Ui, frame: egui::Rect, editor: &Editor, proxies: &std::collections::HashMap<editor_core::Id, PathBuf>) {
+    if proxies.is_empty() { return; }
+    let layers = super::preview::layers_at(editor.project(), editor.playhead());
+    let Some(clip) = layers.picture.filter(|c| proxies.contains_key(&c.media_id)) else { return };
+    let offline = editor.project().media_item(clip.media_id).is_some_and(|m| !editor.media_path(m).is_file());
+    let (text, colour) = if offline { ("Proxy · original missing", theme::AMBER) } else { ("Proxy", theme::ACCENT) };
+    let painter = ui.painter_at(frame);
+    let galley = painter.layout_no_wrap(text.to_string(), theme::bold(11.0), colour);
+    let at = egui::pos2(frame.min.x + 12.0, frame.max.y - galley.size().y - 10.0);
+    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0)), 3, theme::BG.gamma_multiply(0.85));
+    painter.galley(at, galley, colour);
 }
