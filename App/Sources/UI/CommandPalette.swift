@@ -1,5 +1,6 @@
 import EditorCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CommandPalette: View {
     @ObservedObject var model: EditorModel
@@ -15,6 +16,7 @@ struct CommandPalette: View {
     init(model: EditorModel, input: EditorAction? = nil, run: @escaping (String, ActionArgument?) -> Void) {
         self.model = model
         _shortcuts = ObservedObject(wrappedValue: model.shortcuts)
+        _prompt = State(initialValue: input)
         self.run = run
     }
 
@@ -106,49 +108,81 @@ struct CommandPalette: View {
         .id(category)
     }
 
-    private func row(_ action: EditorAction) -> some View {
-        let enabled = Self.available(action, in: model)
+    @ViewBuilder private func row(_ action: EditorAction) -> some View {
         let shortcut = shortcuts.shortcut(for: action.id)?.display
-        let needsInput = action.parameter?.required == true
-        let preview = action.id == "transcript.removeFillers"
-        return Button {
-            searching = false
-            if needsInput { prompt = action }
-            else { choose(action, nil) }
-        } label: {
+        let info = [action.category.title, shortcut].compactMap { $0 }.joined(separator: ", ")
+        if action.id == "media.paste" {
+            // Let the system offer the paste and hand us its providers, without a second clipboard read.
             HStack(spacing: 10) {
-                Image(systemName: action.symbol)
-                    .foregroundStyle(PaletteColour.sky)
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(action.title).font(.subheadline.weight(.medium))
-                    Text(preview ? "Transcript · Preview cuts" : action.category.title)
-                        .font(.caption).foregroundStyle(.secondary)
+                details(action, shortcut: shortcut)
+                    .accessibilityHidden(true)
+                PasteButton(supportedContentTypes: EditorModel.acceptedMediaTypes) { providers in
+                    searching = false
+                    model.player.pause()
+                    dismiss()
+                    Task { @MainActor in await model.pasteMedia(providers) }
                 }
-                Spacer(minLength: 0)
-                if let shortcut {
-                    Text(shortcut)
-                        .font(.footnote.monospaced())
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(PaletteColour.panel, in: RoundedRectangle(cornerRadius: 4))
-                }
-                if needsInput || preview {
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                }
+                .labelStyle(.iconOnly)
+                .controlSize(.large)
+                .frame(minWidth: 44, minHeight: 44)
+                .disabled(!model.isOpen || model.isImporting)
+                .accessibilityLabel(action.title)
+                .accessibilityValue(info)
+                .accessibilityHint(action.summary)
+                .accessibilityIdentifier("command.\(action.id)")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
             .frame(maxWidth: .infinity, minHeight: 48)
             .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
+        } else {
+            let enabled = Self.available(action, in: model)
+            let needsInput = action.parameter?.required == true
+            let preview = action.id == "transcript.removeFillers"
+            Button {
+                searching = false
+                if needsInput { prompt = action }
+                else { choose(action, nil) }
+            } label: {
+                HStack(spacing: 10) {
+                    details(action, shortcut: shortcut)
+                    if needsInput || preview {
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.48)
+            .accessibilityLabel(action.title)
+            .accessibilityValue(info)
+            .accessibilityHint(preview ? "Preview cuts before removing fillers." : action.summary)
+            .accessibilityIdentifier("command.\(action.id)")
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.48)
-        .accessibilityLabel(action.title)
-        .accessibilityValue([action.category.title, shortcut].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(preview ? "Preview cuts before removing fillers." : action.summary)
-        .accessibilityIdentifier("command.\(action.id)")
+    }
+
+    private func details(_ action: EditorAction, shortcut: String?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: action.symbol)
+                .foregroundStyle(PaletteColour.sky)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.title).font(.subheadline.weight(.medium))
+                Text(action.id == "transcript.removeFillers" ? "Transcript · Preview cuts" : action.category.title)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if let shortcut {
+                Text(shortcut)
+                    .font(.footnote.monospaced())
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(PaletteColour.panel, in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
     }
 
     static func available(_ action: EditorAction, in model: EditorModel) -> Bool {

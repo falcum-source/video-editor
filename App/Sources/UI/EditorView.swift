@@ -106,7 +106,7 @@ struct EditorView: View {
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
-                MediaImportProgress(progress: model.galleryImport)
+                MediaImportProgress(progress: model.pasteProgress.isRunning ? model.pasteProgress : model.galleryImport)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     .padding(8)
                     .allowsHitTesting(false)
@@ -348,7 +348,7 @@ struct EditorView: View {
             Divider()
             Button("Command palette", systemImage: "command") {
                 activeMask = nil
-                commandSheet = .palette
+                commandSheet = .palette(inputID: nil)
             }
                 .disabled(cannotLeaveProject)
             Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }

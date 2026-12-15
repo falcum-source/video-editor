@@ -24,6 +24,12 @@ final class EditorCommandTests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         capture(app, "Command palette")
+        search.tap()
+        search.typeText("paste")
+        XCTAssertTrue(app.descendants(matching: .any)["command.media.paste"].waitForExistence(timeout: 5))
+        capture(app, "Paste media in the command palette")
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
         previewTimeCommand(in: app)
 
         search.tap()

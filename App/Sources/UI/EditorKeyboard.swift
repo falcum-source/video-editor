@@ -23,7 +23,9 @@ private struct EditorKeyTarget: UIViewRepresentable {
     let run: (String) -> Void
 
     func makeUIView(context: Context) -> EditorKeyResponder {
-        EditorKeyResponder(frame: .zero)
+        let view = EditorKeyResponder(frame: .zero)
+        view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
+        return view
     }
 
     func updateUIView(_ view: EditorKeyResponder, context: Context) {
@@ -100,6 +102,26 @@ private final class EditorKeyResponder: UIView {
 
     private func hasFocus(in view: UIView) -> Bool {
         view.isFirstResponder || view.subviews.contains { hasFocus(in: $0) }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        guard action == #selector(UIResponderStandardEditActions.paste(_:)) else {
+            return super.canPerformAction(action, withSender: sender)
+        }
+        guard isFirstResponder, canBecomeFirstResponder, let model else { return false }
+        // UIKit can also offer its own Command-V after the user reassigns Paste.
+        if let command = sender as? UIKeyCommand {
+            guard let key = model.shortcut(for: "media.paste"),
+                  key.keyCommandInput == command.input, key.keyCommandModifiers == command.modifierFlags,
+                  model.shortcuts.actionID(for: key) == "media.paste" else { return false }
+        }
+        return model.canPasteMedia
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard isFirstResponder, canBecomeFirstResponder, let model, !itemProviders.isEmpty else { return }
+        // Consume only what UIKit handed us for this paste, without rereading the clipboard.
+        Task { @MainActor in await model.pasteMedia(itemProviders) }
     }
 
     override var keyCommands: [UIKeyCommand]? {

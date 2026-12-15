@@ -2,9 +2,9 @@ import EditorCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum EditorCommandSheet: String, Identifiable {
-    case palette, shortcuts, export, captions
-    var id: String { rawValue }
+enum EditorCommandSheet: Hashable, Identifiable {
+    case palette(inputID: String?), shortcuts, export, captions
+    var id: Self { self }
 }
 
 struct EditorCommands: ViewModifier {
@@ -14,7 +14,6 @@ struct EditorCommands: ViewModifier {
     let blocked: Bool
     @State private var pending: (String, ActionArgument?)?
     @State private var importing = false
-    @State private var requestedInput: EditorAction?
     @Environment(\.scenePhase) private var phase
 
     private var available: Bool {
@@ -28,7 +27,7 @@ struct EditorCommands: ViewModifier {
             .onReceive(model.interfaceRequests) { request in
                 guard available else { return }
                 switch request.actionID {
-                case "view.commandPalette": sheet = .palette
+                case "view.commandPalette": sheet = .palette(inputID: nil)
                 case "view.shortcuts": sheet = .shortcuts
                 case "file.export":
                     model.player.pause()
@@ -41,8 +40,8 @@ struct EditorCommands: ViewModifier {
             }
             .sheet(item: $sheet, onDismiss: runPending) { target in
                 switch target {
-                case .palette:
-                    CommandPalette(model: model, input: requestedInput) { id, argument in
+                case .palette(let inputID):
+                    CommandPalette(model: model, input: inputID.flatMap { model.action($0) }) { id, argument in
                         pending = (id, argument)
                         sheet = nil
                     }
@@ -62,7 +61,6 @@ struct EditorCommands: ViewModifier {
 
     // Present the next sheet only once the search field and its keyboard have gone.
     private func runPending() {
-        requestedInput = nil
         guard let command = pending else { return }
         pending = nil
         run(command.0, command.1)
@@ -72,8 +70,7 @@ struct EditorCommands: ViewModifier {
         guard available else { return }
         if argument == nil, let action = model.action(id), action.parameter?.required == true {
             guard CommandPalette.available(action, in: model) else { return }
-            requestedInput = action
-            sheet = .palette
+            sheet = .palette(inputID: id)
             return
         }
         guard model.canPerform(actionID: id, argument: argument) else { return }
