@@ -35,7 +35,7 @@ extension EditorModel {
                 progress.attach(job)
                 do {
                     let heard = try await job.value
-                    working[id] = Transcript(mediaID: id, locale: locale.identifier, heard: heard)
+                    working[id] = Self.transcriptForSpeakerDetection(mediaID: id, locale: locale, heard: heard)
                 } catch TimelineTranscriber.Failure.silent {
                     continue
                 } catch TimelineTranscriber.Failure.speechNotRecognized {
@@ -48,11 +48,7 @@ extension EditorModel {
             var seen = Set<UUID>()
             let ids = timeline.map(\.mediaID).filter { seen.insert($0).inserted }
             var observations: [(reading: SpeakerReading, speaker: Int?)] = []
-            var positions: [(UUID, Int)] = []
-            var reserved = Set<Int>()
-            for t in working.values {
-                for (id, name) in t.speakers.enumerated() where name != "Speaker \(id + 1)" { reserved.insert(id) }
-            }
+            var positions: [(id: UUID, start: Int, indices: [Int])] = []
             for (i, id) in ids.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let entry = library.entry(id), let item = snapshot.mediaItem(id), let t = working[id] else {
@@ -66,39 +62,81 @@ extension EditorModel {
                 }
                 progress.attach(job)
                 let readings = try await job.value
+                let first = observations.count
+                var measured: [Int] = []
                 for index in indices {
                     guard let reading = readings[index] else { continue }
-                    positions.append((id, index))
+                    measured.append(index)
                     observations.append((reading, t.words[index].speaker))
                 }
+                positions.append((id, first, measured))
             }
-            // Avoid reusing a labelled number from an off-timeline file or an unmeasurable word.
-            let observed = Set(observations.compactMap(\.speaker))
-            for t in working.values { reserved.formUnion(t.words.compactMap(\.speaker).filter { !observed.contains($0) }) }
-            let labels = SpeakerReading.labels(observations, reserved: reserved)
-            for (i, position) in positions.enumerated() {
-                guard let label = labels[i], observations[i].speaker == nil else { continue }
-                let (id, index) = position
-                working[id]?.words[index].speaker = label
-                while let count = working[id]?.speakers.count, count <= label {
-                    working[id]?.speakers.append("Speaker \(count + 1)")
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            // Group immutable snapshots and edit each transcript once, away from the editor.
+            let grouping = Task.detached(priority: .userInitiated) { [working, observations, positions] in
+                try Task.checkCancellation()
+                let observed = Set(observations.compactMap(\.speaker))
+                let reserved = Self.reservedSpeakerIDs(in: working, observed: observed)
+                let labels = SpeakerReading.labels(observations, reserved: reserved)
+                try Task.checkCancellation()
+                var hasSpeaker = timeline.contains { $0.speaker != nil }
+                var changes = working.filter { original[$0.key] == nil }
+                for (id, start, indices) in positions {
+                    try Task.checkCancellation()
+                    guard var file = working[id] else { continue }
+                    var changed = false
+                    for (offset, index) in indices.enumerated() {
+                        guard let label = labels[start + offset], file.words[index].speaker == nil else { continue }
+                        file.words[index].speaker = label
+                        while file.speakers.count <= label {
+                            file.speakers.append("Speaker \(file.speakers.count + 1)")
+                        }
+                        changed = true
+                    }
+                    if changed { changes[id] = file; hasSpeaker = true }
                 }
+                return hasSpeaker ? changes : nil
             }
+            progress.attach(grouping)
+            let changes = try await withTaskCancellationHandler {
+                try await grouping.value
+            } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard project == snapshot, transcripts.all == original else {
                 message = "The timeline or transcript changed. Try detecting speakers again."
                 return false
             }
-            guard timeline.contains(where: { working[$0.mediaID]?.words[$0.index].speaker != nil }) else {
+            guard let changes else {
                 message = "Couldn’t distinguish voices reliably. Assign speakers in Transcript or use Timeline audio."
                 return false
             }
-            try transcripts.saveDetected(working.filter { original[$0.key] != $0.value })
+            if !changes.isEmpty { try transcripts.saveDetected(changes) }
             return true
         } catch {
             if !progress.isCancelled && !Task.isCancelled { message = error.localizedDescription }
             return false
         }
+    }
+
+    // An empty result must leave the source available for a later transcription attempt.
+    static func transcriptForSpeakerDetection(mediaID: UUID, locale: Locale, heard: [TranscribedWord]) -> Transcript? {
+        let transcript = Transcript(mediaID: mediaID, locale: locale.identifier, heard: heard)
+        return transcript.words.isEmpty ? nil : transcript
+    }
+
+    static func reservedSpeakerIDs(in files: [UUID: Transcript], observed: Set<Int>) -> Set<Int> {
+        var reserved = Set<Int>()
+        for file in files.values {
+            for (id, raw) in file.speakers.prefix(64).enumerated() {
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, name != "Speaker \(id + 1)" { reserved.insert(id) }
+            }
+            // Measured, unnamed speakers can anchor a returning voice. Other assigned numbers stay taken.
+            for word in file.words {
+                if let id = word.speaker, !observed.contains(id) { reserved.insert(id) }
+            }
+        }
+        return reserved
     }
 
     /// Decode bounded groups of adjacent words. Keep source times, including an audio track's start offset.
