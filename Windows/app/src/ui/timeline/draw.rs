@@ -96,7 +96,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         headers.rect_filled(head, 5, theme::SURFACE);
         headers.rect_stroke(head, 5, Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
         let stripe = Rect::from_min_max(head.min + egui::vec2(1.0, 4.0), egui::pos2(head.min.x + 3.0, head.max.y - 4.0));
-        headers.rect_filled(stripe, 1, badge_colour(track.kind, audio).gamma_multiply(if track.hidden || track.muted { 0.4 } else { 1.0 }));
+        headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if track.hidden || track.muted { 0.4 } else { 1.0 }));
 
         let range = geometry::visible_clips(&track.clips, s.view.start(), s.view.end());
         for clip in &track.clips[range] {
