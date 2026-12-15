@@ -25,7 +25,9 @@ final class PictureFitTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         fill.tap()
-        app.buttons["Reset picture settings"].tap()
+        let reset = app.buttons.matching(NSPredicate(format: "label IN %@", ["Reset picture settings", "Reset motion"])).firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        reset.tap()
         app.buttons["Layout"].tap()
         app.buttons["Fit for new clips"].tap()
         app.buttons["Stretch"].tap()
