@@ -40,9 +40,7 @@ final class SplitEffectsTests: XCTestCase {
         }
         app.buttons["Layout"].tap()
         app.buttons["Restore layout"].tap()
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            app.buttons["Combine effects tabs"].tap()
-        }
+        XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
         XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["Reset Saturation"].exists)
         app.buttons["Layout"].tap()

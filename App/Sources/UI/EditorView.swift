@@ -38,7 +38,6 @@ struct EditorView: View {
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
-    @AppStorage("workspace.dockEffects") private var dockEffects = true
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
@@ -61,7 +60,9 @@ struct EditorView: View {
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
             let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
             let height = size.height * CGFloat(monitorPercent) / 100
-            let separate = docked && dockEffects && (tab == .effects || tab == .controls)
+            // The browser and Program keep their columns when a different tab is selected.
+            // Only a deliberate split or dock change adds a column.
+            let separate = docked && splitEffects
             let browserWidth = size.width * CGFloat(browserPercent) / 100
             let sideWidth = min(max(208, browserWidth * 0.595), (size.width - 286) / 2)
 
@@ -373,8 +374,7 @@ struct EditorView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button {
-                    dockEffects = false
-                    tab = .effects
+                    splitEffects = false
                 } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
@@ -574,9 +574,9 @@ struct EditorView: View {
             }
             .disabled(cannotLeaveProject)
             Toggle("Show both effects panels", isOn: Binding(
-                get: { docked ? dockEffects : splitEffects },
+                get: { splitEffects },
                 set: { enabled in
-                    if docked { dockEffects = enabled } else { splitEffects = enabled }
+                    splitEffects = enabled
                     if enabled { tab = .effects }
                 }
             ))
@@ -604,7 +604,7 @@ struct EditorView: View {
             .disabled(cannotLeaveProject)
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                let separate = dockEffects && (tab == .effects || tab == .controls)
+                let separate = splitEffects || !dockData.isEmpty
                 Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
                     ForEach([36, 42, 48], id: \.self) { value in
                         let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
@@ -615,7 +615,6 @@ struct EditorView: View {
             if !docked && (tab == .timeline || tab == .project) { zoomMenu }
             Button("Restore layout") {
                 splitEffects = false
-                dockEffects = true
                 timelineFirst = false
                 browserRight = false
                 monitorPercent = 50

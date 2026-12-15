@@ -20,14 +20,42 @@ final class StudioWorkspaceTests: XCTestCase {
         let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(clip.waitForExistence(timeout: 5))
         if !clip.isSelected { clip.tap() }
+        let quality = app.buttons["Preview quality"].firstMatch
+        let play = app.buttons["editor.play"]
+        let leftEdge = play.frame.minX
+        let rightEdge = quality.frame.maxX
+        let controls = app.buttons["Effect Controls"]
+        let tabFrame = controls.frame
+        for name in ["Effects", "Effect Controls", "Project"] {
+            app.buttons[name].tap()
+            XCTAssertTrue(controls.isHittable)
+            XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
+            XCTAssertEqual(controls.frame.minX, tabFrame.minX, accuracy: 1)
+            XCTAssertEqual(controls.frame.width, tabFrame.width, accuracy: 1)
+            XCTAssertEqual(play.frame.minX, leftEdge, accuracy: 1)
+            XCTAssertEqual(quality.frame.maxX, rightEdge, accuracy: 1)
+            let standard = XCTAttachment(screenshot: app.screenshot())
+            standard.name = "Standard workspace with " + name
+            standard.lifetime = .keepAlways
+            add(standard)
+        }
+        app.buttons["Layout"].tap()
+        app.descendants(matching: .any)["Show both effects panels"].firstMatch.tap()
+        let combine = app.buttons["Combine effects tabs"]
+        XCTAssertTrue(combine.waitForExistence(timeout: 4))
+        let dockedEdge = quality.frame.maxX
+        XCTAssertLessThan(dockedEdge, rightEdge)
+        app.buttons["Project"].tap()
+        XCTAssertTrue(combine.exists)
+        XCTAssertEqual(quality.frame.maxX, dockedEdge, accuracy: 1)
         app.buttons["Effects"].tap()
+        XCTAssertEqual(quality.frame.maxX, dockedEdge, accuracy: 1)
         let tile = app.buttons["effect.add.motionBlur"]
         XCTAssertTrue(tile.waitForExistence(timeout: 4))
         XCTAssertGreaterThanOrEqual(tile.frame.height, 44)
         tile.tap()
         let slider = app.sliders["effect.parameter.motionBlur.shutterAngle"]
         XCTAssertTrue(slider.waitForExistence(timeout: 4))
-        let play = app.buttons["editor.play"]
         XCTAssertLessThan(tile.frame.maxX, play.frame.minX)
         XCTAssertLessThan(play.frame.maxX, slider.frame.minX)
         app.buttons["Add Shutter angle keyframe"].tap()
