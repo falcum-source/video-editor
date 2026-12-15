@@ -142,6 +142,10 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// For a graphic (a title clip drawn as shapes, Graphics.swift): its shapes, drawn under the title's words.
     /// nil for every other clip.
     public var graphic: GraphicContent? = nil
+    /// Clips with the same group id are one group (as Premiere's Group, ⌘G): selecting, moving, trimming the
+    /// group's outer edges, deleting and copying one acts on all of them (Groups.swift). Unlike a link, the clips of
+    /// a group may be anywhere. nil: not grouped; a group id that only one clip has counts as none.
+    public var groupID: UUID? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -169,6 +173,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case multicamAngle
         case stabilization
         case graphic
+        case groupID
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,6 +206,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
         stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
         graphic = try c.decodeIfPresent(GraphicContent.self, forKey: .graphic)
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
     }
 
     public var end: Time { start + duration }
