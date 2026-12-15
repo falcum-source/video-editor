@@ -348,6 +348,24 @@ struct EditorView: View {
         .accessibilityLabel("Layout")
     }
 
+    // The engine keeps one player for the life of the model. Selection, undo and alerts
+    // can refresh overlays without asking the engine for a new preview surface.
+    private struct ProgramSurface: View, Equatable {
+        private let model: EditorModel
+        private let identity: ObjectIdentifier
+
+        init(model: EditorModel) {
+            self.model = model
+            identity = ObjectIdentifier(model)
+        }
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.identity == rhs.identity
+        }
+
+        var body: some View { model.editorPreview }
+    }
+
     private var preview: some View {
         ZStack {
             // Keep the area outside the exported frame distinct from black in the picture.
@@ -358,7 +376,8 @@ struct EditorView: View {
                 Label("Add media to begin", systemImage: "film")
                     .foregroundStyle(.secondary)
             } else {
-                model.editorPreview
+                ProgramSurface(model: model)
+                    .equatable()
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .background(Color.black)
