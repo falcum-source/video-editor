@@ -26,7 +26,7 @@ final class TimelineRenderStrip: UIView {
         let changed = self.left != left || self.scale.pointsPerSecond != scale.pointsPerSecond
         self.scale = scale
         self.left = left
-        if changed { setNeedsDisplay() }
+        if changed && !segments.isEmpty { setNeedsDisplay() }
     }
 
     // The engine merges adjacent runs and orders them by time. Skip everything left of the viewport.

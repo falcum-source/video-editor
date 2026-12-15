@@ -38,6 +38,15 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.group("looks rules from the core, drawn in an export");
     report.step("core looks", |r| core_looks_check(r, folder, made));
 
+    report.group("detection: beats, scenes, silences, sound sync");
+    report.step("beats", |r| beats_check(r, folder));
+    report.step("scenes", |r| scenes_check(r, folder, made));
+    report.step("silences", |r| silences_check(r, folder, made));
+    report.step("sound sync", |r| sync_by_sound_check(r, folder, made));
+
+    report.group("render cache in the preview path");
+    report.step("preview cache", |r| preview_cache_check(r, folder, made));
+
     report.group("updater against the real release feed");
     report.step("updater", |r| {
         let work = folder.join("updater");
@@ -405,5 +414,246 @@ fn core_looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), St
     let late = exact_frame(&server, &out, 1.9, SRC_W, SRC_FPS)?;
     let (e1, e2) = (edge(&early), edge(&late));
     r.check("core looks: the keyframed blur softens the picture over time", e1 > 120.0 && e2 < e1 * 0.6, format!("sharpest step {e1:.0} at 1.05 s, {e2:.0} at 1.9 s"));
+    Ok(())
+}
+
+// MARK: Detection
+
+/// A mono 16-bit WAV.
+fn mono_wav16(path: &Path, rate: u32, samples: &[i16]) -> Result<(), String> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples { out.extend_from_slice(&s.to_le_bytes()); }
+    std::fs::write(path, out).map_err(|e| e.to_string())
+}
+
+/// A decaying click on every beat at `bpm`.
+fn click_track(rate: u32, seconds: f64, bpm: f64) -> Vec<i16> {
+    let mut x = vec![0i16; (seconds * rate as f64) as usize];
+    let mut beat = 0.0;
+    while beat < seconds {
+        let start = (beat * rate as f64) as usize;
+        for i in 0..400 {
+            if let Some(v) = x.get_mut(start + i) { *v = ((-(i as f64) / 60.0).exp() * if i % 2 == 0 { 0.8 } else { -0.8 } * 32767.0) as i16; }
+        }
+        beat += 60.0 / bpm;
+    }
+    x
+}
+
+fn beats_check(r: &mut Report, folder: &Path) -> Result<(), String> {
+    use editor_core::beats::BeatSettings;
+    let dir = folder.join("detect");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for bpm in [120.0, 90.0] {
+        let path = dir.join(format!("clicks-{bpm}.wav"));
+        mono_wav16(&path, 44_100, &click_track(44_100, 12.0, bpm))?;
+        let t = Instant::now();
+        let grid = analysis::beats::detect_beats(path, secs(12.0), BeatSettings::default()).wait().map_err(|e| format!("{e:?}"))?;
+        let Some(grid) = grid else { r.check(&format!("beats at {bpm} BPM: found"), false, "no steady beat found"); continue };
+        r.check(&format!("beats at {bpm} BPM: tempo"), (grid.bpm - bpm).abs() < 1.5, format!("{:.2} BPM in {:.1} s", grid.bpm, t.elapsed().as_secs_f64()));
+        let period = 60.0 / bpm;
+        let times: Vec<f64> = grid.beats.iter().map(|b| b.as_seconds()).collect();
+        let spacing = times.windows(2).map(|w| w[1] - w[0]).sum::<f64>() / (times.len().max(2) - 1) as f64;
+        r.check(&format!("beats at {bpm} BPM: spacing"), times.len() >= 10 && (spacing - period).abs() < 0.02, format!("{} beats, mean spacing {spacing:.4} s (want {period:.4})", times.len()));
+        // Each found beat sits on a click (within 40 ms).
+        let off = times.iter().map(|t| { let k = (t / period).round(); (t - k * period).abs() }).fold(0.0, f64::max);
+        r.check(&format!("beats at {bpm} BPM: on the clicks"), off < 0.04, format!("furthest from a click {off:.3} s"));
+    }
+    // Silence has no beat.
+    let quiet = dir.join("quiet.wav");
+    mono_wav16(&quiet, 44_100, &vec![0i16; 44_100 * 4])?;
+    let none = analysis::beats::detect_beats(quiet, secs(4.0), BeatSettings::default()).wait().map_err(|e| format!("{e:?}"))?;
+    r.check("beats: none in silence", none.is_none(), format!("{:?}", none.map(|g| g.bpm)));
+    Ok(())
+}
+
+/// A clip that changes colour at 1, 2 and 3 s: three cuts, found and split at.
+fn scenes_check(r: &mut Report, _folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::scenes::SceneDetectionSettings;
+    // Whole-picture colour changes: in the pattern clip only a corner changes colour at each second, which is no
+    // bigger a change than its own counter makes, and rightly isn't taken for a cut.
+    let path = made.media.join("colour-cuts.mp4");
+    // SAFETY: Media Foundation calls on objects made there; started by the first part of the self-test.
+    unsafe { super::win::write_cuts_mp4(&path) }.map_err(|e| e.message())?;
+    let probe = media::probe(&path)?;
+    let video = super::win::item("colour-cuts", &path, &probe);
+    let (vid, length) = (video.id, probe.duration);
+    let t = Instant::now();
+    let signal = analysis::scenes::detect_scenes(path.clone(), vid, TimeRange::new(Time::ZERO, length)).wait().map_err(|e| format!("{e:?}"))?;
+    r.check("scenes: frames read", signal.count() >= 100, format!("{} frames in {:.1} s", signal.count(), t.elapsed().as_secs_f64()));
+    let cuts = signal.cuts(&SceneDetectionSettings::default(), None);
+    let found: Vec<f64> = cuts.iter().map(|c| c.time.as_seconds()).collect();
+    let mut top: Vec<(f32, f64)> = signal.difference.iter().zip(&signal.times).map(|(d, t)| (*d, t.as_seconds())).collect();
+    top.sort_by(|a, b| b.0.total_cmp(&a.0));
+    top.truncate(6);
+    r.check("scenes: the three colour cuts, and no others", found.len() == 3 && [1.0, 2.0, 3.0].iter().zip(&found).all(|(w, g)| (w - g).abs() < 0.07),
+            format!("{found:?}; the biggest changes between frames (change, time): {top:?}; flash {:?}", signal.flash.iter().take(3).collect::<Vec<_>>()));
+    // Split a clip of it there.
+    let mut p = Project::new("Scenes");
+    p.settings = made.project.settings.clone();
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let clip = p.insert(vid, v1, secs(2.0), PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?.id;
+    // The split rule itself is checked with the true cut times when none were found, so one failure shows once.
+    let times: Vec<Time> = if cuts.is_empty() { vec![secs(1.0), secs(2.0), secs(3.0)] } else { cuts.iter().map(|c| c.time).collect() };
+    let pieces = p.split_at_scene_cuts(clip, &times).map_err(|e| format!("{e:?}"))?;
+    let starts: Vec<f64> = p.tracks[0].clips.iter().map(|c| c.start.as_seconds()).collect();
+    r.check("scenes: the clip is split at the cuts", p.tracks[0].clips.len() == 4 && starts.iter().zip([2.0, 3.0, 4.0, 5.0]).all(|(a, b)| (a - b).abs() < 0.07) && p.problems().is_empty(),
+            format!("{} pieces, starts {starts:?}, {:?}", pieces.len(), p.problems()));
+    Ok(())
+}
+
+/// Tone, silence, tone: the silence is found and removed with its linked sound; the export has no gap left.
+fn silences_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::silence::SilenceSettings;
+    // In the media folder: the export looks for the project's files there.
+    let path = made.media.join("tone-silence-tone.wav");
+    let rate = 48_000u32;
+    let samples: Vec<i16> = (0..rate as u64 * 6).map(|i| {
+        let t = i as f64 / rate as f64;
+        if (2.0..4.0).contains(&t) { 0 } else { ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 0.5 * 32767.0) as i16 }
+    }).collect();
+    mono_wav16(&path, rate, &samples)?;
+    let probe = media::probe(&path)?;
+    let item = super::win::item("tone-silence-tone", &path, &probe);
+    let id = item.id;
+    let waves = media::waveform::Waveforms::new();
+    let wave = super::win::wait_for(Duration::from_secs(30), || waves.waveform(&path)).ok_or("no waveform within 30 s")?;
+    let mut p = Project::new("Silences");
+    p.settings = made.project.settings.clone();
+    p.media.push(item);
+    let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+    p.insert(id, a1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?;
+    let map: std::collections::HashMap<_, _> = [(id, wave)].into_iter().collect();
+    let found = analysis::silence::find_silences(&p, &map, &SilenceSettings::default(), None, None);
+    let shown: Vec<(f64, f64)> = found.iter().map(|f| (f.start.as_seconds(), f.end().as_seconds())).collect();
+    r.check("silences: the quiet stretch is found", found.len() == 1 && (shown[0].0 - 2.1).abs() < 0.08 && (shown[0].1 - 3.9).abs() < 0.08, format!("{shown:?} (want about 2.1–3.9)"));
+    if found.is_empty() { return Ok(()); }
+    p.remove_silences(&found, None).map_err(|e| format!("{e:?}"))?;
+    r.check("silences: cut out of the timeline", p.tracks[1].clips.len() == 2 && (p.duration().as_seconds() - 4.2).abs() < 0.1 && p.problems().is_empty(),
+            format!("{} clips, {:.3} s, {:?}", p.tracks[1].clips.len(), p.duration().as_seconds(), p.problems()));
+    let out = folder.join("export-silences.wav");
+    let settings = crate::export::AudioExportSettings { format: crate::export::AudioFormat::Wav, range: None, loudness_target: None };
+    super::more::run_export(r, "silences export", ExportJob::start_audio(p.clone(), made.media.clone(), out.clone(), settings))?;
+    let (sound, rate) = read_sound(&out)?;
+    let (before, gap, after) = (rms(&sound, rate, 1.0, 1.9), rms(&sound, rate, 2.03, 2.17), rms(&sound, rate, 2.5, 4.0));
+    r.check("silences: the export plays tone, a short breath, tone", before > 0.2 && gap < 0.01 && after > 0.2, format!("RMS {before:.3}, {gap:.4}, {after:.3}"));
+    Ok(())
+}
+
+/// The same noise recorded twice, the second starting 2.5 s into the first: sound sync finds 2.5 s, and the
+/// core's sync and multicam rules use it.
+fn sync_by_sound_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use analysis::sound_sync::{multicam_sync, Recording};
+    let dir = folder.join("detect");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let rate = 48_000u32;
+    let mut seed = 0x2545F4914F6CDD1Du64;
+    let noise: Vec<i16> = (0..rate as usize * 8).map(|i| {
+        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        // Louder and quieter stretches, like a scene's sound.
+        let level = 0.25 + 0.6 * (((i as f64 / rate as f64) * 1.7).sin().abs());
+        (((seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) * level * 32767.0) as i16
+    }).collect();
+    let offset = 2.5;
+    let (a, b) = (dir.join("camera-a.wav"), dir.join("camera-b.wav"));
+    mono_wav16(&a, rate, &noise)?;
+    mono_wav16(&b, rate, &noise[(offset * rate as f64) as usize..])?;
+    let (pa, pb) = (media::probe(&a)?, media::probe(&b)?);
+    let recordings = vec![Recording { path: a.clone(), length: pa.duration }, Recording { path: b.clone(), length: pb.duration }];
+    let t = Instant::now();
+    let results = analysis::sound_sync::find_offsets(recordings, None).wait().map_err(|e| format!("{e:?}"))?;
+    let second = results.get(1).copied().flatten();
+    let ok = second.is_some_and(|f| (f.offset.as_seconds() - offset).abs() < 0.01 && f.confidence >= 0.2);
+    r.check("sync by sound: the offset", ok, format!("{:?} in {:.1} s (want {offset} s)", second.map(|f| (f.offset.as_seconds(), f.confidence)), t.elapsed().as_secs_f64()));
+    let Some(found) = second else { return Ok(()) };
+    // Lined up as clips.
+    let mut p = Project::new("Sync");
+    p.settings = made.project.settings.clone();
+    let (ia, ib) = (super::win::item("a", &a, &pa), super::win::item("b", &b, &pb));
+    let (ida, idb) = (ia.id, ib.id);
+    p.media.extend([ia, ib]);
+    let t1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+    let t2 = p.add_track(TrackKind::Audio);
+    let ca = p.insert(ida, t1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place a: {e:?}"))?.id;
+    let cb = p.insert(idb, t2, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place b: {e:?}"))?.id;
+    p.sync_clips(ca, &[(cb, found.offset)]).map_err(|e| format!("{e:?}"))?;
+    let start = p.clip(cb).map(|c| c.start.as_seconds()).unwrap_or(-1.0);
+    r.check("sync by sound: the second clip moves to 2.5 s", (start - offset).abs() < 0.05 && p.problems().is_empty(), format!("starts at {start:.3} s, {:?}", p.problems()));
+    // As the angles of a multicam sequence.
+    let sync = multicam_sync(&results).ok_or("no multicam sync")?;
+    let mut m = Project::new("Multicam");
+    m.settings = p.settings.clone();
+    m.media.extend(p.media.iter().cloned());
+    let seq = m.create_multicam(&[ida, idb], &sync, None).map_err(|e| format!("{e:?}"))?;
+    let angles = m.nested_sequence(m.clip(seq).map(|c| c.media_id).unwrap_or(seq)).and_then(|s| s.multicam.as_ref()).map(|mc| mc.angles.len());
+    r.check("sync by sound: a multicam sequence of two angles", angles == Some(2) && m.problems().is_empty(), format!("{angles:?} {:?}", m.problems()));
+    Ok(())
+}
+
+/// The render cache driven as the editor screen drives it (CacheUi): the units settle after an edit, "Render all"
+/// makes the files, and the preview's lookup at the playhead returns the rendered file with the time inside it.
+fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use crate::ui::render_cache_ui::CacheUi;
+    let mut p = Project::new("Preview cache");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let mut tracks = vec![p.tracks[0].id];
+    for _ in 0..4 { tracks.push(p.add_track(TrackKind::Video)); }
+    for t in tracks {
+        let c = p.insert(vid, t, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+        p.trim_end(c, secs(2.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    }
+    let project_folder = folder.join("preview-cache-project");
+    let _ = std::fs::remove_dir_all(&project_folder);
+    std::fs::create_dir_all(&project_folder).map_err(|e| e.to_string())?;
+    // The editor looks for media in its project's own folder.
+    let media_dir = crate::store::media_folder(&project_folder);
+    std::fs::create_dir_all(&media_dir).map_err(|e| e.to_string())?;
+    let file_name = made.files.video.file_name().ok_or("no file name")?.to_owned();
+    std::fs::copy(&made.files.video, media_dir.join(&file_name)).map_err(|e| e.to_string())?;
+    if let Some(m) = p.media.iter_mut().find(|m| m.id == vid) { m.file_name = file_name.to_string_lossy().into_owned(); }
+    let editor = Editor::new(project_folder, p, media::AudioPlayer::new(), Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let mut ui = CacheUi::default();
+    ui.delete_all();
+    ui.tick(&editor, &ctx);
+    r.check("preview cache: nothing is cached before rendering", ui.cached_at(&editor, secs(0.5)).is_none(), "");
+    let said = ui.render(&editor, false);
+    r.check("preview cache: Render all starts", said.contains("Rendering"), said);
+    let t = Instant::now();
+    while ui.status().is_some() {
+        if t.elapsed() > Duration::from_secs(300) { return Err("the render didn't finish within 5 minutes".into()); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ui.tick(&editor, &ctx);
+    // The lookup that the preview makes at the playhead.
+    let cached = (0..50).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); ui.cached_at(&editor, secs(0.5)) });
+    let Some(cached) = cached else { r.check("preview cache: the preview finds the rendered file", false, "none after rendering"); ui.delete_all(); return Ok(()); };
+    r.check("preview cache: the preview finds the rendered file", cached.file.is_file() && (cached.offset.as_seconds() - 0.5).abs() < 0.04, format!("{} offset {:.3} s", cached.file.display(), cached.offset.as_seconds()));
+    let server = FrameServer::new();
+    match exact_frame(&server, &cached.file, cached.offset.as_seconds(), SRC_W, SRC_FPS) {
+        Ok(f) => check_pattern(r, "preview cache: picture at the playhead", &f, 15, 1.0, 40.0),
+        Err(e) => { r.check("preview cache: picture at the playhead", false, e); }
+    }
+    ui.delete_all();
+    r.check("preview cache: deleting render files stops the lookup", ui.cached_at(&editor, secs(0.5)).is_none(), "");
+    editor.close();
     Ok(())
 }

@@ -21,7 +21,7 @@ mod menu;
 mod preferences;
 mod preview;
 mod program;
-mod render_cache_ui;
+pub(crate) mod render_cache_ui;
 mod project_import;
 mod projects;
 mod shortcuts;

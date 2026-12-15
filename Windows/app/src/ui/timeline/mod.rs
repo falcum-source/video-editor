@@ -528,8 +528,9 @@ impl Timeline {
                     let _ = editor.drag_update(|p| multi_select::move_group(p, &ids, delta));
                     return;
                 }
-                if editor.drag_update(|p| p.move_clip(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
-                    let _ = editor.drag_update(|p| p.move_clip(clip, *home, start, PlaceMode::NearestFree));
+                // A grouped clip takes its group along.
+                if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
+                    let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
             }
             Drag::Trim { clip, part, ripple, points } => {
@@ -539,9 +540,10 @@ impl Timeline {
                 let (clip, ripple) = (*clip, *ripple);
                 let _ = match (*part, ripple) {
                     (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
-                    (Part::Start, false) => editor.drag_update(|p| p.trim_start(clip, t).map(|_| ())),
+                    // A group's outer edges trim together.
+                    (Part::Start, false) => editor.drag_update(|p| p.trim_group_start(clip, t).map(|_| ())),
                     (_, true) => editor.drag_update(|p| p.ripple_trim_end(clip, t).map(|_| ())),
-                    (_, false) => editor.drag_update(|p| p.trim_end(clip, t, false).map(|_| ())),
+                    (_, false) => editor.drag_update(|p| p.trim_group_end(clip, t).map(|_| ())),
                 };
             }
             Drag::Roll { left, points } => {
@@ -730,12 +732,16 @@ impl Timeline {
                 let can_transition = p.can_have_transition(id) && !locked;
                 let plays_own_sound = p.plays_own_sound(&clip);
                 multi_select::keep_or_select(editor, id);
+                let grouped = editor.project().is_grouped(id);
+                let several = editor.project().selection_closure(&editor.selected_ids()).len() > editor.project().linked_clips(id).len();
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
+                if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
                 if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }

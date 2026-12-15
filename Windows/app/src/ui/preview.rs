@@ -239,11 +239,16 @@ impl Preview {
         let proxy_of: std::collections::HashMap<PathBuf, PathBuf> = self.proxies.iter()
             .filter_map(|(id, proxy)| Some((editor.media_path(project.media_item(*id)?), proxy.clone()))).collect();
         let file = |path: &std::path::Path| proxy_of.get(path).cloned().unwrap_or_else(|| path.to_path_buf());
-        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(&file(path), source, playing, width);
+        // Which way the frame is drawn decides the size its pictures are decoded at: a full frame drawn at half size
+        // while playing needs them no bigger (an effect on a picture costs as much as its pixels).
+        let simple = super::program::is_simple(&super::program::build_layers(&copy, &timeline, t, &folder, titles_inside,
+            &mut |_: &std::path::Path, _: Time, _: MediaKind| None));
+        let decode_width = if simple || !playing { width } else { canvas_for(&copy, true, width).width };
+        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(&file(path), source, playing, decode_width);
         let layers = super::program::build_layers(&copy, &timeline, t, &folder, titles_inside, &mut fetch);
         if playing {
             // Every layer's next clip gets ready before its cut.
-            for l in &layers { prefetch_next(project, editor, frames, &l.clip, t, width); }
+            for l in &layers { prefetch_next(project, editor, frames, &l.clip, t, decode_width); }
         }
         if layers.is_empty() {
             self.waiting = None;
@@ -256,7 +261,7 @@ impl Preview {
             if playing {
                 // The next few frames, drawn ahead from what reading ahead has decoded (nothing is asked of the
                 // decoders for them), so each is ready when the sound gets there.
-                let mut cached = |path: &std::path::Path, source: Time, _: MediaKind| frames.cached(&file(path), source, width);
+                let mut cached = |path: &std::path::Path, source: Time, _: MediaKind| frames.cached(&file(path), source, decode_width);
                 self.draw_ahead(editor, t, (copy, timeline, change), width, titles_inside, &now, &mut cached);
             }
         }
@@ -466,9 +471,11 @@ impl Preview {
             }
             Profiling::Running(at, secs) if at.elapsed().as_secs_f64() >= secs || !editor.is_playing() => {
                 let m = crate::media::stats();
-                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; decoding {:.0} fps, {} on the graphics chip, {} on the processor",
+                let r = self.program.as_ref().and_then(|p| p.renderer());
+                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; decoding {:.0} fps, {} on the graphics chip, {} on the processor; full frames: {}",
                     at.elapsed().as_secs_f64(), self.stats.fps(), editor.project().settings.frame_rate.per_second(),
-                    self.stats.dropped, self.stats.late, m.decode_fps, m.gpu_decoders, m.cpu_decoders);
+                    self.stats.dropped, self.stats.late, m.decode_fps, m.gpu_decoders, m.cpu_decoders,
+                    r.map(|r| format!("{} {:.1} ms {}", r.name, r.last.as_secs_f64() * 1000.0, r.why.unwrap_or_default())).unwrap_or_else(|| "none".into()));
                 std::process::exit(0);
             }
             _ => {}
@@ -481,7 +488,13 @@ impl Preview {
         let fps = editor.project().settings.frame_rate.per_second();
         let lines = if self.stats.playing() {
             let m = crate::media::stats();
-            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+            // Which renderer drew the last full frame (several layers, a look, a transition), and why not the card.
+            let drawn = match self.program.as_ref().and_then(|p| p.renderer()) {
+                Some(r) => format!("\nfull frames: {}, {:.1} ms{}", r.name, r.last.as_secs_f64() * 1000.0,
+                    r.why.map(|w| format!("\n  ({w})")).unwrap_or_default()),
+                None => String::new(),
+            };
+            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor{drawn}",
                 self.stats.fps(), fps, self.stats.dropped, self.stats.late,
                 if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
                 m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
@@ -489,7 +502,7 @@ impl Preview {
             "Paused\nplay to measure".to_string()
         };
         let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {}", f.width, f.height, self.quality.title())).unwrap_or_default();
-        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 220.0);
+        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 320.0);
         let at = screen.min + egui::vec2(8.0, 8.0);
         painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 3, Color32::from_black_alpha(170));
         let colour = if self.stats.dropped > 0 && self.stats.playing() { theme::AMBER } else { theme::TEXT };

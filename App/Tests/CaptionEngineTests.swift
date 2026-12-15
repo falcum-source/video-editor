@@ -37,6 +37,31 @@ final class CaptionEngineTests: XCTestCase {
         }
     }
 
+    func testSparseTranscriptAndRepeatedLastLine() throws {
+        var p = Project(name: "Gameplay")
+        let item = MediaItem(name: "Recording", kind: .audio, fileName: "voice.m4a",
+                             duration: Time(seconds: 56), hasAudio: true)
+        p.media.append(item)
+        let audio = try XCTUnwrap(p.audioTracks.first)
+        _ = try p.insert(media: item.id, inTrack: audio.id, at: .zero)
+        let word = TranscriptWord(text: "Finally!", start: Time(seconds: 54), duration: Time(seconds: 1))
+        let file = Transcript(mediaID: item.id, locale: "en", words: [word])
+        XCTAssertNotNil(CaptionGenerationReview.warning(in: p, transcripts: [item.id: file]))
+        let line = TimedCaption(text: "Finally!", range: word.range)
+        let id = try p.addCaptions(timed: [line])
+        let repeated = TimedCaption(text: "finally", range: TimeRange(start: Time(seconds: 54.1), duration: word.duration))
+        XCTAssertEqual(CaptionGenerationReview.duplicate([repeated], in: p)?.id, id)
+        let different = TimedCaption(text: "Earlier", range: word.range)
+        XCTAssertNil(CaptionGenerationReview.duplicate([different], in: p))
+        var track = try XCTUnwrap(p.track(id))
+        XCTAssertTrue(CaptionGenerationReview.canHide(track))
+        track.locked = true
+        XCTAssertFalse(CaptionGenerationReview.canHide(track))
+        track.locked = false
+        track.clips[0].title = nil
+        XCTAssertFalse(CaptionGenerationReview.canHide(track))
+    }
+
     func testCaptionsFromTheTranscriptCutAgainAndBleeps() async throws {
         let model = try await openDemo()
         await MainActor.run {
@@ -50,6 +75,11 @@ final class CaptionEngineTests: XCTestCase {
             style.cleanup.profanity = .mask
             XCTAssertTrue(model.captionsFromTranscript(style: style))
             XCTAssertEqual(model.undoName, "Add captions")
+            let beforeRetry = model.project
+            XCTAssertFalse(model.captionsFromTranscript(style: style))
+            XCTAssertEqual(model.project, beforeRetry)
+            XCTAssertTrue(model.message?.contains("already exist") == true)
+            model.message = nil
             guard let track = model.project.captionTracks.first else { XCTFail("no captions track"); return }
             XCTAssertTrue(track.clips.contains { $0.title?.text.contains("s***") == true })
             XCTAssertTrue(track.clips.contains { $0.title?.color == CaptionSpeakerStyle.palette[1] })

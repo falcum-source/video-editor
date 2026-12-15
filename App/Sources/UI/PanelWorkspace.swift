@@ -22,6 +22,15 @@ struct PanelWorkspace<Content: View>: View {
                         .position(x: rect.midX, y: rect.midY)
                 }
             }
+            // The scroll position belongs to the dock even when selecting a different pane.
+            // Keep the content keyed by pane so moving the player preserves its surface.
+            ForEach(PanelDock.allCases, id: \.self) { dock in
+                if let pane = arrangement.active(dock), !arrangement.usesOriginalHeader(pane), let rect = frames[dock] {
+                    toolbar(dock, pane: pane, width: rect.width)
+                        .frame(width: rect.width)
+                        .position(x: rect.midX, y: rect.minY + 22)
+                }
+            }
             ForEach(arrangement.windows, id: \.self) { pane in
                 FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, restore: restore) {
                     content(pane)
@@ -38,7 +47,7 @@ struct PanelWorkspace<Content: View>: View {
         let minimum = PanelLayout.contentHeight(pane)
         return VStack(spacing: 0) {
             if !existing {
-                toolbar(dock, pane: pane)
+                Color.clear.frame(height: 44)
                 Divider()
             }
             if height - (existing ? 0 : 45) < minimum && minimum > 44 {
@@ -56,21 +65,29 @@ struct PanelWorkspace<Content: View>: View {
         .clipped()
     }
 
-    private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(arrangement.groups[dock] ?? [], id: \.self) { item in
-                        Button { arrangement.reveal(item) } label: {
-                            WorkspaceTab(title: item.rawValue, selected: item == pane)
+    private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
+        let tabs = arrangement.groups[dock] ?? []
+        return HStack(spacing: 0) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(tabs, id: \.self) { item in
+                            Button { arrangement.reveal(item) } label: {
+                                WorkspaceTab(title: item.rawValue, selected: item == pane)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.rawValue)
+                            .accessibilityAddTraits(item == pane ? .isSelected : [])
+                            .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
+                            .modifier(PanelTabDrag(pane: item))
+                            .id(item)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.rawValue)
-                        .accessibilityAddTraits(item == pane ? .isSelected : [])
-                        .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
-                        .modifier(PanelTabDrag(pane: item))
                     }
                 }
+                // Omit the anchor so already visible tabs stay under the finger.
+                .onChange(of: pane, initial: true) { _, selected in reader.scrollTo(selected) }
+                .onChange(of: tabs) { _, _ in reader.scrollTo(pane) }
+                .onChange(of: width) { _, _ in reader.scrollTo(pane) }
             }
             menu(pane, dock: dock)
         }

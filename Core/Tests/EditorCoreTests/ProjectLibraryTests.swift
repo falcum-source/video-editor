@@ -41,6 +41,38 @@ final class ChangeSettingsTests: XCTestCase {
         XCTAssertEqual(p.problems(), [])
     }
 
+    func testMarksMoveToTheNewFramesToo() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.changeSettings(rate: .fps60)
+        try p.insert(media: video, inTrack: v1, at: .zero)
+        p.setInPoint(FrameRate.fps60.frame)
+        p.setOutPoint(s(2) + FrameRate.fps60.frame)
+        try p.setSourceOut(video, s(1) + FrameRate.fps60.frame)
+        try p.changeSettings(rate: .ntsc30)
+        let rate = FrameRate.ntsc30
+        for t in [p.inPoint, p.outPoint, p.sourceMarks.first?.outPoint].compactMap({ $0 }) { XCTAssertEqual(t, rate.snap(t)) }
+        XCTAssertNotNil(p.outPoint)
+        _ = try p.extract()
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testNestedSequencesMoveToTheNewFramesToo() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.changeSettings(rate: .fps60)
+        let clip = try p.insert(media: video, inTrack: v1, at: s(1))
+        // A clip inside starts on a 60 fps frame that isn't one at 30000/1001.
+        _ = try p.trimStart(clip.id, to: s(1) + FrameRate.fps60.frame)
+        try p.nest(clipIDs: [clip.id])
+        try p.changeSettings(size: (1280, 720), rate: .ntsc30)
+        XCTAssertEqual(p.problems(), [])
+        let inside = try XCTUnwrap(p.nested.first).tracks.flatMap(\.clips)
+        XCTAssertFalse(inside.isEmpty)
+        for c in inside { XCTAssertEqual(c.start, FrameRate.ntsc30.snap(c.start)) }
+        let item = try XCTUnwrap(p.mediaItem(p.nested[0].id))
+        XCTAssertEqual([item.width, item.height], [1280, 720])
+        XCTAssertEqual(item.frameRate, .ntsc30)
+    }
+
     func test60To30SnapsToTheNewFrames() throws {
         var (p, video, _, _, v1, _) = makeProject()
         p.settings.frameRate = .fps60

@@ -218,6 +218,8 @@ impl Project {
             for (i, clip) in track.clips.iter().enumerate().filter(|(_, c)| chosen.contains(&c.id)) {
                 let mut moved = clip.clone();
                 moved.start -= start;
+                // Groups end at the sequence's edge: inside, the clips are no group (groups.rs).
+                moved.group_id = None;
                 // A transition only from a clip that comes along.
                 if i == 0 || !chosen.contains(&track.clips[i - 1].id) { moved.transition_in = None; }
                 clips.push(moved);
@@ -227,6 +229,8 @@ impl Project {
             if track.kind == TrackKind::Video { video_from.push(track.id) } else { audio_from.push(track.id) }
             self.tracks[t].clips.retain(|c| !chosen.contains(&c.id));
         }
+        // A group whose other clips went into the sequence is one clip: no group any more.
+        self.prune_groups();
 
         let name = name.map(String::from).unwrap_or_else(|| format!("Nested sequence {}", self.nested.len() + 1));
         let seq = NestedSequence { id: Id::new(), name, tracks: inner, multicam: None };
@@ -307,6 +311,7 @@ impl Project {
             used.insert(self.tracks[t].id);
             for mut clip in track.clips {
                 self.clamp_fades(&mut clip);
+                clip.group_id = None;
                 placed.push(clip.id);
                 self.tracks[t].clips.push(clip);
             }

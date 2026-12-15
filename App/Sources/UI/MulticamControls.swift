@@ -195,6 +195,7 @@ private struct AngleSwitcher: View {
         .onChange(of: current) { failed = false }
     }
 
+    @ViewBuilder
     private func controls(_ clip: Clip, _ info: MulticamInfo) -> some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 6)], spacing: 6) {
