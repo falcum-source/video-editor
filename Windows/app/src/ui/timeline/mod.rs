@@ -834,6 +834,23 @@ impl Timeline {
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
                 if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
+                let collapsed = self.heights.get(&id).is_some_and(|h| *h <= geometry::MIN_ROW);
+                if widgets::menu_check(ui, "Collapse track", "", collapsed) {
+                    if collapsed { self.heights.remove(&id); } else { self.heights.insert(id, geometry::MIN_ROW); }
+                }
+                ui.menu_button("Track colour", |ui| {
+                    let current = track.extra.get("color").and_then(|v| v.as_str()).unwrap_or("");
+                    for (name, hex) in draw::TRACK_COLOURS {
+                        if widgets::menu_check(ui, name, "", current.eq_ignore_ascii_case(hex)) {
+                            editor.change_track(id, |t| { t.extra.insert("color".into(), serde_json::json!(hex)); });
+                            ui.close();
+                        }
+                    }
+                    if widgets::menu_item(ui, "Default", "", !current.is_empty()) {
+                        editor.change_track(id, |t| { t.extra.remove("color"); });
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -870,7 +887,7 @@ impl Timeline {
             child.spacing_mut().item_spacing.x = 6.0;
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
-            let colour = draw::badge_colour(track.kind, audio);
+            let colour = draw::track_colour(&track, audio);
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
             let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
@@ -885,6 +902,13 @@ impl Timeline {
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
+                }
+                if track.kind == TrackKind::Audio {
+                    let label = if track.solo { format!("Stop soloing {}", track.name) } else { format!("Solo {}", track.name) };
+                    if widgets::toggle(ui, "S", &label, track.solo, size).clicked() {
+                        let id = track.id;
+                        editor.edit("Solo", |p| p.set_track_solo(id, !track.solo, false));
+                    }
                 }
                 if track.kind == TrackKind::Video {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
