@@ -209,6 +209,23 @@ final class EditorModel: ObservableObject {
         return true
     }
 
+    /// One edit of the whole project as one undo step, with the main timeline as `tracks` even while a nested
+    /// sequence is open (for edits that reach every timeline, such as replacing a media item everywhere). False
+    /// (and nothing changes) if the edit isn't possible.
+    @discardableResult
+    func editRoot(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
+        var next = history
+        do {
+            try next.perform(name) { try change(&$0) }
+        } catch {
+            return false
+        }
+        guard next.project != history.project else { return true }
+        history = next
+        projectChanged()
+        return true
+    }
+
     /// From here to `endDrag` or `cancelDrag`, edits change the project (the timeline follows the finger) but the
     /// player keeps its timeline and nothing is saved.
     func beginDrag() {

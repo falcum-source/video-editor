@@ -1529,6 +1529,159 @@ sliders for position, size, rotation, opacity and reveal, each with a keyframe d
 a countdown the mode, format and start. Draw a graphic clip on the timeline with a small shape icon and its media
 name; a moving picture with a "GIF" badge.
 
+## Scene edit detection, replace with clip and layouts (Core: SceneDetection.swift, ReplaceClip.swift, Layouts.swift; engine: Analysis/SceneAnalysis.swift, EditorModel+Scenes.swift, EditorModel+Layouts.swift)
+
+### Scene edit detection (like Premiere's)
+
+Finds the cuts between shots inside one video (a stream recording, a download, a finished edit) and splits the clip
+there, marks them, or lists the shots of a media item for the source viewer.
+
+```swift
+// Core
+public struct SceneDetectionSettings { sensitivity: Double /* 0…1, 0.5 */, minimumShot: Time /* 0.5 s */, suppressFlashes: Bool /* true */
+                                       static let standard; static let minimumShotRange: ClosedRange<Double> /* seconds 0…10 */ }
+public struct SceneCut { time: Time /* media time of the new shot's first frame */; strength: Double /* 0…1 */ }
+public struct SceneSignal: Codable     // per frame of a stretch of one media file: change from the frame before, flash measure
+    func cuts(_ settings, in: TimeRange?) -> [SceneCut];  func shots(_ settings, in: TimeRange?) -> [TimeRange]
+public struct SceneSignalBuilder       // add(time:histogram:) per frame in order, finish() -> SceneSignal
+extension Project {
+    func sceneCutTimes(in clipID: UUID, cuts: [Time] /* media times */) -> [Time]   // timeline times inside the clip
+    mutating func splitAtSceneCuts(_ clipID: UUID, cuts: [Time]) throws -> [UUID]   // pieces in order; linked sound too
+    mutating func addSceneMarkers(for clipID: UUID, cuts: [Time], color: MarkerColor = .orange) throws -> [Marker]  // "Scene 2"…
+}
+
+// EditorModel
+model.detectScenes(in: clipID, settings: .standard, split: true, markers: false) async -> Bool   // one undo step
+model.analyseScenes(in: clipID) async -> Bool          // read only, for a dialog that previews the cuts first
+model.sceneCuts(in: clipID, settings:) -> [Time]?      // timeline times, instantly, once read (nil: not read yet)
+model.detectScenes(inMedia: mediaID, settings:) async -> [TimeRange]?   // the shots of a whole media item
+model.sceneShots(inMedia: mediaID, settings:) -> [TimeRange]?           // instantly, once read
+model.markShot(_ shot: TimeRange, of: mediaID) -> Bool // source in/out = the shot, then edit.insert / edit.overwrite
+model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the media item's); model.cancelAnalysis()
+```
+
+- How it decides: the engine reads every frame of the file at 64 pixels (in the background, cancellable) and counts
+  each frame's colours per quarter of the picture. A frame is a cut where its change from the frame before is above
+  a floor, bigger than its neighbours', and far above the changes in the second around it (so a moving camera or
+  busy action raises the bar there). A camera flash or one-frame glitch (the picture from before comes back within
+  0.3 s) is not a cut, and cuts closer than `minimumShot` keep only the strongest. Fades and dissolves between
+  shots are not found (only hard cuts).
+- What was read is kept per media file (`Analysis/scenes-<media id>.json` in the project), so moving the sensitivity
+  slider afterwards is instant (`sceneCuts`, `sceneShots`), and so is detecting again on another clip of the same
+  file.
+- Splitting is one undo step and cuts the linked sound clip too; effects, keyframes and everything else stay on
+  each piece. Premiere's "subclips in a bin": there are no bins or subclips in the project yet; `markShot` sets the
+  media item's in and out marks to one shot instead, so it can be inserted on its own.
+
+Suggested interface (ChatGPT's side): "Scene Edit Detection…" in the clip's menu opens a sheet with a sensitivity
+slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change" and "Add
+markers". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
+cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:)`
+(no new reading). In the source viewer, a "Scenes" button lists `detectScenes(inMedia:)` as thumbnails; tapping
+one calls `markShot` and seeks there.
+
+### Replace with clip (like Premiere's)
+
+A timeline clip shows another media item instead, keeping its place, length, effects, transform, keyframes, masks,
+colour, speed, fades and transitions.
+
+```swift
+// Core
+public enum ReplaceAlignment { case sourceIn /* the new media's in mark, else its start */, sameSourceTime,
+                               match(sourceTime: Time, timelineTime: Time) /* Premiere's Match Frame */ }
+public struct ReplaceReport { replaced: [UUID]; skipped: [UUID] }
+extension Project {
+    func canReplace(_ clipID: UUID, with mediaID: UUID) -> Bool
+    mutating func replaceClipMedia(_ clipID: UUID, with mediaID: UUID, alignment: ReplaceAlignment = .sourceIn,
+                                   linkedSound: Bool = true) throws -> [UUID]
+    mutating func replaceMediaEverywhere(_ oldID: UUID, with newID: UUID) throws -> ReplaceReport
+}
+
+// EditorModel (one undo step each; false / nil with model.message when not possible)
+model.canReplaceClip(_ clipID: UUID, with mediaID: UUID) -> Bool
+model.replaceClip(_ clipID: UUID? = nil /* selection */, with: mediaID, alignment: .sourceIn, linkedSound: true) -> Bool
+model.replaceClipMatchingFrame(_ clipID: UUID? = nil, with: mediaID, sourceTime: Time /* source viewer's playhead */) -> Bool
+model.replaceMediaEverywhere(_ oldMediaID: UUID, with newMediaID: UUID) -> ReplaceReport?   // every timeline, nested too
+```
+
+- The clip keeps its length and speed, so the new media must have enough of itself (`noRoom`: "… is too short for
+  the clip"); a start that would run past its end moves earlier to fit. Keyframes stay at the same place in the clip.
+- A picture in place of a video plays at normal speed (no ramp or reverse). Stabilisation is taken off (it was
+  worked out for the old picture); tracked masks keep their keyframes.
+- Linked sound: the video's sound clip plays the new media's sound; a new media without sound takes the old sound
+  clip away; music in place of a sound clip leaves the picture silent and unlinked. With `linkedSound: false` only
+  the clip changes: it leaves its link group (the picture is silenced, the old sound plays on).
+- Titles and adjustment layers can't be replaced or put in a clip's place. Replace everywhere skips clips on locked
+  tracks or longer than the new media and says so in `message`.
+
+Suggested interface: in the timeline, drag a media item from the browser onto a clip with a modifier (⌥ on iPad
+with a keyboard, or a long press then "Replace") → `replaceClip(id, with:)`; the clip's menu "Replace with Clip ▸
+From Source In / Same Media Time / Match Frame" (match: `replaceClipMatchingFrame` with the source viewer's
+playhead). Disable entries where `canReplaceClip` is false. The media browser's item menu: "Replace Everywhere
+with…" → `replaceMediaEverywhere`.
+
+### Layouts: picture in picture, split screens, facecams
+
+Sets the transform (position, scale, no turn) and a crop of clips on stacked video tracks. Everything is worked out
+in the project's frame, so a vertical 9:16 project gets layouts that fit it.
+
+```swift
+// Core
+public enum SplitLayout: CaseIterable { case sideBySide, stacked, threeColumns, threeRows, oneAndTwo, grid
+    title, symbol, cellCount; static func twoUp(for: ProjectSettings) -> SplitLayout /* stacked when tall */
+    func cells(frameWidth:frameHeight:options:) -> [LayoutCell] }
+public struct LayoutCell { x, y, width, height /* shares of the frame from its top-left */ }
+public enum LayoutCorner: CaseIterable { case topLeft, topRight, bottomLeft, bottomRight }
+public enum LayoutShape: CaseIterable { case rectangle, rounded, circle }
+public struct LayoutOptions { gap /* share of the shorter side, 0.01 */, margin /* 0 */, roundness /* 0…1 */,
+                              fill: Bool /* crop to fill the cell, else whole picture inside */, slideIn: Time? }
+    static let splitScreen, pictureInPicture /* margin 0.04, roundness 0.12 */
+extension Project {
+    func layoutCandidates(at: Time) -> [UUID]   // visible clips under a time, top track first
+    func layoutPlacement(of: Clip, in: LayoutCell, region: PictureBox?, fill:, shape:, roundness:) -> LayoutPlacement  // preview
+    func pictureInPictureCell(for: Clip, corner:, size:, region:, shape:, margin:) -> LayoutCell
+    mutating func applySplitLayout(_: SplitLayout, to: [UUID], options:) throws
+    mutating func applyPictureInPicture(_: UUID, corner:, size: Double = 0.33 /* of the frame's width */, options:) throws
+    mutating func applyFacecam(_: UUID, face: PictureBox?, corner:, size: 0.28, shape: .rounded, options:) throws
+    mutating func applyFacecamSplit(_: UUID, face: PictureBox, game: PictureBox?, faceShare: 0.4, options:) throws -> UUID
+    mutating func resetLayout(_: UUID) throws
+    static func isLayoutMask(_: Mask, of clipID: UUID) -> Bool
+}
+
+// EditorModel (one undo step each: "Split screen", "Picture in picture", "Facecam", "Facecam split", "Reset layout")
+model.layoutCandidates: [UUID]                         // under the playhead
+model.layoutCells(_ layout: SplitLayout, options:) -> [LayoutCell]   // for drawing the picker's icons and a preview
+model.applySplitLayout(_ layout, clipIDs: [UUID]? = nil /* layoutCandidates */, options: .splitScreen) -> Bool
+model.applyPictureInPicture(_ clipID: UUID? = nil, corner:, size: 0.33, options: .pictureInPicture) -> Bool
+model.applyFacecam(_ clipID: UUID? = nil, face: PictureBox?, corner: .bottomLeft, size: 0.28, shape: .rounded, options:) -> Bool
+model.applyFacecamSplit(_ clipID: UUID? = nil, face: PictureBox, game: PictureBox? = nil, faceShare: 0.4, options:) -> UUID?
+model.resetLayout(_ clipID: UUID? = nil) -> Bool
+model.suggestFaceBox(in: clipID, at: Time? = nil) async -> PictureBox?   // Vision: the largest face around the playhead, grown
+```
+
+- The crop is a plain rectangle (or ellipse for a circle) mask in the clip's own picture, so it moves and scales with
+  the clip and the user can still fine-tune it in Masks. A layout replaces its own mask, and any plain crop like it
+  (a rectangle or ellipse that cuts, isn't inverted, has no feather, turn or animation); other masks stay.
+- Applying a layout clears the clip's position, scale and turn keyframes. `slideIn` adds two position keyframes:
+  from beyond the frame's edge nearest the cell to the cell, easing out.
+- `region` / `face` / `game` are `PictureBox`es in the clip's picture (centre and size in picture widths and heights,
+  as masks and tracking): the part to keep. Nil: the middle.
+- Picture in picture keeps the whole picture, `size` of the frame's width, `margin` from the corner. A facecam is
+  cropped to the face box; a circle is square in pixels.
+- Facecam split (gaming, vertical video): one recording with the webcam in it becomes the face across the top and
+  the game below. The face comes from a silent, unlinked copy of the clip on a video track above it (a new track
+  when none is free), so the sound plays once.
+- Rounded corners and circles come from the mask. Borders and drop shadows aren't possible yet (they need an
+  effect the compositor doesn't have).
+
+Suggested interface: a "Layout" button in the inspector (or the clip's menu) opens a grid of layout icons drawn
+from `layoutCells` (side by side, stacked, three, one + two, grid; picture in picture in each corner), with a gap
+slider, a roundness slider, "Fill cells" and "Slide in". Tapping one applies it to `layoutCandidates` (split) or the
+selected clip (picture in picture). "Facecam…" lets the user draw a box on the preview over the webcam (prefilled
+from `suggestFaceBox`), pick a corner, size and shape, or, in a tall project, "Split: face on top" with a second box
+for the game. "Reset layout" puts a clip back. While a layout is chosen, show a live preview of the cells over the
+viewer.
+
 ## Actions and shortcuts (Core: Actions.swift, ActionList.swift, KeyShortcuts.swift; engine: EditorActions.swift, EditorModel+Actions.swift, ShortcutSettings.swift)
 
 Every editing command is an action with a stable id. Menus, hardware-keyboard shortcuts, Pencil and trackpad
@@ -1580,7 +1733,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
 ### The ids and default shortcuts (Premiere-like)
 
 - File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
-- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media").
+- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media"), `media.replaceEverywhere`
+  (argument: the media item to use instead of the selected clip's media).
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
@@ -1594,9 +1748,12 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `playback.stepForward5` ⇧→, `playback.previousEdit` ↑, `playback.nextEdit` ↓, `playback.goToStart` Home,
   `playback.goToEnd` End, `playback.goToTime` (argument: time).
 - Markers: `markers.add` M (argument: name), `markers.next` ⇧M, `markers.previous` ⇧⌘M, `markers.remove` ⌥M (the
-  marker at the playhead, or the one given).
+  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip).
 - Clip: `clip.unlink` ⌘L, `clip.freezeFrame` (seconds, 2), `clip.stabilize`, `clip.removeStabilization`,
-  `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`.
+  `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`,
+  `clip.sceneEditDetection` (background; clip), `clip.replaceWithMedia` (media, required), `clip.resetLayout`,
+  `clip.layout.<SplitLayout>` (`sideBySide`, `stacked`, `threeColumns`, `threeRows`, `oneAndTwo`, `grid`: the clips
+  under the playhead), `clip.pip.<LayoutCorner>` (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`).
 - Speed: `speed.set` (speed, required), `speed.normal`, `speed.half`, `speed.double`, `speed.reverse` (flag; switches
   when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
   `slowMoHit`).

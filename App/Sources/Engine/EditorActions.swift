@@ -124,6 +124,14 @@ extension EditorAction {
         if let fit = id.dropPrefix("clip.fit.").flatMap(FitMode.init(rawValue:)) {
             return now(selectedPicture) { m, _ in m.changedProject { m.setFit(fit) } }
         }
+        if let layout = id.dropPrefix("clip.layout.").flatMap(SplitLayout.init(rawValue:)) {
+            return now({ m, _ in !m.layoutCandidates.isEmpty }) { m, _ in m.applySplitLayout(layout) }
+        }
+        if let corner = id.dropPrefix("clip.pip.").flatMap(LayoutCorner.init(rawValue:)) {
+            return now({ m, _ in m.selectedClip.map { m.isPicture($0) && !m.isAdjustmentLayer($0.id) } ?? false }) { m, _ in
+                m.applyPictureInPicture(corner: corner)
+            }
+        }
         if let kind = id.dropPrefix("transitions.").flatMap(TransitionKind.init(rawValue:)) {
             return now({ m, _ in m.selection.map(m.canHaveTransition) ?? false }) { m, a in
                 guard let clip = m.selection else { return false }
@@ -145,6 +153,14 @@ extension EditorAction {
             // Reads the clipboard: from a key press iOS may ask to allow it, unless the press came through the
             // system's paste (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift).
             return later({ m, _ in m.canPasteMedia }) { m, _ in !(await m.pasteMedia()).isEmpty }
+        case "media.replaceEverywhere":
+            return now({ m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return media != clip.mediaID && m.project.mediaItem(media) != nil
+            }) { m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return !(m.replaceMediaEverywhere(clip.mediaID, with: media)?.replaced.isEmpty ?? true)
+            }
 
         // Edit
         case "edit.undo":
@@ -269,6 +285,11 @@ extension EditorAction {
             return now({ m, _ in
                 forward ? m.project.marker(after: m.player.time) != nil : m.project.marker(before: m.player.time) != nil
             }) { m, _ in m.goToMarker(forward: forward) }
+        case "markers.addSceneMarkers":
+            return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) && !$0.freeze } ?? false }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.detectScenes(in: clip.id, split: false, markers: true)
+            }
         case "markers.remove":
             return now({ m, a in m.markerTarget(a) != nil }) { m, a in
                 guard let marker = m.markerTarget(a) else { return false }
@@ -301,6 +322,23 @@ extension EditorAction {
             return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) || m.isMedia($0, .image) } ?? false }) { m, a in
                 guard let clip = m.targetClip(a) else { return false }
                 return await m.autoReframe(clipID: clip.id)
+            }
+        case "clip.sceneEditDetection":
+            return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) && !$0.freeze } ?? false }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.detectScenes(in: clip.id)
+            }
+        case "clip.replaceWithMedia":
+            return now({ m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return m.canReplaceClip(clip.id, with: media)
+            }) { m, a in
+                guard let media = a?.id else { return false }
+                return m.replaceClip(with: media)
+            }
+        case "clip.resetLayout":
+            return now({ m, _ in m.selectedClip.map { m.isPicture($0) && !m.isAdjustmentLayer($0.id) } ?? false }) { m, _ in
+                m.changedProject { _ = m.resetLayout() }
             }
         case "clip.resetColor":
             return now({ m, _ in m.selectedClip.map { $0.color != .identity } ?? false }) { m, _ in
