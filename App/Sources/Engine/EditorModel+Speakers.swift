@@ -7,29 +7,55 @@ extension EditorModel {
     /// Keep every intermediate transcript private until all the files are done. Cancelling must not leave
     /// half a timeline labelled or replace any corrections made during the scan.
     @MainActor
-    func detectTimelineSpeakers(locale: Locale) async -> Bool {
+    func detectTimelineSpeakers(locale: Locale, microphones: [UUID: Set<Int>] = [:]) async -> Bool {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
         guard !Task.isCancelled, !isGone else { return false }
+        let requested = project
+        let recordings = Set(requested.transcribedClips().map { $0.clip.mediaID })
         await open()
+        guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+        await fillAudioStreams(for: requested.media.filter { recordings.contains($0.id) })
         guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         let original = transcripts.all, snapshot = project
         let report = progress.reporter()
         let missing = snapshot.untranscribedMedia(original)
         var working = original
         do {
+            guard snapshot.tracks == requested.tracks,
+                  recordings.allSatisfy({ snapshot.mediaItem($0)?.fileName == requested.mediaItem($0)?.fileName }) else {
+                throw SpeakerMicrophones.Failure.changed
+            }
+            guard Set(microphones.keys).isSubset(of: Set(missing)) else {
+                if microphones.keys.contains(where: { original[$0] != nil }) { throw SpeakerMicrophones.Failure.savedTranscript }
+                throw SpeakerMicrophones.Failure.changed
+            }
+            // Freeze the same tracks for recognition and speaker measurement. A relink or
+            // another window changing a transcript must never redirect a scan in progress.
+            let recorded = Set(missing).union(snapshot.timelineWords(original).map(\.mediaID))
+            let saved = Dictionary(uniqueKeysWithValues: recorded.compactMap { id in
+                transcripts.sourceStreams(id).map { (id, $0) }
+            })
+            var sources: [UUID: (entry: MediaLibrary.Loaded, streams: [Int])] = [:]
+            for id in recorded {
+                guard let item = snapshot.mediaItem(id), let entry = library.entry(id),
+                      entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
+                    throw TimelineTranscriber.Failure.noSound
+                }
+                let streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
+                                                            selection: microphones[id], hasTranscript: original[id] != nil,
+                                                            saved: saved[id])
+                sources[id] = (entry, streams)
+            }
             if !missing.isEmpty, !(await TimelineTranscriber.requestPermission()) {
                 throw TimelineTranscriber.Failure.notAllowed
             }
             for (i, id) in missing.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard let entry = library.entry(id), let item = snapshot.mediaItem(id) else {
-                    throw TimelineTranscriber.Failure.noSound
-                }
-                let voice = item.likelyVoiceStreams
+                guard let source = sources[id] else { throw TimelineTranscriber.Failure.noSound }
                 let job = Task {
-                    try await MediaTranscriber.transcribe(entry, locale: locale, streams: voice.isEmpty ? nil : voice,
+                    try await MediaTranscriber.transcribe(source.entry, locale: locale, streams: source.streams,
                                                           onDeviceOnly: true) {
                         report(0.6 * (Double(i) + $0) / Double(missing.count))
                     }
@@ -55,12 +81,12 @@ extension EditorModel {
             var positions: [(id: UUID, start: Int, indices: [Int])] = []
             for (i, id) in ids.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard let entry = library.entry(id), let item = snapshot.mediaItem(id), let t = working[id] else {
+                guard let source = sources[id], let item = snapshot.mediaItem(id), let t = working[id] else {
                     throw TimelineTranscriber.Failure.noSound
                 }
                 let indices = Set((grouped[id] ?? []).map(\.index)).sorted()
                 let job = Task.detached(priority: .userInitiated) {
-                    try await Self.readSpeakers(entry, item: item, transcript: t, indices: indices) {
+                    try await Self.readSpeakers(source.entry, item: item, streams: source.streams, transcript: t, indices: indices) {
                         report(start + (1 - start) * (Double(i) + $0) / Double(ids.count))
                     }
                 }
@@ -108,13 +134,16 @@ extension EditorModel {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-            guard project == snapshot, transcripts.all == original else {
+            guard project == snapshot, transcripts.all == original,
+                  recorded.allSatisfy({ transcripts.sourceStreams($0) == saved[$0] &&
+                      library.entry($0)?.asset.url == sources[$0]?.entry.asset.url }) else {
                 message = "The timeline or transcript changed. Try detecting speakers again."
                 return false
             }
             if let notice = try Self.publishSpeakerDetection(result.changes, hasSpeaker: result.hasSpeaker,
                                                              timelineMedia: Set(ids),
-                                                             inputs: Set(original.keys).union(missing), to: transcripts) {
+                                                             inputs: Set(original.keys).union(missing),
+                                                             streams: sources.mapValues { $0.streams }, to: transcripts) {
                 message = notice
                 return false
             }
@@ -130,7 +159,7 @@ extension EditorModel {
     /// caption creation, so the editor can review the words and label them manually first.
     static func publishSpeakerDetection(_ changes: [UUID: Transcript], hasSpeaker: Bool,
                                         timelineMedia: Set<UUID>, inputs: Set<UUID>,
-                                        to store: TranscriptStore) throws -> String? {
+                                        streams: [UUID: [Int]] = [:], to store: TranscriptStore) throws -> String? {
         try Task.checkCancellation()
         guard !timelineMedia.isEmpty else { return "No speech was found in the current timeline edit." }
         let updates = hasSpeaker ? changes : changes.filter {
@@ -140,7 +169,12 @@ extension EditorModel {
         // before installing the batch. saveDetected checks the replacements themselves.
         try store.checkCurrent(inputs.subtracting(updates.keys))
         try Task.checkCancellation()
-        if !updates.isEmpty { try store.saveDetected(updates) }
+        if !updates.isEmpty {
+            // Preserve existing provenance as well as manual corrections. A legacy transcript
+            // measured with Automatic does not become proof that those tracks were transcribed.
+            let fresh = streams.filter { updates[$0.key] != nil && store.all[$0.key] == nil }
+            try store.saveDetected(updates, streams: fresh)
+        }
         guard !hasSpeaker else { return nil }
         return "Couldn’t distinguish voices reliably. The words are saved. Assign speakers in Layout → Transcript → Speakers."
     }
@@ -167,10 +201,9 @@ extension EditorModel {
     }
 
     /// Decode bounded groups of adjacent words. Keep source times, including an audio track's start offset.
-    private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, transcript: Transcript,
-                                     indices: [Int], report: (Double) -> Void) async throws -> [Int: SpeakerReading] {
-        let voice = item.likelyVoiceStreams
-        let streams = voice.isEmpty ? Array(entry.streams.indices) : voice
+    private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, streams: [Int],
+                                     transcript: Transcript, indices: [Int],
+                                     report: (Double) -> Void) async throws -> [Int: SpeakerReading] {
         let separate = streams.count > 1 && streams.allSatisfy { index in
             guard let stream = item.audioStream(index) else { return false }
             return SpeakerCapture.individualMic(channels: stream.channels, name: stream.name)
