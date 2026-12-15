@@ -225,12 +225,15 @@ fn captions_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Stri
     let out = folder.join("export-captions.mp4");
     run_export(r, "captions export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
     let server = FrameServer::new();
-    let lit = |t: f64| exact_frame(&server, &out, t, SRC_W, SRC_FPS)
-        .map(|f| f.rgba.chunks_exact(4).filter(|p| p[0] > 235 && p[1] > 235 && p[2] > 235).count());
+    // The caption is what differs from the same moment of the source (the pattern has bright parts of its own).
+    let changed = |t: f64| -> Result<usize, String> {
+        let (got, src) = (exact_frame(&server, &out, t, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, t, SRC_W, SRC_FPS)?);
+        Ok(got.rgba.chunks_exact(4).zip(src.rgba.chunks_exact(4))
+            .filter(|(a, b)| (0..3).map(|c| (a[c] as i32 - b[c] as i32).abs()).sum::<i32>() > 120).count())
+    };
     let first = lines.first().map(|l| l.range.start.as_seconds() + 0.1).unwrap_or(1.1);
-    // The pattern is coloured with a grey counter, so only the caption's white reaches this bright.
-    match (lit(0.3), lit(first), lit(3.9)) {
-        (Ok(a), Ok(b), Ok(c)) => { r.check("captions: shown when spoken", b > 150 && a < 100 && c < 100, format!("bright pixels {a} at 0.3 s, {b} at {first:.2} s, {c} at 3.9 s")); }
+    match (changed(0.3), changed(first), changed(3.9)) {
+        (Ok(a), Ok(b), Ok(c)) => { r.check("captions: shown when spoken", b > 500 && a < 100 && c < 100, format!("pixels changed from the source: {a} at 0.3 s, {b} at {first:.2} s, {c} at 3.9 s")); }
         (a, b, c) => { r.check("captions: shown when spoken", false, format!("{a:?} {b:?} {c:?}")); }
     }
     // Automatic captions on a real file: with a recogniser, the tone isn't speech, so nothing is promised about the
