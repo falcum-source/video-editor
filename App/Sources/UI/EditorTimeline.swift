@@ -4,6 +4,17 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct ExtendSelectionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var extendingClipSelection: Bool {
+        get { self[ExtendSelectionKey.self] }
+        set { self[ExtendSelectionKey.self] = newValue }
+    }
+}
+
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
     @Binding var duckingTrack: Track?
@@ -17,6 +28,7 @@ struct EditorTimeline: UIViewRepresentable {
         view.openCut = openCut
         view.duckingTrack = $duckingTrack
         view.update(model)
+        view.extendingSelection = context.environment.extendingClipSelection
     }
 }
 
@@ -42,6 +54,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var visible: [UUID: TimelineClip] = [:]
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
+    var extendingSelection = false
+    private var explicitSelection = Set<UUID>()
+    private var activeGroups = Set<UUID>()
+    private var marqueeStart: CGPoint?
+    private let marquee = UIView()
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
@@ -165,14 +182,17 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
-        if refreshed || selection != model.selection {
+        // The primary clip can stay the same while other clips enter or leave the selection.
+        if refreshed || selection != model.selection || explicitSelection != model.selectedClipIDs {
             selection = model.selection
-            selectedIDs = Set(selection.map { model.linkedClips(of: $0).map(\.id) } ?? [])
+            explicitSelection = model.selectedClipIDs
+            selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
             if !refreshed {
                 for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             }
         }
         if refreshed {
+            dismissMarquee()
             project = model.project
             opened = model.isOpen
             addMarker.isEnabled = model.isOpen
@@ -182,6 +202,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             scale.rate = model.project.settings.frameRate
             scale.duration = model.project.duration
             position = model.player.time.clamped(.zero, scale.duration)
+            // A group with a single remaining member has no badge. Index once, never during scrolling.
+            activeGroups.removeAll(keepingCapacity: true)
+            var seen = Set<UUID>()
+            for row in rows {
+                for clip in row.clips {
+                    if let id = clip.groupID, !seen.insert(id).inserted { activeGroups.insert(id) }
+                }
+            }
             recycle(Set(visible.keys))
             headers.subviews.forEach { $0.removeFromSuperview() }
             windows.removeAll(keepingCapacity: true)
@@ -401,12 +429,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                         scroll.addSubview(button)
                     }
                     view.removeTarget(nil, action: nil, for: .touchUpInside)
-                    view.addTarget(self, action: #selector(selectClip(_:)), for: .touchUpInside)
+                    view.addTarget(self, action: #selector(selectClip(_:event:)), for: .touchUpInside)
                 }
                 view.frame = frame
                 view.showFades(clip, scale: scale, left: start)
                 view.showTransitions(windows[clip.id] ?? [], scale: scale, left: start)
                 view.isSelected = selectedIDs.contains(clip.id)
+                view.grouped = clip.groupID.map(activeGroups.contains) ?? false
                 view.showKeyframes(clip, scale: scale, left: start)
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
@@ -632,6 +661,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     @objc private func editGesture(_ sender: UIGestureRecognizer) {
         guard let model else { return }
+        if let press = sender as? UILongPressGestureRecognizer, handleMarquee(press, model: model) { return }
         let point = sender.location(in: self)
         switch sender.state {
         case .began:
@@ -757,13 +787,54 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             dropGuide.removeFromSuperview()
             finishFade(cancel: true)
             finishEdit(cancel: true)
+            dismissMarquee()
         }
         super.willMove(toWindow: newWindow)
     }
 
-    @objc private func selectClip(_ sender: TimelineClip) {
-        guard let id = visible.first(where: { $0.value === sender })?.key else { return }
-        model?.selection = model?.selection == id ? nil : id
+    @objc private func selectClip(_ sender: TimelineClip, event: UIEvent?) {
+        guard let model, let id = visible.first(where: { $0.value === sender })?.key else { return }
+        let modifiers = event?.modifierFlags ?? []
+        let extend = extendingSelection || modifiers.contains(.shift) || modifiers.contains(.command)
+        let clear = !extend && model.selection == id && model.selectedClipIDs.count <= 1
+        model.select(clear ? nil : id, extending: extend)
+    }
+
+    // Reuse the timeline's long press. Ordinary swipes still scrub and a press on a clip still moves it.
+    private func handleMarquee(_ press: UILongPressGestureRecognizer, model: EditorModel) -> Bool {
+        let point = press.location(in: scroll)
+        if press.state == .began {
+            guard extendingSelection, model.isOpen, !model.isDragging, zoomStart == nil,
+                  scroll.hitTest(point, with: nil) === scroll else { return false }
+            model.player.pause()
+            marqueeStart = point
+            marquee.isUserInteractionEnabled = false
+            marquee.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.18)
+            marquee.layer.borderColor = UIColor.systemBlue.cgColor
+            marquee.layer.borderWidth = 1.5
+            scroll.addSubview(marquee)
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        guard let start = marqueeStart else { return false }
+        let rect = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
+                          width: max(1, abs(start.x - point.x)), height: max(1, abs(start.y - point.y)))
+        marquee.frame = rect.intersection(scroll.bounds)
+        switch press.state {
+        case .ended:
+            // Commit only on release. Sorting makes the top-left hit the inspector's primary clip.
+            let hits = visible.filter { $0.value.isEnabled && $0.value.frame.intersects(marquee.frame) }
+                .sorted { ($0.value.frame.minY, $0.value.frame.minX) < ($1.value.frame.minY, $1.value.frame.minX) }
+            dismissMarquee()
+            model.select(hits.map(\.key))
+        case .failed, .cancelled: dismissMarquee()
+        default: break
+        }
+        return true
+    }
+
+    private func dismissMarquee() {
+        marqueeStart = nil
+        marquee.removeFromSuperview()
     }
 }
 
