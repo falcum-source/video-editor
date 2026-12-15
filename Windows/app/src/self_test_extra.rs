@@ -374,7 +374,7 @@ fn core_looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), St
     let a = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(e("place a"))?.id;
     p.trim_end(a, secs(1.0), false).map_err(e("trim a"))?;
     let b = p.insert(vid, v1, secs(1.0), PlaceMode::NearestFree, false).map_err(e("place b"))?.id;
-    p.trim_end(b, secs(1.0), false).map_err(e("trim b"))?;
+    p.trim_end(b, secs(2.0), false).map_err(e("trim b"))?;
     p.slip_to_source_start(b, secs(1.0)).map_err(e("slip b"))?;
     // A rectangle mask half the picture's size, on the first clip; a strong blur on the second whose radius is
     // keyframed from none to a lot.
