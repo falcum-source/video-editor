@@ -1630,3 +1630,75 @@ them, ask for `tool.*` actions.
   palette, two-finger swipe → `playback.previousEdit` / `nextEdit`.
 - **Interface requests:** `.onReceive(model.interfaceRequests)` opens the export sheet, the importer, the palette or
   the shortcuts editor, and zooms the timeline.
+
+## Project panel: bins, labels, subclips, search (Core: Bins.swift, BinSearch.swift; engine: EditorModel+Bins.swift, MediaDetailsReader.swift)
+
+A Premiere-style Project panel for organising media. Nothing here changes what plays: clips never point at a bin,
+a label or a subclip.
+
+**Model.** `Project.panel` (`ProjectPanel`) holds `bins` (`Bin`: id, name, `parent` bin or nil for the top,
+`label`), `smartBins` (`SmartBin`: a saved `MediaFilter` and `MediaSort`, shown inside `parent`), `subclips`
+(`Subclip`: `mediaID`, `name`, `range` in the media's own time) and `entries` (`PanelEntry` per item: `bin`,
+`label`, `rating` 0…5, `flag` `.none/.favorite/.reject`, `notes`, `details`). An *item* is a media item (file,
+title, adjustment layer, nested or multicam sequence) or a subclip, named by its id. The panel is saved under
+`"panel"` only once something is in it; older projects open with everything at the top. `MediaDetails`: `added`
+(date the file came into the project), `created` (date taken, from the file), `videoCodec`, `audioCodec`.
+
+**Reading** (all on the whole project, every timeline, whichever sequence is open):
+- `model.panel` — bins, smart bins, subclips, entries.
+- `model.binContents(bin, sortedBy:)` → `BinContents { bins, smartBins, items: [PanelItem] }` (nil: the top).
+- `model.searchMedia(filter, sortedBy:)` → `[PanelItem]`; `model.smartBinItems(id)`; `model.panelItem(id)`.
+- `PanelItem`: `id`, `mediaID`, `isSubclip`, `name`, `kind`, `category` (`MediaCategory`: video, audio, picture,
+  gif, graphic, adjustment, sequence; `.title` for the name), `duration`, `sourceRange` (where a source viewer opens),
+  `width`, `height`, `frameRate`, `hasAudio`, `bin`, `label` (`MediaLabel`, Premiere's 16, `.rgb`), `rating`, `flag`,
+  `notes`, `details`, `usageCount`, `order`.
+- `MediaFilter`: `text` (all words, any case and accents, in name, notes, codecs, kind), `categories`,
+  `minDuration`/`maxDuration`, `minShortSide`/`maxShortSide` (720, 1080, 2160…), `shape` (landscape/portrait/square),
+  `minFrameRate`/`maxFrameRate`, `usage` (`.any/.used/.unused`), `labels`, `minRating`, `flags`, `scope`
+  (`.everywhere`, `.inside(bin or nil)`, `.under(bin)`), `includeSubclips`. `MediaFilter.all` matches everything.
+- `MediaSort(key, ascending:)`, keys: name (numbers as numbers), dateAdded, created, duration, kind, usage, rating,
+  label, resolution, frameRate. Ties go by name, then add order.
+- `model.whereUsed(id)` → `[MediaPlacement]` (`sequenceID` nil for the main timeline, `trackID`, `trackName`,
+  `trackKind`, `clipID`, `range`, `sourceRange`); `model.usageCount(id)` (a picture and its linked sound count
+  once); `model.timelineName(of:)`; `model.reveal(use)` opens that timeline, selects the clip and moves the playhead.
+- `model.binPath(bin)` for a path bar.
+
+**Changing** (one undo step each; false and `model.message` when refused):
+- Bins: `addBin(name:in:)` → id ("Bin", "Bin 2"… for an empty name), `renamePanelItem(id, to:)` (bins, smart bins,
+  subclips, media items; a sequence's timeline too), `moveToBin([ids], bin)` (items, bins and smart bins; nil: the
+  top; a bin can't go inside itself), `removeBin(id)` (contents go to its parent).
+- `setLabel(label?, of: [ids])` (items and bins), `setRating(0…5, of:)`, `setFlag(.favorite/.reject/.none, of:)`,
+  `setNotes(text, of:)` (wrap typing in `beginDrag()` / `endDrag("Notes")`).
+- Subclips: `makeSubclip(of: id, range:, name:, in:)` → id (range nil: the source marks, else all; of a subclip: a
+  part inside it; on the project's frames, inside the media); `makeSubclips(of:ranges:names:inNewBin:)` makes many
+  at once, optionally in a new bin (for scene detection or a shot list); `setSubclipRange(id, range)`. Clips placed
+  from a subclip don't follow later changes to it.
+- Smart bins: `addSmartBin(name:filter:sort:in:)`, `updateSmartBin(id, filter:sort:)`; delete with `removeFromProject`.
+- `removeFromProject([ids])`: subclips, smart bins, bins, and media no timeline uses (with its subclips; the files
+  go when the project closes). Used media is refused ("It's used on a timeline").
+- Placing: `placeItem(id, at:track:mode:)` puts a media item or subclip on the timeline being edited (a subclip
+  plays its range, with its sound linked); `sourceEditItem(id, marks:, mode:, videoTrack:, audioTrack:, fitToFill:)`
+  is the three-point edit (`marks` narrow a subclip in the source viewer).
+- File details are read by the engine after opening and importing (`fillMediaDetails()`, no undo step).
+
+**For tools that make bins or subclips themselves** (scene detection): Core `Project.makeSubclips(of:ranges:names:
+inNewBin:addedAt:)` (ranges in the media's time; ranges under a frame are skipped) inside an `edit`/`editProject`,
+or `model.makeSubclips(...)`.
+
+### Suggested interface (ChatGPT's side)
+
+- **Panel:** a list/grid toggle. List columns: label swatch, name, kind icon (`category`), duration, resolution,
+  frame rate, usage count, rating stars, date added, codec. Grid: thumbnails (a subclip: its media's frame at
+  `sourceRange.start`) with a duration badge and usage dot. A path bar (`binPath`) and a back button; bins and smart
+  bins first (smart bin with a gear icon).
+- **Search field** at the top (`MediaFilter.text`, scope `.under(current bin)` or `.everywhere` with a toggle) and a
+  filter menu: kind chips, used/unused, label swatches, minimum stars, favourites only / hide rejects, length,
+  resolution (HD, 4K, portrait), frame rate. "Save as smart bin" from the filter menu.
+- **Sort menu** with the `MediaSortKey.title`s and ascending/descending.
+- **Context menu / swipe actions** on an item: Rename, Label ▸ (16 swatches, None), Rating ▸, Favourite, Reject,
+  Notes…, Make subclip (from the source viewer's marks), Move to bin ▸, Reveal uses ▸ (`whereUsed`, each row
+  "Main · V1 · 00:00:12:03", tapping calls `reveal`), Delete (`removeFromProject`). On a bin: New bin inside,
+  Rename, Label, Delete.
+- **Drag and drop:** items and bins onto a bin row (`moveToBin`), onto the timeline (`placeItem` with the drop's
+  time and track); multi-select with Edit mode or ⌘/⇧-click on iPad.
+- **Source viewer:** opens a subclip at its `sourceRange`, its marks passed as `marks` to `sourceEditItem`.
