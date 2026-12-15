@@ -9,6 +9,7 @@ use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
+use crate::render::gpu::{Encoding, GpuRenderer, LayerInput, LayerSource};
 use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
 use crate::media::audio_fx::LoudnessTarget;
 use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
@@ -76,13 +77,17 @@ struct Drawer<'a> {
     /// The clips drawn in this frame, so the files of the others are closed.
     used: HashSet<Id>,
     missing: HashSet<String>,
+    /// Pictures and still titles on the card, by the picture's address (the picture is kept so the address stays
+    /// its own), and the ones used in this frame.
+    gpu_stills: HashMap<usize, (Arc<Image>, wgpu::Texture)>,
+    used_stills: HashSet<usize>,
 }
 
 impl<'a> Drawer<'a> {
     fn new(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time) -> Drawer<'a> {
         Drawer { project, folder, size: (width as usize, height as usize), frame, luts: LutLibrary::for_media_folder(folder),
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new() }
+                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new() }
     }
 
     /// The whole frame at `t` into `canvas` (opaque).
@@ -169,6 +174,20 @@ impl<'a> Drawer<'a> {
 
     /// A file's or title's picture at `t`, in linear light; None when there is none (missing, not decoded yet).
     fn picture(&mut self, clip: &Clip, item: &MediaItem, t: Time, media: &mut dyn Media) -> Option<Image> {
+        self.open_visual(clip, item, t, media);
+        match self.visuals.get_mut(&clip.id)? {
+            Visual::Video(v) => {
+                v.advance(clip.source_time(t));
+                let p = v.picture()?;
+                Some(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))
+            }
+            Visual::Still(img) => Some((**img).clone()),
+            Visual::Nothing => None,
+        }
+    }
+
+    /// Opens a clip's file or title the first time it is drawn.
+    fn open_visual(&mut self, clip: &Clip, item: &MediaItem, t: Time, media: &mut dyn Media) {
         self.used.insert(clip.id);
         let (w, h) = (self.size.0 as u32, self.size.1 as u32);
         let path = self.folder.join(&item.file_name);
@@ -194,15 +213,6 @@ impl<'a> Drawer<'a> {
             });
             self.visuals.insert(clip.id, visual);
         }
-        match self.visuals.get_mut(&clip.id)? {
-            Visual::Video(v) => {
-                v.advance(clip.source_time(t));
-                let p = v.picture()?;
-                Some(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))
-            }
-            Visual::Still(img) => Some((**img).clone()),
-            Visual::Nothing => None,
-        }
     }
 
     /// A compound clip's content as a timeline of its own: the nested sequence's tracks moved into this timeline's
@@ -217,6 +227,139 @@ impl<'a> Drawer<'a> {
             Arc::new((inner, timeline))
         }).clone()
     }
+}
+
+// MARK: On the graphics card
+
+/// A layer made ready for the card: everything that needs `&mut` (decoding, opening, uploading) done, so the
+/// layers can then all borrow their pictures at once.
+struct Prepared {
+    picture: GpuPicture,
+    size: (u32, u32),
+    clip: Clip,
+    look: ClipLook,
+    original: f64,
+    transition: Option<plan::LayerTransition>,
+}
+
+enum GpuPicture {
+    /// The current frame of the clip's video (in `visuals`).
+    Video(Id),
+    /// A picture file or a still title, kept on the card.
+    Kept(wgpu::Texture),
+    /// A title in its own animation: this frame's picture.
+    Animated(Image),
+    Canvas,
+    Nested(Vec<Prepared>),
+}
+
+impl<'a> Drawer<'a> {
+    /// The whole frame at `t` on the card (`frame`'s twin); the 8-bit frame it gives is drawn into by the next call.
+    fn gpu_frame(&mut self, gpu: &mut GpuRenderer, timeline: &Timeline, t: Time, media: &mut dyn Media) -> wgpu::Texture {
+        self.used.clear();
+        self.used_stills.clear();
+        let project = self.project;
+        let prepared = self.prepare(gpu, project, timeline, t, media);
+        let layers = self.inputs(&prepared, t);
+        let frame = gpu.render_frame(&layers, (self.size.0 as u32, self.size.1 as u32));
+        drop(layers);
+        let kept = std::mem::take(&mut self.used_stills);
+        self.gpu_stills.retain(|k, _| kept.contains(k));
+        let used = std::mem::take(&mut self.used);
+        self.visuals.retain(|id, _| used.contains(id));
+        self.stills.retain(|_, p| Arc::strong_count(p) > 1);
+        self.used = used;
+        self.used_stills = kept;
+        frame
+    }
+
+    /// `draw`'s first half: which layers show and their pictures, decoded and on the card.
+    fn prepare(&mut self, gpu: &mut GpuRenderer, project: &Project, timeline: &Timeline, t: Time, media: &mut dyn Media) -> Vec<Prepared> {
+        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
+        let mut out = vec![];
+        for layer in timeline.layers_at(project, t) {
+            let clip = &project.tracks[layer.track].clips[layer.clip];
+            let Some(item) = project.media_item(clip.media_id) else { continue };
+            let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
+            if !tr.shown || plan::strength(clip, t) * tr.strength <= 0.001 { continue; }
+            let look = ClipLook::read(clip);
+            let (picture, size, original) = match item.kind {
+                MediaKind::Adjustment => (GpuPicture::Canvas, (w, h), 0.0),
+                MediaKind::Sequence => {
+                    let inner = self.nested_for(project, clip);
+                    (GpuPicture::Nested(self.prepare(gpu, &inner.0, &inner.1, t, media)), (w, h), 0.0)
+                }
+                MediaKind::Audio => continue,
+                MediaKind::Video | MediaKind::Image | MediaKind::Title => {
+                    self.open_visual(clip, item, t, media);
+                    let original = if item.kind == MediaKind::Title { 1.0 }
+                        else { item.width as f64 / self.project.settings.width.max(1) as f64 };
+                    let Some((picture, size)) = self.gpu_picture(gpu, clip, item, &look, t) else { continue };
+                    (picture, size, original)
+                }
+            };
+            if size.0 == 0 || size.1 == 0 { continue; }
+            out.push(Prepared { picture, size, clip: clip.clone(), look, original, transition: layer.transition });
+        }
+        out
+    }
+
+    fn gpu_picture(&mut self, gpu: &mut GpuRenderer, clip: &Clip, item: &MediaItem, look: &ClipLook, t: Time)
+                   -> Option<(GpuPicture, (u32, u32))> {
+        match self.visuals.get_mut(&clip.id)? {
+            Visual::Video(v) => {
+                v.advance(clip.source_time(t));
+                let p = v.picture()?;
+                Some((GpuPicture::Video(clip.id), (p.width, p.height)))
+            }
+            Visual::Still(img) => {
+                let img = img.clone();
+                let size = (img.width as u32, img.height as u32);
+                if item.kind == MediaKind::Title {
+                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                    if !state.is_at_rest() {
+                        let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
+                        return Some((GpuPicture::Animated(title_motion::animate(&img, &state, font)), size));
+                    }
+                }
+                // By the picture itself: a file shared by several clips is sent to the card once.
+                let key = Arc::as_ptr(&img) as usize;
+                self.used_stills.insert(key);
+                let texture = self.gpu_stills.entry(key).or_insert_with(|| (img.clone(), gpu.upload_still(&img))).1.clone();
+                Some((GpuPicture::Kept(texture), size))
+            }
+            Visual::Nothing => None,
+        }
+    }
+
+    /// `draw`'s second half: the layers as the card renderer takes them.
+    fn inputs<'b>(&'b self, prepared: &'b [Prepared], t: Time) -> Vec<LayerInput<'b>> {
+        let frame = (self.size.0 as u32, self.size.1 as u32);
+        prepared.iter().filter_map(|p| {
+            let source = match &p.picture {
+                GpuPicture::Video(id) => match self.visuals.get(id) {
+                    Some(Visual::Video(v)) => {
+                        let pic = v.picture()?;
+                        LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                    }
+                    _ => return None,
+                },
+                GpuPicture::Kept(texture) => LayerSource::Texture { texture, encoding: Encoding::Linear },
+                GpuPicture::Animated(img) => LayerSource::Linear(img),
+                GpuPicture::Canvas => LayerSource::Canvas,
+                GpuPicture::Nested(inner) => LayerSource::Nested(self.inputs(inner, t)),
+            };
+            LayerInput::for_clip(source, p.size, &p.clip, &p.look, &self.luts, t, frame, p.original, self.frame,
+                                 p.transition.as_ref())
+        }).collect()
+    }
+}
+
+/// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
+/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor.
+fn export_gpu() -> Option<GpuRenderer> {
+    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return None; }
+    crate::render::gpu::headless(false).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
@@ -258,6 +401,12 @@ struct Packet {
 /// `shared.missing`; the export goes on.
 pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
            shared: &Shared) -> Result<(), String> {
+    run_with(project, folder, settings, media, make_encoder, shared, export_gpu())
+}
+
+/// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
+fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
+            shared: &Shared, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
@@ -308,8 +457,10 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
         let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
-        let mut canvas = Image::new(width as usize, height as usize);
-        let mut finished = Picture::new(width, height);
+        // The processor's pictures, only needed without the card.
+        let (cw, ch) = if gpu.is_some() { (0, 0) } else { (width, height) };
+        let mut canvas = Image::new(cw as usize, ch as usize);
+        let mut finished = Picture::new(cw, ch);
         let mut next_sound = 0;
         let mut playing: Vec<ClipSound> = vec![];
         let mut mix: Vec<f32> = vec![];
@@ -318,9 +469,15 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             if shared.is_cancelled() { break; }
             let t = plan::frame_time(n, rate);
 
-            // The picture.
-            drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
-            canvas.write_bgra_premultiplied(&mut finished.bgra);
+            // The picture: on the card, read back as NV12 below; or on the processor.
+            let on_card = match gpu.as_mut() {
+                Some(g) => Some(drawer.gpu_frame(g, &timeline, t, &mut **media.borrow_mut())),
+                None => {
+                    drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
+                    canvas.write_bgra_premultiplied(&mut finished.bgra);
+                    None
+                }
+            };
 
             // The sound of this frame.
             let s0 = plan::sample_index(t);
@@ -356,7 +513,10 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0;
-            picture::to_nv12(&finished, &mut packet.nv12, threads);
+            match (&on_card, gpu.as_mut()) {
+                (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
+                _ => picture::to_nv12(&finished, &mut packet.nv12, threads),
+            }
             sound::to_pcm16(&mix, &mut packet.pcm);
             // The encoder stopped (it failed): its error is the export's.
             if to_encoder.send(packet).is_err() { break; }
@@ -503,6 +663,53 @@ mod tests {
         p.tracks[top].clips.push(clip);
         p.media.push(item);
         id
+    }
+
+    /// Keeps every frame whole.
+    struct Frames(Arc<Mutex<Vec<Vec<u8>>>>);
+    impl Encoder for Frames {
+        fn video(&mut self, nv12: &[u8], _: i64, _: i64) -> Result<(), String> { self.0.lock().push(nv12.to_vec()); Ok(()) }
+        fn audio(&mut self, _: &[i16], _: i64, _: i64) -> Result<(), String> { Ok(()) }
+        fn finish(self: Box<Self>) -> Result<(), String> { Ok(()) }
+    }
+
+    #[test]
+    fn the_card_exports_the_same_frames() {
+        let Ok(gpu) = crate::render::gpu::headless(true) else {
+            eprintln!("skipped: no graphics adapter (on Linux, install Mesa's lavapipe)");
+            return;
+        };
+        // Looks, an adjustment layer, a compound clip and a transition.
+        let mut p = project(&["a.mp4", "b.mp4", "c.mp4"]);
+        p.tracks[0].clips[0].color = serde_json::json!({"exposure": 0.5, "saturation": 1.4});
+        p.tracks[0].clips[0].effects.push(serde_json::json!({"kind": "gaussianBlur", "parameters": {"radius": {"value": 2, "keyframes": []}}}));
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::PushLeft, Time::seconds(0.4)));
+        p.tracks[0].clips[1].transform.scale = 0.7;
+        let inner = p.tracks[0].clips[2].id;
+        let compound = p.nest(&[inner], None).unwrap();
+        let (ti, ci) = p.locate(compound).unwrap();
+        p.tracks[ti].clips[ci].transform.rotation = 10.0;
+        let id = add_layer(&mut p, MediaKind::Adjustment);
+        let (ti, ci) = p.locate(id).unwrap();
+        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "invert"}));
+        p.tracks[ti].clips[ci].opacity = 0.3;
+        p.tracks[ti].clips[ci].duration = Time::seconds(3.0);
+        let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
+                                        codec: Codec::H264, loudness_target: None };
+        let mut frames = vec![];
+        for gpu in [None, Some(gpu)] {
+            let out = Arc::new(Mutex::new(vec![]));
+            let o = out.clone();
+            run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
+                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), gpu).unwrap();
+            frames.push(out.lock().clone());
+        }
+        assert_eq!(frames[0].len(), 75);
+        assert_eq!(frames[0].len(), frames[1].len());
+        for (n, (a, b)) in frames[0].iter().zip(&frames[1]).enumerate() {
+            let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            assert!(worst <= 2, "frame {n}: {worst}");
+        }
     }
 
     #[test]

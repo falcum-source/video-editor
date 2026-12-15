@@ -132,17 +132,40 @@ pub fn placements(src: (f64, f64), frame: (u32, u32), time: Time, shutter: Optio
     layer::placements(src, frame, time, shutter, transform, original)
 }
 
+/// A renderer on a device of its own (the export's), on the best graphics card there is: Direct3D 12 first, then
+/// Vulkan. `allow_software`: also on a card emulated by the processor (lavapipe, WARP), which is slower than the
+/// CPU renderer and only good for tests.
+pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::METAL,
+        ..Default::default()
+    });
+    let adapter = engine::pollster_free_wait(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
+    })).map_err(|e| format!("No graphics card: {e}"))?;
+    if !allow_software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        return Err("Only a software graphics card: drawing on the processor is quicker.".into());
+    }
+    let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), ..Default::default() };
+    let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+    let mut r = GpuRenderer::new(device, queue)?;
+    r.adapter = Some(adapter.get_info());
+    Ok(r)
+}
+
 /// The renderer: keeps its shaders, its pool of pictures and the looks' tables between frames.
 pub struct GpuRenderer {
     engine: Engine,
     output: Option<wgpu::Texture>,
+    /// The card it draws on, when it made its own device (`headless`).
+    pub adapter: Option<wgpu::AdapterInfo>,
 }
 
 impl GpuRenderer {
     /// On the app's device (eframe's `render_state`, so the preview can show the frames without copying them).
     /// An error when the card can't run compute shaders (old OpenGL): use the CPU renderer then.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<GpuRenderer, String> {
-        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None })
+        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None, adapter: None })
     }
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }

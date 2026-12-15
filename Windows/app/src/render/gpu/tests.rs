@@ -13,31 +13,14 @@ use std::sync::OnceLock;
 fn renderer() -> Option<&'static Mutex<GpuRenderer>> {
     static R: OnceLock<Option<Mutex<GpuRenderer>>> = OnceLock::new();
     R.get_or_init(|| {
-        let (device, queue) = test_device()?;
-        match GpuRenderer::new(device, queue) {
-            Ok(r) => Some(Mutex::new(r)),
-            Err(e) => { eprintln!("GPU renderer tests skipped: {e}"); None }
+        match headless(true) {
+            Ok(r) => {
+                eprintln!("GPU renderer tests on {:?}", r.adapter.as_ref().map(|a| a.name.clone()));
+                Some(Mutex::new(r))
+            }
+            Err(e) => { eprintln!("GPU renderer tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
         }
     }).as_ref()
-}
-
-pub(super) fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL,
-        ..Default::default()
-    });
-    let adapter = match engine::pollster_free_wait(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
-    })) {
-        Ok(a) => a,
-        Err(e) => { eprintln!("GPU renderer tests skipped: no graphics adapter ({e}). On Linux, install Mesa's lavapipe."); return None; }
-    };
-    eprintln!("GPU renderer tests on {:?}", adapter.get_info());
-    let desc = wgpu::DeviceDescriptor { label: Some("render tests"), required_limits: adapter.limits(), ..Default::default() };
-    match engine::pollster_free_wait(adapter.request_device(&desc)) {
-        Ok(d) => Some(d),
-        Err(e) => { eprintln!("GPU renderer tests skipped: {e}"); None }
-    }
 }
 
 // MARK: The reference: the same layers drawn on the processor, as export/driver.rs draws them.
