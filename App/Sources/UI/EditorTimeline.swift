@@ -62,6 +62,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
+    private var playbackStart: AnyCancellable?
     private var zoomRequest: AnyCancellable?
     private weak var model: EditorModel?
     private var project: Project?
@@ -193,6 +194,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             // positions on main, before its stored value changes, so use the emitted time directly.
             subscription = model.player.clock.$time.dropFirst().sink { [weak self] time in
                 self?.followPlayer(time)
+            }
+            playbackStart = model.player.$isPlaying.removeDuplicates().sink { [weak self] playing in
+                guard playing, let self, self.scrubbing else { return }
+                // Momentum after lifting a finger must not submit a new seek over Play.
+                self.scrubbing = false
+                self.scroll.setContentOffset(self.scroll.contentOffset, animated: false)
+                self.positionHandles()
             }
             zoomRequest = model.interfaceRequests.sink { [weak self] request in
                 // A panel move can briefly leave the old surface alive.
@@ -363,6 +371,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScrub() }
 
     private func finishScrub() {
+        guard scrubbing else { return }
         scrubbing = false
         positionHandles()
         scroll.contentOffset.x = scale.x(position)

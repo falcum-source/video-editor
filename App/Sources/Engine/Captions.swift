@@ -290,7 +290,7 @@ enum TimelineTranscriber {
             done += share
             progress(done)
         }
-        return Outcome(words: Project.mergeTranscriptions(pieces), presence: SpeechPresence.combined(heard), locale: used,
+        return Outcome(words: SpeechPass.join(pieces), presence: SpeechPresence.combined(heard), locale: used,
                        onDevice: onDevice, failure: nil)
     }
 
@@ -326,27 +326,28 @@ enum TimelineTranscriber {
         guard reader.canAdd(output) else { throw Failure.mixdownFailed }
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? Failure.mixdownFailed }
-        let expected = max(1, range.duration.seconds * listenRate)
-        var samples: [Float] = []
-        samples.reserveCapacity(Int(expected) + 4096)
+        let count = max(1, Int((range.duration.seconds * listenRate).rounded(.up)))
+        var samples = [Float](repeating: 0, count: count)
+        var block: [Float] = []
+        var reported = 0
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled {
                 reader.cancelReading()
                 throw CancellationError()
             }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let count = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
-            guard count > 0 else { continue }
-            let start = samples.count
-            samples.append(contentsOf: repeatElement(0, count: count))
-            let status: OSStatus = samples.withUnsafeMutableBytes { bytes in
-                guard let base = bytes.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
-                                                  destination: base.advanced(by: start * MemoryLayout<Float>.size))
+            guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+            let stamp = CMSampleBufferGetPresentationTimeStamp(buffer)
+            guard stamp.isNumeric, SampleBufferPCM.floats(buffer, into: &block) else {
+                reader.cancelReading()
+                throw Failure.mixdownFailed
             }
-            if status != kCMBlockBufferNoErr { samples.removeLast(count) }
-            if samples.count / 4096 != start / 4096 {
-                progress(min(1, Double(samples.count) / expected))
+            // A gap before a clip is silence. Appending buffers would move speech earlier.
+            let offset = Int(((Time(stamp) - range.start).seconds * listenRate).rounded())
+            SpeakerReadWindow.place(block, at: offset, into: &samples)
+            let end = min(offset + block.count, count)
+            if end - reported >= 4096 {
+                reported = end
+                progress(Double(end) / Double(count))
             }
         }
         guard reader.status == .completed else {
@@ -432,7 +433,7 @@ enum TimelineTranscriber {
     /// The recogniser's "no speech detected" (it reports silence as an error).
     static func isNoSpeech(_ error: Error) -> Bool {
         let e = error as NSError
-        return e.domain == "kAFAssistantErrorDomain" && (e.code == 1110 || e.code == 203)
+        return e.domain == "kAFAssistantErrorDomain" && e.code == 1110
     }
 
     /// The recogniser couldn't reach Apple's server (a URL error, or one underneath its own).
@@ -485,10 +486,16 @@ private final class RunningRecognition {
 
     func finish(_ answer: Result<[TranscribedWord], Error>) {
         lock.lock()
+        let response: Result<[TranscribedWord], Error>
+        if case .failure(let error) = answer, TimelineTranscriber.isNoSpeech(error), !pass.words.isEmpty {
+            response = .failure(TimelineTranscriber.Failure.recognitionFailed)
+        } else {
+            response = answer
+        }
         let continuation = waiting
         waiting = nil
         task = nil
         lock.unlock()
-        continuation?.resume(with: answer)
+        continuation?.resume(with: response)
     }
 }
