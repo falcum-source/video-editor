@@ -331,3 +331,106 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+
+## Colour grading, LUTs and scopes (Core: ColorGrade.swift, CubeLUT.swift, BuiltInLooks.swift, ColorScopes.swift, ColorEdits.swift; engine: Color/, EditorModel+Color.swift)
+
+`clip.color` (`ColorAdjustment`) keeps the basic correction and gains two parts (both decode from older files; a
+clip with neither still plays as a plain frame):
+```swift
+public var lut: LUTReference?         // the creative look; nil for none
+public var grade: ColorGrade          // .identity: nothing
+public var isBasicOnly: Bool          // no look and no grade
+```
+Order of drawing (after the clip's effects, before its masks), all on display colours (Rec. 709 encoded):
+1. Basic: exposure, contrast, saturation, temperature, tint (as before).
+2. Colour match (`grade.match`, from "Match to").
+3. Creative look (`lut`, mixed in by its intensity).
+4. Curves: luma curve, then red, green, blue curves, then hue vs saturation.
+5. Colour wheels: gain, then lift, then gamma.
+6. HSL secondary.
+
+The maths of 2–6 is in the core (`ColorAdjustment.applyGrade(_:lut:intensity:)`, tested on Linux); the engine's
+Metal kernels (`Color/ColorKernels.metal`) do the same on the graphics chip.
+
+### Looks (LUTs)
+```swift
+public struct LUTReference {           // Codable, Hashable
+    var id: String                     // "builtin.<BuiltInLook>" or an imported file's UUID string
+    var name: String                   // to show
+    var intensity: Double              // 0…1
+    var intensityKeyframes: [Keyframe] // source time; empty = not animated
+    func intensity(at sourceTime: Time) -> Double
+    static func builtIn(_: BuiltInLook, intensity: Double = 1) -> LUTReference
+    var builtInLook: BuiltInLook?; var importedID: UUID?
+}
+public enum BuiltInLook: CaseIterable { case tealOrange, warmFilm, coolNight, bleachBypass, vividGaming, blackAndWhite; var title: String }
+public struct CubeLUT { static func parse(_ text: String) throws -> CubeLUT; func cubeText() -> String; func apply(_:) }   // CubeLUTError: "Line 12: …"
+```
+Model (each one undo step on the selected clip):
+```swift
+model.builtInLooks: [LUTReference]                    // "Teal & orange", "Warm film", "Cool night", "Bleach bypass", "Vivid gaming", "Black & white"
+model.importedLUTs: [LUTLibrary.Imported]             // this project's .cube files: id, name, size, is3D, .reference
+model.importLUT(url:) async throws -> LUTReference    // from the Files picker (UTType "com.adobe.cube" or by extension .cube); error text is readable
+model.deleteImportedLUT(_ id: UUID) -> Bool           // false + model.message while a clip uses it
+model.setLUT(_ lut: LUTReference?, intensity: Double? = nil) -> Bool   // nil removes
+model.setLUTIntensity(_ value: Double) -> Bool         // keyframe-aware, at the playhead; wrap a slider in beginDrag/endDrag("Look intensity")
+model.setLUTIntensityKeyframing(_ on: Bool) -> Bool; model.removeLUTIntensityKeyframe()
+```
+Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
+keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
+
+### Grade
+```swift
+public struct ColorGrade {
+    var match: ColorMatch?             // "Match to"; strength 0…1
+    var curves: ColorCurves            // luma, red, green, blue: ToneCurve; hueVsSaturation: HueCurve
+    var lift, gamma, gain: ColorWheel  // red, green, blue, luma, each −1…1
+    var secondary: HSLSecondary?
+}
+ToneCurve(points: [CurvePoint(x, y)])  // 0…1 both; up to 16 points; monotone cubic; empty or the two corners = none
+HueCurve(points:)                      // x = hue in turns (0 red, 1/3 green, 2/3 blue; wraps), y = saturation ×0…2
+ColorWheel(hue: degrees, strength: 0…1, luma: −1…1)   // a puck position; wheel.puck reads it back
+HSLSecondary: hue, hueRange, hueSoftness (degrees); saturationLow/High/Softness, lumaLow/High/Softness (0…1);
+              invert; hueShift (−180…180), saturation (0…2), brightness (−1…1); showMask (picked part in colour, the rest grey)
+```
+Wheels per channel: x·(1 + gain), then + lift·(1 − x), then x^(2^−gamma). Model: `model.adjustGrade(_ name: = "Grade",
+_ change: (inout ColorGrade) -> Void) -> Bool` (wrap drags in beginDrag/endDrag), `model.resetGrade()`. Only the look's
+intensity can be keyframed.
+
+### Auto and Match to
+```swift
+model.autoColor() async -> Bool        // selected clip, at the playhead (else its middle): sets exposure and the gain/lift balance
+model.matchColor(to clipID: UUID, strength: Double = 1) async -> Bool   // Lab mean and spread of that clip's frame (as shown)
+model.removeColorMatch(); model.setColorMatchStrength(_:)
+```
+Auto measures the clip's own picture before its colour: exposure from the median (highlights never pushed past
+white), white balance from the brightest 2 % (gain), black balance from the darkest 2 % (lift). Core:
+`ColorAnalysis.auto(_:)`, `ColorAnalysis.match(source:reference:)`, `Project.applyAutoColor`, `setColorMatch`.
+
+### Scopes
+```swift
+model.showScopes(_ kinds: Set<ScopeKind>)   // .waveform, .parade, .vectorscope, .histogram; [] when the panel closes
+model.scopes: ScopeImages?                  // @Published; at most 10 a second while playing
+struct ScopeImages { waveform, parade, vectorscope, histogram: CGImage?; vectorscopeSide: Int; analysis: ScopeAnalysis; kinds; made }
+ScopeAnalysis.vectorTarget(SIMD3(r, g, b), side:) -> (x, y)   // where a colour's target box goes on the vectorscope
+```
+The pictures are light traces on a clear background (draw the panel's background and scale lines under them):
+waveform and parade are 256 columns × 128 levels (top 100 %), parade three of them side by side; vectorscope 128 ×
+128 with blue to the right and red up; histogram 256 × 100. The compositor hands each drawn preview frame to the
+scope tap; the tap shrinks it on the graphics chip to 256 wide and measures it on a background queue, skipping frames
+while busy, so playback never waits. Paused, opening the panel draws the frame on screen once more for it.
+
+### Suggested layout (like Lumetri; ChatGPT's side)
+A "Colour" inspector with collapsible sections, in the order of drawing:
+- **Basic**: Auto button, exposure, contrast, saturation, temperature, tint (the existing sliders), reset.
+- **Creative**: look picker (thumbnails of the built-in looks, the project's imported ones, "Import .cube…", "None"),
+  intensity slider with a keyframe button.
+- **Curves**: a square curve editor with tabs Luma / Red / Green / Blue (tap to add a point, drag, drag off to
+  remove), and a Hue vs Saturation strip below it.
+- **Colour wheels**: three wheels (Shadows = lift, Midtones = gamma, Highlights = gain), each with a brightness slider
+  beside it; double tap resets.
+- **HSL secondary**: an eyedropper or hue picker, range sliders for hue, saturation and luma with softness, a
+  "Show mask" switch, then hue shift, saturation and brightness.
+- **Match**: "Match to…" (pick a clip), strength, remove.
+- **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
+  or changes and `showScopes([])` when it closes).
