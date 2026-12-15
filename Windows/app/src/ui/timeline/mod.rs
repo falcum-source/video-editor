@@ -810,15 +810,16 @@ impl Timeline {
             let audio = draw::audio_index(editor.project(), row.track);
             // The buttons sit in the header's top part on tall tracks, centred on short ones.
             let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(band.shrink2(egui::vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.spacing_mut().item_spacing.x = 4.0;
-            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            child.label(egui::RichText::new(icon).size(theme::ICON_SIZE).color(theme::TEXT_DIM));
+            child.spacing_mut().item_spacing.x = 6.0;
             badge(&mut child, &track.name, draw::badge_colour(track.kind, audio));
+            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
+            child.label(egui::RichText::new(icon).size(theme::LABEL_SIZE).color(theme::TEXT_FAINT));
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let size = 18.0;
+                let size = 20.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
@@ -855,13 +856,13 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
 
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").
 fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) {
-    let font = egui::FontId::monospace(11.0);
+    let font = theme::bold(11.0);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
     job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
-    let size = egui::vec2(galley.size().x + 10.0, 17.0);
+    let size = egui::vec2((galley.size().x + 12.0).max(28.0), 19.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 2, colour);
+    widgets::gradient_rect(ui.painter(), rect, 4.0, colour.lerp_to_gamma(egui::Color32::WHITE, 0.12), colour.lerp_to_gamma(egui::Color32::BLACK, 0.12));
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
 }

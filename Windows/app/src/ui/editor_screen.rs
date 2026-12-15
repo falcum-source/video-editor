@@ -29,6 +29,13 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
 
+/// The room around each panel's card: 6 points between panels and along the window's sides (each side of a gap
+/// gives half).
+const LEFT_GAP: Margin = Margin { left: 6, right: 3, top: 3, bottom: 3 };
+const RIGHT_GAP: Margin = Margin { left: 3, right: 6, top: 3, bottom: 3 };
+const CENTRE_GAP: Margin = Margin { left: 3, right: 3, top: 3, bottom: 3 };
+const SEQUENCE_GAP: Margin = Margin { left: 6, right: 6, top: 3, bottom: 0 };
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftTab { Project, Effects }
 
@@ -183,12 +190,15 @@ impl EditorScreen {
         let pad = theme::PANEL_PAD;
 
         let state = self.menu_state();
-        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
+        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| {
                 // The project's name at the right first, then the menus in the room left of it.
                 let chosen = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.rename_field(ui);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| menu::bar(ui, &state)).inner
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        menu::app_mark(ui);
+                        menu::bar(ui, &state)
+                    }).inner
                 }).inner;
                 {
                     match chosen {
@@ -200,35 +210,37 @@ impl EditorScreen {
             });
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
-            .show_separator_line(true)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(8, 0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         let sequence = egui::TopBottomPanel::bottom(egui::Id::new(("editor-sequence", gen)))
             .resizable(true)
-            .show_separator_line(true)
+            .show_separator_line(false)
             .default_height(self.layout.timeline_height)
             .height_range(ranges.timeline.clone())
-            .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
+            .frame(widgets::panel_frame(SEQUENCE_GAP).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
             .show(ctx, |ui| self.sequence(ui, ctx, frames, waveforms));
+        widgets::round_off(ctx, sequence.response.rect - SEQUENCE_GAP);
         self.layout.timeline_height = sequence.response.rect.height();
 
         if self.layout.left_open {
             let left = egui::SidePanel::left(egui::Id::new(("editor-left", gen)))
                 .resizable(true)
-                .show_separator_line(true)
+                .show_separator_line(false)
                 .default_width(self.layout.left_width)
                 .width_range(ranges.left.clone())
-                .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
+                .frame(widgets::panel_frame(LEFT_GAP).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
                 .show(ctx, |ui| self.left_panel(ui, ctx));
+            widgets::round_off(ctx, left.response.rect - LEFT_GAP);
             self.layout.left_width = left.response.rect.width();
         }
         if self.layout.right_open {
             let right = egui::SidePanel::right(egui::Id::new(("editor-right", gen)))
                 .resizable(true)
-                .show_separator_line(true)
+                .show_separator_line(false)
                 .default_width(self.layout.right_width)
                 .width_range(ranges.right.clone())
-                .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
+                .frame(widgets::panel_frame(RIGHT_GAP).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
                 .show(ctx, |ui| {
                     use super::analysis_panels::Tab;
                     let active = match self.analysis.tab {
@@ -258,11 +270,12 @@ impl EditorScreen {
                         self.inspector.ui(ui, &mut self.editor, |ui, editor| analysis.clip_cards(ui, editor));
                     }
                 });
+            widgets::round_off(ctx, right.response.rect - RIGHT_GAP);
             self.layout.right_width = right.response.rect.width();
         }
         let title = format!("Program: {}", self.editor.project().name);
-        egui::CentralPanel::default()
-            .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
+        let centre = egui::CentralPanel::default()
+            .frame(widgets::panel_frame(CENTRE_GAP).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
             .show(ctx, |ui| {
                 let quality = &mut self.layout.preview_quality;
                 let stats = &mut self.layout.playback_stats;
@@ -303,6 +316,7 @@ impl EditorScreen {
                 }
                 ui.advance_cursor_after_rect(rect);
             });
+        widgets::round_off(ctx, centre.response.rect - CENTRE_GAP);
 
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
@@ -367,12 +381,10 @@ impl EditorScreen {
     /// The sequence panel: its toolbar (tab, tools, edits, zoom, Export) and the timeline.
     fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let full = ui.max_rect();
-        let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, full.min.y),
-            egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, widgets::HEADER_HEIGHT));
-        ui.painter().rect_filled(strip, 0, theme::BG);
+        widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
-            ui.add_space(-(theme::PANEL_PAD as f32));
+            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
             ui.spacing_mut().item_spacing.x = 0.0;
             let timeline = self.editor.timeline_names().pop().unwrap_or_default();
             widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
@@ -383,7 +395,7 @@ impl EditorScreen {
                 if widgets::tool_toggle(ui, tool.icon(), &label, self.timeline.tool == tool).clicked() { self.timeline.tool = tool; }
             }
             ui.add_space(2.0);
-            ui.separator();
+            widgets::tool_divider(ui);
             let mut pressed = None;
             let tools: [(Action, &str, Option<egui::Color32>); 6] = [
                 (Action::Import, icons::SQUARE_PLUS, None), (Action::AddTitle, icons::TYPE, None), (Action::Split, icons::SCISSORS, None),
@@ -414,11 +426,11 @@ impl EditorScreen {
                 let export = widgets::flat_tool(ui, icons::SHARE, "Export", &shortcuts::tip("Export the video", Action::Export), !empty, true, Some(theme::ACCENT))
                     .on_disabled_hover_text("Put something on the timeline to export it");
                 if export.clicked() { pressed = Some(Action::Export); }
-                ui.separator();
+                widgets::tool_divider(ui);
                 let on = self.timeline.key_lines;
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
-                ui.separator();
+                widgets::tool_divider(ui);
                 for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
                     let label = shortcuts::tip(action.title(), action);
                     if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
@@ -428,7 +440,6 @@ impl EditorScreen {
             });
             pressed
         });
-        ui.painter().hline(strip.x_range(), row.response.rect.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         if let Some(a) = row.inner { if self.can(a) { self.run(a, ctx); } }
         super::nesting::sequence_breadcrumb(ui, &mut self.editor);
         // The timeline reaches the panel's sides.

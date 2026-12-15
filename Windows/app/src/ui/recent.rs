@@ -56,7 +56,7 @@ pub fn card_colour(folder: &Path) -> Color32 {
     let text = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let hash = text.bytes().fold(2166136261_u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     let hue = (hash % 360) as f32 / 360.0;
-    egui::ecolor::Hsva::new(hue, 0.45, 0.42, 1.0).into()
+    egui::ecolor::Hsva::new(hue, 0.62, 0.26, 1.0).into()
 }
 
 /// Up to two letters for the card: the first of each of the first two words.
@@ -65,12 +65,27 @@ pub fn initials(name: &str) -> String {
     if letters.is_empty() { "?".into() } else { letters.to_uppercase() }
 }
 
-/// Draws the project's card in `rect`.
+/// Draws the project's picture in `rect`: its colour, shaded from a lighter top corner, faint film-strip holes along
+/// the top and bottom, and its initials large in the middle. Rounded at the top, to sit at the top of a card.
 pub fn paint_card(painter: &egui::Painter, rect: Rect, folder: &Path, name: &str, broken: bool) {
     let fill = if broken { Color32::from_rgb(70, 40, 44) } else { card_colour(folder) };
-    painter.rect_filled(rect, 3, fill);
-    painter.rect_filled(Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - rect.height() * 0.35), rect.max), 3, Color32::from_black_alpha(60));
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, initials(name), egui::FontId::proportional(14.0), Color32::from_white_alpha(230));
+    let r = crate::ui::theme::PANEL_RADIUS as f32;
+    let corners = egui::epaint::CornerRadiusF32 { nw: r, ne: r, sw: 0.0, se: 0.0 };
+    // Lighter at the top, deep at the bottom.
+    crate::ui::widgets::gradient_rect_corners(painter, rect, corners, fill.lerp_to_gamma(Color32::WHITE, 0.06), fill.lerp_to_gamma(Color32::BLACK, 0.55));
+    let clip = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    // Film-strip holes.
+    let hole = egui::vec2(8.0, 5.0);
+    let mut x = rect.min.x + 8.0;
+    while x + hole.x < rect.max.x - 4.0 {
+        for y in [rect.min.y + 6.0, rect.max.y - 6.0 - hole.y] {
+            clip.rect_filled(Rect::from_min_size(egui::pos2(x, y), hole), 1.5, Color32::from_black_alpha(70));
+        }
+        x += 16.0;
+    }
+    let size = (rect.height() * 0.32).clamp(12.0, 40.0);
+    clip.text(rect.center() + egui::vec2(1.0, 2.0), egui::Align2::CENTER_CENTER, initials(name), crate::ui::theme::bold(size), Color32::from_black_alpha(90));
+    clip.text(rect.center(), egui::Align2::CENTER_CENTER, initials(name), crate::ui::theme::bold(size), Color32::from_white_alpha(235));
 }
 
 /// Opens Explorer on the project's folder with its project file selected.

@@ -1,58 +1,82 @@
 //! The look: the iPad app's colours (a deep navy background, navy panels, a light blue accent, amber for markers,
-//! transitions and fades), laid out the way desktop editors are: dense, small controls, panels edge to edge with
-//! 1-pixel lines between them, small corner radii. Dark only. Every size the screens use is here, so they agree. Also the fonts: Segoe UI and Cascadia Mono on
-//! Windows, and the Lucide line icons (bundled, `assets/fonts/lucide.ttf`, ISC licence beside it).
+//! transitions and fades), laid out the way desktop editors are: dense, small controls, the panels rounded navy
+//! cards on a darker background with a small gap between them, hairline edges, soft shadows under popups. Dark only.
+//! Every colour and size the screens use is here, so they agree. Also the fonts: Segoe UI (semi-bold for headings)
+//! and Cascadia Mono on Windows, and the Lucide line icons (bundled, `assets/fonts/lucide.ttf`, ISC licence beside
+//! it).
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use std::sync::Arc;
 
+// MARK: Colours. Four navy layers, darkest at the back: the window (`BG`), the panels (`PANEL`), the strips along
+// their tops and cards inside them (`SURFACE`), and buttons and fields (`RAISED`). Each is a small step lighter,
+// so depth reads without heavy borders; 1-pixel hairlines (`LINE`) finish the edges.
+
 /// Behind everything, and the gaps between the panels.
-pub const BG: Color32 = Color32::from_rgb(15, 18, 24);
-/// The panels (cards).
-pub const PANEL: Color32 = Color32::from_rgb(23, 27, 36);
-/// Cards inside a panel, buttons.
-pub const RAISED: Color32 = Color32::from_rgb(30, 35, 46);
-pub const HOVER: Color32 = Color32::from_rgb(40, 46, 60);
-/// Borders and dividing lines.
-pub const LINE: Color32 = Color32::from_rgb(42, 48, 64);
-pub const TEXT: Color32 = Color32::from_rgb(228, 231, 238);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(150, 157, 171);
+pub const BG: Color32 = Color32::from_rgb(9, 11, 16);
+/// The panels (rounded cards on `BG`).
+pub const PANEL: Color32 = Color32::from_rgb(22, 26, 36);
+/// Panel tab strips, toolbars, track headers and cards inside a panel.
+pub const SURFACE: Color32 = Color32::from_rgb(28, 33, 45);
+/// Buttons, fields, chips.
+pub const RAISED: Color32 = Color32::from_rgb(35, 41, 56);
+pub const HOVER: Color32 = Color32::from_rgb(45, 53, 71);
+/// Held down.
+pub const PRESSED: Color32 = Color32::from_rgb(54, 64, 86);
+/// Borders and dividing lines (hairlines).
+pub const LINE: Color32 = Color32::from_rgb(38, 45, 61);
+/// A brighter edge: around fields and on hover.
+pub const LINE_STRONG: Color32 = Color32::from_rgb(58, 68, 90);
+pub const TEXT: Color32 = Color32::from_rgb(230, 234, 242);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(146, 156, 175);
+/// Least important words: hints, units, placeholders.
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(98, 108, 128);
 /// Active tabs, highlighted values, timecodes.
 pub const ACCENT: Color32 = Color32::from_rgb(140, 200, 255);
 /// A filled accent button (dark text on it).
 pub const ACCENT_FILL: Color32 = Color32::from_rgb(168, 212, 255);
 /// The fill of something chosen or highlighted.
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(31, 58, 92);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(28, 54, 88);
+/// A stronger accent fill: sliders' filled part, a pressed chosen tool.
+pub const ACCENT_MID: Color32 = Color32::from_rgb(84, 150, 220);
 pub const AMBER: Color32 = Color32::from_rgb(245, 181, 68);
 pub const DANGER: Color32 = Color32::from_rgb(240, 96, 86);
-pub const PLAYHEAD: Color32 = Color32::from_rgb(77, 163, 240);
+pub const PLAYHEAD: Color32 = Color32::from_rgb(92, 172, 246);
 /// The black around the picture.
-pub const MONITOR: Color32 = Color32::from_rgb(10, 12, 16);
-pub const CLEAR: [f32; 4] = [15.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0, 1.0];
+pub const MONITOR: Color32 = Color32::from_rgb(6, 8, 11);
+pub const CLEAR: [f32; 4] = [9.0 / 255.0, 11.0 / 255.0, 16.0 / 255.0, 1.0];
 
 // MARK: Sizes (points). A mouse, not a finger: the iPad's 44-point rule doesn't apply on Windows.
+// Type scale: 11 small print, 12 labels and controls, 13 body, 15 headings.
 
 /// Body text.
 pub const TEXT_SIZE: f32 = 12.5;
+/// Labels beside values, buttons in dense rows.
+pub const LABEL_SIZE: f32 = 12.0;
 /// Small print: hints, details, ruler labels.
 pub const SMALL_SIZE: f32 = 11.0;
 /// Headings in dialogs and the start page.
 pub const HEADING_SIZE: f32 = 15.0;
 /// Icons inside buttons.
-pub const ICON_SIZE: f32 = 13.5;
+pub const ICON_SIZE: f32 = 14.0;
 /// Buttons, fields and list rows.
-pub const CONTROL: f32 = 22.0;
+pub const CONTROL: f32 = 24.0;
 /// A row of tools (toolbars) and list rows that hold buttons.
-pub const ROW: f32 = 24.0;
+pub const ROW: f32 = 26.0;
 /// The tab strip at the top of each panel.
-pub const TAB_HEIGHT: f32 = 26.0;
-/// The menu bar and the status bar.
-pub const MENU_HEIGHT: f32 = 24.0;
-pub const STATUS_HEIGHT: f32 = 22.0;
-/// Corner radius of buttons, fields and cards.
-pub const RADIUS: u8 = 3;
+pub const TAB_HEIGHT: f32 = 32.0;
+/// The menu bar (with the app's mark) and the status bar.
+pub const MENU_HEIGHT: f32 = 34.0;
+pub const STATUS_HEIGHT: f32 = 24.0;
+/// Corner radius of buttons, fields and chips.
+pub const RADIUS: u8 = 5;
+/// Corner radius of panels, cards, popups and windows.
+pub const PANEL_RADIUS: u8 = 8;
 /// Room inside a panel, at its sides.
-pub const PANEL_PAD: i8 = 6;
+pub const PANEL_PAD: i8 = 8;
+
+/// The font for timecodes and numbers that change while they are read (every digit the same width).
+pub fn timecode(size: f32) -> FontId { FontId::monospace(size) }
 
 /// The family of the semi-bold font (headings); the normal font where there is none.
 pub fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
@@ -68,61 +92,69 @@ pub fn apply(ctx: &egui::Context) {
         v.override_text_color = Some(TEXT);
         v.panel_fill = PANEL;
         v.window_fill = PANEL;
-        v.extreme_bg_color = BG;
-        v.faint_bg_color = RAISED;
+        v.extreme_bg_color = Color32::from_rgb(15, 18, 26);
+        v.faint_bg_color = SURFACE;
         v.code_bg_color = BG;
-        v.window_stroke = Stroke::new(1.0_f32, LINE);
-        v.window_corner_radius = CornerRadius::same(4);
-        v.menu_corner_radius = CornerRadius::same(3);
-        v.window_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) };
-        v.popup_shadow = egui::Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(110) };
+        v.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
+        v.window_corner_radius = CornerRadius::same(PANEL_RADIUS + 2);
+        v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
+        // Soft, wide shadows: popups and windows float above the panels.
+        v.window_shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(150) };
+        v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(140) };
         v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         v.hyperlink_color = ACCENT;
         v.slider_trailing_fill = true;
         v.handle_shape = egui::style::HandleShape::Circle;
+        v.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT);
+        v.striped = false;
+        v.indent_has_left_vline = false;
         let radius = CornerRadius::same(RADIUS);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = PANEL;
-        w.noninteractive.weak_bg_fill = PANEL;
+        w.noninteractive.weak_bg_fill = SURFACE;
         w.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
         w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
-        w.inactive.bg_fill = Color32::from_rgb(44, 52, 68);
+        // `bg_fill` is a slider's rail and a check box; `weak_bg_fill` a button's face.
+        w.inactive.bg_fill = Color32::from_rgb(46, 54, 72);
         w.inactive.weak_bg_fill = RAISED;
-        w.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
         w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        w.hovered.bg_fill = Color32::from_rgb(52, 60, 78);
+        w.hovered.bg_fill = Color32::from_rgb(54, 64, 86);
         w.hovered.weak_bg_fill = HOVER;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(70, 80, 102));
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
         w.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-        w.active.bg_fill = ACCENT_DIM;
-        w.active.weak_bg_fill = ACCENT_DIM;
+        w.hovered.expansion = 0.0;
+        w.active.bg_fill = PRESSED;
+        w.active.weak_bg_fill = PRESSED;
         w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
         w.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+        w.active.expansion = 0.0;
         w.open.bg_fill = RAISED;
-        w.open.weak_bg_fill = RAISED;
+        w.open.weak_bg_fill = HOVER;
+        w.open.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
         for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
             state.corner_radius = radius;
         }
         // Chosen buttons, selected text and the filled part of sliders.
-        v.selection.bg_fill = Color32::from_rgb(84, 150, 220);
+        v.selection.bg_fill = ACCENT_MID;
         let s = &mut style.spacing;
-        s.item_spacing = egui::vec2(6.0, 3.0);
-        s.button_padding = egui::vec2(6.0, 2.0);
-        s.menu_margin = egui::Margin::symmetric(4, 4);
-        s.window_margin = egui::Margin::same(10);
-        s.interact_size = egui::vec2(36.0, 18.0);
-        s.icon_width = 12.0;
-        s.icon_width_inner = 6.0;
-        s.icon_spacing = 5.0;
+        s.item_spacing = egui::vec2(6.0, 4.0);
+        s.button_padding = egui::vec2(8.0, 3.0);
+        s.menu_margin = egui::Margin::same(6);
+        s.window_margin = egui::Margin::same(14);
+        s.interact_size = egui::vec2(36.0, 20.0);
+        s.icon_width = 13.0;
+        s.icon_width_inner = 7.0;
+        s.icon_spacing = 6.0;
         s.slider_width = 140.0;
-        s.slider_rail_height = 3.0;
+        s.slider_rail_height = 4.0;
         s.combo_height = 300.0;
         s.indent = 14.0;
-        s.scroll = egui::style::ScrollStyle::thin();
-        // Menus: items as wide as the longest, rows close together.
-        style.visuals.menu_corner_radius = CornerRadius::same(3);
+        s.menu_spacing = 2.0;
+        s.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 3.0, ..egui::style::ScrollStyle::thin() };
+        style.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Name("bold".into()))),
             (TextStyle::Body, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
             (TextStyle::Button, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
             (TextStyle::Small, FontId::new(SMALL_SIZE, FontFamily::Proportional)),
@@ -141,22 +173,25 @@ fn fonts() -> FontDefinitions {
         let list = f.families.entry(family).or_default();
         list.insert(1.min(list.len()), "lucide".into());
     }
-    let windows_fonts = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"));
+    // Windows' fonts. Elsewhere (screenshots taken on Linux) DESTINOVA_FONT_DIR may name a folder with Inter and
+    // JetBrains Mono, so the pictures show a regular and a medium weight as Windows does. Those copies must leave
+    // out the private-use code points, where the icons are.
+    let dirs: Vec<std::path::PathBuf> = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"))
+        .or_else(|| std::env::var_os("DESTINOVA_FONT_DIR").map(std::path::PathBuf::from)).into_iter().collect();
     let load = |names: &[&str]| -> Option<Vec<u8>> {
-        let dir = windows_fonts.as_ref()?;
-        names.iter().find_map(|n| std::fs::read(dir.join(n)).ok())
+        names.iter().find_map(|n| dirs.iter().find_map(|d| std::fs::read(d.join(n)).ok()))
     };
     let mut bold = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(data) = load(&["SegUIVar.ttf", "segoeui.ttf"]) {
+    if let Some(data) = load(&["SegUIVar.ttf", "segoeui.ttf", "Inter-Regular.otf"]) {
         f.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(data)));
         f.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
         bold.insert(0, "segoe".into());
     }
-    if let Some(data) = load(&["seguisb.ttf", "segoeuib.ttf"]) {
+    if let Some(data) = load(&["seguisb.ttf", "segoeuib.ttf", "Inter-Medium.otf"]) {
         f.font_data.insert("segoe-bold".into(), Arc::new(FontData::from_owned(data)));
         bold.insert(0, "segoe-bold".into());
     }
-    if let Some(data) = load(&["CascadiaMono.ttf", "consola.ttf"]) {
+    if let Some(data) = load(&["CascadiaMono.ttf", "consola.ttf", "JetBrainsMono-Regular.ttf"]) {
         f.font_data.insert("mono".into(), Arc::new(FontData::from_owned(data)));
         f.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
     }
