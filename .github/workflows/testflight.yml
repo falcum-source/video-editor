@@ -82,6 +82,8 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen
+          # A branch from before the tests existed still makes a project.
+          mkdir -p App/Tests App/UITests
           cd App
           # The bundle ID Apple knows the app by, when it isn't the one in project.yml.
           sed -i '' "s/com\.destinovacall\.editor/$BUNDLE_ID/g" project.yml

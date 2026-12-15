@@ -70,7 +70,8 @@ jobs:
         run: brew install xcodegen
       - name: Make the Xcode project
         if: steps.claim.outputs.won == 'true'
-        run: cd App && xcodegen generate
+        # A branch from before the tests existed still makes a project.
+        run: mkdir -p App/Tests App/UITests && cd App && xcodegen generate
       - name: Pick the newest iPhone simulator
         if: steps.claim.outputs.won == 'true'
         run: |

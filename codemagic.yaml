@@ -16,6 +16,8 @@ workflows:
         script: |
           set -euo pipefail
           brew install xcodegen
+          # A branch from before the tests existed still makes a project.
+          mkdir -p App/Tests App/UITests
           cd App && xcodegen generate
       - name: Build, then test in the simulator
         script: |
@@ -130,6 +132,8 @@ workflows:
         script: |
           set -euo pipefail
           brew install xcodegen
+          # A branch from before the tests existed still makes a project.
+          mkdir -p App/Tests App/UITests
           cd App
           sed -i '' "s/com\.destinovacall\.editor/$BUNDLE_ID/g" project.yml
           xcodegen generate
