@@ -116,7 +116,10 @@ pub fn is_simple(layers: &[LayerInput]) -> bool {
     if cards_on() || l.picture.as_ref().is_some_and(|f| f.card.is_some()) { return false; }
     let look = ClipLook::read(&l.clip);
     let transform = crate::render::keyframes::transform_at(&l.clip, l.time);
-    look.blend == BlendMode::Normal
+    // A look (effects, colour, masks) is drawn by the full-frame renderer: on the graphics card when there is one,
+    // at the playing size, instead of on the processor over the whole decoded picture.
+    crate::render::changes_nothing(&look)
+        && look.blend == BlendMode::Normal
         && transform.rotation.rem_euclid(360.0) == 0.0
         && transform.fit != FitMode::Original
         && !(look.keys.animates_placement() && look.shutter_angle(l.clip.source_time(l.time)) > 0.0)
@@ -289,19 +292,41 @@ enum Gpu {
 }
 
 impl Gpu {
-    /// The window's device, else one of its own, else none (also with DESTINOVA_RENDERER=cpu).
-    fn new() -> Gpu {
-        if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return Gpu::None; }
-        if let Some(state) = RENDER_STATE.get() {
-            if let Ok(r) = crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
-                return Gpu::Shared(r, state.clone());
-            }
+    /// The window's device, else one of its own, else none (also with DESTINOVA_RENDERER=cpu); and, when it isn't
+    /// the window's device, why not, in words for the readout.
+    fn new() -> (Gpu, Option<String>) {
+        if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) {
+            return (Gpu::None, Some("DESTINOVA_RENDERER=cpu".into()));
         }
+        let shared = match RENDER_STATE.get() {
+            Some(state) => match crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
+                Ok(r) => return (Gpu::Shared(r, state.clone()), None),
+                Err(e) => format!("the window's graphics device: {e}"),
+            },
+            None => "no window graphics device".into(),
+        };
         match crate::render::gpu::headless(false) {
-            Ok(r) => Gpu::Headless(r),
-            Err(_) => Gpu::None,
+            Ok(r) => (Gpu::Headless(r), Some(shared)),
+            Err(e) => (Gpu::None, Some(format!("{shared}; no other graphics card: {e}"))),
         }
     }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Gpu::Shared(..) => "graphics card",
+            Gpu::Headless(_) => "graphics card (own device, copied back)",
+            Gpu::None => "processor",
+        }
+    }
+}
+
+/// Which renderer drew the last full frame, how long it took, and why it isn't the window's graphics card if it
+/// isn't (for the playback readout).
+#[derive(Clone, Debug, Default)]
+pub struct RendererInfo {
+    pub name: &'static str,
+    pub why: Option<String>,
+    pub last: std::time::Duration,
 }
 
 /// A frame on the window's graphics card, registered with egui; freed when the last user lets go.
@@ -425,6 +450,7 @@ fn next_job(waiting: &mut Vec<Job>, drawn: impl Fn(&Key) -> bool) -> Option<Job>
 
 #[derive(Default)]
 struct Done {
+    renderer: Option<RendererInfo>,
     frames: HashMap<Key, Arc<Drawn>>,
     order: VecDeque<Key>,
 }
@@ -479,6 +505,9 @@ impl Program {
             .map(|(_, f)| f.clone())
     }
 
+    /// Which renderer drew the last frame, and how long it took (None before the first).
+    pub fn renderer(&self) -> Option<RendererInfo> { self.done.lock().renderer.clone() }
+
     /// Draws the frame for `key` when there is nothing more pressing (while playing, the frames just ahead of the
     /// playhead, so they are ready when it gets there).
     pub fn prepare(&mut self, key: Key, scene: impl FnOnce() -> Scene) {
@@ -494,7 +523,7 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
     let mut luts: Option<(PathBuf, Arc<LutLibrary>)> = None;
     let mut titles = Titles::default();
     // Made on the first frame, on this thread.
-    let mut gpu: Option<Gpu> = None;
+    let mut gpu: Option<(Gpu, Option<String>)> = None;
     let mut waiting: Vec<Job> = vec![];
     loop {
         if waiting.is_empty() {
@@ -509,8 +538,10 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
             luts = Some((job.scene.folder.clone(), Arc::new(LutLibrary::for_media_folder(&job.scene.folder))));
         }
         let Some((_, library)) = &luts else { continue };
-        let gpu = gpu.get_or_insert_with(|| if card { Gpu::new() } else { Gpu::None });
+        let (gpu, why) = gpu.get_or_insert_with(|| if card { Gpu::new() } else { (Gpu::None, Some("off".into())) });
+        let began = std::time::Instant::now();
         let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
+        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed() });
         {
             let mut d = done.lock();
             d.frames.insert(job.key, frame);
@@ -691,6 +722,72 @@ mod tests {
         assert_eq!(nearest(&map, 14).unwrap().width, 1);
         assert_eq!(nearest(&map, 16).unwrap().width, 2);
         assert_eq!(nearest(&map, 99).unwrap().width, 2);
+    }
+
+    /// How long a frame with an effect takes on each path, for finding where playback lags:
+    /// `cargo test --release -p destinova-studio effect_timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn effect_timings() {
+        use std::time::Instant;
+        let mut p = project();
+        p.settings.width = 1920;
+        p.settings.height = 1080;
+        let clip = &mut p.tracks[0].clips[0];
+        clip.effects.push(serde_json::json!({"kind": "gaussianBlur", "parameters": {"radius": {"value": 20, "keyframes": []}}}));
+        clip.color = serde_json::json!({"exposure": 0.5, "saturation": 1.3, "contrast": 1.1});
+        // A decoded 1920×1080 picture with some detail.
+        let rgba: Vec<u8> = (0..1920 * 1080).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 1920 % 255) as u8, 255] }).collect();
+        let frame = Arc::new(Frame { width: 1920, height: 1080, rgba, card: None, time: Time::ZERO });
+        let f = frame.clone();
+        let mut fetch = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+        let l = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch);
+        let luts = Arc::new(LutLibrary::new(None));
+        let time = |what: &str, n: u32, mut run: Box<dyn FnMut() + '_>| {
+            run();
+            let at = Instant::now();
+            for _ in 0..n { run(); }
+            eprintln!("{what}: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        };
+        if let Ok(g) = crate::render::gpu::headless(true) {
+            let mut gpu = Gpu::Headless(g);
+            let mut titles = Titles::default();
+            let mut plain = p.clone();
+            plain.tracks[0].clips[0].effects.clear();
+            plain.tracks[0].clips[0].color = serde_json::Value::Null;
+            let f = frame.clone();
+            let mut fetch = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+            let lp = build_layers(&plain, &Timeline::new(&plain), s(0.5), Path::new("media"), true, &mut fetch);
+            for (w, h, pr, layers, what) in [(64, 36, &plain, lp.clone(), "no effect"), (960, 540, &plain, lp, "no effect"), (64, 36, &p, l.clone(), "blur + colour")] {
+                let scene = Scene { project: Arc::new(pr.clone()), timeline: Arc::new(Timeline::new(pr)), folder: "media".into(),
+                    layers, canvas: Canvas { width: w, height: h, frame: p.settings.frame_rate.frame() }, time: s(0.5), read_back: false };
+                time(&format!("card, {what} ({w}×{h})"), 5, Box::new(|| { render(&scene, &luts, &mut titles, &mut gpu); }));
+            }
+        }
+        // While playing now: pictures decoded at the half size the frame is drawn at.
+        let half: Vec<u8> = (0..960 * 540).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 960 % 255) as u8, 255] }).collect();
+        let half = Arc::new(Frame { width: 960, height: 540, rgba: half, card: None, time: Time::ZERO });
+        let mut fetch_half = move |_: &Path, _: Time, _: MediaKind| Some(half.clone());
+        let lh = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch_half);
+        let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: lh, canvas: Canvas { width: 960, height: 540, frame: p.settings.frame_rate.frame() }, time: s(0.5), read_back: false };
+        time("playing: half-size picture, full frame on the processor (960×540)", 5, Box::new(|| { draw_cpu(&scene, &luts, &mut Titles::default()); }));
+        // The window's one-picture path: the look worker draws the look on the whole decoded picture.
+        time("look worker (1920×1080, processor)", 3, Box::new(|| {
+            let mut px = frame.rgba.clone();
+            crate::render::process_rgba(&mut px, 1920, 1080, &l[0].clip, s(0.5), (1920, 1080), 1.0, &luts);
+        }));
+        for (w, h) in [(960, 540), (1920, 1080)] {
+            let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+                layers: l.clone(), canvas: Canvas { width: w, height: h, frame: p.settings.frame_rate.frame() }, time: s(0.5),
+                read_back: false };
+            time(&format!("full frame on the processor ({w}×{h})"), 3, Box::new(|| { draw_cpu(&scene, &luts, &mut Titles::default()); }));
+            if let Ok(g) = crate::render::gpu::headless(true) {
+                let mut gpu = Gpu::Headless(g);
+                let mut titles = Titles::default();
+                time(&format!("full frame on the card, read back ({w}×{h})"), 10, Box::new(|| { render(&scene, &luts, &mut titles, &mut gpu); }));
+            }
+        }
     }
 
     #[test]
