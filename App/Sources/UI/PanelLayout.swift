@@ -12,6 +12,34 @@ struct PanelLayout {
         CGRect(x: (size.width - 156) / 2, y: size.height - 66, width: 156, height: 54)
     }
 
+    static func contentHeight(_ pane: EditorPane) -> CGFloat {
+        switch pane {
+        case .sequence: return 216 // Header, tools, ruler and 72 points of tracks.
+        case .program: return 136 // Header, transport and room for the picture.
+        default: return 44
+        }
+    }
+
+    private func balancedRows(_ requested: [CGFloat], groups: [[PanelDock]],
+                              in panels: PanelArrangement, available: CGFloat) -> [CGFloat] {
+        // Reserve room for every tab so choosing a different one doesn't move the dividers.
+        let minima: [CGFloat] = groups.map { row in
+            row.flatMap { panels.groups[$0] ?? [] }.map { pane in
+                Self.contentHeight(pane) + (panels.usesOriginalHeader(pane) ? 0 : 45)
+            }.max() ?? 0
+        }
+        let count = minima.filter { $0 > 0 }.count
+        if minima.reduce(0, +) > available {
+            // In a short multitasking window each panel can scroll to expose its controls.
+            return minima.map { $0 == 0 ? 0 : available / CGFloat(count) }
+        }
+        let surplus = zip(requested, minima).map { max(0, $0 - $1) }
+        let extra = surplus.reduce(0, +)
+        let deficit = zip(requested, minima).map { max(0, $1 - $0) }.reduce(0, +)
+        guard deficit > 0, extra > 0 else { return requested }
+        return zip(minima, surplus).map { $0 + $1 * max(0, 1 - deficit / extra) }
+    }
+
     func frames(_ panels: PanelArrangement, standardWidth: CGFloat? = nil) -> [PanelDock: CGRect] {
         let top = panels.columns
         let middle = panels.active(.middle) != nil
@@ -20,13 +48,18 @@ struct PanelLayout {
         let side = standardWidth ?? min(max(208, width * sideFraction), width / 3)
         let count = [!top.isEmpty, middle, bottom].filter { $0 }.count
         let available = max(0, size.height - 3 * CGFloat(max(0, count - 1)))
-        let height: CGFloat
+        var height: CGFloat
         if top.isEmpty { height = 0 }
         else if count == 3 { height = available * rowFraction * 0.8 }
         else if count == 2 { height = min(available, size.height * rowFraction) }
         else { height = available }
-        let centre = !middle ? 0 : (count == 3 ? available * 0.25 : (bottom ? available / 2 : available - height))
-        let lower = available - height - centre
+        var centre = !middle ? 0 : (count == 3 ? available * 0.25 : (bottom ? available / 2 : available - height))
+        var lower = available - height - centre
+        if count > 1, standardWidth == nil {
+            let rows = balancedRows([height, centre, lower], groups: [top, [.middle], [.bottom]],
+                                    in: panels, available: available)
+            (height, centre, lower) = (rows[0], rows[1], rows[2])
+        }
         var rects: [PanelDock: CGRect] = [:]
         if bottom {
             rects[.bottom] = CGRect(x: 0, y: timelineFirst ? 0 : size.height - lower, width: size.width, height: lower)
@@ -67,8 +100,14 @@ struct PanelLayout {
         for candidate in insertions(pane, in: initial, standardWidth: standardWidth) {
             guard let line = candidate.divider else { continue }
             let vertical = line.width == 4
-            let hit = line.insetBy(dx: vertical ? -22 : 0, dy: vertical ? 0 : -22)
-            if hit.contains(point) { return candidate }
+            if vertical {
+                if line.insetBy(dx: -22, dy: 0).contains(point) { return candidate }
+            } else {
+                // Reach into the preceding panel, leaving the full lower tab bar for grouping.
+                let nextHeader = rects.values.map(\.minY).filter { $0 >= line.minY }.min()
+                let end: CGFloat = line.minY == 0 ? 16 : (nextHeader ?? size.height)
+                if point.y >= end - 44 && point.y < end { return candidate }
+            }
         }
         for (dock, rect) in rects where rect.contains(point) {
             guard initial.dock(of: pane) != dock, let other = initial.active(dock) else { return nil }
@@ -93,7 +132,8 @@ struct PanelLayout {
         guard let first = columns.first, let row = rects[first] else { return [] }
         var plans: [Landing] = []
         let hasBottom = rects[.bottom] != nil
-        if !hasBottom || (rects[.middle] == nil && size.height >= 540) {
+        let onlyMiddle = initial.groups[.middle] == [pane]
+        if (!hasBottom && !onlyMiddle) || (hasBottom && rects[.middle] == nil && size.height >= 540) {
             let target: PanelDock = hasBottom ? .middle : .bottom
             var next = initial
             next.move(pane, to: target)

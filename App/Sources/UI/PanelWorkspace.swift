@@ -17,7 +17,7 @@ struct PanelWorkspace<Content: View>: View {
             // Track panels by identity so the player and timeline glide between slots.
             ForEach(EditorPane.allCases, id: \.self) { pane in
                 if let dock = arrangement.dock(of: pane), arrangement.active(dock) == pane, let rect = frames[dock] {
-                    panel(dock, pane: pane)
+                    panel(dock, pane: pane, height: rect.height)
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
@@ -33,15 +33,21 @@ struct PanelWorkspace<Content: View>: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: arrangement.groups)
     }
 
-    private func panel(_ dock: PanelDock, pane: EditorPane) -> some View {
+    private func panel(_ dock: PanelDock, pane: EditorPane, height: CGFloat) -> some View {
         let existing = arrangement.usesOriginalHeader(pane)
+        let minimum = PanelLayout.contentHeight(pane)
         return VStack(spacing: 0) {
             if !existing {
                 toolbar(dock, pane: pane)
                 Divider()
             }
-            content(pane)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if height - (existing ? 0 : 45) < minimum && minimum > 44 {
+                ScrollView {
+                    content(pane).frame(maxWidth: .infinity).frame(height: minimum)
+                }
+            } else {
+                content(pane).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .background(slate)
         .overlay(alignment: .topTrailing) {
