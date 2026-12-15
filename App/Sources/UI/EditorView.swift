@@ -102,8 +102,8 @@ struct EditorView: View {
                 }
             }
         }
-        .background(Color.black.ignoresSafeArea())
         .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
+        .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
                 MediaImportProgress(progress: model.galleryImport)
