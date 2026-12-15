@@ -73,7 +73,7 @@ final class TimelineClip: UIControl {
             path.close()
         }
         if diamonds.superlayer == nil {
-            diamonds.fillColor = UIColor.systemYellow.cgColor
+            diamonds.fillColor = UIColor(Studio.gold).cgColor
             diamonds.strokeColor = UIColor.black.cgColor
             layer.addSublayer(diamonds)
         }
@@ -105,11 +105,13 @@ final class TimelineClip: UIControl {
         linked = clip.linkID != nil
         accessibilityValue = linked ? "Linked" : nil
         isEnabled = !track.locked
-        backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
-        if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
+        backgroundColor = audioOnly
+            ? UIColor(red: 0.08, green: 0.34, blue: 0.32, alpha: 1)
+            : UIColor(red: 0.10, green: 0.29, blue: 0.46, alpha: 1)
+        if words != nil { backgroundColor = UIColor(red: 0.46, green: 0.26, blue: 0.56, alpha: 1) }
         alpha = track.hidden || track.locked ? 0.55 : 1
         layer.cornerRadius = 4
-        layer.borderColor = UIColor.white.cgColor
+        layer.borderColor = UIColor(Studio.gold).cgColor
         clipsToBounds = true
         setNeedsDisplay()
         guard model.isOpen, words == nil else { return }
@@ -144,7 +146,7 @@ final class TimelineClip: UIControl {
     }
 
     override func draw(_ rect: CGRect) {
-        let waveHeight: CGFloat = audioOnly ? 40 : (hasSound ? 16 : 0)
+        let waveHeight: CGFloat = audioOnly ? max(0, bounds.height - 18) : (hasSound ? 16 : 0)
         let width = bounds.width / max(1, ceil(bounds.width / 72))
         for (index, image) in images {
             image.draw(in: CGRect(x: CGFloat(index) * width, y: 18, width: width,
@@ -153,7 +155,7 @@ final class TimelineClip: UIControl {
         if let peaks, let context = UIGraphicsGetCurrentContext() {
             let half = waveHeight / 2
             let mid = bounds.height - half
-            context.setFillColor(UIColor.systemMint.cgColor)
+            context.setFillColor(UIColor(Studio.mint).cgColor)
             for column in peaks.low.indices {
                 let top = mid - half * CGFloat(peaks.high[column])
                 let bottom = mid - half * CGFloat(peaks.low[column])

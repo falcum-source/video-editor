@@ -3,28 +3,98 @@ import SwiftUI
 
 struct EffectBrowser: View {
     @ObservedObject var model: EditorModel
-    let clip: Clip
+    let clip: Clip?
     let revealControls: () -> Void
 
     var body: some View {
-        let kinds = EffectKind.allCases.sorted { $0 == .motionBlur && $1 != .motionBlur }
-        Text("Video effects").font(.headline)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 6)], spacing: 6) {
-            ForEach(kinds, id: \.self) { kind in
-                Button {
-                    model.player.pause()
-                    let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
-                    if added { revealControls() }
-                } label: {
-                    Label(kind.title, systemImage: "plus.circle")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Add \(kind.title)")
-                .accessibilityIdentifier("effect.add.\(kind.rawValue)")
+        StudioHeading("Video effects")
+        tile(.motionBlur)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5)], spacing: 5) {
+            ForEach(EffectKind.allCases.filter { $0 != .motionBlur && !EffectKind.gaming.contains($0) }, id: \.self) { kind in
+                tile(kind)
             }
         }
+        HStack(spacing: 5) {
+            Menu {
+                ForEach(EffectKind.gaming, id: \.self) { kind in
+                    Button(kind.title) { add(kind) }
+                }
+            } label: {
+                category("Gaming", icon: "gamecontroller")
+            }
+            .accessibilityLabel("Gaming")
+            Menu {
+                ForEach(EffectPreset.builtIn) { preset in
+                    Button(preset.name) {
+                        guard let clip, model.selection == clip.id else { return }
+                        model.player.pause()
+                        if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+                    }
+                }
+            } label: {
+                category("Presets", icon: "wand.and.stars")
+            }
+            .accessibilityLabel("Presets")
+        }
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
         Divider()
+    }
+
+    private func category(_ title: String, icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).foregroundStyle(Studio.sky)
+            Text(title).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Studio.muted)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 6)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(Studio.card, in: .rect(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Studio.line) }
+        .contentShape(Rectangle())
+    }
+
+    private func add(_ kind: EffectKind) {
+        guard let clip, model.selection == clip.id else { return }
+        model.player.pause()
+        let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
+        if added { revealControls() }
+    }
+
+    private func tile(_ kind: EffectKind) -> some View {
+        let (symbol, tint) = icon(kind)
+        let title = kind == .gaussianBlur ? "Gaussian blur" : kind.title
+        return Button {
+            add(kind)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
+                Text(title).multilineTextAlignment(.leading).minimumScaleFactor(0.9)
+                Spacer(minLength: 0)
+                Image(systemName: "plus").font(.caption2).foregroundStyle(Studio.muted)
+            }
+        }
+        .buttonStyle(StudioButton(emphasized: kind == .motionBlur))
+        .disabled(clip == nil)
+        .accessibilityLabel("Add \(title)")
+        .accessibilityIdentifier("effect.add.\(kind.rawValue)")
+    }
+
+    private func icon(_ kind: EffectKind) -> (String, Color) {
+        switch kind {
+        case .motionBlur: return ("wind", Studio.sky)
+        case .gaussianBlur: return ("drop", Studio.lilac)
+        case .directionalBlur: return ("line.diagonal", Studio.mint)
+        case .sharpen: return ("triangle", Studio.sky)
+        case .vignette: return ("circle.square", Studio.lilac)
+        case .glow: return ("sparkles", Studio.mint)
+        case .chromaKey: return ("key", Studio.sky)
+        case .filmGrain: return ("circle.dotted", Studio.lilac)
+        case .pixelate: return ("square.grid.2x2", Studio.mint)
+        default: return ("slider.horizontal.3", Studio.sky)
+        }
     }
 }
 
@@ -32,24 +102,27 @@ struct EffectStack: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
     @State private var destination: UUID?
+    @State private var expanded: UUID?
 
     var body: some View {
-        if !clip.effects.isEmpty {
-            Text("Applied effects").font(.headline)
-            ForEach(clip.effects) { effect in
-                card(effect)
+        ForEach(clip.effects) { effect in
+            card(effect)
+        }
+        .onChange(of: clip.effects.map(\.id), initial: true) { previous, current in
+            if previous == current {
+                expanded = current.last
+            } else if let added = current.last(where: { !previous.contains($0) }) {
+                expanded = added
+            } else if let expanded, !current.contains(expanded) {
+                self.expanded = nil
             }
-            Divider()
         }
     }
 
     private func card(_ effect: Effect) -> some View {
         let index = clip.effects.firstIndex { $0.id == effect.id } ?? 0
-        return VStack(spacing: 4) {
-            Text("\(index + 1). \(effect.kind.title)")
-                .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+        let folded = expanded != effect.id
+        return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if clip.effects.count > 1 {
                     Menu {
@@ -64,34 +137,54 @@ struct EffectStack: View {
                     .accessibilityLabel("Move \(effect.kind.title)")
                     .accessibilityHint("Drag onto another effect or choose a direction.")
                 }
-                Spacer(minLength: 0)
-                Toggle(effect.kind.title, isOn: Binding(
-                    get: { effect.enabled },
-                    set: { enabled in
-                        model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, enabled) }
-                    }
-                ))
-                .labelsHidden()
-                .frame(minHeight: 44)
+                Button {
+                    model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
+                } label: {
+                    Text("ƒx").italic().font(.callout)
+                        .foregroundStyle(effect.enabled ? Studio.sky : Studio.muted)
+                        .overlay { if !effect.enabled { Image(systemName: "line.diagonal") } }
+                        .frame(width: 44, height: 44)
+                }
                 .accessibilityLabel("\(effect.kind.title), effect \(index + 1)")
+                .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
+                Button {
+                    expanded = folded ? effect.id : nil
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: folded ? "chevron.right" : "chevron.down").font(.caption2)
+                        Text(effect.kind.title)
+                            .font(.caption.bold())
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(effect.kind.title)
+                .accessibilityValue(folded ? "Collapsed" : "Expanded")
                 Button(role: .destructive) {
                     model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }
                 } label: {
-                    Image(systemName: "trash").frame(width: 44, height: 44)
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Remove \(effect.kind.title)")
                 .accessibilityIdentifier("effect.remove.\(effect.kind.rawValue)")
             }
-            ForEach(effect.kind.parameters, id: \.key) { parameter in
-                EffectParameterSlider(model: model, player: model.player, clip: clip, effect: effect, parameter: parameter)
+            .buttonStyle(.plain)
+            .background(Studio.header)
+            if !folded {
+                ForEach(effect.kind.parameters, id: \.key) { parameter in
+                    Divider()
+                    EffectParameterSlider(model: model, player: model.player, clip: clip, effect: effect, parameter: parameter)
+                        .padding(.horizontal, 8)
+                }
             }
         }
-        .padding(6)
-        .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Studio.card)
+        .clipShape(.rect(cornerRadius: 6))
         .overlay {
-            if destination == effect.id {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
-            }
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(destination == effect.id ? Studio.sky : Studio.line)
+                .allowsHitTesting(false)
         }
         .dropDestination(for: String.self) { items, _ in
             guard items.count == 1, let id = UUID(uuidString: items[0]) else { return false }
@@ -124,6 +217,7 @@ private struct EffectParameterSlider: View {
         let outside = animated && !(clip.start...clip.end).contains(playhead)
         let source = clip.sourceTime(at: player.time)
         let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
+        let choices = effect.kind.options(parameter.key)
         let current = effect.value(parameter.key, at: source)
         let value = isQuality ? current.rounded() : current
         let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
@@ -132,7 +226,7 @@ private struct EffectParameterSlider: View {
             HStack {
                 Text(parameter.title)
                 Spacer(minLength: 0)
-                Text(label).foregroundStyle(Color.accentColor)
+                if choices == nil { Text(label).foregroundStyle(Studio.sky) }
                 Button { setValue(parameter.defaultValue) } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                 }
@@ -142,14 +236,31 @@ private struct EffectParameterSlider: View {
             if isQuality {
                 Text(qualityHint(value)).font(.caption).foregroundStyle(.secondary)
             }
-            slider(binding, stepped: isQuality)
-                .frame(minHeight: 44)
-                .disabled(outside)
+            if let choices {
+                Picker(parameter.title, selection: Binding(
+                    get: { Int(value.rounded()) },
+                    set: { player.pause(); setValue(Double($0)) }
+                )) {
+                    ForEach(choices.indices, id: \.self) { index in
+                        Text(choices[index]).tag(index)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel(parameter.title)
-                .accessibilityValue(label)
-                .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
+                .disabled(outside)
+            } else {
+                slider(binding, stepped: isQuality)
+                    .frame(minHeight: 44)
+                    .disabled(outside)
+                    .accessibilityLabel(parameter.title)
+                    .accessibilityValue(label)
+                    .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
+            }
             EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
+        .font(.caption.monospacedDigit())
         .onDisappear { edit(false) }
     }
 
