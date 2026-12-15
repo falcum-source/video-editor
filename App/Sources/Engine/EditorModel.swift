@@ -22,6 +22,12 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isImporting = false
     /// Something to tell the user (an import that failed…). The interface shows it and sets it back to nil.
     @Published var message: String? = nil
+    /// A voice-over is being recorded (`startVoiceOver`).
+    @Published private(set) var isRecordingVoiceOver = false
+    /// How loud the microphone is while recording a voice-over, 0…1, about 20 times a second.
+    @Published private(set) var voiceOverLevel: Float = 0
+    /// Records voice-overs; see EditorModel+VoiceOver.swift.
+    let voiceOver = VoiceOverRecorder()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -61,7 +67,7 @@ final class EditorModel: ObservableObject {
     private var wasSaved: Bool
     /// Deleted while this model was still at work (an import can go on long after its screen is gone): nothing
     /// may bring the project back.
-    private var isGone: Bool { wasSaved && saved == nil }
+    var isGone: Bool { wasSaved && saved == nil }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
     /// How many imports are going on (one from the photo picker and one from the Files app can overlap).
@@ -70,6 +76,9 @@ final class EditorModel: ObservableObject {
     }
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over.
     private var waitingMedia: [[MediaItem]] = []
+
+    /// A drag is going on (between `beginDrag` and its end).
+    var isDragging: Bool { dragStart != nil }
 
     init(project: Project, store: ProjectStore = .shared) {
         self.store = store
@@ -83,6 +92,15 @@ final class EditorModel: ObservableObject {
         history = History(project)
         // A project the store doesn't have yet is written by the first save.
         wasSaved = store.projects.contains { $0.id == project.id }
+        voiceOver.onChange = { [weak self] recording, level in
+            guard let self else { return }
+            if self.isRecordingVoiceOver != recording { self.isRecordingVoiceOver = recording }
+            // Set on every reading, even an unchanged one: screens read `voiceOverElapsed` when this changes.
+            self.voiceOverLevel = level
+        }
+        voiceOver.onStoppedByItself = { [weak self] in
+            Task { @MainActor in self?.stopVoiceOver() }
+        }
     }
 
     /// Opens the project's media and gives the player its timeline. Safe to call twice: a later call waits for the
@@ -105,6 +123,8 @@ final class EditorModel: ObservableObject {
     func close() {
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
+        // A voice-over going on is kept, as if stopped.
+        if voiceOver.isRecording { Task { @MainActor in self.stopVoiceOver() } }
         player.pause()
         saveNow()
     }
@@ -453,7 +473,7 @@ final class EditorModel: ObservableObject {
             && t.x.isFinite && t.y.isFinite && t.scale.isFinite && t.rotation.isFinite
     }
 
-    private static func isOutOfSpace(_ error: Error) -> Bool {
+    static func isOutOfSpace(_ error: Error) -> Bool {
         (error as? CocoaError)?.code == .fileWriteOutOfSpace
     }
 
