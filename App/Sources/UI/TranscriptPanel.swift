@@ -15,7 +15,8 @@ struct TranscriptPanel: View {
     @State private var cleanup = false
     @State private var censor = false
     @State private var changedCensoredAudio = false
-    @State private var confirmReplacement = false
+    @State private var confirmReplacement: TranscriptRequest?
+    @State private var starting = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
     @State private var documentInput: Input?
@@ -83,6 +84,7 @@ struct TranscriptPanel: View {
                     if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
                 }
             }
+            .disabled(starting && !progress.isRunning)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(red: 0.106, green: 0.118, blue: 0.149))
@@ -90,7 +92,7 @@ struct TranscriptPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(progress.isRunning)
+                    Button("Close") { dismiss() }.disabled(starting || progress.isRunning)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -118,9 +120,10 @@ struct TranscriptPanel: View {
                 }
             }
         }
-        .confirmationDialog("Replace this transcript and its corrections?", isPresented: $confirmReplacement,
-                            titleVisibility: .visible) {
-            Button("Transcribe again", role: .destructive, action: transcribe)
+        .confirmationDialog("Replace this transcript and its corrections?", isPresented: Binding(
+            get: { confirmReplacement != nil }, set: { if !$0 { confirmReplacement = nil } }
+        ), titleVisibility: .visible, presenting: confirmReplacement) { request in
+            Button("Transcribe again", role: .destructive) { transcribe(request) }
         }
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
@@ -135,7 +138,7 @@ struct TranscriptPanel: View {
             let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
             Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
         }
-        .interactiveDismissDisabled(progress.isRunning)
+        .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
         .onChange(of: store.all) { old, new in
@@ -209,7 +212,10 @@ struct TranscriptPanel: View {
                 if canListen {
                     let exists = source.flatMap { store.all[$0] } != nil
                     Button(exists ? "Retranscribe" : "Transcribe") {
-                        if exists { confirmReplacement = true } else { transcribe() }
+                        guard !starting, !checkingLanguages, languageProblem == nil,
+                              let locale = speechLanguage?.locale else { return }
+                        let request = model.transcriptRequest(source: source, locale: locale, localOnly: localOnly)
+                        if request.replacesWords { confirmReplacement = request } else { transcribe(request) }
                     }
                     .padding(.horizontal, 8)
                     .frame(minWidth: 44, minHeight: 44)
@@ -220,6 +226,11 @@ struct TranscriptPanel: View {
             .lineLimit(1)
             if canListen {
                 speechOptions
+                if !localOnly {
+                    Text(source == nil ? "Apple may process full source files, including trimmed portions and muted tracks."
+                                       : "Apple may process the full recording, including parts outside the timeline.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let languageProblem {
                     Text(languageProblem).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -294,16 +305,15 @@ struct TranscriptPanel: View {
         }
     }
 
-    private func transcribe() {
-        guard !checkingLanguages, languageProblem == nil, let locale = speechLanguage?.locale else { return }
+    private func transcribe(_ request: TranscriptRequest) {
+        guard !starting, !progress.isRunning, !checkingLanguages, languageProblem == nil,
+              request.source == source, request.locale == speechLanguage?.locale else { return }
+        starting = true
         model.player.pause()
         error = nil
         Task { @MainActor in
-            if let source {
-                await model.transcribe(mediaID: source, locale: locale)
-            } else {
-                await model.transcribeTimeline(locale: locale)
-            }
+            defer { starting = false }
+            await model.transcribe(request)
             showError()
         }
     }

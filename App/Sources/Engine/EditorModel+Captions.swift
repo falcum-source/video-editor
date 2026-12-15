@@ -48,7 +48,10 @@ extension EditorModel {
             }
             // A second try (everything) has the bar's second half.
             let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
-            let job = Task { try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly) { report(from + part * $0) } }
+            let job = Task {
+                try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly,
+                                                      watchPrivacy: true) { report(from + part * $0) }
+            }
             progress.attach(job)
             do {
                 let outcome = try await job.value

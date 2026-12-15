@@ -75,6 +75,8 @@ struct AutoCaptionSheet: View {
         let tracks: [Track]
         let warning: String?
         let files: [UUID: Transcript]?
+        let localOnly: Bool
+        let listening: CaptionAudioChoice
 
         var summary: String {
             var parts: [String] = []
@@ -303,15 +305,15 @@ struct AutoCaptionSheet: View {
             Toggle(isOn: $onDeviceOnly) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("On-device only")
-                    if !onDeviceOnly {
-                        Text("Apple may process speech online.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text(onDeviceOnly ? "Shared with Transcript" : "Apple may process speech online. Also applies to Transcript.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .toggleStyle(.switch).controlSize(.small)
             .padding(.horizontal, 10).frame(minHeight: 44)
             .accessibilityIdentifier("captions.onDeviceOnly")
-            .accessibilityHint("When off, Apple may process speech on its servers.")
+            .accessibilityHint("Also changes Transcript. When off, Apple may process speech on its servers.")
         }
         if detecting {
             let pending = pendingRecordings
@@ -587,7 +589,8 @@ struct AutoCaptionSheet: View {
             return
         }
         let checked = GenerationReview(project: model.project, tracks: visible, warning: warning,
-                                       files: saved ? model.transcripts.all : nil)
+                                       files: saved ? model.transcripts.all : nil,
+                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen)
         if !visible.isEmpty || warning != nil { review = checked }
         else { submit(checked) }
     }
@@ -609,7 +612,7 @@ struct AutoCaptionSheet: View {
             }
         }
         let locale = Locale(identifier: language)
-        let localOnly = privateSpeech
+        let localOnly = checked.localOnly || privateSpeech || CaptionSpeechPrivacy.localOnly()
         error = nil
         cancelling = false
         let style = self.style
@@ -631,7 +634,7 @@ struct AutoCaptionSheet: View {
         }
         switch source {
         case .audio:
-            if case .tracks(let ids) = listen {
+            if case .tracks(let ids) = checked.listening {
                 let available = Set(model.captionAudioSources.map(\.id))
                 guard !ids.isEmpty && ids.allSatisfy(available.contains) else {
                     error = "An audio track changed. Choose what to listen to again."
@@ -641,7 +644,7 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             Task { @MainActor in
-                let added = await model.generateCaptions(locale: locale, style: style, listenTo: listen,
+                let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
                                                          onDeviceOnly: localOnly, hiding: previous)
                 finish(added)
             }

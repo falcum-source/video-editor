@@ -27,28 +27,37 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func transcribe(mediaID: UUID, locale: Locale = .current) async -> Bool {
-        await transcribeAll([mediaID], locale: locale)
+        await transcribe(transcriptRequest(source: mediaID, locale: locale))
     }
 
     /// Transcribes every file on the timeline that has no transcript yet, one after the other, on one bar.
     @MainActor
     @discardableResult
     func transcribeTimeline(locale: Locale = .current) async -> Bool {
-        let ids = untranscribedMedia
-        guard !ids.isEmpty else { return true }
-        return await transcribeAll(ids, locale: locale)
+        await transcribe(transcriptRequest(source: nil, locale: locale))
     }
 
     /// Stops transcribing; the files already done keep their transcripts.
     func cancelTranscription() { transcriptProgress.cancel() }
 
     @MainActor
-    private func transcribeAll(_ ids: [UUID], locale: Locale) async -> Bool {
+    func transcriptRequest(source: UUID?, locale: Locale, localOnly: Bool = false) -> TranscriptRequest {
+        TranscriptRequest(source: source, locale: locale, localOnly: localOnly || CaptionSpeechPrivacy.localOnly(),
+                          project: project, files: transcripts.all, streams: transcripts.sourceStreams)
+    }
+
+    @MainActor
+    @discardableResult
+    func transcribe(_ request: TranscriptRequest) async -> Bool {
+        let ids = request.ids
+        guard !ids.isEmpty else { return true }
+        func current(_ id: UUID) -> Bool {
+            request.matches(id, in: project, transcript: transcripts.transcript(id), streams: transcripts.sourceStreams(id))
+        }
+        let changed = "The recording or transcript changed. Check the source and try again."
+        guard ids.allSatisfy(current) else { message = changed; return false }
         let progress = transcriptProgress
         guard progress.begin() else { return false }
-        let localOnly = CaptionSpeechPrivacy.localOnly()
-        let original = transcripts.all
-        let routes = Dictionary(uniqueKeysWithValues: Set(ids).map { ($0, transcripts.sourceStreams($0) ?? []) })
         defer { progress.end() }
         guard await TimelineTranscriber.requestPermission() else {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
@@ -60,6 +69,9 @@ extension EditorModel {
         var made = 0
         for (k, id) in ids.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            guard current(id) else { message = changed; return false }
+            do { try transcripts.checkCurrent([id]) }
+            catch { message = error.localizedDescription; return false }
             guard let item = rootProject.mediaItem(id), item.kind == .video || item.kind == .audio, item.hasAudio,
                   let entry = library.entry(id),
                   entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
@@ -68,12 +80,13 @@ extension EditorModel {
             }
             let share = 1 / Double(ids.count), done = Double(k) * share
             // A game recording's microphone alone where the file has one (AudioStreams.swift), else all its sound.
-            let recorded = routes[id] ?? []
+            let recorded = request.savedStreams(id)
             let voice = recorded.isEmpty ? item.likelyVoiceStreams : recorded
             let indices = voice.isEmpty ? Array(entry.streams.indices) : voice
             let job = Task {
-                try await MediaTranscriber.listen(entry, locale: locale, streams: indices,
-                                                  onDeviceOnly: localOnly || !recorded.isEmpty || CaptionSpeechPrivacy.localOnly()) {
+                let local = request.requiresDevice(id, currentPreference: CaptionSpeechPrivacy.localOnly())
+                return try await MediaTranscriber.listen(entry, locale: request.locale, streams: indices,
+                                                         onDeviceOnly: local, watchPrivacy: true) {
                     report(done + share * $0)
                 }
             }
@@ -83,8 +96,7 @@ extension EditorModel {
                     try await job.value
                 } onCancel: { job.cancel() }
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard transcripts.transcript(id) == original[id], (transcripts.sourceStreams(id) ?? []) == recorded,
-                      rootProject.mediaItem(id)?.fileName == item.fileName else {
+                guard current(id) else {
                     message = "The recording or transcript changed. Nothing was replaced for this file."
                     return false
                 }

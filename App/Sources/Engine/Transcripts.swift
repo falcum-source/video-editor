@@ -177,7 +177,7 @@ enum MediaTranscriber {
     }
 
     static func listen(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil, onDeviceOnly: Bool,
-                       progress: @escaping (Double) -> Void) async throws -> TimelineTranscriber.Outcome {
+                       watchPrivacy: Bool = false, progress: @escaping (Double) -> Void) async throws -> TimelineTranscriber.Outcome {
         let all = entry.streams
         let indices = streams ?? Array(all.indices)
         guard !indices.isEmpty, indices.allSatisfy(all.indices.contains), Set(indices).count == indices.count
@@ -202,7 +202,7 @@ enum MediaTranscriber {
         let built = BuiltTimeline(composition: composition, videoComposition: AVMutableVideoComposition(),
                                   audioMix: AVMutableAudioMix(), duration: Time(range.end))
         let outcome = try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly,
-                                                           progress: progress)
+                                                           watchPrivacy: watchPrivacy, progress: progress)
         if let failure = TimelineTranscriber.explain(outcome) { throw failure }
         return outcome
     }
