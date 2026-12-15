@@ -141,6 +141,8 @@ pub struct Timeline {
     pub asks: Vec<Action>,
     /// Where the Source monitor's clips go, and which tracks Lift and Extract take from (the headers' toggles).
     pub targets: super::source_monitor::Targets,
+    /// Folded tracks and the armed sound track (track_headers.rs).
+    pub header_state: super::track_headers::HeaderState,
     /// A clip was double-clicked: its Effect Controls should show.
     pub wants_controls: bool,
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
@@ -160,7 +162,7 @@ impl Default for Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
+            last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
@@ -613,6 +615,7 @@ impl Timeline {
             Drag::Box(b) => b.update(editor, rows, at, pos.y - areas.tracks.min.y + self.scroll_y),
             Drag::Resize { track, from, y } => {
                 self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
+                self.header_state.resized(*track);
             }
             Drag::Nothing => {}
         }
@@ -835,24 +838,8 @@ impl Timeline {
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
-                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
-                let collapsed = self.heights.get(&id).is_some_and(|h| *h <= geometry::MIN_ROW);
-                if widgets::menu_check(ui, "Collapse track", "", collapsed) {
-                    if collapsed { self.heights.remove(&id); } else { self.heights.insert(id, geometry::MIN_ROW); }
-                }
-                ui.menu_button("Track colour", |ui| {
-                    let current = track.extra.get("color").and_then(|v| v.as_str()).unwrap_or("");
-                    for (name, hex) in draw::TRACK_COLOURS {
-                        if widgets::menu_check(ui, name, "", current.eq_ignore_ascii_case(hex)) {
-                            editor.change_track(id, |t| { t.extra.insert("color".into(), serde_json::json!(hex)); });
-                            ui.close();
-                        }
-                    }
-                    if widgets::menu_item(ui, "Default", "", !current.is_empty()) {
-                        editor.change_track(id, |t| { t.extra.remove("color"); });
-                        ui.close();
-                    }
-                });
+                if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); self.header_state.resized(id); }
+                super::track_headers::label_menu(ui, editor, &track);
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -886,10 +873,17 @@ impl Timeline {
             let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.spacing_mut().item_spacing.x = 6.0;
+            child.spacing_mut().item_spacing.x = 4.0;
+            // Folding: the track down to a thin row, and back.
+            let folded = self.header_state.is_folded(track.id);
+            let fold = child.add(egui::Button::new(egui::RichText::new(if folded { icons::RIGHT } else { icons::DOWN }).size(theme::SMALL_SIZE).color(theme::TEXT_DIM))
+                .frame_when_inactive(false).min_size(egui::vec2(14.0, 18.0)));
+            let fold_label = if folded { format!("Unfold {}", track.name) } else { format!("Fold {} to a thin row", track.name) };
+            fold.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, fold_label.clone()));
+            if fold.on_hover_text(fold_label).clicked() { self.header_state.toggle_fold(&mut self.heights, track.id, geometry::MIN_ROW); }
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
-            let colour = draw::track_colour(&track, audio);
+            let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
             let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
@@ -905,21 +899,37 @@ impl Timeline {
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
                 }
-                if track.kind == TrackKind::Audio {
-                    let label = if track.solo { format!("Stop soloing {}", track.name) } else { format!("Solo {}", track.name) };
-                    if widgets::toggle(ui, "S", &label, track.solo, size).clicked() {
-                        let id = track.id;
-                        editor.edit("Solo", |p| p.set_track_solo(id, !track.solo, false));
-                    }
-                }
                 if track.kind == TrackKind::Video {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.hidden, size).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
                 } else {
                     let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
+                    let label = if track.solo { format!("Stop soloing {}", track.name) } else { format!("Solo {}: hear only the soloed tracks", track.name) };
+                    if letter_toggle(ui, "S", &label, track.solo, 18.0).clicked() { editor.change_track(track.id, |t| t.solo = !t.solo); }
+                    let armed = self.header_state.is_armed(editor.project(), track.id);
+                    let label = if armed { format!("{}: a voice-over goes here. Click to stop", track.name) } else { format!("Record voice-overs onto {}", track.name) };
+                    if record_toggle(ui, &label, armed, 18.0).clicked() { self.header_state.toggle_armed(track.id); }
                 }
             });
+        }
+    }
+}
+
+impl Timeline {
+    /// For the build's screenshot of the headers: V2 folded and coloured, A1 armed and soloed.
+    pub fn set_up_header_demo(&mut self, editor: &mut Editor) {
+        let p = editor.project();
+        let v = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id).collect::<Vec<_>>();
+        let a = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).map(|t| t.id);
+        if let Some(&v2) = v.get(1) {
+            self.header_state.toggle_fold(&mut self.heights, v2, geometry::MIN_ROW);
+            editor.edit("Demo", |p| super::track_headers::set_label(p, v2, Some(6)));
+        }
+        if let Some(&v1) = v.first() { editor.edit("Demo", |p| super::track_headers::set_label(p, v1, Some(1))); }
+        if let Some(a1) = a {
+            self.header_state.toggle_armed(a1);
+            editor.change_track(a1, |t| t.solo = true);
         }
     }
 }
@@ -940,6 +950,26 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
         };
         p.move_track(id, wanted - last)
     });
+}
+
+/// The record button of a sound track's header: a red dot, lit when armed.
+fn record_toggle(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let p = ui.painter();
+    if on || r.hovered() { p.rect_filled(rect, theme::RADIUS, if on { egui::Color32::from_rgb(70, 30, 30) } else { theme::HOVER }); }
+    p.circle_filled(rect.center(), 4.5, if on { theme::DANGER } else { theme::TEXT_DIM });
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    r.on_hover_text(label)
+}
+
+/// A small lettered on/off button of exactly `size` (Solo), lit amber when on.
+fn letter_toggle(ui: &mut egui::Ui, letter: &str, label: &str, on: bool, size: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let p = ui.painter();
+    if on { p.rect_filled(rect, theme::RADIUS, egui::Color32::from_rgb(58, 46, 24)); } else if r.hovered() { p.rect_filled(rect, theme::RADIUS, theme::HOVER); }
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(11.0), if on { theme::AMBER } else { theme::TEXT_DIM });
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    r.on_hover_text(label)
 }
 
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").
