@@ -412,10 +412,13 @@ impl EditorScreen {
             widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(6.0);
-            for tool in Tool::ALL {
-                let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
-                if widgets::tool_toggle(ui, tool.icon(), &label, self.timeline.tool == tool).clicked() { self.timeline.tool = tool; }
-            }
+            let current = &mut self.timeline.tool;
+            widgets::tool_group(ui, |ui| {
+                for tool in Tool::ALL {
+                    let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
+                    if widgets::tool_toggle(ui, tool.icon(), &label, *current == tool).clicked() { *current = tool; }
+                }
+            });
             ui.add_space(2.0);
             widgets::tool_divider(ui);
             let mut pressed = None;
@@ -453,11 +456,13 @@ impl EditorScreen {
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
                 widgets::tool_divider(ui);
-                for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
-                    let label = shortcuts::tip(action.title(), action);
-                    if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
-                }
-                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM))
+                widgets::tool_group(ui, |ui| {
+                    for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
+                        let label = shortcuts::tip(action.title(), action);
+                        if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
+                    }
+                });
+                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM))
                     .on_hover_text("How far the timeline is zoomed in: 100% shows the whole sequence");
             });
             pressed

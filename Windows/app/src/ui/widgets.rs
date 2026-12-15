@@ -107,6 +107,13 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// A group of tools in a toolbar sitting in a shallow dark tray, like a segmented control.
+pub fn tool_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new().fill(Color32::from_rgb(16, 20, 28)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS + 1)
+        .inner_margin(egui::Margin::same(1))
+        .show(ui, |ui| ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 1.0; add(ui) }).inner).inner
+}
+
 /// A thin upright line between groups of tools in a toolbar.
 pub fn tool_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, theme::CONTROL - 6.0), Sense::hover());
