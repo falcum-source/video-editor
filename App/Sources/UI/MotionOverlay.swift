@@ -15,7 +15,7 @@ struct MotionPreviewLink: View {
             } label: {
                 Text("Show clip in preview").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(StudioButton())
         }
     }
 }

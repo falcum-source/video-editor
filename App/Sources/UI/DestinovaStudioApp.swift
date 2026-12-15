@@ -6,6 +6,8 @@ struct DestinovaStudioApp: App {
         WindowGroup {
             EditorRoot()
                 .preferredColorScheme(.dark)
+                .tint(Studio.sky)
+                .buttonBorderShape(.roundedRectangle(radius: 5))
         }
     }
 }

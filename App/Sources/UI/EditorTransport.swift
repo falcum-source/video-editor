@@ -8,8 +8,8 @@ struct EditorTransport: View {
     var body: some View {
         HStack(spacing: 0) {
             Text(model.project.settings.frameRate.timecode(player.time))
-                .font(.system(.callout, design: .monospaced).weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .font(.system(.footnote, design: .monospaced).weight(.medium))
+                .foregroundStyle(Studio.sky)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .frame(minWidth: 76)
@@ -37,7 +37,8 @@ struct EditorTransport: View {
                 control(model.editorIsPlaying ? "Pause" : "Play", model.editorIsPlaying ? "pause.fill" : "play.fill") {
                     if model.editorIsPlaying { player.pause() } else { model.editorPlay() }
                 }
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Studio.sky)
+                .background(Studio.sky.opacity(0.10), in: Circle().inset(by: 3))
                 .accessibilityIdentifier("editor.play")
                 if !model.project.markers.isEmpty { jump(forward: true) }
             }
@@ -57,13 +58,13 @@ struct EditorTransport: View {
             model.goToMarker(forward: forward)
         }
         .disabled(marker == nil)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(Studio.gold)
     }
 
     private func control(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

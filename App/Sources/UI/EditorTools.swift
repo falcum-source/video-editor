@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
+    let docked: Bool
     let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
@@ -18,15 +19,18 @@ struct EditorTools: View {
         GeometryReader { area in
             ScrollView(.horizontal, showsIndicators: false) {
                 // Reserve a full touch target for each tool, including voice-over.
-                tools.frame(width: max(area.size.width, 8 * 44))
+                tools(wide: area.size.width >= 740)
+                    .frame(minWidth: area.size.width, minHeight: area.size.height)
             }
         }
+        .background(Studio.card)
+        .overlay(alignment: .top) { Divider() }
         .sheet(isPresented: $showTitle) {
             TitleInspector(model: model)
         }
     }
 
-    private var tools: some View {
+    private func tools(wide: Bool) -> some View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
@@ -35,7 +39,7 @@ struct EditorTools: View {
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                                select: model.setDefaultFit)
             } label: {
-                tool("Media", "plus.rectangle.on.rectangle")
+                tool("Media", "plus.rectangle.on.rectangle", wide: wide)
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
@@ -44,19 +48,20 @@ struct EditorTools: View {
                 model.player.pause()
                 showTitle = true
             } label: {
-                tool("Title", "textformat")
+                tool("Title", "textformat", wide: wide)
             }
             .accessibilityLabel("Add title")
 
-            Button(action: model.splitAtPlayhead) { tool("Split", "scissors") }
+            if !docked { AutoCaptionButton(model: model, showsLabel: wide) }
+            Button(action: model.splitAtPlayhead) { tool("Split", "scissors", wide: wide) }
                 .accessibilityLabel("Split at playhead")
                 .disabled(model.project.isEmpty)
 
             Group {
-                Button { model.deleteSelection() } label: { tool("Delete", "trash") }
+                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide) }
                     .accessibilityLabel("Delete selected clip")
                 Button { model.deleteSelection(ripple: true) } label: {
-                    tool("Ripple", "arrow.left.and.right")
+                    tool("Ripple", "arrow.left.and.right", wide: wide)
                 }
                 .accessibilityLabel("Ripple delete")
                 .accessibilityHint("Deletes the clip and closes the gap on its track.")
@@ -67,7 +72,7 @@ struct EditorTools: View {
                 Button("Video track", systemImage: "film") { model.addTrack(.video) }
                 Button("Audio track", systemImage: "waveform") { model.addTrack(.audio) }
             } label: {
-                tool("Track", "rectangle.stack.badge.plus")
+                tool("Track", "rectangle.stack.badge.plus", wide: wide)
             }
             .accessibilityLabel("Add track")
 
@@ -75,18 +80,20 @@ struct EditorTools: View {
                 model.player.pause()
                 openVoiceOver()
             } label: {
-                tool("Voice", "mic.fill")
+                tool("Voice", "mic.fill", wide: wide)
             }
             .accessibilityLabel("Voice-over")
             .accessibilityHint("Opens recording controls at the playhead.")
             .disabled(model.isImporting)
 
+            if wide { Spacer(minLength: 0) }
             Button {
                 model.player.pause()
                 showExport = true
             } label: {
-                tool("Export", "square.and.arrow.up")
+                tool("Export", "square.and.arrow.up", wide: wide)
             }
+            .foregroundStyle(Studio.sky)
             .accessibilityLabel("Export video")
             .disabled(model.project.isEmpty || model.isImporting)
         }
@@ -114,14 +121,16 @@ struct EditorTools: View {
         }
     }
 
-    private func tool(_ title: String, _ symbol: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+    private func tool(_ title: String, _ symbol: String, wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 3))
+        return layout {
+            Image(systemName: symbol).font(.system(size: wide ? 14 : 16, weight: .medium))
             if showsTitles {
-                Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+                Text(title).font(wide ? .caption : .caption2).lineLimit(1)
             }
         }
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: showsTitles ? 56 : 44)
+        .padding(.horizontal, wide ? 10 : 2)
+        .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
 }

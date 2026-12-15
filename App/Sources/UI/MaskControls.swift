@@ -49,7 +49,7 @@ struct MaskControls: View {
             } label: {
                 Label("Add mask", systemImage: "plus.circle").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(StudioButton())
             ForEach(clip.masks) { mask in
                 card(mask)
             }
@@ -109,7 +109,7 @@ struct MaskControls: View {
             }
         }
         .padding(6)
-        .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Studio.card, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
