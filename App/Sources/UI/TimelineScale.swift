@@ -36,3 +36,25 @@ struct TimelineScale {
         return clips[low..<end]
     }
 }
+
+/// The clip layout is stable while scrolling within the same 256-point sections and track rows.
+struct TimelineClipWindow: Equatable {
+    let span: Range<CGFloat>
+    let rows: Range<Int>
+    private let width: CGFloat
+    private let rowHeight: CGFloat
+    private let pointsPerSecond: CGFloat
+
+    init(bounds: CGRect, rowHeight: CGFloat, rowCount: Int, pointsPerSecond: CGFloat) {
+        width = bounds.width
+        self.rowHeight = rowHeight
+        self.pointsPerSecond = pointsPerSecond
+        let left = bounds.minX - width / 2
+        let lower = floor(left / 256) * 256
+        let upper = ceil((left + width) / 256) * 256
+        span = lower..<upper
+        let first = Int(floor(bounds.minY / rowHeight))
+        let end = Int(ceil(bounds.maxY / rowHeight))
+        rows = (first..<end).clamped(to: 0..<rowCount)
+    }
+}
