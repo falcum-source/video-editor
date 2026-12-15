@@ -58,17 +58,26 @@ struct EffectStack: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
     @State private var destination: UUID?
-    @State private var collapsed = Set<UUID>()
+    @State private var expanded: UUID?
 
     var body: some View {
         ForEach(clip.effects) { effect in
             card(effect)
         }
+        .onChange(of: clip.effects.map(\.id), initial: true) { previous, current in
+            if previous == current {
+                expanded = current.last
+            } else if let added = current.last(where: { !previous.contains($0) }) {
+                expanded = added
+            } else if let expanded, !current.contains(expanded) {
+                self.expanded = nil
+            }
+        }
     }
 
     private func card(_ effect: Effect) -> some View {
         let index = clip.effects.firstIndex { $0.id == effect.id } ?? 0
-        let folded = collapsed.contains(effect.id)
+        let folded = expanded != effect.id
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if clip.effects.count > 1 {
@@ -95,14 +104,18 @@ struct EffectStack: View {
                 .accessibilityLabel("\(effect.kind.title), effect \(index + 1)")
                 .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
                 Button {
-                    if folded { collapsed.remove(effect.id) } else { collapsed.insert(effect.id) }
+                    expanded = folded ? effect.id : nil
                 } label: {
-                    Text(effect.kind.title)
-                        .font(.caption.bold())
-                        .multilineTextAlignment(.leading)
-                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        Image(systemName: folded ? "chevron.right" : "chevron.down").font(.caption2)
+                        Text(effect.kind.title)
+                            .font(.caption.bold())
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel(effect.kind.title)
                 .accessibilityValue(folded ? "Collapsed" : "Expanded")
                 Button(role: .destructive) {
                     model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }

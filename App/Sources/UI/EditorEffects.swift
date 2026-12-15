@@ -193,7 +193,7 @@ struct EditorEffects: View {
                     .disabled(soundTrack.locked || (clip.muted && sound.id == clip.id))
             }
         }
-        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(StudioButton())
+        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
         action("Duplicate clip", id: clip.id, detach: false)
     }
 
