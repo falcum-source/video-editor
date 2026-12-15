@@ -54,6 +54,8 @@ pub struct Prefs {
     pub snap: bool,
     /// Looks for a new build once a day by itself.
     pub check_updates: bool,
+    /// Windows' id of the microphone voice-overs are recorded from; None: Windows' default.
+    pub microphone: Option<String>,
 }
 
 impl Default for Prefs {
@@ -61,7 +63,7 @@ impl Default for Prefs {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
-            still_seconds: 5.0, snap: true, check_updates: true,
+            still_seconds: 5.0, snap: true, check_updates: true, microphone: None,
         }
     }
 }

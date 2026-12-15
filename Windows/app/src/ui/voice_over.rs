@@ -5,7 +5,7 @@
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use crate::media::recording::{Recording, VoiceRecorder};
+use crate::media::recording::{self, Microphone, Recording, VoiceRecorder};
 use crate::media::waveform::Waveforms;
 use crate::media::AudioLevels;
 use editor_core::Time;
@@ -21,6 +21,11 @@ pub struct VoiceOver {
     waiting: Option<(Recording, Time)>,
     /// The microphone's level, eased so the meter doesn't flicker.
     level: f32,
+    /// The PC's microphones, read when the microphone menu opens.
+    microphones: Option<Vec<Microphone>>,
+    /// "Test the microphone": a recording into a scratch file, only for its level, thrown away when it stops.
+    tester: Option<VoiceRecorder>,
+    test_level: f32,
 }
 
 impl VoiceOver {
@@ -32,6 +37,7 @@ impl VoiceOver {
         if !self.is_recording() {
             let r = widgets::flat_tool(ui, icons::MIC, "Voice", "Record a voice-over from the microphone at the playhead", true, true, None);
             if r.clicked() { self.start(editor); }
+            self.microphone_menu(ui, editor);
             return;
         }
         ui.ctx().request_repaint();
@@ -59,6 +65,8 @@ impl VoiceOver {
 
     fn start(&mut self, editor: &mut Editor) {
         if self.is_recording() { return; }
+        self.stop_test();
+        recording::set_microphone(crate::prefs::get().microphone);
         editor.pause();
         let start = editor.project().settings.frame_rate.snap(editor.playhead()).max(Time::ZERO);
         let folder = editor.media_folder();
@@ -108,6 +116,72 @@ impl VoiceOver {
                 waveforms.waveform(&recording.path);
             }
         }
+    }
+}
+
+impl VoiceOver {
+    /// The small menu beside the Voice tool: which microphone, and a test of its level before recording.
+    fn microphone_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
+        let button = egui::Button::new(RichText::new(icons::DOWN).size(theme::SMALL_SIZE)).frame_when_inactive(false)
+            .min_size(egui::vec2(14.0, theme::CONTROL));
+        let mut open_now = false;
+        let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            open_now = true;
+            ui.set_min_width(260.0);
+            ui.label(RichText::new("Microphone").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+            let mics = self.microphones.get_or_insert_with(recording::microphones).clone();
+            let chosen = crate::prefs::get().microphone;
+            let mut pick: Option<Option<String>> = None;
+            if ui.radio(chosen.is_none(), "Windows' default").clicked() { pick = Some(None); }
+            for m in &mics {
+                if ui.radio(chosen.as_deref() == Some(m.id.as_str()), &m.name).clicked() { pick = Some(Some(m.id.clone())); }
+            }
+            if mics.is_empty() {
+                ui.label(RichText::new("No other microphones found.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+            }
+            if let Some(id) = pick {
+                let mut p = crate::prefs::get();
+                p.microphone = id;
+                if let Err(e) = crate::prefs::set(p) { editor.show_message(format!("Couldn't keep the choice: {e}")); }
+                // A test going on moves to the new microphone.
+                if self.tester.is_some() { self.stop_test(); self.start_test(editor); }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let testing = self.tester.as_ref().is_some_and(|t| t.is_recording());
+                let label = if testing { "Stop the test" } else { "Test the level" };
+                if ui.button(format!("{} {label}", icons::MIC)).on_hover_text("Speak and watch the bar: aim for green to amber, never red").clicked() {
+                    if testing { self.stop_test() } else { self.start_test(editor) }
+                }
+                if let Some(t) = &self.tester {
+                    self.test_level = t.level().max(self.test_level * 0.85);
+                    mic_meter(ui, self.test_level);
+                    ui.ctx().request_repaint();
+                }
+            });
+            if ui.button("Look for microphones again").clicked() { self.microphones = Some(recording::microphones()); }
+        });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Microphone"));
+        r.on_hover_text("Choose the microphone and test its level");
+        // The test stops when the menu closes.
+        if !open_now && self.tester.is_some() { self.stop_test(); }
+        if !open_now { self.microphones = None; }
+    }
+
+    fn start_test(&mut self, editor: &mut Editor) {
+        recording::set_microphone(crate::prefs::get().microphone);
+        let folder = std::env::temp_dir().join("Destinova Studio microphone test");
+        let _ = std::fs::create_dir_all(&folder);
+        let mut tester = VoiceRecorder::new();
+        match tester.start(&folder) {
+            Ok(_) => { self.tester = Some(tester); self.test_level = 0.0; }
+            Err(e) => editor.show_message(e.to_string()),
+        }
+    }
+
+    fn stop_test(&mut self) {
+        if let Some(mut t) = self.tester.take() { t.cancel(); }
+        self.test_level = 0.0;
     }
 }
 

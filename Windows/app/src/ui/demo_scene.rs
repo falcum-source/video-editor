@@ -2,7 +2,8 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
+//! "multicam" (a multicam clip in the multi-camera view), "multi-select" (every other clip selected), "nested" (a
+//! compound clip opened) and "audio-effects" (the music with three audio effects). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
 
@@ -111,6 +112,20 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
         "markers" => {}
+        "audio-effects" => {
+            let music = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
+                .find(|c| editor.project().media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Audio)).map(|c| c.id);
+            let Some(clip) = music else { return scene };
+            editor.selection = Some(clip);
+            editor.edit("Demo", |p| {
+                let eq = p.add_audio_effect("equalizer", clip)?;
+                p.set_audio_effect_parameter("low", eq.id, clip, 3.0, None)?;
+                p.set_audio_effect_parameter("high", eq.id, clip, -2.5, None)?;
+                p.add_audio_effect("compressor", clip)?;
+                let de = p.add_audio_effect("deEss", clip)?;
+                p.set_audio_effect_enabled(de.id, clip, false)
+            });
+        }
         "marker" => scene.marker = editor.project().markers.first().map(|m| m.id),
         "captions" => editor.seek(secs(2.5)),
         "analysis" => {

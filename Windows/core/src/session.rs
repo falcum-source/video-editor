@@ -487,6 +487,32 @@ impl Session {
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_effect_keyframe(&key, e, c, t)))?;
             }
 
+            // Audio effects (audio_effects.rs).
+            "addAudioEffect" => {
+                let (c, kind) = (need(r.clip_id)?, need(r.effect_kind)?);
+                out["effectID"] = json!(edit(perform(h, open, "Add audio effect", |p| p.add_audio_effect(&kind, c)))?.id);
+            }
+            "removeAudioEffect" => {
+                let (c, e) = (need(r.clip_id)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove audio effect", |p| p.remove_audio_effect(e, c)))?;
+            }
+            "moveAudioEffect" => {
+                let (c, e, i) = (need(r.clip_id)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move audio effect", |p| p.move_audio_effect(e, c, i)))?;
+            }
+            "setAudioEffectEnabled" => {
+                let (c, e, on) = (need(r.clip_id)?, need(r.effect_id)?, need(r.enabled)?);
+                edit(perform(h, open, if on { "Turn on audio effect" } else { "Turn off audio effect" }, |p| p.set_audio_effect_enabled(e, c, on)))?;
+            }
+            "setAudioEffectParameter" => {
+                let (c, e, key, v) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
+                edit(perform(h, open, "Audio effect setting", |p| p.set_audio_effect_parameter(&key, e, c, v, r.time)))?;
+            }
+            "setAudioEffectKeyframing" => {
+                let (c, e, key, on, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);
+                edit(perform(h, open, "Keyframes", |p| p.set_audio_effect_keyframing(on, &key, e, c, t)))?;
+            }
+
             // A clip's own keyframes (keyframes.rs).
             "setKeyframe" => {
                 let (c, prop, t, v) = (need(r.clip_id)?, need(r.property)?, need(r.time)?, need(r.value)?);

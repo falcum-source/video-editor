@@ -18,6 +18,7 @@ mod look_worker;
 mod media_bin;
 mod detect; mod markers_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
+mod audio_effects;
 mod preferences;
 mod preview;
 mod program;
