@@ -12,11 +12,24 @@ struct DestinovaStudioApp: App {
 
 private struct EditorRoot: View {
     @State private var model: EditorModel?
+    @State private var browsing = false
 
     var body: some View {
         Group {
             if let model {
-                EditorView(model: model)
+                if browsing {
+                    ProjectsView(model: model) { project in
+                        if project != model.project {
+                            self.model = EditorModel(project: project, store: model.store)
+                        }
+                        browsing = false
+                    }
+                } else {
+                    EditorView(model: model) {
+                        model.close()
+                        if model.message == nil { browsing = true }
+                    }
+                }
             } else {
                 ProgressView("Opening editor…")
             }
