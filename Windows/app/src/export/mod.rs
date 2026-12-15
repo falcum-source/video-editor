@@ -32,7 +32,7 @@ mod windows_media;
 mod windows_writer;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
-pub(crate) use driver::{draw_frame, draw_frame_gpu, Media, VideoSource};
+pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Media, VideoSource};
 pub(crate) use picture::Picture;
 pub(crate) use title::TitleLook;
 

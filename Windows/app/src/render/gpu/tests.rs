@@ -3,11 +3,11 @@
 //! on a Linux machine without a graphics card; with none at all they are skipped with a note.
 
 use super::*;
+use super::bench::{clip_with, cpu_frame, effect, identity, key, layer, picture};
 use crate::export::plan::placement;
-use crate::render::{blend, place, transitions};
 use editor_core::{ClipTransform, FitMode};
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::OnceLock;
 
 fn renderer() -> Option<&'static Mutex<GpuRenderer>> {
@@ -21,81 +21,6 @@ fn renderer() -> Option<&'static Mutex<GpuRenderer>> {
             Err(e) => { eprintln!("GPU renderer tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
         }
     }).as_ref()
-}
-
-// MARK: The reference: the same layers drawn on the processor, as export/driver.rs draws them.
-
-fn cpu_layers(layers: &[LayerInput], canvas: &mut Image) {
-    let size = (canvas.width, canvas.height);
-    for l in layers {
-        if l.strength <= 0.001 { continue; }
-        let mut img = match &l.source {
-            LayerSource::Linear(img) => (*img).clone(),
-            LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } => Image::from_rgba(size.0 as usize, size.1 as usize, pixels),
-            LayerSource::Rgba8 { size, pixels, bgra: true, premultiplied: true } =>
-                Image::from_bgra_premultiplied(size.0 as usize, size.1 as usize, pixels),
-            LayerSource::Canvas => canvas.clone(),
-            LayerSource::Nested(inner) => {
-                let mut content = Image::new(size.0, size.1);
-                cpu_layers(inner, &mut content);
-                content
-            }
-            _ => panic!("no reference for this source"),
-        };
-        super::super::process(&mut img, l.look, l.source_time, l.pixel_scale, l.luts);
-        let mut placed = if l.placements.len() == 1 {
-            place::place(&img, size, &l.placements[0])
-        } else {
-            let k = 1.0 / l.placements.len() as f32;
-            let mut sum = Image::new(size.0, size.1);
-            let mut bounds: Option<place::Rect> = None;
-            for m in &l.placements {
-                let p = place::place(&img, size, m);
-                for (s, v) in sum.px.iter_mut().zip(&p.img.px) { for c in 0..4 { s[c] += v[c] * k; } }
-                bounds = Some(bounds.map_or(p.bounds, |b| b.union(&p.bounds)));
-            }
-            place::Placed { img: sum, bounds: bounds.unwrap() }
-        };
-        if let Some(m) = l.moving {
-            match transitions::apply(&placed, m.kind, m.incoming, m.progress, m.time) {
-                Some(p) => placed = p,
-                None => continue,
-            }
-        }
-        if let Some((white, k, only)) = l.dip {
-            // export/driver.rs `dip`.
-            let (x0, y0, x1, y1) = placed.area();
-            let k = k.clamp(0.0, 1.0);
-            placed.img.map(|x, y, p| {
-                if x < x0 || x >= x1 || y < y0 || y >= y1 { return p; }
-                if only {
-                    let a = p[3];
-                    [white * k * a + p[0] * (1.0 - k), white * k * a + p[1] * (1.0 - k), white * k * a + p[2] * (1.0 - k), a]
-                } else {
-                    [white * k + p[0] * (1.0 - k), white * k + p[1] * (1.0 - k), white * k + p[2] * (1.0 - k), k + p[3] * (1.0 - k)]
-                }
-            });
-        }
-        if let Some((from, to)) = l.wipe {
-            // export/driver.rs `wipe`.
-            let w = placed.img.width as f64;
-            let (a, b) = (from * w, to * w);
-            placed.img.map(|x, _, p| { let c = x as f64 + 0.5; if c >= a && c < b { p } else { [0.0; 4] } });
-            placed.bounds.x0 = placed.bounds.x0.max(a as f32);
-            placed.bounds.x1 = placed.bounds.x1.min(b as f32);
-        }
-        if l.strength < 1.0 { placed.img.px.iter_mut().for_each(|p| *p = p.map(|v| v * l.strength)); }
-        blend::blend_onto(canvas, &placed.img, l.look.blend, placed.area());
-    }
-}
-
-fn cpu_frame(layers: &[LayerInput], size: (u32, u32)) -> Vec<u8> {
-    let mut canvas = Image::new(size.0 as usize, size.1 as usize);
-    canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
-    cpu_layers(layers, &mut canvas);
-    let mut out = vec![0; (size.0 * size.1 * 4) as usize];
-    canvas.write_bgra_premultiplied(&mut out);
-    out
 }
 
 fn gpu_frame(r: &mut GpuRenderer, layers: &[LayerInput], size: (u32, u32)) -> Vec<u8> {
@@ -130,49 +55,6 @@ fn check(name: &str, layers: &[LayerInput], size: (u32, u32), share: f64) {
         let px = i / 4;
         panic!("{name}: {:.3}% of values differ by more than 2 (largest {worst}); pixel ({}, {}) cpu {:?} gpu {:?}",
                off * 100.0, px % size.0 as usize, px / size.0 as usize, &cpu[px * 4..px * 4 + 4], &gpu[px * 4..px * 4 + 4]);
-    }
-}
-
-// MARK: Test pictures and layers
-
-/// A picture with colour, detail and some see-through parts.
-fn picture(w: usize, h: usize, seed: u32) -> Image {
-    Image::generate(w, h, |x, y| {
-        let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
-        let checker = if ((x / 5) + (y / 7) + seed as usize).is_multiple_of(2) { 0.15 } else { 0.0 };
-        let r = (fx * 0.9 + checker).min(1.0);
-        let g = (fy * 0.7 + 0.1 * (seed as f32 % 3.0)).min(1.0);
-        let b = ((1.0 - fx) * 0.8 + checker * 0.5).min(1.0);
-        let a = if (x + 3 * y + seed as usize).is_multiple_of(11) { 0.5 } else { 1.0 };
-        let lin = [r, g, b].map(crate::render::color::to_linear);
-        [lin[0] * a, lin[1] * a, lin[2] * a, a]
-    })
-}
-
-fn clip_with(effects: Vec<Value>, color: Value, masks: Vec<Value>, blend: &str) -> Clip {
-    let mut clip = Clip::new(Default::default(), Time::ZERO, Time::seconds(4.0));
-    clip.effects = effects;
-    clip.color = color;
-    clip.masks = masks;
-    clip.blend_mode = json!(blend);
-    clip
-}
-
-fn effect(kind: &str, values: Value) -> Value {
-    let mut parameters = serde_json::Map::new();
-    for (k, v) in values.as_object().unwrap() { parameters.insert(k.clone(), json!({"value": v, "keyframes": []})); }
-    json!({"kind": kind, "parameters": parameters})
-}
-
-fn identity(size: (u32, u32), src: &Image) -> Vec<Affine> {
-    let t = ClipTransform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, fit: FitMode::Fit };
-    vec![placement((src.width as f64, src.height as f64), (size.0 as f64, size.1 as f64), &t, 0.0)]
-}
-
-fn layer<'a>(img: &'a Image, look: &'a ClipLook, luts: &'a LutLibrary, size: (u32, u32)) -> LayerInput<'a> {
-    LayerInput {
-        source: LayerSource::Linear(img), look, luts, source_time: Time::seconds(1.25), pixel_scale: size.1 as f32 / 1080.0 * 8.0,
-        placements: identity(size, img), moving: None, dip: None, wipe: None, strength: 1.0,
     }
 }
 
@@ -303,8 +185,6 @@ fn colour_is_drawn_alike() {
         check(&format!("colour {i}"), &[layer(&img, &look, &luts, SIZE)], SIZE, 0.002);
     }
 }
-
-fn key(v: f64) -> Value { json!({"value": v, "keyframes": []}) }
 
 #[test]
 fn masks_are_drawn_alike() {
@@ -556,68 +436,12 @@ fn frames_one_after_another_reuse_pictures() {
     assert_eq!(r.engine.slots_alive(), pictures);
 }
 
-/// CPU against GPU on a 1080p frame of three layers with a few effects. Run with
+/// CPU against GPU on synthetic 1080p frames (`bench::synthetic`, as `--benchmark` runs it). Run with
 /// `cargo test -p destinova-studio --release benchmark -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn benchmark_1080p_three_layers() {
     let Some(r) = renderer() else { return };
-    let mut r = r.lock();
-    let luts = LutLibrary::new(None);
-    let size = (1920u32, 1080u32);
-    let a = picture(1920, 1080, 1);
-    let b = picture(1920, 1080, 2);
-    let c = picture(1280, 720, 3);
-    let bgra: Vec<u8> = {
-        let mut v = vec![0; 1920 * 1080 * 4];
-        b.write_bgra_premultiplied(&mut v);
-        v
-    };
-    let base = ClipLook::read(&clip_with(vec![effect("vignette", json!({"intensity": 0.5, "radius": 1}))],
-                                         json!({"exposure": 0.3, "contrast": 1.1, "saturation": 1.2,
-                                                "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.7}}),
-                                         vec![], "normal"));
-    let middle = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 6})), effect("filmGrain", json!({"amount": 0.3, "size": 1.5}))],
-                                           json!({"temperature": 0.3}),
-                                           vec![json!({"shape": "ellipse", "width": key(0.8), "height": key(0.8), "feather": key(40.0)})],
-                                           "screen"));
-    let top = ClipLook::read(&clip_with(vec![effect("sharpen", json!({"amount": 0.5})), effect("rgbSplit", json!({"amount": 4, "angle": 0}))],
-                                        json!({"grade": {"gain": {"red": 0.1, "green": 0, "blue": 0, "luma": 0}}}), vec![], "normal"));
-    let make = || {
-        let l0 = layer(&a, &base, &luts, size);
-        let mut l1 = layer(&a, &middle, &luts, size);
-        l1.source = LayerSource::Rgba8 { size, pixels: &bgra, bgra: true, premultiplied: true };
-        l1.strength = 0.6;
-        let mut l2 = layer(&c, &top, &luts, size);
-        l2.placements = vec![placement((1280.0, 720.0), (1920.0, 1080.0),
-                                       &ClipTransform { x: 0.25, y: 0.25, scale: 0.4, rotation: 3.0, fit: FitMode::Fit }, 0.0)];
-        for l in [&mut l1, &mut l2] { l.pixel_scale = 1.0; }
-        vec![l0, l1, l2]
-    };
-    let layers = make();
-    let time = |f: &mut dyn FnMut()| {
-        f();
-        let start = std::time::Instant::now();
-        let n = 5;
-        for _ in 0..n { f(); }
-        start.elapsed().as_secs_f64() * 1000.0 / n as f64
-    };
-    let cpu = time(&mut || { std::hint::black_box(cpu_frame(&layers, size)); });
-    let mut out = vec![];
-    let gpu = time(&mut || {
-        let frame = r.render_frame(&layers, size);
-        r.read_bgra(&frame, &mut out);
-    });
-    let gpu_nv12 = time(&mut || {
-        let frame = r.render_frame(&layers, size);
-        r.read_nv12(&frame, &mut out);
-    });
-    let gpu_only = time(&mut || {
-        r.render_frame(&layers, size);
-        let _ = r.device().poll(wgpu::PollType::wait_indefinitely());
-    });
-    eprintln!("1080p, three layers: CPU {cpu:.1} ms; GPU {gpu_only:.1} ms drawn, {gpu:.1} ms with BGRA read back, \
-               {gpu_nv12:.1} ms with NV12 read back");
-    let (worst, off) = difference(&cpu_frame(&layers, size), &{ let f = r.render_frame(&layers, size); let mut v = vec![]; r.read_bgra(&f, &mut v); v });
-    eprintln!("difference: largest {worst}, {:.4}% of values more than 2 apart", off * 100.0);
+    let line = super::bench::synthetic(&mut r.lock(), (1920, 1080), 5);
+    eprintln!("{line}");
 }

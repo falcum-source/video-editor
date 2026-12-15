@@ -15,6 +15,7 @@
 // Until the export and the preview call it, only the tests reach most of this.
 #![allow(dead_code)]
 
+pub(crate) mod bench;
 mod engine;
 mod layer;
 #[cfg(test)]

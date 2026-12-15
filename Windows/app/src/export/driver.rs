@@ -10,7 +10,7 @@ use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
 use crate::render::gpu::{Encoding, GpuRenderer, LayerInput, LayerSource};
-use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
+use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
 use crate::media::audio_fx::LoudnessTarget;
 use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
 use std::cell::RefCell;
@@ -397,6 +397,31 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
     let mut drawer = Drawer::with_luts(project, folder, width, height, frame, luts);
     drawer.gpu_frame(gpu, timeline, t, media)
 }
+
+/// For `--benchmark`: exports `range` of the project as the export does, decoding and drawing every frame, into
+/// an encoder that keeps nothing. On the card when `gpu` is given. Frames drawn and the seconds it took.
+pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, gpu: Option<GpuRenderer>)
+                          -> Result<(usize, f64), String> {
+    struct Count(Arc<std::sync::atomic::AtomicUsize>);
+    impl Encoder for Count {
+        fn video(&mut self, _: &[u8], _: i64, _: i64) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        fn audio(&mut self, _: &[i16], _: i64, _: i64) -> Result<(), String> { Ok(()) }
+        fn finish(self: Box<Self>) -> Result<(), String> { Ok(()) }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let f = frames.clone();
+    let settings = ExportSettings { range: Some(range), ..ExportSettings::for_project(project) };
+    let start = std::time::Instant::now();
+    run_with(project, folder, &settings, media, Box::new(move || Ok(Box::new(Count(f)) as Box<dyn Encoder>)),
+             &Shared::default(), false, gpu)?;
+    Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
+}
+
+/// The export's card renderer, as an export would get it (None without a hardware graphics card).
+pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
 
 /// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
 /// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor. `DESTINOVA_RENDERER=software-card` accepts a
