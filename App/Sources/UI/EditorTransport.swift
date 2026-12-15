@@ -6,6 +6,8 @@ struct EditorTransport: View {
     @ObservedObject var player: PlayerEngine
 
     var body: some View {
+        let buttons = TransportButtons(model: model, playing: player.isPlaying,
+                                       markers: MarkerBounds(model.project.markers, at: player.time))
         HStack(spacing: 0) {
             Text(model.project.settings.frameRate.timecode(player.time))
                 .font(.system(.callout, design: .monospaced).weight(.medium))
@@ -25,8 +27,28 @@ struct EditorTransport: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 8)
     }
+}
 
-    private var buttons: some View {
+// Markers are sorted. Only the endpoints determine whether a jump is available.
+// The model still finds the nearest marker at the moment of the tap.
+private struct MarkerBounds: Equatable {
+    let earlier: Time?
+    let later: Time?
+
+    init(_ markers: [Marker], at time: Time) {
+        earlier = markers.first.flatMap { $0.time < time ? $0.time : nil }
+        later = markers.last.flatMap { $0.time > time ? $0.time : nil }
+    }
+}
+
+// Observe edits for undo, redo and project status, without subscribing to each playhead tick.
+private struct TransportButtons: View {
+    @ObservedObject var model: EditorModel
+    let playing: Bool
+    let markers: MarkerBounds
+    private var player: PlayerEngine { model.player }
+
+    var body: some View {
         HStack(spacing: 0) {
             Group {
                 control("Go to start", "backward.end.fill") {
@@ -34,7 +56,7 @@ struct EditorTransport: View {
                     model.editorSeek(.zero)
                 }
                 if !model.project.markers.isEmpty { jump(forward: false) }
-                control(model.editorIsPlaying ? "Pause" : "Play", model.editorIsPlaying ? "pause.fill" : "play.fill") {
+                control(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill") {
                     if model.editorIsPlaying { player.pause() } else { model.editorPlay() }
                 }
                 .foregroundStyle(Color.accentColor)
@@ -51,7 +73,7 @@ struct EditorTransport: View {
     }
 
     private func jump(forward: Bool) -> some View {
-        let marker = forward ? model.project.marker(after: player.time) : model.project.marker(before: player.time)
+        let marker = forward ? markers.later : markers.earlier
         return control(forward ? "Next marker" : "Previous marker", forward ? "forward.end" : "backward.end") {
             player.pause()
             model.goToMarker(forward: forward)
