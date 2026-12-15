@@ -110,7 +110,7 @@ struct CommandPalette: View {
 
     @ViewBuilder private func row(_ action: EditorAction) -> some View {
         let shortcut = shortcuts.shortcut(for: action.id)?.display
-        let info = [action.category.title, shortcut].compactMap { $0 }.joined(separator: ", ")
+        let info = [subtitle(action), shortcut].compactMap { $0 }.joined(separator: ", ")
         if action.id == "media.paste" {
             // Let the system offer the paste and hand us its providers, without a second clipboard read.
             HStack(spacing: 10) {
@@ -138,6 +138,7 @@ struct CommandPalette: View {
             let enabled = Self.available(action, in: model)
             let needsInput = action.parameter?.required == true
             let preview = action.id == "transcript.removeFillers"
+            let attributes = action.id == "edit.pasteAttributes" || action.id == "edit.removeAttributes"
             Button {
                 searching = false
                 if needsInput { prompt = action }
@@ -145,7 +146,7 @@ struct CommandPalette: View {
             } label: {
                 HStack(spacing: 10) {
                     details(action, shortcut: shortcut)
-                    if needsInput || preview {
+                    if needsInput || preview || attributes {
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -165,6 +166,16 @@ struct CommandPalette: View {
         }
     }
 
+    private func subtitle(_ action: EditorAction) -> String {
+        switch action.id {
+        case "media.paste": "Media · Clips or media"
+        case "edit.paste": "Edit · Overwrite at playhead"
+        case "edit.pasteInsert": "Edit · Shift later clips"
+        case "transcript.removeFillers": "Transcript · Preview cuts"
+        default: action.category.title
+        }
+    }
+
     private func details(_ action: EditorAction, shortcut: String?) -> some View {
         HStack(spacing: 10) {
             Image(systemName: action.symbol)
@@ -172,7 +183,7 @@ struct CommandPalette: View {
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(action.title).font(.subheadline.weight(.medium))
-                Text(action.id == "transcript.removeFillers" ? "Transcript · Preview cuts" : action.category.title)
+                Text(subtitle(action))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)

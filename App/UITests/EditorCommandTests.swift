@@ -27,7 +27,7 @@ final class EditorCommandTests: XCTestCase {
         search.tap()
         search.typeText("paste")
         XCTAssertTrue(app.descendants(matching: .any)["command.media.paste"].waitForExistence(timeout: 5))
-        capture(app, "Paste media in the command palette")
+        capture(app, "Paste clips or media in the command palette")
         app.buttons["Clear search"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         previewTimeCommand(in: app)
@@ -41,6 +41,50 @@ final class EditorCommandTests: XCTestCase {
         capture(app, "Find an export command")
         export.tap()
         XCTAssertTrue(app.buttons["Start export"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testCutAndInsertFromPalette() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+
+        let play = app.buttons["editor.play"]
+        func playable(_ enabled: Bool) {
+            let state = NSPredicate(format: "exists == true AND enabled == %@", NSNumber(value: enabled))
+            let ready = XCTNSPredicateExpectation(predicate: state, object: play)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        }
+
+        func choose(_ query: String, _ id: String) {
+            app.buttons["Layout"].tap()
+            app.buttons["Command palette"].tap()
+            let search = app.textFields["commands.search"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            search.tap()
+            search.typeText(query)
+            let command = app.buttons["command.edit." + id]
+            XCTAssertTrue(command.waitForExistence(timeout: 5))
+            XCTAssertTrue(command.isEnabled)
+            if id == "pasteInsert" { capture(app, "Insert copied clips") }
+            command.tap()
+            XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        }
+
+        playable(true)
+        choose("select all", "selectAll")
+        choose("copy", "copy")
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
+        choose("cut", "cut")
+        playable(false)
+        choose("paste insert", "pasteInsert")
+        playable(true)
+        app.buttons["Undo"].tap()
+        playable(false)
+        app.buttons["Undo"].tap()
+        playable(true)
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
     }
 
     @MainActor

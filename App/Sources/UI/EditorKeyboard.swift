@@ -105,17 +105,37 @@ private final class EditorKeyResponder: UIView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        guard action == #selector(UIResponderStandardEditActions.paste(_:)) else {
-            return super.canPerformAction(action, withSender: sender)
+        let id: String
+        switch action {
+        case #selector(UIResponderStandardEditActions.copy(_:)): id = "edit.copy"
+        case #selector(UIResponderStandardEditActions.cut(_:)): id = "edit.cut"
+        case #selector(UIResponderStandardEditActions.selectAll(_:)): id = "edit.selectAll"
+        case #selector(UIResponderStandardEditActions.paste(_:)): id = "media.paste"
+        default: return super.canPerformAction(action, withSender: sender)
         }
-        guard isFirstResponder, canBecomeFirstResponder, let model else { return false }
-        // UIKit can also offer its own Command-V after the user reassigns Paste.
-        if let command = sender as? UIKeyCommand {
-            guard let key = model.shortcut(for: "media.paste"),
-                  key.keyCommandInput == command.input, key.keyCommandModifiers == command.modifierFlags,
-                  model.shortcuts.actionID(for: key) == "media.paste" else { return false }
-        }
-        return model.canPasteMedia
+        // The engine checks only the clipboard types when validating Paste.
+        return accepts(id, from: sender) && model?.canPerform(actionID: id) == true
+    }
+
+    private func accepts(_ id: String, from sender: Any?) -> Bool {
+        guard isFirstResponder, canBecomeFirstResponder else { return false }
+        // UIKit can still offer its default keys after the user reassigns them.
+        guard let command = sender as? UIKeyCommand else { return true }
+        return matches(command, id: id)
+    }
+
+    override func copy(_ sender: Any?) { performEdit("edit.copy", sender) }
+    override func cut(_ sender: Any?) { performEdit("edit.cut", sender) }
+    override func selectAll(_ sender: Any?) { performEdit("edit.selectAll", sender) }
+
+    private func performEdit(_ id: String, _ sender: Any?) {
+        guard accepts(id, from: sender) else { return }
+        model?.perform(actionID: id)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard accepts("media.paste", from: sender), let model, model.canPaste else { return }
+        Task { @MainActor in await model.paste() }
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
@@ -138,10 +158,14 @@ private final class EditorKeyResponder: UIView {
 
     // Resetting one binding can expose a conflict with a custom key. Use the
     // same winning action as the engine and reject commands cached before a remap.
+    private func matches(_ command: UIKeyCommand, id: String) -> Bool {
+        guard let model, let key = model.shortcut(for: id) else { return false }
+        return key.keyCommandInput == command.input && key.keyCommandModifiers == command.modifierFlags &&
+            model.shortcuts.actionID(for: key) == id
+    }
+
     private func currentID(_ command: UIKeyCommand) -> String? {
-        guard let model, let id = command.propertyList as? String, let key = model.shortcut(for: id),
-              key.keyCommandInput == command.input, key.keyCommandModifiers == command.modifierFlags,
-              model.shortcuts.actionID(for: key) == id else { return nil }
+        guard let id = command.propertyList as? String, matches(command, id: id) else { return nil }
         return id
     }
 
