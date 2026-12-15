@@ -32,6 +32,12 @@ pub mod waveform;
 mod windows_impl;
 #[cfg(windows)]
 use windows_impl as imp;
+/// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
+#[cfg(windows)]
+pub(crate) use windows_impl::CardShare;
+/// The part of a decoded picture to show (for `CardShare::share`).
+#[cfg(windows)]
+pub(crate) use maths::Crop;
 #[cfg(not(windows))]
 #[allow(dead_code)]
 mod stand_in;

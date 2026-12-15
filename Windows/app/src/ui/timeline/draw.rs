@@ -7,7 +7,7 @@ use super::Areas;
 use crate::editor::Editor;
 use crate::media::{waveform::Waveforms, FrameServer};
 use crate::ui::{icons, theme, widgets};
-use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, TimeRange, Track, TrackKind};
+use editor_core::{Clip, MarkerColor, MediaItem, MediaKind, Project, Time, TimeRange, Track, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind};
 
 pub struct Scene<'a> {
@@ -70,7 +70,10 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     painter.rect_filled(a.lanes, 0, LANE);
 
     let selected = s.editor.selection;
+    let picked = s.editor.selected_ids();
     let linked: Vec<editor_core::Id> = selected.map(|id| project.linked_clips(id).iter().map(|c| c.id).collect()).unwrap_or_default();
+    // Each clip's media item, looked up once per frame instead of searching the list for every clip.
+    let items: std::collections::HashMap<editor_core::Id, &MediaItem> = project.media.iter().map(|m| (m.id, m)).collect();
     let lanes = painter.with_clip_rect(a.lanes);
     let headers = painter.with_clip_rect(a.headers);
     for row in s.rows {
@@ -89,8 +92,9 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             let x0 = s.view.x(clip.start);
             let x1 = s.view.x(clip.end()).max(x0 + 2.0);
             let rect = Rect::from_min_max(egui::pos2(x0, top + 3.0), egui::pos2(x1, top + row.height - 3.0));
-            let state = if selected == Some(clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
-            draw_clip(&lanes, ctx, s, project, track, audio, clip, rect, state, thumbs, files);
+            let state = if selected == Some(clip.id) || picked.contains(&clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
+            let item = items.get(&clip.media_id).copied();
+            draw_clip(&lanes, ctx, s, project, track, audio, clip, item, rect, state, thumbs, files);
         }
         // Transitions and the selected clip's fade handles go over the clips beside them.
         for clip in &track.clips[geometry::visible_clips(&track.clips, s.view.start(), s.view.end())] {
@@ -139,9 +143,8 @@ pub fn render_bar(painter: &Painter, view: &View, ruler: Rect, bar: &[crate::ren
 enum Pick { None, Selected, Linked }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, audio: usize, clip: &Clip, rect: Rect,
-    pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
-    let item = project.media_item(clip.media_id);
+fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, audio: usize, clip: &Clip,
+    item: Option<&MediaItem>, rect: Rect, pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
     let kind = item.map(|i| i.kind).unwrap_or(MediaKind::Video);
     let shown_kind = if track.kind == TrackKind::Audio { MediaKind::Audio } else { kind };
     let mut base = clip_colour(shown_kind, audio);
@@ -184,7 +187,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             }
         }
     }
-    if track.kind == TrackKind::Audio { waveform(&inner, s, project, clip, rect.shrink2(egui::vec2(0.0, 2.0)), audio, dim); }
+    if track.kind == TrackKind::Audio { waveform(&inner, s, clip, item, rect.shrink2(egui::vec2(0.0, 2.0)), audio, dim); }
     if kind == MediaKind::Title && track.kind == TrackKind::Video {
         // A title: its words, spaced out, across the middle.
         let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("").to_uppercase();
@@ -256,14 +259,14 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
 /// A sound clip's waveform, read from its file in the background (`media::Waveforms`). Each column is the file's
 /// sound under that stretch of the clip, so trimming, speed and reversing line it up with what is heard. Until the
 /// waveform is ready (or when the file has no sound) a flat line is drawn.
-fn waveform(p: &Painter, s: &Scene, project: &Project, clip: &Clip, rect: Rect, audio: usize, dim: bool) {
+fn waveform(p: &Painter, s: &Scene, clip: &Clip, item: Option<&MediaItem>, rect: Rect, audio: usize, dim: bool) {
     let visible = rect.intersect(p.clip_rect());
     if visible.width() < 2.0 { return; }
     let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + 14.0), rect.max);
     let colour = wave_colour(audio).gamma_multiply(if dim { 0.35 } else { 0.75 });
     let mid = area.center().y;
     let half = area.height() / 2.0 - 2.0;
-    let wave = project.media_item(clip.media_id)
+    let wave = item
         .filter(|item| item.has_audio || item.kind == MediaKind::Audio)
         .and_then(|item| s.waveforms.waveform(&s.editor.media_path(item)));
     let Some(wave) = wave else {
@@ -289,11 +292,16 @@ fn waveform(p: &Painter, s: &Scene, project: &Project, clip: &Clip, rect: Rect, 
         wave.peaks(TimeRange::new(a, b - a), count)
     };
     let gain = clip.volume.min(1.5) as f32;
+    // One mesh of thin bars for the whole clip: far fewer shapes for egui to turn into triangles than a line each.
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_triangles(count * 2);
+    mesh.reserve_vertices(count * 4);
     for (i, (l, h)) in low.into_iter().zip(high).enumerate() {
         let x = x0 + (i as f32 + 0.5) * step_px;
         let (top, bottom) = (mid - (h * gain * half).max(0.25), mid - (l * gain * half).min(-0.25));
-        p.line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], Stroke::new(1.4_f32, colour));
+        mesh.add_colored_rect(Rect::from_min_max(egui::pos2(x - 0.7, top), egui::pos2(x + 0.7, bottom)), colour);
     }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 /// A transition: an amber box across the cut, as long as the transition, with a round ⇄ badge on top.

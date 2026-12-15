@@ -48,7 +48,12 @@ extension ActionSpec {
         ActionSpec("media.replaceEverywhere", "Replace Media Everywhere", .media, symbol: "arrow.triangle.2.circlepath",
                    parameter: ActionParameter("media", .media, "The media item to use instead.", required: true),
                    summary: "Puts a media item in place of every use of the selected clip's media, at the same media times."),
+        ActionSpec("media.highlightSubclips", "Make Highlight Subclips", .media, symbol: "star.square.on.square",
+                   effect: .background, parameter: highlightMedia,
+                   summary: "Finds the best moments in a recording and makes a subclip of each in a new bin \"Highlights\"."),
     ]
+
+    private static let highlightMedia = ActionParameter("media", .media, "The recording; the selected clip's when left out.")
 
     static let edit: [ActionSpec] = [
         ActionSpec("edit.undo", "Undo", .edit, symbol: "arrow.uturn.backward", shortcut: K("z", cmd), effect: .navigation,
@@ -208,6 +213,9 @@ extension ActionSpec {
         ActionSpec("markers.addSceneMarkers", "Add Markers at Scene Changes", .markers, symbol: "bookmark.square",
                    effect: .background, parameter: clipParameter,
                    summary: "Finds the cuts between shots in a video clip and puts a marker at each."),
+        ActionSpec("markers.addHighlightMarkers", "Add Highlight Markers", .markers, symbol: "star.square",
+                   effect: .background, parameter: clipParameter,
+                   summary: "Finds the best moments in a clip's recording (shots, shouts, excited words) and puts a marker at each."),
     ]
 
     static let clip: [ActionSpec] = {
@@ -360,7 +368,11 @@ extension ActionSpec {
                                               minimum: SilenceSettings.thresholdRange.lowerBound,
                                               maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
                    summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
-    ]
+    ] + SoundMood.allCases.map { mood in
+        ActionSpec("audio.mood.\(mood.rawValue)", "Sound Mood: \(mood.title)", .audio, symbol: mood.symbol,
+                   parameter: clipParameter,
+                   summary: "Adds the \(mood.title.lowercased()) sound mood to the selected clip's sound: \(mood.summary)")
+    }
 
     private static let beats = ActionParameter("beats", .integer, "How many beats apart.", minimum: 1, maximum: 64,
                                                defaultValue: .integer(1))
@@ -383,6 +395,9 @@ extension ActionSpec {
                    effect: .navigation, summary: "Back to the timeline the nested sequence was opened from."),
         ActionSpec("sequence.adjustmentLayer", "Add Adjustment Layer", .sequence, symbol: "square.3.layers.3d",
                    summary: "Adds an adjustment layer at the playhead: its effects and colour act on everything under it."),
+        ActionSpec("sequence.assembleHighlights", "Assemble Highlights", .sequence, symbol: "star.leadinghalf.filled",
+                   effect: .background, parameter: highlightMedia,
+                   summary: "Finds the best moments in a recording and puts them in order in a new sequence, with short crossfades."),
     ]
 
     static let transcript: [ActionSpec] = [

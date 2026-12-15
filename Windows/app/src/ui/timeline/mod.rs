@@ -16,6 +16,7 @@ mod thumbs;
 
 use super::media_bin::MediaDrag;
 use super::clipboard::Clipboard;
+use super::multi_select;
 use super::shortcuts::{self, Action};
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -72,7 +73,8 @@ impl Tool {
 enum Drag {
     Scrub,
     /// With `copy` (Alt held when it began): a copy goes where the clip is dragged, the clip stays.
-    Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard> },
+    /// With several clips selected, `group` holds them all and `from` is where the grabbed clip began.
+    Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard>, group: Vec<Id>, from: Time },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
     /// The cut after `left` (Roll tool).
     Roll { left: Id, points: Vec<Time> },
@@ -83,6 +85,8 @@ enum Drag {
     Fade { clip: Id, out: bool },
     /// A track's bottom edge: its height when the drag began, and where.
     Resize { track: Id, from: f32, y: f32 },
+    /// A box drawn over empty space to select the clips it touches (multi_select.rs).
+    Box(multi_select::BoxDrag),
     /// Pressed where nothing can be dragged.
     Nothing,
 }
@@ -223,7 +227,7 @@ impl Timeline {
         if response.secondary_clicked() {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             self.menu = Some(match self.hit(editor.project(), &rows, areas, pos) {
-                Hit::Clip { id, .. } => { editor.selection = Some(id); MenuFor::Clip(id, self.view.time(pos.x)) }
+                Hit::Clip { id, .. } => { multi_select::keep_or_select(editor, id); MenuFor::Clip(id, self.view.time(pos.x)) }
                 Hit::Ruler { marker: Some(id) } => {
                     self.marker_name = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
                     MenuFor::Marker(id)
@@ -244,6 +248,12 @@ impl Timeline {
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
+        if let (Some(Drag::Box(b)), Some(pos)) = (&self.drag, ui.input(|i| i.pointer.latest_pos())) {
+            let r = b.rect(&self.view, areas.tracks.min.y, self.scroll_y, pos).intersect(areas.lanes);
+            let p = painter.with_clip_rect(areas.lanes);
+            p.rect_filled(r, 0, theme::ACCENT.gamma_multiply(0.18));
+            p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        }
         self.hover(ui, &response, editor, &rows, areas);
         self.headers(ui, editor, &rows, areas);
         let (view, ruler) = (self.view, areas.ruler);
@@ -332,7 +342,7 @@ impl Timeline {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
                 if super::nesting::open_on_double_click(editor, id) { return; }
-                editor.selection = Some(id);
+                multi_select::keep_or_select(editor, id);
                 self.wants_controls = true;
             }
         } else if response.clicked_by(egui::PointerButton::Primary) {
@@ -347,18 +357,18 @@ impl Timeline {
                 Hit::Ruler { marker: None } => editor.seek(rate.snap(self.view.time(pos.x)).max(Time::ZERO)),
                 Hit::Clip { id, .. } if self.tool == Tool::Razor => {
                     let at = rate.snap(self.view.time(pos.x));
-                    editor.selection = Some(id);
+                    multi_select::select_only(editor, id);
                     editor.edit("Split", |p| p.split(id, at));
                 }
-                Hit::Clip { id, .. } => editor.selection = Some(id),
-                Hit::Lane { .. } | Hit::Nothing => editor.selection = None,
+                Hit::Clip { id, .. } => multi_select::click(editor, id, multi_select::Keys::of(&ui.input(|i| i.modifiers))),
+                Hit::Lane { .. } | Hit::Nothing => multi_select::clear(editor),
                 Hit::Header { .. } => {}
             }
         }
         if response.drag_started_by(egui::PointerButton::Primary) {
             let origin = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()).unwrap_or_default();
-            let alt = ui.input(|i| i.modifiers.alt);
-            self.drag = Some(self.start_drag(editor, rows, areas, origin, alt));
+            let (alt, keys) = ui.input(|i| (i.modifiers.alt, multi_select::Keys::of(&i.modifiers)));
+            self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
         let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
@@ -386,7 +396,7 @@ impl Timeline {
         }
     }
 
-    fn start_drag(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, origin: Pos2, alt: bool) -> Drag {
+    fn start_drag(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, origin: Pos2, alt: bool, keys: multi_select::Keys) -> Drag {
         if let Some(row) = self.row_edge(rows, areas, origin) {
             let track = editor.project().tracks[row.track].id;
             return Drag::Resize { track, from: row.height, y: origin.y };
@@ -412,8 +422,14 @@ impl Timeline {
                 let points = project.snap_points(Some(id), &extra);
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start).map(|c| (c.id, project.snap_points(Some(c.id), &extra)));
-                let copy = (alt && self.tool == Tool::Select && part == Part::Body).then(|| Clipboard::of(project, id));
-                editor.selection = Some(id);
+                // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
+                if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
+                multi_select::keep_or_select(editor, id);
+                let group = editor.selected_ids();
+                let group = if group.len() > 1 { group } else { vec![] };
+                let project = editor.project();
+                let copy = (alt && self.tool == Tool::Select && part == Part::Body)
+                    .then(|| if group.is_empty() { Clipboard::of(project, id) } else { Clipboard::of_many(project, &group) });
                 if self.tool == Tool::Razor { return Drag::Nothing; }
                 if track.locked {
                     editor.show_message("The track is locked: unlock it to change its clips.");
@@ -425,6 +441,7 @@ impl Timeline {
                     (Tool::Slide, _) => Drag::Slide { clip: id, origin: at },
                     (_, Part::Body) => Drag::Move {
                         clip: id, grab: at - clip.start, length: clip.duration, kind: track.kind, home: track.id, points, copy,
+                        group: if self.tool == Tool::Select { group } else { vec![] }, from: clip.start,
                     },
                     (Tool::Roll, Part::End) => Drag::Roll { left: id, points },
                     (Tool::Roll, Part::Start) => {
@@ -442,6 +459,10 @@ impl Timeline {
                 editor.begin_drag();
                 drag
             }
+            Hit::Lane { .. } | Hit::Nothing if self.tool == Tool::Select && areas.lanes.contains(origin) => {
+                let y = origin.y - areas.tracks.min.y + self.scroll_y;
+                Drag::Box(multi_select::BoxDrag::begin(editor, self.view.time(origin.x), y, keys))
+            }
             _ => Drag::Nothing,
         }
     }
@@ -453,7 +474,7 @@ impl Timeline {
         let snapped = |points: &[Time]| editor_core::Project::snap(at, points, tolerance);
         match drag {
             Drag::Scrub => editor.seek(rate.snap(at).max(Time::ZERO)),
-            Drag::Move { clip, grab, length, kind, home, points, copy } => {
+            Drag::Move { clip, grab, length, kind, home, points, copy, group, from } => {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
@@ -465,7 +486,20 @@ impl Timeline {
                     .unwrap_or(*home);
                 let (clip, start) = (*clip, start.max(Time::ZERO));
                 if let Some(board) = copy {
-                    if let Ok(new) = editor.drag_update(|p| board.paste(p, start, Some(target))) { editor.selection = Some(new); }
+                    // A group of copies keeps its clips on their own tracks; the earliest one is where `start` points.
+                    let place = if group.is_empty() { start } else { board.first_start().unwrap_or(*from) + (start - *from) };
+                    let track = group.is_empty().then_some(target);
+                    if let Ok(new) = editor.drag_update(|p| board.paste_many(p, place, track)) {
+                        let mut new = new.into_iter();
+                        let first = new.next();
+                        editor.set_selection(first, new.collect());
+                    }
+                    return;
+                }
+                if !group.is_empty() {
+                    let ids = group.clone();
+                    let delta = start - *from;
+                    let _ = editor.drag_update(|p| multi_select::move_group(p, &ids, delta));
                     return;
                 }
                 if editor.drag_update(|p| p.move_clip(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
@@ -510,6 +544,7 @@ impl Timeline {
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
             }
+            Drag::Box(b) => b.update(editor, rows, at, pos.y - areas.tracks.min.y + self.scroll_y),
             Drag::Resize { track, from, y } => {
                 self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
             }
@@ -626,7 +661,7 @@ impl Timeline {
                 let detach = clip.link_id.is_none() && on_video && !locked;
                 let can_transition = p.can_have_transition(id) && !locked;
                 let plays_own_sound = p.plays_own_sound(&clip);
-                editor.selection = Some(id);
+                multi_select::keep_or_select(editor, id);
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
