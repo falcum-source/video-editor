@@ -68,8 +68,10 @@ final class TranscriptPanelTests: XCTestCase {
         app.buttons["Next speaker passage"].tap()
         XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
         app.buttons["Play speaker passage"].tap()
-        XCTAssertTrue(app.buttons["Pause speaker passage"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["Play speaker passage"].waitForExistence(timeout: 5))
+        // The entire reply can play while XCTest waits for the app to become idle.
+        // A manual stop or failed play must not satisfy this completion check.
+        let finished = NSPredicate(format: "label == 'Play speaker passage' AND value == 'Passage finished'")
+        XCTAssertTrue(app.buttons.matching(finished).firstMatch.waitForExistence(timeout: 10))
         app.buttons["Assign speaker"].tap()
         app.buttons["Clear speaker"].tap()
         app.alerts["Clear speaker?"].buttons["Clear"].tap()
@@ -85,8 +87,10 @@ final class TranscriptPanelTests: XCTestCase {
         app.buttons["Assign speaker"].tap()
         app.buttons["Speaker 2"].tap()
         app.alerts["Assign Speaker 2?"].buttons["Assign"].tap()
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        XCTAssertFalse(filter.isEnabled)
+        let restored = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == false AND value == '0 unlabelled'"),
+            object: filter)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         app.buttons["Close speaker review"].tap()
         XCTAssertTrue(review.waitForExistence(timeout: 5))
     }

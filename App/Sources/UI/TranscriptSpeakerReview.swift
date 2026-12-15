@@ -9,6 +9,7 @@ struct TranscriptSpeakerReview: View {
     @Binding var missingOnly: Bool
     let close: () -> Void
     @State private var end: Time?
+    @State private var playedToEnd = false
 
     var body: some View {
         let count = document.unlabelled.count
@@ -44,6 +45,7 @@ struct TranscriptSpeakerReview: View {
                 else if let selection, let span = model.project.timelineRange(of: document.timeline, selection) {
                     model.player.pause()
                     model.player.seek(to: span.start)
+                    playedToEnd = false
                     end = span.end
                     model.player.play()
                 }
@@ -51,13 +53,14 @@ struct TranscriptSpeakerReview: View {
                 Image(systemName: end == nil ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
             }
             .accessibilityLabel(end == nil ? "Play speaker passage" : "Pause speaker passage")
+            .accessibilityValue(playedToEnd ? "Passage finished" : "")
             .disabled(selection == nil)
         }
         .font(.footnote.weight(.semibold))
         .background {
             if let end {
                 Color.clear.onReceive(model.player.clock.$time) { time in
-                    if time >= end { stop() }
+                    if self.end == end, time >= end { stop(completed: true) }
                 }
                 .onReceive(model.player.$isPlaying) { playing in
                     if !playing { self.end = nil }
@@ -74,7 +77,8 @@ struct TranscriptSpeakerReview: View {
         if let selection { model.editorSeek(document.words[selection.lowerBound].start) }
     }
 
-    private func stop() {
+    private func stop(completed: Bool = false) {
+        playedToEnd = completed
         end = nil
         model.player.pause()
     }

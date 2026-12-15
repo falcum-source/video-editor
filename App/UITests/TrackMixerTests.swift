@@ -99,13 +99,16 @@ final class TrackMixerTests: XCTestCase {
         let paused = time.label
         app.buttons["Play automation"].tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", paused), object: time)
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 5), .completed)
-        XCTAssertFalse(key.isEnabled)
+        // The frame clock updates independently from the playback controls.
+        let locked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == false"), object: key)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced, locked], timeout: 5), .completed)
         app.buttons["Pause automation"].tap()
-        XCTAssertTrue(key.isEnabled)
+        let editable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: key)
+        XCTAssertEqual(XCTWaiter.wait(for: [editable], timeout: 5), .completed)
         let jumped = time.label
         app.buttons["Previous frame"].firstMatch.tap()
-        XCTAssertNotEqual(time.label, jumped)
+        let stepped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", jumped), object: time)
+        XCTAssertEqual(XCTWaiter.wait(for: [stepped], timeout: 5), .completed)
         app.buttons["mixer.automation.done"].tap()
         XCTAssertTrue(key.waitForNonExistence(timeout: 5))
     }
