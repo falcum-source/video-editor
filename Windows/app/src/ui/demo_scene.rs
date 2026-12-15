@@ -2,7 +2,7 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view), "transcript" (made-up words in the Transcript panel), "workspace-color" and "workspace-audio" (those
+//! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
 //! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.

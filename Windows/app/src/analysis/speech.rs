@@ -137,43 +137,6 @@ pub fn captions_job(project: Project, file_of: impl Fn(&MediaItem) -> PathBuf + 
     })
 }
 
-/// Every word said in one media file, timed in the file's own time (for its transcript), heard in the same
-/// overlapping pieces as the timeline. `length`: the file's length.
-pub fn transcribe_file(path: &Path, length: Time, recognizer: &mut dyn Recognizer, cancel: &Cancel,
-                       progress: &mut dyn FnMut(f64)) -> AnalysisResult<Vec<TranscribedWord>> {
-    let chunks = captions::transcription_chunks(length, Time::seconds(PIECE_SECONDS), Time::seconds(OVERLAP_SECONDS));
-    if chunks.is_empty() { return Ok(vec![]); }
-    let mut sound = frames::open_sound(path)?;
-    let mut pieces: Vec<(TranscriptionChunk, Vec<TranscribedWord>)> = vec![];
-    for (n, chunk) in chunks.iter().enumerate() {
-        cancel.check()?;
-        let samples = frames::mono_samples(sound.as_mut(), chunk.range, SAMPLE_RATE, cancel, &mut |_| {})?;
-        let words = if samples.iter().all(|v| v.unsigned_abs() < 4) { vec![] } else { recognizer.recognize(&samples, SAMPLE_RATE, cancel)? };
-        pieces.push((*chunk, words));
-        progress((n + 1) as f64 / chunks.len() as f64);
-    }
-    Ok(captions::merge_transcriptions(&pieces))
-}
-
-/// Transcripts of media files (id, file, length), made in the background one after the other, in the format the
-/// iPad keeps (`editor_core::transcript::Transcript`). Files with no speech get an empty transcript, so they aren't
-/// listened to again.
-pub fn transcripts_job(files: Vec<(editor_core::Id, PathBuf, Time)>) -> Job<Vec<editor_core::transcript::Transcript>> {
-    Job::spawn("Transcripts", move |cancel, progress| {
-        let mut recognizer = platform_recognizer()?;
-        let mut out = vec![];
-        let count = files.len().max(1) as f64;
-        for (n, (id, path, length)) in files.iter().enumerate() {
-            let base = n as f64 / count;
-            let words = transcribe_file(path, *length, recognizer.as_mut(), cancel, &mut |p| progress(base + p / count))?;
-            let words = words.iter().map(|w| editor_core::transcript::TranscriptWord::new(&w.text, w.start, w.duration, w.confidence, None)).collect();
-            // SAPI hears the language Windows' speech settings name; it doesn't say which, so none is written.
-            out.push(editor_core::transcript::Transcript::new(*id, "", words, vec![]));
-        }
-        Ok(out)
-    })
-}
-
 /// A WAV of 16-bit samples, one channel (what the recogniser reads).
 pub fn write_wav_i16(path: &Path, samples: &[i16], rate: u32) -> std::io::Result<()> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);

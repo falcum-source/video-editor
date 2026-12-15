@@ -29,7 +29,6 @@ mod project_import;
 mod projects;
 mod shortcuts;
 mod theme;
-mod transcript_panel;
 mod timeline;
 mod titles;
 mod value_graph;
