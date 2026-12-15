@@ -16,7 +16,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-mod attributes_dialog; mod detect; mod markers_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+mod attributes_dialog; mod detect; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
 mod preferences;
 mod preview;
