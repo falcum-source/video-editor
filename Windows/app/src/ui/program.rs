@@ -231,7 +231,7 @@ fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame
                                  scene.time, &mut media);
     let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
     img.write_rgba(&mut rgba);
-    Frame { width: c.width, height: c.height, rgba, time: scene.time }
+    Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
 }
 
 /// eframe's graphics device, for drawing frames on the card the window shows them from (set when the window starts).
@@ -318,7 +318,7 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         let mut rgba = vec![];
         g.read_rgba(tex, &mut rgba);
         (rgba.len() == c.width as usize * c.height as usize * 4)
-            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time }))
+            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None }))
     };
     match gpu {
         Gpu::Shared(g, state) => {
@@ -491,7 +491,7 @@ mod tests {
     }
 
     fn solid(rgba: [u8; 4]) -> Arc<Frame> {
-        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), time: Time::ZERO })
+        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), card: None, time: Time::ZERO })
     }
 
     /// Red for a.mp4, blue for b.mp4, green for c.mp4.
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn premultiplied_bgra() {
-        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], time: Time::ZERO };
+        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, time: Time::ZERO };
         assert_eq!(to_picture(&f).bgra, vec![0, 128, 255, 255, 25, 50, 100, 128]);
     }
 

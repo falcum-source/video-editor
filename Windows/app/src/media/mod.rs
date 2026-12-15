@@ -54,14 +54,29 @@ pub struct Probe {
 /// Reads what a file is. Slow (it opens the file): call it on a background thread.
 pub fn probe(path: &Path) -> Result<Probe, String> { imp::probe(path) }
 
-/// A decoded picture: RGBA, 8 bits each, rows top to bottom, no padding.
+/// A decoded picture: RGBA, 8 bits each, rows top to bottom, no padding; or, when the frame server was asked to
+/// keep pictures on the graphics card (`FrameServer::send_to_card`), the card's own NV12 picture in `card` and no
+/// bytes in `rgba`.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The picture on the graphics card, nothing copied to the processor (zero-copy decoding).
+    pub card: Option<CardFrame>,
     /// The media time this picture shows.
     pub time: Time,
+}
+
+/// A decoded picture left on the graphics card: an NV12 texture (BT.709, video range) of `Frame`'s size, on the
+/// device given to `FrameServer::send_to_card`. Draw it with render::gpu's `LayerSource::Nv12Texture`. The
+/// decoder reuses the texture once every copy of this is dropped.
+#[derive(Clone, Debug)]
+pub struct CardFrame {
+    pub texture: wgpu::Texture,
+    /// Held while the picture is in use; the decoder's pool watches it.
+    #[allow(dead_code)] // held, never read
+    pub keep: Arc<()>,
 }
 
 /// Decodes pictures from video and picture files on background threads and keeps recent ones.
@@ -77,6 +92,14 @@ impl FrameServer {
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
         self.inner.frame(path, t, playing, max_width)
     }
+
+    /// From now on, video decoded on the graphics chip stays there: pictures come as `Frame::card` textures on
+    /// `device`, which must be a Direct3D 12 device on the same graphics chip with `Features::TEXTURE_FORMAT_NV12`
+    /// (otherwise, and elsewhere than Windows, nothing changes and this is false). Only for a caller that draws
+    /// every picture with the GPU renderer: such frames have no bytes. Files opened before keep their decoders
+    /// until they are next opened. `None` goes back to pictures in memory.
+    #[allow(dead_code)] // for the Program monitor's GPU path
+    pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool { self.inner.send_to_card(device) }
 
     /// A small picture for the timeline (about `width` pixels wide). Lower priority than `frame`.
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.inner.thumbnail(path, t, width) }
