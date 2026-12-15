@@ -1,0 +1,234 @@
+import AVFoundation
+import CoreGraphics
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// The preview's quality setting, the compositor's shortcuts for plain frames and the playback counters.
+final class PreviewSpeedTests: XCTestCase {
+    private let uhd = CGSize(width: 3840, height: 2160)
+
+    func testPreviewRenderSizes() {
+        XCTAssertEqual(PreviewQuality.full.renderSize(project: uhd, viewPixels: nil), uhd)
+        XCTAssertEqual(PreviewQuality.half.renderSize(project: uhd, viewPixels: nil), CGSize(width: 1920, height: 1080))
+        XCTAssertEqual(PreviewQuality.quarter.renderSize(project: uhd, viewPixels: nil), CGSize(width: 960, height: 540))
+        // Not known yet: the project's size.
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: nil), uhd)
+        // An iPad preview 2000×1200 pixels: the picture fits its width.
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: CGSize(width: 2000, height: 1200)),
+                       CGSize(width: 2000, height: 1126))
+        // Taller than wide: the height decides.
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: CGSize(width: 4000, height: 540)),
+                       CGSize(width: 960, height: 540))
+        // Never above the project, and nearly its size is drawn whole.
+        let hd = CGSize(width: 1920, height: 1080)
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: hd, viewPixels: CGSize(width: 2732, height: 2048)), hd)
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: hd, viewPixels: CGSize(width: 1800, height: 1013)), hd)
+        // Even sides, at least 16.
+        let odd = PreviewQuality.quarter.renderSize(project: CGSize(width: 1000, height: 30), viewPixels: nil)
+        XCTAssertEqual(odd, CGSize(width: 250, height: 16))
+        let tiny = PreviewQuality.half.renderSize(project: CGSize(width: 10, height: 10), viewPixels: nil)
+        XCTAssertEqual(tiny, CGSize(width: 10, height: 10), "never larger than the project")
+    }
+
+    func testPreviewQualityIsSavedOnTheDevice() {
+        let before = PreviewQuality.saved
+        defer { PreviewQuality.saved = before }
+        PreviewQuality.saved = .quarter
+        XCTAssertEqual(PreviewQuality.saved, .quarter)
+        XCTAssertEqual(PlayerEngine().previewQuality, .quarter)
+        XCTAssertEqual(PlayerEngine(previewQuality: .full).previewQuality, .full)
+    }
+
+    func testDroppedFramesAndRate() {
+        let stats = RenderStats(now: 0)
+        let frame = FrameRate.fps30.frame
+        func at(_ n: Int64) -> Time { Time(flicks: frame.flicks * n) }
+        // Scrubbing (not playing) never counts.
+        stats.asked(at(0), frame: frame)
+        stats.asked(at(10), frame: frame)
+        XCTAssertEqual(stats.take(now: 0).droppedFrames, 0)
+
+        stats.setPlaying(true, now: 10)
+        stats.asked(at(0), frame: frame)
+        stats.drew(at(0), seconds: 0.004)
+        stats.asked(at(1), frame: frame)
+        stats.drew(at(1), seconds: 0.006)
+        stats.asked(at(4), frame: frame)  // 2 and 3 skipped
+        stats.drew(at(4), seconds: 0.005)
+        stats.asked(at(100), frame: frame)  // a jump of over a second: not dropped
+        let s = stats.take(now: 10.5)
+        XCTAssertEqual(s.droppedFrames, 2)
+        XCTAssertEqual(s.framesDrawn, 3)
+        XCTAssertEqual(s.framesPerSecond, 6, accuracy: 1e-9)
+        XCTAssertEqual(s.averageRenderMilliseconds, 5, accuracy: 1e-9)
+        // A new window: no frames since.
+        XCTAssertEqual(stats.take(now: 11).framesPerSecond, 0)
+    }
+
+    func testPlainLayer() {
+        let clip = Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 4))
+        func instruction(_ clips: [Clip], source: FrameLayer.Source = .track(1, orientation: .up)) -> FrameInstruction {
+            FrameInstruction(timeRange: CMTimeRange(start: .zero, duration: Time(seconds: 4).cm),
+                             layers: clips.map { FrameLayer(source: source, clip: $0, original: 1) },
+                             frame: FrameRate.fps30.frame, filler: kCMPersistentTrackID_Invalid)
+        }
+        let mid = Time(seconds: 2)
+        XCTAssertNotNil(Compositor.plainLayer(instruction([clip]), at: mid))
+        var fill = clip
+        fill.transform.fit = .fill
+        XCTAssertNotNil(Compositor.plainLayer(instruction([fill]), at: mid), "a fit mode alone only sizes it")
+
+        XCTAssertNil(Compositor.plainLayer(instruction([clip, clip]), at: mid), "two layers")
+        XCTAssertNil(Compositor.plainLayer(instruction([clip], source: .still(URL(fileURLWithPath: "/x.png"))), at: mid))
+        var changed = clip
+        changed.color.exposure = 1
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "colour")
+        changed = clip
+        changed.effects = [Effect(kind: .vignette)]
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "an effect")
+        changed.effects[0].enabled = false
+        XCTAssertNotNil(Compositor.plainLayer(instruction([changed]), at: mid), "a switched-off effect")
+        changed = clip
+        changed.blendMode = .screen
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "blend mode")
+        changed = clip
+        changed.opacity = 0.5
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "opacity")
+        changed = clip
+        changed.fadeIn = Time(seconds: 1)
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: Time(seconds: 0.5)), "fading in")
+        XCTAssertNotNil(Compositor.plainLayer(instruction([changed]), at: mid), "after the fade")
+        changed = clip
+        changed.transform.scale = 1.5
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "zoomed")
+        changed = clip
+        changed.keyframes.x = [Keyframe(time: .zero, value: 0), Keyframe(time: Time(seconds: 4), value: 0.5)]
+        XCTAssertNil(Compositor.plainLayer(instruction([changed]), at: mid), "moving by keyframes")
+        XCTAssertNotNil(Compositor.plainLayer(instruction([changed]), at: .zero), "where the keyframes leave it in place")
+
+        // Passed through only when nothing moves or scales.
+        let picture = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        XCTAssertTrue(Compositor.isIdentity(Compositor.placement(picture, in: CGSize(width: 1280, height: 720), .identity)))
+        XCTAssertFalse(Compositor.isIdentity(Compositor.placement(picture, in: CGSize(width: 640, height: 360), .identity)))
+        XCTAssertFalse(Compositor.isIdentity(Compositor.placement(CGRect(x: 0, y: 0, width: 1280, height: 960),
+                                                                   in: CGSize(width: 1280, height: 720), .identity)))
+    }
+
+    // MARK: With media
+
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-tests-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func demo() async throws -> (Project, BuiltTimeline) {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        await library.open(project.media)
+        let filler = await SampleMedia.filler()
+        return (project, try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler)))
+    }
+
+    private func frame(_ asset: AVAsset, _ composition: AVVideoComposition, at seconds: Double) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.videoComposition = composition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try generator.copyCGImage(at: CMTime(seconds: seconds, preferredTimescale: 600), actualTime: nil)
+    }
+
+    /// The average colour of a small patch; `x`, `y` are fractions of the picture from the top left.
+    private func color(_ image: CGImage, x: Double, y: Double) throws -> [Int] {
+        let side = 6
+        let left = min(max(0, Int(x * Double(image.width)) - side / 2), image.width - side)
+        let top = min(max(0, Int(y * Double(image.height)) - side / 2), image.height - side)
+        let patch = try XCTUnwrap(image.cropping(to: CGRect(x: left, y: top, width: side, height: side)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        bytes.withUnsafeMutableBytes { raw in
+            let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.interpolationQuality = .medium
+            context?.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return [Int(bytes[0]), Int(bytes[1]), Int(bytes[2])]
+    }
+
+    /// A frame drawn at half size shows the same picture in the same places, at half the pixels: placement, titles
+    /// and pictures work in the render size, not the project's.
+    func testHalfSizeDrawsTheSamePicture() async throws {
+        let (_, built) = try await demo()
+        let half = try XCTUnwrap(built.videoComposition.mutableCopy() as? AVMutableVideoComposition)
+        half.renderSize = PreviewQuality.half.renderSize(project: built.videoComposition.renderSize, viewPixels: nil)
+        for seconds in [1.0, 3.5, 7.0] {
+            let full = try frame(built.composition, built.videoComposition, at: seconds)
+            let small = try frame(built.composition, half, at: seconds)
+            XCTAssertEqual(small.width, Int(half.renderSize.width))
+            XCTAssertEqual(small.height, Int(half.renderSize.height))
+            for (x, y) in [(0.5, 0.5), (0.08, 0.9)] {
+                let a = try color(full, x: x, y: y), b = try color(small, x: x, y: y)
+                let close = zip(a, b).allSatisfy { abs($0 - $1) <= 40 }
+                XCTAssertTrue(close, "at \(seconds) s, (\(x), \(y)): full \(a), half \(b)")
+            }
+        }
+    }
+
+    /// Only the player's copy is drawn smaller; the built timeline (what export uses) keeps the project's size.
+    @MainActor
+    func testPreviewQualityOnlyChangesThePlayer() async throws {
+        let (project, built) = try await demo()
+        let projectSize = CGSize(width: project.settings.width, height: project.settings.height)
+        let engine = PlayerEngine(previewQuality: .half)
+        engine.load(built)
+        let item = try XCTUnwrap(engine.player.currentItem)
+        XCTAssertEqual(item.videoComposition?.renderSize,
+                       PreviewQuality.half.renderSize(project: projectSize, viewPixels: nil))
+        XCTAssertEqual(built.videoComposition.renderSize, projectSize, "export keeps the project's size")
+        XCTAssertEqual(item.preferredForwardBufferDuration, 1)
+        XCTAssertFalse(engine.player.automaticallyWaitsToMinimizeStalling)
+
+        engine.previewQuality = .full
+        XCTAssertTrue(engine.player.currentItem === item, "the same item plays on")
+        XCTAssertEqual(item.videoComposition?.renderSize, projectSize)
+
+        engine.setViewPixelSize(CGSize(width: projectSize.width / 4, height: projectSize.height))
+        engine.previewQuality = .auto
+        XCTAssertEqual(item.videoComposition?.renderSize,
+                       PreviewQuality.scaled(projectSize, by: 0.25), "auto fits the view's pixels")
+        // The frame rate is the project's, the same in the preview's copy.
+        XCTAssertEqual(item.videoComposition?.frameDuration, project.settings.frameRate.frameCM)
+        XCTAssertEqual(built.videoComposition.frameDuration, project.settings.frameRate.frameCM)
+    }
+
+    /// A plain clip the size of the project is shown as decoded (passed through), and still right.
+    func testPlainClipIsPassedThrough() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        var project = try store.create(name: "Plain", settings: ProjectSettings(width: 640, height: 360, frameRate: .fps30))
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let file = root.appendingPathComponent("plain.mp4")
+        let purple: SampleMedia.RGB = (150, 60, 200)
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 2, color: purple, marker: false)
+        let item = try await library.importFile(at: file, name: "Plain")
+        project.media.append(item)
+        let track = try XCTUnwrap(project.videoTracks.first).id
+        try project.insert(media: item.id, inTrack: track, at: .zero)
+        let filler = await SampleMedia.filler()
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler))
+        let instruction = try XCTUnwrap(built.videoComposition.instructions.first as? FrameInstruction)
+        XCTAssertNotNil(Compositor.plainLayer(instruction, at: Time(seconds: 1)))
+
+        let image = try frame(built.composition, built.videoComposition, at: 1)
+        XCTAssertEqual(image.width, 640)
+        let found = try color(image, x: 0.5, y: 0.5)
+        XCTAssertTrue(zip(found, [150, 60, 200]).allSatisfy { abs($0 - $1) <= 45 }, "found \(found)")
+    }
+}
