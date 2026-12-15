@@ -57,16 +57,33 @@ final class MediaLibrary {
         return await load(asset, video: video, audio: audio, length: Time(duration))
     }
 
-    enum ImportFailure: Error { case unreadable }
+    enum ImportFailure: LocalizedError {
+        /// A picture the system can't read.
+        case unreadablePicture
+        /// A file with no picture or sound in it, or one that plays for no time.
+        case noPictureOrSound
 
-    /// Copies a file into the project and reads what it is. The original is left alone.
-    func importFile(at source: URL, name: String? = nil) async throws -> MediaItem {
+        var errorDescription: String? {
+            switch self {
+            case .unreadablePicture: return "the picture can't be read"
+            case .noPictureOrSound: return "no video or sound was found in it"
+            }
+        }
+    }
+
+    /// Copies a file into the project and reads what it is. The original is left alone, unless `moving`: a
+    /// temporary file of the app's own is moved in instead, which is quicker for a large video.
+    func importFile(at source: URL, name: String? = nil, moving: Bool = false) async throws -> MediaItem {
         let id = UUID()
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
         let fileName = id.uuidString + "." + ext
         let target = folder.appendingPathComponent(fileName)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: source, to: target)
+        if moving {
+            try FileManager.default.moveItem(at: source, to: target)
+        } else {
+            try FileManager.default.copyItem(at: source, to: target)
+        }
         do {
             return try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent)
         } catch {
@@ -81,7 +98,7 @@ final class MediaLibrary {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
-            else { throw ImportFailure.unreadable }
+            else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
             if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
             return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
@@ -97,7 +114,7 @@ final class MediaLibrary {
             let over = duration - picture.end
             if over > CMTime(value: 1, timescale: 1000), over < CMTime(value: 1, timescale: 1) { duration = picture.end }
         }
-        guard duration.isNumeric, duration > .zero, video != nil || audio != nil else { throw ImportFailure.unreadable }
+        guard duration.isNumeric, duration > .zero, video != nil || audio != nil else { throw ImportFailure.noPictureOrSound }
         var item = MediaItem(id: id, name: name, kind: video != nil ? .video : .audio, fileName: url.lastPathComponent,
                              duration: Time(duration), hasAudio: audio != nil)
         if let video {
