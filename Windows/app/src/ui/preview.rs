@@ -65,6 +65,8 @@ pub struct Preview {
     on_time: bool,
     /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>`: plays from the start, prints the readout and quits.
     profile: Profiling,
+    /// Files whose small scrubbing pictures were asked for (`FrameServer::warm`), once each.
+    warmed: std::collections::HashSet<PathBuf>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -250,6 +252,14 @@ impl Preview {
         let decode_width = if simple || !playing { width } else { canvas_for(&copy, true, width).width };
         let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(&file(path), source, playing, decode_width);
         let layers = super::program::build_layers(&copy, &timeline, t, &folder, titles_inside, &mut fetch);
+        // A video shown for the first time: small pictures through it are made in the background, so scrubbing
+        // anywhere in it shows one at once.
+        for l in layers.iter().filter(|l| l.kind == MediaKind::Video) {
+            let Some(path) = l.path.as_deref().map(&file) else { continue };
+            if self.warmed.insert(path.clone()) {
+                if let Some(item) = project.media_item(l.clip.media_id) { frames.warm(&path, item.duration); }
+            }
+        }
         if playing {
             // Every layer's next clip gets ready before its cut.
             for l in &layers { prefetch_next(project, editor, frames, &l.clip, t, decode_width); }

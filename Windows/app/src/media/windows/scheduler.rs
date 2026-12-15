@@ -61,6 +61,36 @@ pub fn scrub_stand_in(found: Option<Arc<Frame>>, thumbnail: Option<Arc<Frame>>, 
     }
 }
 
+/// Small pictures made through a file when it first shows (`FrameServer::warm`): this far apart at most…
+const WARM_STEP: Time = Time(Time::PER_SECOND / 2);
+/// …and at most this many per file (a long file gets them further apart).
+const WARM_MOST: i64 = 120;
+/// Their width: small enough to make quickly, big enough to stand in on the preview for a moment.
+pub const WARM_WIDTH: u32 = 320;
+
+/// Where in a file of `length` the warming pictures are: evenly spaced from the start, `WARM_STEP` apart or
+/// further, at most `WARM_MOST`, in the order to make them (start, end, then filling in halves, so a part made
+/// early is spread over the whole file).
+pub fn warm_times(length: Time) -> Vec<Time> {
+    if length <= Time::ZERO { return vec![Time::ZERO]; }
+    let step = Time(WARM_STEP.0.max(length.0 / WARM_MOST));
+    let n = (length.0 / step.0).clamp(0, WARM_MOST - 1) + 1;
+    let at = |i: i64| Time(step.0 * i);
+    // Coarse to fine: every 2^k-th first.
+    let mut order: Vec<i64> = vec![];
+    let mut stride = 1i64;
+    while stride * 2 < n { stride *= 2; }
+    let mut seen = vec![false; n as usize];
+    loop {
+        for i in (0..n).step_by(stride as usize) {
+            if !seen[i as usize] { seen[i as usize] = true; order.push(i); }
+        }
+        if stride == 1 { break; }
+        stride /= 2;
+    }
+    order.into_iter().map(at).collect()
+}
+
 /// What the screen asked of a file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
@@ -988,6 +1018,25 @@ mod tests {
         assert_eq!(scrub_stand_in(Some(pic(8.0, 1920)), Some(pic(1.0, 160)), s(10.0)).unwrap().width, 1920);
         assert_eq!(scrub_stand_in(None, Some(pic(1.0, 160)), s(10.0)).unwrap().width, 160);
         assert!(scrub_stand_in(None, None, s(10.0)).is_none());
+    }
+
+    #[test]
+    fn warming_pictures_spread_over_the_file_coarse_first() {
+        let s = Time::seconds;
+        let t = warm_times(s(4.0));
+        assert_eq!(t.len(), 9);
+        assert_eq!(t[0], s(0.0));
+        // The first few already cover the whole file.
+        assert!(t[..3].contains(&s(4.0)) || t[..3].contains(&s(2.0)));
+        let mut sorted = t.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 9);
+        assert_eq!(*sorted.last().unwrap(), s(4.0));
+        // A long file: at most WARM_MOST, further apart.
+        let long = warm_times(s(3600.0));
+        assert_eq!(long.len() as i64, WARM_MOST);
+        assert_eq!(warm_times(Time::ZERO), vec![Time::ZERO]);
     }
 
     #[test]

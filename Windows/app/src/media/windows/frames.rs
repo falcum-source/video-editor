@@ -83,6 +83,11 @@ impl FrameServer {
 
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.thumbs.get(path, t, width) }
 
+    pub fn warm(&self, path: &Path, length: Time) {
+        if maths::is_picture_path(path) { return; }
+        for t in scheduler::warm_times(length) { self.thumbs.ask_later(path, t, scheduler::WARM_WIDTH); }
+    }
+
     pub fn take_news(&self) -> bool { self.previews.shared.take_news() }
 
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.previews.shared.set_waker(waker) }
@@ -141,6 +146,18 @@ struct Thumbs {
 }
 
 impl Thumbs {
+    /// Asks for a thumbnail behind everything asked for already (thumbnails asked for later are made first).
+    fn ask_later(&self, path: &Path, t: Time, width: u32) {
+        let width = maths::width_step(width.clamp(16, 1024));
+        let t = t.max(Time::ZERO);
+        if self.cache.lock().exact(path, t, width).is_some() { return; }
+        let key = (path.to_path_buf(), width, t.0);
+        let mut q = self.queue.lock();
+        if q.waiting.len() >= MAX_WAITING || !q.waiting.insert(key.clone()) { return; }
+        q.items.insert(0, key);
+        self.wake.notify_one();
+    }
+
     fn get(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> {
         let width = maths::width_step(width.clamp(16, 1024));
         let t = if maths::is_picture_path(path) { Time::ZERO } else { t.max(Time::ZERO) };
