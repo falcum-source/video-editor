@@ -1,3 +1,4 @@
+import EditorCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -6,9 +7,14 @@ struct MediaPasteButton: View {
     let identifier: String
 
     var body: some View {
-        // Only the system control supplies clipboard data, after the user taps.
-        PasteButton(supportedContentTypes: EditorModel.acceptedMediaTypes) { providers in
+        // The timeline asks before replacing clips. A provider can offer both a clip and an image.
+        let media = EditorModel.acceptedMediaTypes.filter { $0.identifier != ClipClipboard.typeIdentifier }
+        PasteButton(supportedContentTypes: media) { providers in
             guard model.isOpen, !model.isImporting, !providers.isEmpty else { return }
+            if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(ClipClipboard.typeIdentifier) }) {
+                model.message = "Use Paste in the timeline to place copied clips."
+                return
+            }
             model.player.pause()
             Task { @MainActor in await model.pasteMedia(providers) }
         }
@@ -17,6 +23,7 @@ struct MediaPasteButton: View {
         .frame(minWidth: 44, minHeight: 44)
         .disabled(!model.isOpen || model.isImporting)
         .accessibilityLabel("Paste media at playhead")
+        .accessibilityHint("Use Paste in the timeline to place copied clips.")
         .accessibilityIdentifier(identifier)
     }
 }
