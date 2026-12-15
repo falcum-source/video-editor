@@ -52,7 +52,18 @@ final class ColourGradingTests: XCTestCase {
         XCTAssertTrue(green.waitForExistence(timeout: 4))
         green.tap()
         XCTAssertTrue(app.buttons["Remove match"].waitForExistence(timeout: 12))
+        let strength = app.sliders["Match strength"]
+        let original = strength.value as? String
+        strength.adjust(toNormalizedSliderPosition: 0.4)
+        XCTAssertNotEqual(strength.value as? String, original)
+        let lightness = app.switches["Match lightness"]
+        lightness.tap()
+        XCTAssertEqual(lightness.value as? String, "0")
         capture("Colour matching", app)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(lightness.value as? String, "1")
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(strength.value as? String, original)
 
         app.buttons["Scopes"].tap()
         let scope = app.buttons["Scope type"].firstMatch
