@@ -642,8 +642,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 case .select: break
                 }
                 return model.edit(start ? "Trim start" : "Trim end") {
-                    if start { try $0.trimStart(clip.id, to: clip.start + delta) }
-                    else { try $0.trimEnd(clip.id, to: clip.end + delta) }
+                    if start { try $0.trimGroupStart(clip.id, to: clip.start + delta) }
+                    else { try $0.trimGroupEnd(clip.id, to: clip.end + delta) }
                 }
             }
         }
@@ -685,17 +685,21 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.player.pause()
             gesture = drag.snapping(using: model.snapPoints(ignoring:extra:))
             activeRecognizer = sender
+            let selected = model.selectedIDs
+            // Grabbing a linked or grouped partner must preserve the rest of the selection.
+            if selected.contains(id) { model.selectedClipIDs.insert(id) }
             model.selection = id
-            selectedIDs = Set(model.linkedClips(of: id).map(\.id))
+            selectedIDs = gesture?.prepare(in: model.project, selected: selected, playhead: model.player.time,
+                                           beats: model.snapToBeats) ?? []
             for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             model.beginDrag()
             if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === sender, let drag = gesture else { return }
+            guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
-            guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let valid = tool != .select || drag.mode != .move || destination.map(drag.accepts) == true
             var failure: Error?
             let applied = valid && model.proEdit(drag.name) { project in
@@ -743,16 +747,20 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             bar.isHidden = false
             index += 1
         }
-        for id in selectedIDs {
-            guard let at = project.locate(id) else { continue }
-            let track = project.tracks[at.track]
-            guard let row = rows.firstIndex(where: { $0.id == track.id }) else { continue }
-            highlight(track.clips[at.clip], row: row, tint: valid ? .systemYellow : .systemRed)
+        // The selection may cover the whole project. Draw only the moving clips in this viewport.
+        let left = scroll.bounds.minX - scroll.bounds.width / 2
+        let window = left..<(left + scroll.bounds.width)
+        for (id, view) in visible where selectedIDs.contains(id) { view.alpha = 0.25 }
+        for (row, old) in rows.enumerated() {
+            let y = CGFloat(row) * rowHeight
+            guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
+                  let track = project.track(old.id) else { continue }
+            for clip in scale.visible(track.clips, in: window) where selectedIDs.contains(clip.id) {
+                highlight(clip, row: row, tint: valid ? .systemYellow : .systemRed)
+            }
         }
         // Pro trims keep track order and clip IDs. Show moving neighbours in blue.
         guard tool == .roll || tool == .slide || tool == .ripple else { return }
-        let left = scroll.bounds.minX - scroll.bounds.width / 2
-        let window = left..<(left + scroll.bounds.width)
         for (row, old) in rows.enumerated() {
             let y = CGFloat(row) * rowHeight
             guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
