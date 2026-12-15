@@ -28,6 +28,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var voiceOverLevel: Float = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
+    /// How far making captions has got; see EditorModel+Captions.swift.
+    let captionProgress = CaptionProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
