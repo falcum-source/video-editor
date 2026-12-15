@@ -77,6 +77,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Edit → Preferences.
+    preferences: super::preferences::PreferencesWindow,
     /// Rendered stretches of the timeline: the bar, the files the preview plays, the Render commands.
     render_cache: super::render_cache_ui::CacheUi,
 }
@@ -93,6 +95,7 @@ impl EditorScreen {
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
+            preferences: Default::default(),
             render_cache: Default::default(),
         }
     }
@@ -157,7 +160,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
+        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -306,6 +309,15 @@ impl EditorScreen {
 
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
+        match self.preferences.ui(ctx) {
+            // Snapping, lengths and the renderer are read where they are used; proxies' mode is the panel's.
+            Some(super::preferences::Outcome::Applied { proxy_mode, .. }) => self.analysis.proxies.set_mode(proxy_mode),
+            Some(super::preferences::Outcome::CleanCache) => {
+                let message = self.render_cache.delete_all();
+                self.editor.show_message(message);
+            }
+            None => {}
+        }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
@@ -545,6 +557,7 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMixer, self.layout.right_open && self.mixer_tab);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         for tool in Tool::ALL { s.checked.insert(tool.action(), self.timeline.tool == tool); }
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
@@ -618,8 +631,9 @@ impl EditorScreen {
                 let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
                 if let Some(id) = self.nearest_cut(kind) {
                     let e = &mut self.editor;
-                    // Premiere's default: one second, cross dissolve for pictures and a crossfade for sound.
-                    let length = e.project().settings.frame_rate.snap(Time::seconds(1.0)).max(e.project().frame());
+                    // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
+                    // as Premiere).
+                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
                     e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
                     e.selection = Some(id);
                 }
@@ -677,6 +691,12 @@ impl EditorScreen {
                 if !showing { self.color.active = false; }
             }
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            Preferences => self.preferences.open(),
+            ToggleSnap => {
+                let mut p = crate::prefs::get();
+                p.snap = !p.snap;
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
             ResetLayout => {
                 let screen = ctx.content_rect();
                 self.layout = Layout { preview_quality: self.layout.preview_quality, ..Layout::for_window(screen.width(), screen.height()) };
