@@ -481,7 +481,6 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
     let mut mix = Arc::new(Mix { gen, voices: Vec::new() });
     let mut buf: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
-    let mut track_peaks = TrackPeaks::new();
     // The momentary loudness, measured on what is played (no history, no true peak: cheap enough for this thread).
     let mut loudness = LoudnessMeter::new(dev.rate as f64, ch, false, false);
     let mut started = false;
@@ -509,7 +508,7 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
         if free > 0 {
             buf.clear();
             buf.resize(free * ch, 0.0);
-            track_peaks = TrackPeaks::new();
+            let mut track_peaks = TrackPeaks::new();
             maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks);
             maths::apply_ramp(&mut buf, ch, &mut level, target, step);
             loudness.process(&buf);
@@ -631,11 +630,14 @@ fn effects_for(clip: &SoundClip, rate: u32, ch: usize) -> Option<VoiceEffects> {
 fn refresh_effects(plan: &Plan, rate: u32, ch: usize) {
     let Some(f) = plan.voice.as_ref() else { return };
     let mut slot = f.voice.effects.lock();
-    match (slot.as_mut(), plan.clip.effects.as_ref()) {
-        (Some(old), Some(new)) if Arc::ptr_eq(&old.clip, new) => {}
-        (Some(old), Some(new)) if old.chain.retune(&new.effects) => old.clip = new.clone(),
-        _ => *slot = effects_for(&plan.clip, rate, ch),
+    if let (Some(old), Some(new)) = (slot.as_mut(), plan.clip.effects.as_ref()) {
+        if Arc::ptr_eq(&old.clip, new) { return; }
+        if old.chain.retune(&new.effects) {
+            old.clip = new.clone();
+            return;
+        }
     }
+    *slot = effects_for(&plan.clip, rate, ch);
 }
 
 fn publish(shared: &Shared, gen: u64, plans: &[Plan]) {

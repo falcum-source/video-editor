@@ -90,9 +90,13 @@ impl MediaBin {
                     let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
                     let len = p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, length,
                         egui::FontId::monospace(10.5), theme::TEXT_DIM);
-                    let colour = if missing { theme::DANGER } else { theme::TEXT };
+                    let colour = theme::TEXT;
+                    if missing {
+                        // A small red mark for media whose file isn't there; the tooltip says so in words.
+                        p.circle_filled(egui::pos2(len.min.x - 8.0, rect.center().y), 2.5, theme::DANGER);
+                    }
                     let mut job = egui::text::LayoutJob::simple_singleline(item.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), colour);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 32.0).max(20.0));
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 40.0).max(20.0));
                     let galley = p.layout_job(job);
                     p.galley(egui::pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, colour);
                 }).response;

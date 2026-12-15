@@ -165,21 +165,21 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
 fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
     let id = ui.make_persistent_id(("fold", title));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first);
-    widgets::card().inner_margin(egui::Margin { left: 10, right: 10, top: 2, bottom: if open { 8 } else { 2 } }).show(ui, |ui| {
+    widgets::card().inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: if open { 4 } else { 1 } }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let caption = format!("{}  {title}", if open { icons::DOWN } else { icons::RIGHT });
-        let head = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(14.0)).color(egui::Color32::WHITE))
-            .frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), 34.0)));
+        let head = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE)).color(egui::Color32::WHITE))
+            .frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), theme::ROW)));
         // The button's words sit at its left, like a heading.
         head.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, title));
         if head.clicked() { ui.data_mut(|d| d.insert_temp(id, !open)); }
         if open {
             ui.painter().hline(ui.max_rect().x_range(), head.rect.max.y + 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             body(ui);
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(3.0);
 }
 
 /// One value: its name, the number in blue (drag it, or double-click to type), a reset button, and a slider under
@@ -193,7 +193,7 @@ fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, range: 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let changed = (value - default).abs() > 1e-9;
             let reset = ui.add_enabled(changed, egui::Button::new(RichText::new(icons::RESET).size(14.0)).frame_when_inactive(false)
-                .min_size(egui::vec2(28.0, 26.0)));
+                .min_size(egui::vec2(theme::CONTROL, theme::CONTROL - 4.0)));
             reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, changed, format!("Reset {name}")));
             let reset = reset.on_hover_text(format!("Reset {name}"));
             if reset.clicked() { editor.edit(&format!("Reset {name}"), |p| change(p, default)); }
@@ -213,11 +213,11 @@ fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, range: 
     let mut s = value;
     ui.spacing_mut().slider_width = ui.available_width();
     // A smaller round thumb than egui's usual.
-    ui.spacing_mut().interact_size.y = 20.0;
+    ui.spacing_mut().interact_size.y = 14.0;
     let r = ui.add(Slider::new(&mut s, range).show_value(false));
     r.widget_info(|| egui::WidgetInfo::slider(true, s, name));
     dragged(editor, &r, name, |p| change(p, s));
-    ui.add_space(4.0);
+    ui.add_space(1.0);
 }
 
 /// ¼× to 4×, as buttons sharing the row's width equally.
@@ -230,7 +230,7 @@ fn speed_presets(ui: &mut egui::Ui, editor: &mut Editor, speed: f64) {
         for (value, label) in SPEEDS {
             let on = (speed - value).abs() < 1e-6;
             let text = RichText::new(label).size(13.0).color(if on { theme::ACCENT } else { theme::TEXT });
-            let b = ui.add(egui::Button::new(text).selected(on).min_size(egui::vec2(width, 32.0)));
+            let b = ui.add(egui::Button::new(text).selected(on).min_size(egui::vec2(width, theme::CONTROL)));
             b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Speed {label}")));
             if b.clicked() { editor.set_speed(value); }
         }

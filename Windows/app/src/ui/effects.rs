@@ -9,7 +9,7 @@ use egui::{Align2, Color32, FontId, Rect, Sense};
 const BLUE: Color32 = Color32::from_rgb(140, 200, 255);
 const PURPLE: Color32 = Color32::from_rgb(190, 150, 255);
 const GREEN: Color32 = Color32::from_rgb(120, 220, 170);
-const CARD_HEIGHT: f32 = 44.0;
+const CARD_HEIGHT: f32 = 28.0;
 /// The narrowest a card in two columns may be.
 const MIN_CARD: f32 = 150.0;
 

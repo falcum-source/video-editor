@@ -585,6 +585,14 @@ mod tests {
         assert_eq!(e.value("hue", Time::ZERO), 120.0);
         assert!(e.enabled);
         assert!(Effect::read(&json!({"kind": "sparkles"})).is_none());
+        // The gaming kinds, with the core's settings and defaults.
+        let vhs = Effect::read(&json!({"kind": "vhs"})).unwrap();
+        assert_eq!((vhs.kind, vhs.value("lines", Time::ZERO), vhs.value("bleed", Time::ZERO)), (EffectKind::Vhs, 270.0, 4.0));
+        for (name, _) in editor_core::effects::EFFECT_KINDS {
+            let e = Effect::read(&json!({"kind": name})).unwrap();
+            assert_eq!(e.kind.raw(), *name);
+            assert_eq!(e.values.len(), e.kind.parameters().len());
+        }
 
         let m = Mask::read(&json!({"id": "B", "shape": "ellipse", "inverted": true, "mode": "pixelate",
                                    "width": {"value": 9, "keyframes": []}})).unwrap();

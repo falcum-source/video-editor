@@ -11,12 +11,12 @@ pub const VOLUME_MIN: f64 = 0.0;
 pub const VOLUME_MAX: f64 = 4.0;
 
 /// A fader value kept in range; a value that isn't a number is 1.
-pub fn clamp(v: f64) -> f64 { if v.is_finite() { v.max(VOLUME_MIN).min(VOLUME_MAX) } else { 1.0 } }
+pub fn clamp(v: f64) -> f64 { if v.is_finite() { v.clamp(VOLUME_MIN, VOLUME_MAX) } else { 1.0 } }
 
 /// The left and right gains of a pan, as a balance with equal power: centred both are 1; turned right, the left
 /// side fades out along a quarter cosine (and the other way round).
 pub fn pan_gains(pan: f64) -> (f64, f64) {
-    let p = if pan.is_finite() { pan.max(-1.0).min(1.0) } else { 0.0 };
+    let p = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
     let half = std::f64::consts::PI / 2.0;
     (if p > 0.0 { (p * half).cos() } else { 1.0 }, if p < 0.0 { (-p * half).cos() } else { 1.0 })
 }
@@ -50,7 +50,7 @@ impl Project {
     pub fn set_track_pan(&mut self, track_id: Id, pan: f64) -> EditResult<()> {
         if !pan.is_finite() { return Err(EditError::OutOfRange); }
         let t = self.track_index(track_id)?;
-        self.tracks[t].pan = pan.max(-1.0).min(1.0);
+        self.tracks[t].pan = pan.clamp(-1.0, 1.0);
         Ok(())
     }
 

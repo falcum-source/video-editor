@@ -140,15 +140,18 @@ impl EditorScreen {
         let state = self.menu_state();
         egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let chosen = menu::bar(ui, &state);
+                // The project's name at the right first, then the menus in the room left of it.
+                let chosen = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.rename_field(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| menu::bar(ui, &state)).inner
+                }).inner;
+                {
                     match chosen {
                         Some(Chosen::Action(a)) => self.run(a, ctx),
                         Some(Chosen::Quality(q)) => self.layout.preview_quality = q,
                         None => {}
                     }
-                });
+                }
             });
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
@@ -248,11 +251,13 @@ impl EditorScreen {
 
     /// The project's name in the menu bar, right of the menus; click to rename it.
     fn rename_field(&mut self, ui: &mut egui::Ui) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let width = (ui.available_width() - 20.0).clamp(60.0, 260.0);
+        ui.scope(|ui| {
+            // As wide as the name (while typing too), within reason.
+            let font = egui::FontId::proportional(theme::TEXT_SIZE);
+            let text_width = ui.painter().layout_no_wrap(self.name.clone(), font.clone(), theme::TEXT).size().x;
+            let width = (text_width + 12.0).clamp(80.0, 300.0);
             let name = ui.add(egui::TextEdit::singleline(&mut self.name).frame(false).desired_width(width)
-                .font(egui::FontId::proportional(theme::TEXT_SIZE)).text_color(theme::TEXT_DIM).horizontal_align(egui::Align::RIGHT)
-                .margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
+                .font(font).text_color(theme::TEXT_DIM).margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
             name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
             let name = name.on_hover_text("The project's name: click to rename it");
             if name.lost_focus() {
