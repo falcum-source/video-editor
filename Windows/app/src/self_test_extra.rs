@@ -383,7 +383,7 @@ fn core_looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), St
     p.set_effect_parameter("radius", blur, b, 0.0, None).map_err(e("radius"))?;
     p.set_effect_keyframing(true, "radius", blur, b, secs(1.0)).map_err(e("key on"))?;
     p.set_effect_parameter("radius", blur, b, 0.0, Some(secs(1.0))).map_err(e("key 1"))?;
-    p.set_effect_parameter("radius", blur, b, 40.0, Some(secs(1.9))).map_err(e("key 2"))?;
+    p.set_effect_parameter("radius", blur, b, 40.0, Some(p.settings.frame_rate.snap(secs(1.9)))).map_err(e("key 2"))?;
     let problems = p.problems();
     r.check("core looks: no problems", problems.is_empty(), format!("{problems:?}"));
     let out = folder.join("export-core-looks.mp4");
