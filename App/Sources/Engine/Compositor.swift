@@ -218,6 +218,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size, at: time) else { continue }
             // Effects and their keyframes run on the media's own time.
             let sourceTime = clip.sourceTime(at: time)
+            // Steadied first, so effects, masks and tracking all see the stabilised picture.
+            picture = AnalysisRenderer.stabilize(picture, clip.stabilization, sourceTime: sourceTime)
             if clip.effects.contains(where: \.enabled) {
                 var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
                                                                                        original: layer.original),
@@ -231,8 +233,15 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             picture = Compositor.adjust(picture, clip.color)
             // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
-            if !clip.masks.isEmpty {
-                picture = MaskRenderer.apply(clip.masks, to: picture,
+            if clip.masks.contains(where: { $0.mode != .cut }) {
+                picture = AnalysisRenderer.redact(picture, masks: clip.masks,
+                                                  pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
+                                                                                    original: layer.original),
+                                                  sourceTime: sourceTime)
+            }
+            let cutting = Mask.cutting(clip.masks)
+            if !cutting.isEmpty {
+                picture = MaskRenderer.apply(cutting, to: picture,
                                              pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
                                                                                original: layer.original),
                                              sourceTime: sourceTime)
@@ -273,13 +282,13 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 
     /// The frame's only layer, when it is a video clip drawn as it is at this time: no effects, colour, masks,
-    /// blend mode, transition, fade or opacity, and not moved, scaled or turned (keyframes included). Its fit
-    /// mode may still size it (`passthroughFrame` checks that the frame needs no scaling).
+    /// stabilisation, blend mode, transition, fade or opacity, and not moved, scaled or turned (keyframes
+    /// included). Its fit mode may still size it (`passthroughFrame` checks that the frame needs no scaling).
     static func plainLayer(_ instruction: FrameInstruction, at time: Time) -> FrameLayer? {
         guard instruction.layers.count == 1, let layer = instruction.layers.first,
               case .track = layer.source, layer.transition == nil else { return nil }
         let clip = layer.clip
-        guard !clip.effects.contains(where: \.enabled), clip.color.isIdentity, clip.masks.isEmpty,
+        guard !clip.effects.contains(where: \.enabled), clip.color.isIdentity, clip.masks.isEmpty, clip.stabilization == nil,
               clip.blendMode == .normal, layer.strength(at: time) >= 0.999 else { return nil }
         let t = clip.transform(at: time)
         guard t.x == 0, t.y == 0, t.scale == 1, t.rotation == 0 else { return nil }

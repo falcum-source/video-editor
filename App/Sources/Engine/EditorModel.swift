@@ -36,6 +36,8 @@ final class EditorModel: ObservableObject {
     let captionProgress = CaptionProgress()
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
+    /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
+    let analysis = AnalysisProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -101,6 +103,9 @@ final class EditorModel: ObservableObject {
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         history = History(project)
+        // So the compositor finds the project's stabilisation analyses.
+        StabilizationLibrary.shared.register(folder: store.folder(project.id)
+            .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
         // A project the store doesn't have yet is written by the first save.
         wasSaved = store.contains(project.id)
         voiceOver.onChange = { [weak self] recording, level in
