@@ -616,7 +616,7 @@ mod tests {
 
     /// The integrated loudness of exported sound, LUFS.
     fn loudness_of(pcm: &[i16]) -> f64 {
-        let mut meter = crate::media::audio_fx::LoudnessMeter::new(48_000.0, 2, false, false);
+        let mut meter = crate::media::audio_fx::LoudnessMeter::new(48_000.0, 2, true, false);
         let samples: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32767.0).collect();
         meter.process(&samples);
         meter.report().integrated.unwrap()
