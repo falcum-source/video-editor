@@ -172,7 +172,7 @@ struct EditorView: View {
                 EditorTools(model: model, showsTitles: !compact)
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
-                trackList
+                EditorTimeline(model: model)
             }
         }
     }
@@ -246,51 +246,5 @@ struct EditorView: View {
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    // Keep clips selectable until the scrollable timeline replaces this list.
-    private var trackList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(model.project.tracks) { track in
-                    HStack(spacing: 0) {
-                        Label(track.name, systemImage: track.kind == .video ? "film" : "waveform")
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                            .frame(width: 100, alignment: .leading)
-                            .padding(.leading, 12)
-                        ScrollView(.horizontal) {
-                            LazyHStack(spacing: 4) {
-                                ForEach(track.clips) { clip in
-                                    let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
-                                    Button {
-                                        model.selection = model.selection == clip.id ? nil : clip.id
-                                    } label: {
-                                        Text(name).font(.caption).lineLimit(1)
-                                            .padding(.horizontal, 12)
-                                            .frame(minWidth: 44, minHeight: 44)
-                                            .background(track.kind == .video ? Color.blue.opacity(0.58)
-                                                        : Color.teal.opacity(0.48), in: .rect(cornerRadius: 5))
-                                            .overlay {
-                                                if model.selection == clip.id {
-                                                    RoundedRectangle(cornerRadius: 5).strokeBorder(.white, lineWidth: 2)
-                                                }
-                                            }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(name)
-                                    .accessibilityIdentifier("editor.clip.\(clip.id)")
-                                    .accessibilityAddTraits(model.selection == clip.id ? .isSelected : [])
-                                    .disabled(track.locked)
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 52)
-                    .background(Color(uiColor: .secondarySystemBackground))
-                }
-            }
-            .padding(.vertical, 4)
-        }
     }
 }

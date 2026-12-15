@@ -1,0 +1,38 @@
+import XCTest
+
+final class TimelineTests: XCTestCase {
+    @MainActor
+    func testDemoTimeline() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: play)
+        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
+            XCTFail("No playable demo project")
+            return
+        }
+        let timeline = app.scrollViews["editor.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        let clip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red'")).firstMatch
+        XCTAssertTrue(clip.waitForExistence(timeout: 3))
+        if !clip.isSelected { clip.tap() }
+        XCTAssertTrue(clip.isSelected)
+
+        let clock = app.staticTexts["editor.timecode"]
+        let initial = clock.value as? String
+        XCTAssertNotNil(initial)
+        let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.4))
+        let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.4))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
+        let scrubbed = clock.value as? String
+        timeline.pinch(withScale: 1.7, velocity: 1.2)
+        XCTAssertEqual(clock.value as? String, scrubbed)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Timeline after scrubbing and zooming"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
