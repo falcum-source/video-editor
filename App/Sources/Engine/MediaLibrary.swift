@@ -105,7 +105,11 @@ final class MediaLibrary {
             else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
             if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
-            return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
+            var item = MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero,
+                                 width: w, height: h)
+            // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
+            item.animation = AnimatedImage.animation(of: source)
+            return item
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
@@ -126,8 +130,26 @@ final class MediaLibrary {
             let upright = size.applying(transform)
             item.width = Int(abs(upright.width).rounded()); item.height = Int(abs(upright.height).rounded())
             if rate > 0 { item.frameRate = MediaLibrary.frameRate(rate) }
+            // HDR or not (HLG, PQ, Dolby Vision), for the project's colour suggestion and tone mapping (HDR.swift).
+            item.color = await MediaLibrary.colorInfo(of: video)
         }
         return item
+    }
+
+    /// What a video track's picture is, from its format description: transfer function, primaries, bit depth,
+    /// and Dolby Vision (a 'dvh1' / 'dvhe' track, or one with a Dolby Vision configuration box, as iPhones write).
+    static func colorInfo(of track: AVAssetTrack) async -> MediaColorInfo? {
+        guard let formats = try? await track.load(.formatDescriptions), let format = formats.first else { return nil }
+        let ext = (CMFormatDescriptionGetExtensions(format) as? [String: Any]) ?? [:]
+        let transfer = ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String
+        let primaries = ext[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
+        let depth = (ext[kCMFormatDescriptionExtension_BitsPerComponent as String] as? NSNumber)?.intValue
+        let atoms = (ext[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]) ?? [:]
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        // 'dvh1' and 'dvhe': Dolby Vision HEVC.
+        let dolbyCodecs: Set<FourCharCode> = [0x6476_6831, 0x6476_6865]
+        let dolby = dolbyCodecs.contains(codec) || ["dvcC", "dvvC", "dvwC"].contains { atoms[$0] != nil }
+        return MediaColorInfo.detect(transferFunction: transfer, primaries: primaries, dolbyVision: dolby, bitDepth: depth)
     }
 
     static func frameRate(_ fps: Float) -> FrameRate {

@@ -42,13 +42,19 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
-            guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
+            // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
+            let drawn = settings.includeCaptions ? project : project.hidingCaptions()
+            // SDR or HDR as the settings say (an SDR file of an HDR project is tone mapped).
+            guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler,
+                                                       color: resolved.colorPipeline(for: project)) else {
                 throw Failure.nothingToExport
             }
             // The preview doesn't keep playing (and decoding the same files) under the export.
             self.player.pause()
             let url = try EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
             var request = ExportFormats.request(built, resolved, to: url)
+            // Soft subtitles and chapters, when asked for and the writer takes them (ExportTextTracks.swift).
+            request.textTracks = ExportTextTracks.make(settings, project: project, export: resolved)
             // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
             if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, range: resolved.range) }
             return ExportJob.Prepared(request: request, estimatedBytes: resolved.estimatedFileSize)

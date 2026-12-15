@@ -62,8 +62,24 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertEqual(s.framesDrawn, 3)
         XCTAssertEqual(s.framesPerSecond, 6, accuracy: 1e-9)
         XCTAssertEqual(s.averageRenderMilliseconds, 5, accuracy: 1e-9)
+        XCTAssertEqual(s.slowestRenderMilliseconds, 6, accuracy: 1e-9)
         // A new window: no frames since.
-        XCTAssertEqual(stats.take(now: 11).framesPerSecond, 0)
+        let next = stats.take(now: 11)
+        XCTAssertEqual(next.framesPerSecond, 0)
+        XCTAssertEqual(next.slowestRenderMilliseconds, 0)
+    }
+
+    /// Every compositor draws with the same two contexts (a new compositor comes with every swapped drawing):
+    /// one for the preview, one for export and the render cache.
+    func testCompositorsShareTheirContexts() {
+        let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+        let preview = FrameInstruction(timeRange: range, layers: [], frame: FrameRate.fps30.frame,
+                                       filler: kCMPersistentTrackID_Invalid)
+        let final = FrameInstruction(timeRange: range, layers: [], frame: FrameRate.fps30.frame,
+                                     filler: kCMPersistentTrackID_Invalid, finalQuality: true)
+        XCTAssertTrue(Compositor.context(for: preview) === Compositor.previewContext)
+        XCTAssertTrue(Compositor.context(for: final) === Compositor.finalContext)
+        XCTAssertFalse(Compositor.previewContext === Compositor.finalContext)
     }
 
     func testPlainLayer() {

@@ -185,6 +185,8 @@ extension Project {
             for (i, clip) in picked {
                 var moved = clip
                 moved.start -= start
+                // Groups end at the sequence's edge: inside, the clips are no group (Groups.swift).
+                moved.groupID = nil
                 // A transition only from a clip that comes along.
                 if i == 0 || !chosen.contains(tracks[t].clips[i - 1].id) { moved.transitionIn = nil }
                 clips.append(moved)
@@ -194,6 +196,8 @@ extension Project {
             if tracks[t].kind == .video { videoFrom.append(tracks[t].id) } else { audioFrom.append(tracks[t].id) }
             tracks[t].clips.removeAll { chosen.contains($0.id) }
         }
+        // A group whose other clips went into the sequence is one clip: no group any more.
+        pruneGroups()
 
         let seq = NestedSequence(name: name ?? "Nested sequence \(nested.count + 1)", tracks: inner)
         nested.append(seq)
@@ -275,6 +279,7 @@ extension Project {
             used.insert(tracks[t].id)
             for var clip in track.clips {
                 clampFades(&clip)
+                clip.groupID = nil
                 tracks[t].clips.append(clip)
                 placed.append(clip.id)
             }

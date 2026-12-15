@@ -60,19 +60,41 @@ extension ExportFileType {
 }
 
 enum ExportFormats {
-    /// The compositor draws in Rec. 709 (SDR): the file is tagged so.
+    /// An SDR picture: Rec. 709.
     static let rec709: [String: Any] = [
         AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
     ]
 
+    /// The file's colour tags: Rec. 709, or BT.2020 with HLG or PQ for HDR.
+    static func colorProperties(_ range: ProjectDynamicRange) -> [String: Any] {
+        switch range {
+        case .sdr: return rec709
+        case .hlg, .pq:
+            let tags = HDRRenderer.compositionColor(.hdr(range.transfer))
+            return [
+                AVVideoColorPrimariesKey: tags.primaries,
+                AVVideoTransferFunctionKey: tags.transfer,
+                AVVideoYCbCrMatrixKey: tags.matrix,
+            ]
+        }
+    }
+
+    /// What the reader hands the encoder: BGRA for SDR, as before; 10-bit 4:2:0 for HDR (4:2:2 for ProRes, which
+    /// is 4:2:2), converted from the compositor's 16-bit frames by AVFoundation with their BT.2020 tags.
+    static func readerPixelFormat(_ export: ResolvedExport) -> OSType {
+        guard export.dynamicRange.isHDR else { return kCVPixelFormatType_32BGRA }
+        return export.codec.isProRes ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+            : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+    }
+
     static func videoSettings(_ export: ResolvedExport) -> [String: Any] {
         var settings: [String: Any] = [
             AVVideoCodecKey: export.codec.avCodec,
             AVVideoWidthKey: export.width,
             AVVideoHeightKey: export.height,
-            AVVideoColorPropertiesKey: rec709,
+            AVVideoColorPropertiesKey: colorProperties(export.dynamicRange),
         ]
         // ProRes takes no compression properties (its data rate is fixed, every frame is a key frame).
         guard export.codec.hasBitrate else { return settings }
@@ -88,7 +110,9 @@ enum ExportFormats {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
             compression[AVVideoH264EntropyModeKey] = AVVideoH264EntropyModeCABAC
         case .hevc, .hevcAlpha:
-            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main_AutoLevel as String
+            // HDR needs 10 bits: Main10.
+            compression[AVVideoProfileLevelKey] = export.dynamicRange.isHDR
+                ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String
         case .proRes422, .proRes422HQ:
             break
         }
@@ -171,7 +195,8 @@ enum ExportFormats {
         return ExportRequest(asset: built.composition, videoComposition: videoComposition(built, export),
                              audioMix: built.audioMix, timeRange: export.range.cm, url: url,
                              fileType: export.fileType.avFileType, videoSettings: videoSettings(export),
-                             audioSettings: audio?.writer, readerAudioSettings: audio?.reader)
+                             audioSettings: audio?.writer, readerAudioSettings: audio?.reader,
+                             readerPixelFormat: readerPixelFormat(export))
     }
 
     static func audioRequest(_ built: BuiltTimeline, _ format: AudioExportFormat, range: TimeRange,

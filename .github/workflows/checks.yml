@@ -1,12 +1,15 @@
-# Builds the app on a GitHub Mac and tests it in the iPhone simulator. The app can't be built or run where it is
-# written, so this is where it is found out whether it compiles, and its screenshots are how the screens get seen.
-name: App
+# All the checks in one run, only for main (pushes to it, or started by hand under Actions → Checks):
+# - core: the editor core's tests on Linux (quick);
+# - app: the app built on a GitHub Mac and tested in the iPhone simulator (the app can't be built or run where it is
+#   written, so this is where it is found out whether it compiles; its screenshots are how the screens get seen).
+# Pull requests and other branches start nothing: they used to start a Mac run on every push, and with many draft
+# pull requests the free Macs never got to main's (the owner asked for one check, Dec 15, 2026). The Windows app
+# has its own workflow (windows.yml).
+name: Checks
 on:
   push:
     branches: [main]
-    paths: ['App/**', 'Core/**', '.github/workflows/app.yml']
-  pull_request:
-    paths: ['App/**', 'Core/**', '.github/workflows/app.yml']
+    paths: ['App/**', 'Core/**', '.github/workflows/checks.yml']
   workflow_dispatch:
 # Builds are never cancelled: a newer push waits for the one that is still going, so every started build finishes.
 concurrency:
@@ -16,8 +19,18 @@ permissions:
   # Write: the claim tag (see the Claim step).
   contents: write
 jobs:
-  test:
-    name: Build and test in the simulator
+  core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the editor core
+        working-directory: Core
+        run: swift --version && swift test
+  app:
+    name: App build and simulator tests (Mac)
+    needs: core
     # Waits for every kind of GitHub Mac at once (one kind can go without a free Mac for a long time, as the voice
     # app found): the first that starts does the build (the Claim step), the others end in seconds.
     strategy:
