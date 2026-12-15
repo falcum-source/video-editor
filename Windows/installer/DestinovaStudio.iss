@@ -39,6 +39,8 @@ OutputBaseFilename=DestinovaStudio-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; Tells Explorer the file types changed, so .destinova files show their icon and open with the app at once.
+ChangesAssociations=yes
 ; Closes a running copy before replacing it, and starts it again afterwards when it was running.
 CloseApplications=yes
 RestartApplications=yes
@@ -55,6 +57,14 @@ Source: "{#SourceDir}\DestinovaStudio.exe"; DestDir: "{app}"; Flags: ignoreversi
 [Icons]
 Name: "{userprograms}\Destinova Studio"; Filename: "{app}\DestinovaStudio.exe"; Comment: "Edit videos"
 Name: "{userdesktop}\Destinova Studio"; Filename: "{app}\DestinovaStudio.exe"; Tasks: desktopicon
+
+[Registry]
+; Per user (HKCU), like the install: double-clicking a .destinova project archive opens it in Destinova Studio.
+; Removed again by the uninstaller (uninsdeletekey).
+Root: HKCU; Subkey: "Software\Classes\.destinova"; ValueType: string; ValueName: ""; ValueData: "DestinovaStudio.Project"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\DestinovaStudio.Project"; ValueType: string; ValueName: ""; ValueData: "Destinova Studio project"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\DestinovaStudio.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\DestinovaStudio.exe,0"
+Root: HKCU; Subkey: "Software\Classes\DestinovaStudio.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\DestinovaStudio.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\DestinovaStudio.exe"; Description: "Start Destinova Studio now"; Flags: nowait postinstall skipifsilent
