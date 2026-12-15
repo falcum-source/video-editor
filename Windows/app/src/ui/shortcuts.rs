@@ -164,6 +164,7 @@ const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
 const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false };
 const CTRL_ALT: Mods = Mods { ctrl: true, shift: false, alt: true };
+const ALT: Mods = Mods { ctrl: false, shift: false, alt: true };
 const ALT_SHIFT: Mods = Mods { ctrl: false, shift: true, alt: true };
 
 impl Mods {
@@ -309,6 +310,47 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Shortcuts, CTRL_ALT, Key::K),
 ];
 
+/// Final Cut Pro's keys (Command as Ctrl) for the commands this editor has, where they differ from Premiere's; the
+/// rest stay Premiere's. For hands that know Final Cut.
+const FINAL_CUT_KEYS: &[Binding] = &[
+    k(Action::Split, CTRL, Key::B),
+    k(Action::SplitAll, CTRL_SHIFT, Key::B),
+    k(Action::ToolSelect, NONE, Key::A),
+    k(Action::ToolRazor, NONE, Key::B),
+    k(Action::ToolRipple, NONE, Key::T),
+    k(Action::ToolRoll, NONE, Key::R),
+    k(Action::ClearInOut, ALT, Key::X),
+    k(Action::NextMarker, CTRL, Key::Quote),
+    k(Action::PreviousMarker, CTRL, Key::Semicolon),
+    k(Action::NextEdit, NONE, Key::Quote),
+    k(Action::PreviousEdit, NONE, Key::Semicolon),
+    k(Action::ZoomIn, CTRL, Key::Equals),
+    k(Action::ZoomOut, CTRL, Key::Minus),
+    k(Action::ZoomFit, SHIFT, Key::Z),
+    k(Action::AddTransition, CTRL, Key::T),
+    k(Action::AddTitle, CTRL_ALT, Key::T),
+    k(Action::Export, CTRL, Key::E),
+    k(Action::NewProject, CTRL, Key::N),
+    k(Action::DetachAudio, CTRL_SHIFT, Key::S),
+    k(Action::FullScreen, CTRL_SHIFT, Key::F),
+    k(Action::FiveFramesBack, SHIFT, Key::ArrowLeft),
+    k(Action::FiveFramesForward, SHIFT, Key::ArrowRight),
+];
+
+/// Final Cut Pro's keys where it has them, Premiere's for the rest: every Final Cut key, and each Premiere key
+/// whose command Final Cut doesn't name and whose keys Final Cut doesn't use.
+pub fn final_cut() -> Vec<Binding> {
+    let mut out: Vec<Binding> = PREMIERE.iter().copied()
+        .filter(|b| !FINAL_CUT_KEYS.iter().any(|f| f.action == b.action || f.keys == b.keys)).collect();
+    out.extend_from_slice(FINAL_CUT_KEYS);
+    out
+}
+
+/// The ready-made key sets the Keyboard Shortcuts window offers.
+pub fn key_sets() -> [(&'static str, Vec<Binding>); 2] {
+    [("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut())]
+}
+
 // MARK: The keys in use
 
 fn cell() -> &'static RwLock<Vec<Binding>> {
@@ -447,7 +489,7 @@ pub fn consume(ctx: &egui::Context, used: &[Binding]) {
 
 /// With Shift held, the number keys arrive as the sign on them ("!" for Shift+1 on an English keyboard, other signs
 /// on others); Premiere's Shift+number keys mean the key itself, so a number key counts as its number.
-fn digit_key(key: Key, physical: Option<Key>) -> Key {
+pub(crate) fn digit_key(key: Key, physical: Option<Key>) -> Key {
     use Key::*;
     match physical {
         Some(p @ (Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9)) => p,
@@ -510,6 +552,22 @@ mod tests {
         assert_eq!(actions(PREMIERE, &[bang, press(Key::Num6, shift), press(Key::Backtick, egui::Modifiers::NONE)]),
             vec![Action::ToggleProjectPanel, Action::ToggleMixer, Action::MaximizePanel]);
         assert_eq!(actions(PREMIERE, &[press(Key::Num2, shift | egui::Modifiers::ALT)]), vec![Action::WorkspaceColor]);
+    }
+
+    #[test]
+    fn the_final_cut_set_gives_no_key_two_commands() {
+        let set = final_cut();
+        for (i, a) in set.iter().enumerate() {
+            for b in &set[i + 1..] { assert!(a.keys != b.keys, "{} is both {:?} and {:?}", a.keys.text(), a.action, b.action); }
+            assert!(assignable(a.keys));
+        }
+        assert_eq!(action_of(&set, Keys { mods: CTRL, key: Key::B }), Some(Action::Split));
+        // Ctrl+K is Premiere's add edit; Final Cut's set leaves it free rather than splitting twice.
+        assert_eq!(action_of(&set, Keys { mods: CTRL, key: Key::K }), None);
+        // A command Final Cut has no key for keeps Premiere's.
+        assert_eq!(action_of(&set, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
+        // Round trip through the file.
+        assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len());
     }
 
     #[test]

@@ -141,6 +141,8 @@ impl StudioApp {
                         e.set_up_demo();
                         if args.export_dialog { e.open_export(); }
                     }
+                    // "shortcuts": the Keyboard Shortcuts window, for the build's screenshot of it.
+                    if std::env::var("DESTINOVA_DEMO_SCENE").as_deref() == Ok("shortcuts") { app.keys.show(); }
                 }
                 Err(e) => {
                     eprintln!("{e}");
