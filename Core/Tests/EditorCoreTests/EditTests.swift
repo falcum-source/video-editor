@@ -45,8 +45,9 @@ final class EditTests: XCTestCase {
         XCTAssertEqual(still.start, s(10))
         XCTAssertEqual(still.duration, Project.stillDuration)
         XCTAssertThrowsError(try p.append(media: audio, toTrack: v1)) { XCTAssertEqual($0 as? EditError, .wrongTrackKind) }
+        // The video's sound is on A1 (0–10), linked to its picture: the song goes after it.
         try p.append(media: audio, toTrack: a1)
-        XCTAssertEqual(p.duration, s(60))
+        XCTAssertEqual(p.duration, s(70))
         XCTAssertEqual(p.problems(), [])
     }
 
@@ -362,10 +363,10 @@ final class FileAndPlanTests: XCTestCase {
         let base = try p.insert(media: video, inTrack: v1, at: s(2))       // V1 2–12
         let over = try p.insert(media: image, inTrack: v2, at: s(10))      // V2 10–15
         try p.insert(media: image, inTrack: v2, at: s(20))                 // V2 20–25
-        try p.append(media: audio, toTrack: a1)                            // A1 0–60
+        try p.append(media: audio, toTrack: a1)                            // A1 12–72, after the video's sound
         let plan = RenderPlan.videoSegments(p)
         XCTAssertEqual(plan.map(\.range.start), [.zero, s(2), s(10), s(12), s(15), s(20), s(25)])
-        XCTAssertEqual(plan.last!.range.end, s(60))
+        XCTAssertEqual(plan.last!.range.end, s(72))
         XCTAssertEqual(plan.map { $0.layers.map(\.trackIndex) }, [[], [0], [0, 1], [1], [], [1], []])
         XCTAssertEqual(plan[2].layers.map(\.clip.id), [base.id, over.id])
         // No holes.
@@ -402,137 +403,158 @@ final class RandomEditTests: XCTestCase {
                 let clip = clips.randomElement(using: &dice)
                 let time = Time(seconds: Double.random(in: -2...80, using: &dice))
                 let name = "seed \(seed) step \(step)"
-                do {
-                    try h.perform(name) { p in
-                        switch Int.random(in: 0..<27, using: &dice) {
-                        case 0, 1:
-                            let item = media.randomElement(using: &dice)!
-                            // Any track: a video on an audio track is its sound alone, a picture there is refused.
+                // Every edit is also done straight on a copy of the project: one that fails must change nothing
+                // there either (the edits work on a copy of their own).
+                let roll = dice
+                func edit(_ p: inout Project) throws {
+                    switch Int.random(in: 0..<30, using: &dice) {
+                    case 0, 1, 27:
+                        let item = media.randomElement(using: &dice)!
+                        // Any track: a video on an audio track is its sound alone, a picture there is refused.
+                        let track = p.tracks.randomElement(using: &dice)!
+                        let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
+                        try p.insert(media: item, inTrack: track.id, at: time, mode: mode,
+                                     linkSound: Int.random(in: 0..<4, using: &dice) > 0)
+                    case 28:
+                        // Link it with a clip at the same place on another track, or with any clip (mostly refused).
+                        if let clip {
+                            let same = clips.filter { $0.id != clip.id && $0.range == clip.range }
+                            if let other = same.randomElement(using: &dice) ?? clips.randomElement(using: &dice) {
+                                try p.link([clip.id, other.id])
+                            }
+                        }
+                    case 29: if let clip { try p.unlink(clip.id) }
+                    case 2: if let clip { _ = try p.split(clip.id, at: time) }
+                    case 3: if let clip { try p.trimStart(clip.id, to: time) }
+                    case 4: if let clip { try p.trimEnd(clip.id, to: time, ripple: Bool.random(using: &dice)) }
+                    case 5: if let clip { try p.remove(clip.id, ripple: Bool.random(using: &dice)) }
+                    case 6:
+                        if let clip {
                             let track = p.tracks.randomElement(using: &dice)!
                             let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
-                            try p.insert(media: item, inTrack: track.id, at: time, mode: mode)
-                        case 2: if let clip { _ = try p.split(clip.id, at: time) }
-                        case 3: if let clip { try p.trimStart(clip.id, to: time) }
-                        case 4: if let clip { try p.trimEnd(clip.id, to: time, ripple: Bool.random(using: &dice)) }
-                        case 5: if let clip { try p.remove(clip.id, ripple: Bool.random(using: &dice)) }
-                        case 6:
-                            if let clip {
-                                let track = p.tracks.randomElement(using: &dice)!
-                                let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
-                                try p.move(clip.id, toTrack: track.id, start: time, mode: mode)
-                            }
-                        case 7: if let clip { try p.setSpeed(clip.id, Double.random(in: 0.01...30, using: &dice)) }
-                        case 8: p.splitAll(at: time)
-                        case 9: if p.tracks.count < 8 { p.addTrack(Bool.random(using: &dice) ? .video : .audio) }
-                        case 10: if let clip { try p.duplicate(clip.id) }
-                        case 11: if let clip, p.tracks.count < 10 { try p.detachAudio(clip.id) }
-                        case 14:
-                            if let clip {
-                                try p.adjust(clip.id) {
-                                    $0.fadeIn = Time(seconds: Double.random(in: -1...12, using: &dice))
-                                    $0.fadeOut = Time(seconds: Double.random(in: -1...12, using: &dice))
-                                    $0.color.exposure = Double.random(in: -5...5, using: &dice)
-                                    $0.transitionIn = Transition()  // ignored: transitions go through setTransition
-                                }
-                            }
-                        case 15:
-                            if let clip {
-                                let t = Bool.random(using: &dice) ? nil
-                                    : Transition(kind: TransitionKind.allCases.randomElement(using: &dice)!,
-                                                 duration: Time(seconds: Double.random(in: 0...20, using: &dice)))
-                                try p.setTransition(clip.id, t)
-                            }
-                        case 16:
-                            let track = p.tracks.randomElement(using: &dice)!
-                            try p.insertTitle(TitleContent(text: "Hi", size: 5), inTrack: track.id, at: time,
-                                              duration: Time(seconds: Double.random(in: 0...8, using: &dice)))
-                        case 17:
-                            if let m = p.markers.randomElement(using: &dice), Bool.random(using: &dice) {
-                                p.updateMarker(m.id) { $0.time = time }
-                            } else {
-                                p.addMarker(at: time)
-                            }
-                        case 18: if let clip { try p.addEffect(EffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
-                        case 19:
-                            if let clip, let effect = clip.effects.randomElement(using: &dice),
-                               let key = effect.kind.parameters.randomElement(using: &dice)?.key {
-                                let value = Double.random(in: -500...500, using: &dice)
-                                switch Int.random(in: 0..<4, using: &dice) {
-                                case 0: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
-                                case 1: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
-                                case 2: try p.setKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
-                                default: try p.moveEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
-                                }
-                            }
-                        case 20:
-                            if let clip {
-                                let property = ClipProperty.allCases.randomElement(using: &dice)!
-                                try p.setKeyframe(property, of: clip.id, at: time, value: Double.random(in: -200...200, using: &dice),
-                                                  easing: Easing.allCases.randomElement(using: &dice)!)
-                            }
-                        case 21:
-                            if let clip {
-                                let property = ClipProperty.allCases.randomElement(using: &dice)!
-                                if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
-                                    // Back to the timeline time of that keyframe.
-                                    try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
-                                } else {
-                                    try p.clearKeyframes(property, of: clip.id)
-                                }
-                            }
-                        case 22:
-                            if let clip {
-                                if Bool.random(using: &dice) {
-                                    try p.setBlendMode(BlendMode.allCases.randomElement(using: &dice)!, of: clip.id)
-                                } else if let mask = clip.masks.randomElement(using: &dice), Bool.random(using: &dice) {
-                                    try p.removeMask(mask.id, from: clip.id)
-                                } else {
-                                    try p.addMask(MaskShape.allCases.randomElement(using: &dice)!, to: clip.id)
-                                }
-                            }
-                        case 23:
-                            if let clip, let mask = clip.masks.randomElement(using: &dice) {
-                                let parameter = MaskParameter.allCases.randomElement(using: &dice)!
-                                let value = Double.random(in: -600...600, using: &dice)
-                                switch Int.random(in: 0..<4, using: &dice) {
-                                case 0: try p.setMaskParameter(parameter, of: mask.id, in: clip.id, to: value, at: time)
-                                case 1: try p.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value,
-                                                              easing: Easing.allCases.randomElement(using: &dice)!)
-                                case 2: try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
-                                default:
-                                    try p.updateMask(mask.id, in: clip.id) {
-                                        $0.inverted.toggle()
-                                        $0[parameter].value = value
-                                        $0[parameter].keyframes = [Keyframe(time: time, value: .nan)]   // ignored
-                                    }
-                                }
-                            }
-                        case 24:
-                            if let clip, let mask = clip.masks.randomElement(using: &dice) {
-                                let parameter = MaskParameter.allCases.randomElement(using: &dice)!
-                                if let k = mask[parameter].keyframes.randomElement(using: &dice) {
-                                    try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
-                                                             at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
-                                }
-                            }
-                        case 25: if let clip { try p.addAudioEffect(AudioEffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
-                        case 26:
-                            if let clip, let effect = clip.audioEffects.randomElement(using: &dice),
-                               let key = effect.kind.parameters.randomElement(using: &dice)?.key {
-                                let value = Double.random(in: -30000...30000, using: &dice)
-                                switch Int.random(in: 0..<6, using: &dice) {
-                                case 0: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
-                                case 1: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
-                                case 2: try p.setAudioEffectKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
-                                case 3: try p.setAudioEffectEnabled(effect.id, in: clip.id, Bool.random(using: &dice))
-                                case 4: try p.removeAudioEffect(effect.id, from: clip.id)
-                                default: try p.moveAudioEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
-                                }
-                            }
-                        case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
-                        default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
+                            try p.move(clip.id, toTrack: track.id, start: time, mode: mode)
                         }
+                    case 7: if let clip { try p.setSpeed(clip.id, Double.random(in: 0.01...30, using: &dice)) }
+                    case 8: p.splitAll(at: time)
+                    case 9: if p.tracks.count < 8 { p.addTrack(Bool.random(using: &dice) ? .video : .audio) }
+                    case 10: if let clip { try p.duplicate(clip.id) }
+                    case 11: if let clip, p.tracks.count < 10 { try p.detachAudio(clip.id) }
+                    case 14:
+                        if let clip {
+                            try p.adjust(clip.id) {
+                                $0.fadeIn = Time(seconds: Double.random(in: -1...12, using: &dice))
+                                $0.fadeOut = Time(seconds: Double.random(in: -1...12, using: &dice))
+                                $0.color.exposure = Double.random(in: -5...5, using: &dice)
+                                $0.transitionIn = Transition()  // ignored: transitions go through setTransition
+                            }
+                        }
+                    case 15:
+                        if let clip {
+                            let t = Bool.random(using: &dice) ? nil
+                                : Transition(kind: TransitionKind.allCases.randomElement(using: &dice)!,
+                                             duration: Time(seconds: Double.random(in: 0...20, using: &dice)))
+                            try p.setTransition(clip.id, t)
+                        }
+                    case 16:
+                        let track = p.tracks.randomElement(using: &dice)!
+                        try p.insertTitle(TitleContent(text: "Hi", size: 5), inTrack: track.id, at: time,
+                                          duration: Time(seconds: Double.random(in: 0...8, using: &dice)))
+                    case 17:
+                        if let m = p.markers.randomElement(using: &dice), Bool.random(using: &dice) {
+                            p.updateMarker(m.id) { $0.time = time }
+                        } else {
+                            p.addMarker(at: time)
+                        }
+                    case 18: if let clip { try p.addEffect(EffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
+                    case 19:
+                        if let clip, let effect = clip.effects.randomElement(using: &dice),
+                           let key = effect.kind.parameters.randomElement(using: &dice)?.key {
+                            let value = Double.random(in: -500...500, using: &dice)
+                            switch Int.random(in: 0..<4, using: &dice) {
+                            case 0: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
+                            case 1: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
+                            case 2: try p.setKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
+                            default: try p.moveEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
+                            }
+                        }
+                    case 20:
+                        if let clip {
+                            let property = ClipProperty.allCases.randomElement(using: &dice)!
+                            try p.setKeyframe(property, of: clip.id, at: time, value: Double.random(in: -200...200, using: &dice),
+                                              easing: Easing.allCases.randomElement(using: &dice)!)
+                        }
+                    case 21:
+                        if let clip {
+                            let property = ClipProperty.allCases.randomElement(using: &dice)!
+                            if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
+                                // Back to the timeline time of that keyframe.
+                                try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                            } else {
+                                try p.clearKeyframes(property, of: clip.id)
+                            }
+                        }
+                    case 22:
+                        if let clip {
+                            if Bool.random(using: &dice) {
+                                try p.setBlendMode(BlendMode.allCases.randomElement(using: &dice)!, of: clip.id)
+                            } else if let mask = clip.masks.randomElement(using: &dice), Bool.random(using: &dice) {
+                                try p.removeMask(mask.id, from: clip.id)
+                            } else {
+                                try p.addMask(MaskShape.allCases.randomElement(using: &dice)!, to: clip.id)
+                            }
+                        }
+                    case 23:
+                        if let clip, let mask = clip.masks.randomElement(using: &dice) {
+                            let parameter = MaskParameter.allCases.randomElement(using: &dice)!
+                            let value = Double.random(in: -600...600, using: &dice)
+                            switch Int.random(in: 0..<4, using: &dice) {
+                            case 0: try p.setMaskParameter(parameter, of: mask.id, in: clip.id, to: value, at: time)
+                            case 1: try p.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value,
+                                                          easing: Easing.allCases.randomElement(using: &dice)!)
+                            case 2: try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
+                            default:
+                                try p.updateMask(mask.id, in: clip.id) {
+                                    $0.inverted.toggle()
+                                    $0[parameter].value = value
+                                    $0[parameter].keyframes = [Keyframe(time: time, value: .nan)]   // ignored
+                                }
+                            }
+                        }
+                    case 24:
+                        if let clip, let mask = clip.masks.randomElement(using: &dice) {
+                            let parameter = MaskParameter.allCases.randomElement(using: &dice)!
+                            if let k = mask[parameter].keyframes.randomElement(using: &dice) {
+                                try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
+                                                         at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                            }
+                        }
+                    case 25: if let clip { try p.addAudioEffect(AudioEffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
+                    case 26:
+                        if let clip, let effect = clip.audioEffects.randomElement(using: &dice),
+                           let key = effect.kind.parameters.randomElement(using: &dice)?.key {
+                            let value = Double.random(in: -30000...30000, using: &dice)
+                            switch Int.random(in: 0..<6, using: &dice) {
+                            case 0: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
+                            case 1: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
+                            case 2: try p.setAudioEffectKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
+                            case 3: try p.setAudioEffectEnabled(effect.id, in: clip.id, Bool.random(using: &dice))
+                            case 4: try p.removeAudioEffect(effect.id, from: clip.id)
+                            default: try p.moveAudioEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
+                            }
+                        }
+                    case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
+                    default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }
+                }
+                var direct = before
+                do {
+                    try edit(&direct)
+                } catch {
+                    XCTAssertEqual(direct, before, "\(name): a failed edit changed the project")
+                }
+                dice = roll
+                do {
+                    try h.perform(name) { try edit(&$0) }
                 } catch is EditError {
                     XCTAssertEqual(h.project, before, name)
                     continue
@@ -542,6 +564,14 @@ final class RandomEditTests: XCTestCase {
                 }
                 let problems = h.project.problems()
                 XCTAssertEqual(problems, [], name)
+                // Linked clips stay together, and a picture's sound plays once.
+                XCTAssertEqual(h.project.linkProblems(), [], name)
+                for track in h.project.tracks where track.kind == .video {
+                    for clip in track.clips where h.project.linkedSound(of: clip) != nil {
+                        XCTAssertFalse(h.project.playsOwnSound(clip), name)
+                        XCTAssertEqual(h.project.linkedClips(of: clip.id).map(\.range), Array(repeating: clip.range, count: h.project.linkedClips(of: clip.id).count), name)
+                    }
+                }
                 if !problems.isEmpty { return }
                 // The render plan covers the whole timeline without holes.
                 let plan = RenderPlan.videoSegments(h.project)

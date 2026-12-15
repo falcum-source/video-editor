@@ -216,7 +216,8 @@ final class EditorModel: ObservableObject {
         await Task { @MainActor in await self.runImport(files: urls) }.value
     }
 
-    /// A media item of the project, onto the timeline at the playhead.
+    /// A media item of the project, onto the timeline at the playhead. A video's sound goes on an audio track as a
+    /// clip linked to the picture.
     func place(_ mediaID: UUID) {
         guard let item = project.mediaItem(mediaID) else { return }
         guard let track = EditorModel.track(for: item.kind, in: project) else {
@@ -411,8 +412,11 @@ final class EditorModel: ObservableObject {
                     let length = EditorModel.length(of: item, in: project)
                     start = EditorModel.freeStart(on: track, from: end, length: length)
                 }
+                // A video's sound goes on an audio track as a clip linked to the picture (`Project.insert`).
                 if let clip = try? project.insert(media: item.id, inTrack: trackID, at: start) {
-                    ends[trackID] = clip.end
+                    for placed in project.linkedClips(of: clip.id) {
+                        if let t = project.locate(placed.id)?.track { ends[project.tracks[t].id] = placed.end }
+                    }
                 }
             }
         }
