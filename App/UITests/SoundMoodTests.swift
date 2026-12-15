@@ -3,7 +3,7 @@ import XCTest
 
 final class SoundMoodTests: XCTestCase {
     @MainActor
-    func testChooseMoodAndAdjustAmount() {
+    private func openAudio() -> XCUIApplication {
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -26,6 +26,31 @@ final class SoundMoodTests: XCTestCase {
         let audio = app.buttons["Audio settings"]
         if audio.waitForExistence(timeout: 1) { audio.tap() }
 
+        return app
+    }
+
+    @MainActor
+    func testEnhanceVoice() {
+        let app = openAudio()
+        let button = app.buttons["Enhance voice"]
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+        let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
+        for _ in 0..<4 where !button.isHittable { inspector.swipeUp(velocity: .slow) }
+        button.tap()
+        let strength = app.sliders["audio.enhanceVoice.strength"]
+        XCTAssertTrue(strength.waitForExistence(timeout: 3))
+        if !strength.isHittable { inspector.swipeUp(velocity: .slow) }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Enhance voice controls"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Undo"].tap()
+        XCTAssertFalse(strength.exists)
+    }
+
+    @MainActor
+    func testChooseMoodAndAdjustAmount() {
+        let app = openAudio()
         let menu = app.buttons["audio.moods"]
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
         let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
