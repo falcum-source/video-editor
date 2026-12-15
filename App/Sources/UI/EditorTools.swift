@@ -6,13 +6,27 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
+    let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
     @State private var showExport = false
+    @State private var showTitle = false
 
     var body: some View {
+        GeometryReader { area in
+            ScrollView(.horizontal, showsIndicators: false) {
+                // Reserve a full touch target for each tool, including voice-over.
+                tools.frame(width: max(area.size.width, 8 * 44))
+            }
+        }
+        .sheet(isPresented: $showTitle) {
+            TitleInspector(model: model)
+        }
+    }
+
+    private var tools: some View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
@@ -22,6 +36,14 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
+
+            Button {
+                model.player.pause()
+                showTitle = true
+            } label: {
+                tool("Title", "textformat")
+            }
+            .accessibilityLabel("Add title")
 
             Button(action: model.splitAtPlayhead) { tool("Split", "scissors") }
                 .accessibilityLabel("Split at playhead")
@@ -45,6 +67,16 @@ struct EditorTools: View {
                 tool("Track", "rectangle.stack.badge.plus")
             }
             .accessibilityLabel("Add track")
+
+            Button {
+                model.player.pause()
+                openVoiceOver()
+            } label: {
+                tool("Voice", "mic.fill")
+            }
+            .accessibilityLabel("Voice-over")
+            .accessibilityHint("Opens recording controls at the playhead.")
+            .disabled(model.isImporting)
 
             Button {
                 model.player.pause()

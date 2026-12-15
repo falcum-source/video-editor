@@ -7,15 +7,81 @@ final class TimelineClip: UIControl {
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
     private var title = ""
+    private let slopes = CAShapeLayer()
+    private let transitions = CAShapeLayer()
+    private(set) var cutTime = Time.zero
+
+    func showTransitions(_ windows: [TimeRange], scale: TimelineScale, left: CGFloat) {
+        if transitions.superlayer == nil {
+            transitions.fillColor = UIColor.systemOrange.withAlphaComponent(0.38).cgColor
+            transitions.strokeColor = UIColor.systemOrange.cgColor
+            transitions.lineWidth = 1.5
+            layer.addSublayer(transitions)
+        }
+        let path = UIBezierPath()
+        for window in windows {
+            let frame = CGRect(x: scale.x(window.start) - left, y: 1,
+                               width: max(1, scale.x(window.duration)), height: bounds.height - 2)
+            path.append(UIBezierPath(rect: frame))
+            path.move(to: CGPoint(x: frame.minX, y: frame.maxY))
+            path.addLine(to: CGPoint(x: frame.maxX, y: frame.minY))
+        }
+        transitions.path = path.cgPath
+    }
+
+    // The visible view can be just a slice of a long clip. Keep the slopes in source timeline coordinates.
+    func showFades(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+        if slopes.superlayer == nil {
+            slopes.fillColor = UIColor.black.withAlphaComponent(0.42).cgColor
+            slopes.strokeColor = UIColor.white.cgColor
+            slopes.lineWidth = 1.5
+            layer.addSublayer(slopes)
+        }
+        let path = UIBezierPath()
+        func slope(from edge: Time, to tip: Time) {
+            let x = scale.x(edge) - left
+            path.move(to: CGPoint(x: x, y: 1))
+            path.addLine(to: CGPoint(x: x, y: bounds.height - 1))
+            path.addLine(to: CGPoint(x: scale.x(tip) - left, y: 1))
+        }
+        if clip.fadeIn > .zero { slope(from: clip.start, to: clip.start + clip.fadeIn) }
+        if clip.fadeOut > .zero { slope(from: clip.end, to: clip.end - clip.fadeOut) }
+        slopes.path = path.cgPath
+    }
+
     private var audioOnly = false
     private var hasSound = false
+    private var words: String?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.insetBy(dx: -max(0, 44 - bounds.width) / 2, dy: 0).contains(point)
     }
 
+    private let diamonds = CAShapeLayer()
+
+    func showKeyframes(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+        let path = UIBezierPath()
+        for time in KeyframeTrack.positions(in: clip) {
+            let x = scale.x(time) - left
+            guard x >= 0, x <= bounds.width else { continue }
+            let y = bounds.midY
+            path.move(to: CGPoint(x: x, y: y - 6))
+            path.addLine(to: CGPoint(x: x + 6, y: y))
+            path.addLine(to: CGPoint(x: x, y: y + 6))
+            path.addLine(to: CGPoint(x: x - 6, y: y))
+            path.close()
+        }
+        if diamonds.superlayer == nil {
+            diamonds.fillColor = UIColor.systemYellow.cgColor
+            diamonds.strokeColor = UIColor.black.cgColor
+            layer.addSublayer(diamonds)
+        }
+        diamonds.path = path.cgPath
+    }
+
     override var isSelected: Bool {
         didSet {
+            diamonds.isHidden = !isSelected
             layer.borderWidth = isSelected ? 2 : 0
             accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
@@ -26,20 +92,24 @@ final class TimelineClip: UIControl {
         let token = request
         images.removeAll()
         peaks = nil
+        cutTime = clip.start
         title = item.name
         audioOnly = track.kind == .audio
         hasSound = item.hasAudio
+        words = item.kind == .title ? clip.title?.text : nil
+        if words != nil { title = "Title" }
         accessibilityIdentifier = "editor.clip.\(clip.id)"
-        accessibilityLabel = "\(title), \(track.name)"
+        accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
         isEnabled = !track.locked
         backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
+        if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
         alpha = track.hidden || track.locked ? 0.55 : 1
         layer.cornerRadius = 4
         layer.borderColor = UIColor.white.cgColor
         clipsToBounds = true
         setNeedsDisplay()
-        guard model.isOpen else { return }
+        guard model.isOpen, words == nil else { return }
 
         if !audioOnly {
             let count = max(1, Int(ceil(bounds.width / 72)))
@@ -86,6 +156,12 @@ final class TimelineClip: UIControl {
                 let bottom = mid - half * CGFloat(peaks.low[column])
                 context.fill(CGRect(x: CGFloat(column), y: top, width: 1, height: max(1, bottom - top)))
             }
+        }
+        if let words {
+            let frame = CGRect(x: 8, y: 22, width: max(0, bounds.width - 16), height: max(0, bounds.height - 26))
+            (words as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                     attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+                                                  .foregroundColor: UIColor.white], context: nil)
         }
         (title as NSString).draw(in: CGRect(x: 5, y: 1, width: max(0, bounds.width - 10), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
