@@ -102,6 +102,11 @@ struct TimelineDrag {
         return affected
     }
 
+    mutating func prepareCopy(snappingTo points: [Time]) {
+        // Originals stay put while copying. Their edges are useful snap targets.
+        selectionPoints = points
+    }
+
     func target(at x: CGFloat) -> Time {
         let delta = Time(seconds: Double((x - origin.x) / scale.pointsPerSecond))
         if tool == .slip { return scale.rate.snap(delta) }

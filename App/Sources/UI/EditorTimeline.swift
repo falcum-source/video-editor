@@ -52,6 +52,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let trimMenu = UIButton(type: .system)
     private let trimReadout = TrimReadout()
     private var tool = TimelineTool.select
+    private var copyOnDrag = false
+    private var copyPreview: TimelineCopy?
+    private lazy var optionPress = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
     private lazy var bodyHandle = makeHandle(false, body: true)
 
     override init(frame: CGRect) {
@@ -69,6 +72,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let move = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
         move.minimumPressDuration = 0.35
         scroll.addGestureRecognizer(move)
+        optionPress.minimumPressDuration = 0
+        optionPress.delegate = self
+        scroll.addGestureRecognizer(optionPress)
+        move.require(toFail: optionPress)
         scroll.panGestureRecognizer.require(toFail: move)
         ghost.isUserInteractionEnabled = false
         ghost.isHidden = true
@@ -100,31 +107,37 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    private func chooseTool(_ choice: TimelineTool) {
+    private func chooseTool(_ choice: TimelineTool, copy: Bool = false) {
         guard gesture == nil, fading == nil else { return }
         tool = choice
+        copyOnDrag = copy
         var style = UIButton.Configuration.plain()
-        style.image = UIImage(systemName: choice.symbol)
+        let duplicate = UIAction(title: "Copy on drag", image: UIImage(systemName: "plus.square.on.square"),
+                                 state: copy ? .on : .off) { [weak self] _ in
+            self?.chooseTool(.select, copy: !copy)
+        }
+        duplicate.subtitle = "Hold a clip and drag it to empty space"
+        style.image = copy ? duplicate.image : UIImage(systemName: choice.symbol)
         style.imagePlacement = .top
-        style.title = choice.rawValue
+        style.title = copy ? "Copy" : choice.rawValue
         style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var values = attributes
             values.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
             return values
         }
         style.contentInsets = .zero
-        style.baseForegroundColor = choice == .select ? .label : .systemYellow
+        style.baseForegroundColor = copy ? .systemMint : (choice == .select ? .label : .systemYellow)
         trimMenu.configuration = style
-        trimMenu.accessibilityValue = choice.rawValue
-        trimMenu.accessibilityHint = choice.instruction
-        trimMenu.menu = UIMenu(title: "Select a clip, then drag its handle", children: TimelineTool.allCases.map { option in
+        trimMenu.accessibilityValue = style.title
+        trimMenu.accessibilityHint = copy ? duplicate.subtitle : choice.instruction
+        trimMenu.menu = UIMenu(title: "Timeline tools", children: TimelineTool.allCases.map { option in
             let action = UIAction(title: option.rawValue, image: UIImage(systemName: option.symbol),
-                                  state: option == choice ? .on : .off) { [weak self] _ in
+                                  state: option == choice && !copy ? .on : .off) { [weak self] _ in
                 self?.chooseTool(option)
             }
             action.subtitle = option.instruction
             return action
-        })
+        } + [duplicate])
         positionHandles()
     }
 
@@ -394,6 +407,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         fadeOut.isHidden = true
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
+        guard !copyOnDrag else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
             guard !frame.isNull, frame.height >= 44 else { return }
@@ -575,6 +589,23 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             gesture = drag
             activeRecognizer = sender
             let selected = model.selectedIDs
+            if sender === optionPress || copyOnDrag {
+                let ids = selected.contains(id) ? selected : model.project.selectionClosure([id])
+                guard !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
+                      let copy = TimelineCopy(drag: drag, ids: ids, rows: rows) else {
+                    gesture = nil
+                    activeRecognizer = nil
+                    return
+                }
+                copyPreview = copy
+                let points = model.snapPoints(ignoring: nil, extra: [scale.rate.snap(model.player.time)])
+                gesture?.prepareCopy(snappingTo: points)
+                model.beginDrag()
+                positionHandles()
+                UISelectionFeedbackGenerator().selectionChanged()
+                updateCopy(sender, model: model)
+                return
+            }
             // Grabbing a linked or grouped partner must preserve the rest of the selection.
             if selected.contains(id) { model.selectedClipIDs.insert(id) }
             model.selection = id
@@ -586,6 +617,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === sender, let drag = gesture else { return }
+            if copyPreview != nil { updateCopy(sender, model: model); return }
             guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
@@ -610,19 +642,36 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func updateCopy(_ sender: UIGestureRecognizer, model: EditorModel) {
+        guard let copy = copyPreview, let drag = gesture else { return }
+        guard model.isOpen, model.isDragging else { finishEdit(cancel: true); return }
+        let point = sender.location(in: self)
+        let row = Int(floor(sender.location(in: scroll).y / rowHeight))
+        let drop = copy.landing(drag: drag, x: point.x, row: row, rows: rows)
+        let valid = scroll.frame.contains(point) && drop.valid
+        if sender.state == .ended {
+            let placed = valid && project == model.project &&
+                model.duplicateClips(copy.ids, to: drop.start, videoTracks: drop.videoTracks,
+                                     audioTracks: drop.audioTracks, mode: .nearestFree)
+            finishEdit(cancel: !placed)
+        } else {
+            previewSelection(in: model.project, valid: valid, landing: drop)
+            trimReadout.showCopy(valid ? scale.rate.timecode(drop.start) : nil)
+        }
+    }
+
     // Read every member back after the edit, including partners on different tracks.
-    private func previewSelection(in project: Project, valid: Bool) {
+    private func previewSelection(in project: Project, valid: Bool, landing: TimelineCopy.Landing? = nil) {
         ghost.frame = scroll.bounds
         ghost.bounds = scroll.bounds
         ghost.isHidden = false
         scroll.bringSubviewToFront(ghost)
         for bar in ghost.subviews { bar.isHidden = true }
         var index = 0
-        func highlight(_ clip: Clip, row: Int, tint: UIColor) {
-            visible[clip.id]?.alpha = 0.25
-            let span = CGRect(x: scroll.bounds.width / 2 + scale.x(clip.start),
+        func draw(_ range: TimeRange, row: Int, tint: UIColor) {
+            let span = CGRect(x: scroll.bounds.width / 2 + scale.x(range.start),
                               y: CGFloat(row) * rowHeight + 2,
-                              width: max(1, scale.x(clip.duration)), height: rowHeight - 4)
+                              width: max(1, scale.x(range.duration)), height: rowHeight - 4)
             let preview = span.intersection(scroll.bounds)
             guard !preview.isNull else { return }
             if index == ghost.subviews.count {
@@ -635,6 +684,18 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             bar.backgroundColor = tint.withAlphaComponent(0.55)
             bar.isHidden = false
             index += 1
+        }
+        if let landing, let copy = copyPreview {
+            for (source, range) in copy.spans {
+                let row = landing.row(for: source, kind: rows[source].kind)
+                draw(TimeRange(start: range.start + landing.delta, duration: range.duration),
+                     row: row, tint: valid ? .systemMint : .systemRed)
+            }
+            return
+        }
+        func highlight(_ clip: Clip, row: Int, tint: UIColor) {
+            visible[clip.id]?.alpha = 0.25
+            draw(clip.range, row: row, tint: tint)
         }
         // The selection may cover the whole project. Draw only the moving clips in this viewport.
         let left = scroll.bounds.minX - scroll.bounds.width / 2
@@ -674,7 +735,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         activeRecognizer = nil
         ghost.isHidden = true
         trimReadout.isHidden = true
-        if cancel { model?.cancelDrag() } else { model?.endDrag(drag.name) }
+        let name = copyPreview == nil ? drag.name : "Duplicate"
+        copyPreview = nil
+        if cancel { model?.cancelDrag() } else { model?.endDrag(name) }
         project = nil
         if let model { update(model) }
     }
@@ -760,5 +823,16 @@ extension TimelineSurface: UIDropInteractionDelegate {
                 await model.importFromGallery(ids)
             }
         }
+    }
+}
+
+extension TimelineSurface: UIGestureRecognizerDelegate {
+    // Capture Option at touch-down. Releasing it halfway through must never move the originals.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        tool == .select && event.modifierFlags.contains(.alternate)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touch.view is TimelineClip
     }
 }
