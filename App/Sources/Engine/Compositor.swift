@@ -78,22 +78,52 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
 
 /// Draws every frame of the preview and the export: the layers of the frame's instruction, lowest first, on the
 /// graphics chip (Core Image on Metal).
-final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+///
+/// This class draws SDR as it always has (`ColorPipeline.sdr`); its subclasses below draw the other colour
+/// pipelines (HDR.swift, HDRRenderer.swift). AVFoundation makes the compositor from its class alone, so the
+/// pipeline is the class's (`compositorClass(for:)`).
+class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    /// What this class of compositor draws.
+    class var pipeline: ColorPipeline { .sdr }
+    var pipeline: ColorPipeline { type(of: self).pipeline }
+
+    /// The compositor class for a pipeline.
+    static func compositorClass(for pipeline: ColorPipeline) -> AVVideoCompositing.Type {
+        switch pipeline {
+        case .sdr: return Compositor.self
+        case .sdrToneMapped: return ToneMappingCompositor.self
+        case .hdr(.pq): return PQCompositor.self
+        case .hdr: return HLGCompositor.self
+        }
+    }
+
     // `any Sendable` values: that is how the iOS 18 and later SDKs declare these two.
     // Sources come as the decoders make them (4:2:0 in two planes, video or full range), so AVFoundation doesn't
     // convert every frame before Core Image reads it; Core Image reads both directly on the graphics chip.
-    let sourcePixelBufferAttributes: [String: any Sendable]? = [
+    private static let sdrSourceAttributes: [String: any Sendable] = [
         kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                                                      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange],
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
-    let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    /// HDR sources as recorded: 10-bit as well.
+    private static let hdrSourceAttributes: [String: any Sendable] = [
+        kCVPixelBufferPixelFormatTypeKey as String: HDRRenderer.sourceFormats,
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
-    /// False: AVFoundation hands over every source in Rec. 709 (the video composition says so), the colour space
-    /// the compositor draws in, so nothing is converted twice.
-    let supportsWideColorSourceFrames = false
+    var sourcePixelBufferAttributes: [String: any Sendable]? {
+        pipeline.takesHDRSources ? Compositor.hdrSourceAttributes : Compositor.sdrSourceAttributes
+    }
+    var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+        [
+            kCVPixelBufferPixelFormatTypeKey as String: pipeline.isHDR ? HDRRenderer.renderFormat : kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+    }
+    /// SDR: false, AVFoundation hands over every source in Rec. 709 (the video composition says so), the colour
+    /// space the compositor draws in, so nothing is converted twice; HDR clips are brought down by the system.
+    /// The other pipelines take every source as recorded, HDR included, and convert it themselves.
+    var supportsWideColorSourceFrames: Bool { pipeline.takesHDRSources }
+    var supportsHDRSourceFrames: Bool { pipeline.takesHDRSources }
 
     /// Hands a frame that needs no drawing (`passthroughFrame`) on as it is. A switch in case a device ever shows
     /// such frames wrongly. Off until checked on a device: the source buffer is 420v/420f while the render context
@@ -118,14 +148,23 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// Contexts are safe to use from several threads at once.
     static let previewContext = Compositor.makeContext()
     static let finalContext = Compositor.makeContext()
-    private static func makeContext() -> CIContext {
-        let options: [CIContextOption: Any] = [.cacheIntermediates: false]
+    /// The same for the pipelines that take HDR sources: linear BT.2020 in 16-bit floating point, so highlights
+    /// above white and 10-bit sources keep their values. Made when first used (SDR projects never make them).
+    static let hdrPreviewContext = Compositor.makeContext(hdr: true)
+    static let hdrFinalContext = Compositor.makeContext(hdr: true)
+    private static func makeContext(hdr: Bool = false) -> CIContext {
+        var options: [CIContextOption: Any] = [.cacheIntermediates: false]
+        if hdr {
+            options[.workingColorSpace] = HDRRenderer.linear2020
+            options[.workingFormat] = NSNumber(value: CIFormat.RGBAh.rawValue)
+        }
         if let device = MTLCreateSystemDefaultDevice() { return CIContext(mtlDevice: device, options: options) }
         return CIContext(options: options)
     }
-    /// The context an instruction's frames are drawn with.
-    static func context(for instruction: FrameInstruction) -> CIContext {
-        instruction.finalQuality ? finalContext : previewContext
+    /// The context an instruction's frames are drawn with, in a pipeline.
+    static func context(for instruction: FrameInstruction, pipeline: ColorPipeline = .sdr) -> CIContext {
+        if pipeline.takesHDRSources { return instruction.finalQuality ? hdrFinalContext : hdrPreviewContext }
+        return instruction.finalQuality ? finalContext : previewContext
     }
     private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     /// Requests asked for before this many cancels are dropped. Read and written under `lock` (cancels come from
@@ -164,9 +203,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let size = request.renderContext.size
             let time = Time(request.compositionTime)
-            let context = Compositor.context(for: instruction)
+            let pipeline = self.pipeline
+            let context = Compositor.context(for: instruction, pipeline: pipeline)
             self.stats.asked(time, frame: instruction.frame)
-            if Compositor.passesFramesThrough, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
+            if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.finisher.async {
                     request.finish(withComposedVideoFrame: source)
@@ -184,13 +224,20 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let frame = CGRect(origin: .zero, size: size)
             let composed = self.compose(instruction, request: request, size: size, at: time, asked: asked, context: context)
-            guard let image = composed else {
+            guard var image = composed else {
                 self.inFlight.signal()
                 request.finishCancelledRequest()
                 return
             }
             let destination = CIRenderDestination(pixelBuffer: output)
-            destination.colorSpace = self.colorSpace
+            if case .hdr(let transfer) = pipeline {
+                // Encoded by the app's kernel and written as they are (HDRRenderer.swift).
+                image = HDRRenderer.encode(image, transfer)
+                destination.colorSpace = nil
+                HDRRenderer.tag(output, transfer)
+            } else {
+                destination.colorSpace = self.colorSpace
+            }
             let task: CIRenderTask
             do {
                 // Only encodes the drawing for the graphics chip; it runs while this queue goes on to the next frame.
@@ -305,7 +352,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
-            picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime)
+            picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime, keepHighlights: pipeline.isHDR)
             // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
             if clip.masks.contains(where: { $0.mode != .cut }) {
                 picture = AnalysisRenderer.redact(picture, masks: clip.masks,
@@ -407,10 +454,19 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         switch layer.source {
         case .track(let id, let orientation):
             guard let buffer = request.sourceFrame(byTrackID: id) else { return nil }
-            let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
-            guard let blend = layer.blend else { return image }
-            return SlowMotion.picture(image, layer: layer, blend: blend, orientation: orientation, request: request,
-                                      at: time, context: context)
+            // HLG and PQ frames (only in the pipelines that take them) are decoded to linear light, highlights
+            // above white (HDRRenderer.swift).
+            let hdr = pipeline.takesHDRSources ? HDRRenderer.transfer(of: buffer) : nil
+            var image = HDRRenderer.sourceImage(buffer, transfer: hdr).oriented(orientation)
+            if let blend = layer.blend {
+                image = SlowMotion.picture(image, layer: layer, blend: blend, orientation: orientation, request: request,
+                                           at: time, context: context)
+            }
+            // An SDR project with HDR clips the engine brings down itself: each by its clip's method.
+            if hdr != nil, pipeline == .sdrToneMapped {
+                image = HDRRenderer.toneMap(image, layer.clip.toneMapping ?? .automatic)
+            }
+            return image
         case .still(let url):
             return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):
@@ -441,8 +497,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 
     /// A clip's colour: the basic correction, then its look and grade (`ColorGradeRenderer`, keyframes read at
-    /// `sourceTime`). Nothing is done for the identity.
-    static func adjust(_ picture: CIImage, _ c: ColorAdjustment, sourceTime: Time = .zero) -> CIImage {
+    /// `sourceTime`). Nothing is done for the identity. `keepHighlights` (HDR projects): the look and grade, made for
+    /// SDR, work on the picture up to reference white and leave what is above it as it is.
+    static func adjust(_ picture: CIImage, _ c: ColorAdjustment, sourceTime: Time = .zero,
+                       keepHighlights: Bool = false) -> CIImage {
         var out = picture
         if c.exposure != 0 {
             out = out.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: c.exposure])
@@ -459,7 +517,9 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 "inputTargetNeutral": CIVector(x: 6500, y: 0),
             ])
         }
-        return ColorGradeRenderer.apply(out.cropped(to: picture.extent), c, sourceTime: sourceTime)
+        let corrected = out.cropped(to: picture.extent)
+        guard keepHighlights, !c.isBasicOnly else { return ColorGradeRenderer.apply(corrected, c, sourceTime: sourceTime) }
+        return HDRRenderer.gradeKeepingHighlights(corrected) { ColorGradeRenderer.apply($0, c, sourceTime: sourceTime) }
     }
 
     /// Sizes a picture to the frame by the clip's fit mode, then applies the clip's own scale, turn and position.
@@ -523,6 +583,21 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         default: return .up
         }
     }
+}
+
+/// An SDR project with HDR clips that use the engine's own tone mapping (`ColorPipeline.sdrToneMapped`).
+final class ToneMappingCompositor: Compositor {
+    override class var pipeline: ColorPipeline { .sdrToneMapped }
+}
+
+/// An HDR project, or export, in HLG.
+final class HLGCompositor: Compositor {
+    override class var pipeline: ColorPipeline { .hdr(.hlg) }
+}
+
+/// An HDR project, or export, in PQ.
+final class PQCompositor: Compositor {
+    override class var pipeline: ColorPipeline { .hdr(.pq) }
 }
 
 /// Still pictures decoded once, no larger than needed. Only as many as fit in an eighth of the device's memory are
