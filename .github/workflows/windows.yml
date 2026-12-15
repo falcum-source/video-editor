@@ -1,7 +1,7 @@
 # The Windows app (all of Windows/). Two jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
-# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves two screenshots,
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
 #   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
 name: Windows
 on:
@@ -111,7 +111,8 @@ jobs:
           $failed = $false
           $runs = @(
             @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
-            @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") }
+            @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name
