@@ -1,14 +1,42 @@
+import Combine
 import EditorCore
 import SwiftUI
 
 struct EditorTransport: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
+    @State private var playing = false
+    @State private var markers = MarkerBounds([], at: .zero)
 
     var body: some View {
-        let buttons = TransportButtons(model: model, playing: player.isPlaying,
-                                       markers: MarkerBounds(model.project.markers, at: player.time))
+        let points = model.project.markers
+        let buttons = TransportButtons(model: model, playing: playing, markers: markers)
         HStack(spacing: 0) {
+            TransportTimecode(model: model, player: player.clock)
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                buttons
+                ScrollView(.horizontal, showsIndicators: false) { buttons }
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .onReceive(player.$isPlaying.removeDuplicates()) { value in
+            if playing != value { playing = value }
+        }
+        .onReceive(player.clock.$time.map { MarkerBounds(points, at: $0) }.removeDuplicates()) { bounds in
+            if markers != bounds { markers = bounds }
+        }
+    }
+}
+
+// Only the running timecode redraws at the display rate.
+private struct TransportTimecode: View {
+    let model: EditorModel
+    @ObservedObject var player: PlayheadClock
+
+    var body: some View {
+        Group {
             Text(model.project.settings.frameRate.timecode(player.time))
                 .font(.system(.footnote, design: .monospaced).weight(.medium))
                 .foregroundStyle(Studio.sky)
@@ -18,14 +46,7 @@ struct EditorTransport: View {
                 .accessibilityLabel("Playhead time")
                 .accessibilityValue(model.project.settings.frameRate.timecode(player.time))
                 .accessibilityIdentifier("editor.timecode")
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                buttons
-                ScrollView(.horizontal, showsIndicators: false) { buttons }
-            }
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
     }
 }
 

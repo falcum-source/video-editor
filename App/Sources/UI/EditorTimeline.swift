@@ -180,8 +180,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if changed {
             renderStrip.observe(model)
             self.model = model
-            subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
-                self?.followPlayer()
+            // The initial position is set with the new scale below. The clock sends subsequent
+            // positions on main, before its stored value changes, so use the emitted time directly.
+            subscription = model.player.clock.$time.dropFirst().sink { [weak self] time in
+                self?.followPlayer(time)
             }
             zoomRequest = model.interfaceRequests.sink { [weak self] request in
                 // A panel move can briefly leave the old surface alive.
@@ -316,9 +318,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         paint()
     }
 
-    private func followPlayer() {
-        guard let model, gesture == nil, fading == nil, !scrubbing, zoomStart == nil else { return }
-        let next = model.player.time.clamped(.zero, scale.duration)
+    private func followPlayer(_ time: Time) {
+        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil else { return }
+        let next = time.clamped(.zero, scale.duration)
         guard next != position else { return }
         position = next
         scroll.contentOffset.x = scale.x(position)
