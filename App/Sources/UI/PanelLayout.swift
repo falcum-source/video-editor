@@ -68,11 +68,16 @@ struct PanelLayout {
             guard let line = candidate.divider else { continue }
             let vertical = line.width == 4
             let hit = line.insetBy(dx: vertical ? -22 : 0, dy: vertical ? 0 : -22)
-            if hit.contains(point), !vertical || point.y >= line.minY + 44 { return candidate }
+            if hit.contains(point) { return candidate }
         }
         for (dock, rect) in rects where rect.contains(point) {
             guard initial.dock(of: pane) != dock, let other = initial.active(dock) else { return nil }
             let swap = point.y >= rect.minY + 44
+            // A divider right beside a single-panel column would insert it back
+            // in the same place. Keep that drop neutral on both sides of the gap.
+            if swap, initial.columns.contains(dock), let source = initial.dock(of: pane),
+               initial.columns.contains(source), initial.groups[source] == [pane], let from = rects[source],
+               point.x > from.minX - 24, point.x < from.maxX + 27 { return nil }
             next.move(pane, to: dock, swap: swap)
             guard let frame = frames(next)[dock] else { return nil }
             return Landing(label: (swap ? "Swap with " : "Group with ") + other.rawValue,
@@ -110,7 +115,8 @@ struct PanelLayout {
             else if let i = next.columns.firstIndex(of: target), i > 0, i + 1 < names.count {
                 label = "Insert between " + names[i - 1] + " and " + names[i + 1]
             } else { label = "Insert column" }
-            let line = CGRect(x: max(0, min(size.width - 4, edge - 2)), y: row.minY, width: 4, height: row.height)
+            let line = CGRect(x: max(0, min(size.width - 4, edge - 2)), y: row.minY + 44,
+                              width: 4, height: max(0, row.height - 44))
             plans.append(Landing(label: label, frame: frame, result: next, divider: line))
         }
         return plans
