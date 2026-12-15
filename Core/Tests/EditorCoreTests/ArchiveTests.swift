@@ -189,6 +189,18 @@ final class ArchiveTests: XCTestCase {
         XCTAssertEqual(t.problems(), [])
     }
 
+    func testArchivePreservesClearedSpeakersAcrossBothTrimEdges() throws {
+        var words = [TranscriptWord(text: "left", start: Time(seconds: 1), duration: Time(seconds: 2)),
+                     TranscriptWord(text: "right", start: Time(seconds: 4), duration: Time(seconds: 2))]
+        for i in words.indices { words[i].speakerCleared = true }
+        let original = Transcript(mediaID: UUID(), locale: "en", words: words)
+        let cut = original.trimmed(to: TimeRange(start: Time(seconds: 2), end: Time(seconds: 5)))
+        let saved = try JSONDecoder().decode(Transcript.self, from: JSONEncoder().encode(cut))
+        XCTAssertEqual(saved.words.map(\.start), [.zero, Time(seconds: 2)])
+        XCTAssertEqual(saved.words.map(\.duration), [Time(seconds: 1), Time(seconds: 1)])
+        XCTAssertEqual(saved.words.map(\.speakerCleared), [true, true])
+    }
+
     func testTranscriptAndAnalysisTrimmed() throws {
         let id = UUID()
         let transcript = Transcript(mediaID: id, locale: "en-US", words: [
