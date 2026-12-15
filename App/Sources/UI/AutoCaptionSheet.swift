@@ -22,7 +22,7 @@ struct AutoCaptionButton: View {
         .disabled(!model.isOpen || model.project.isEmpty || model.isImporting || model.isRecordingVoiceOver)
         .popover(isPresented: $presented) {
             AutoCaptionSheet(model: model, progress: model.captionProgress)
-                .frame(idealWidth: 390, idealHeight: 540)
+                .frame(idealWidth: 360, idealHeight: 432)
                 .presentationCompactAdaptation(.sheet)
         }
     }
@@ -68,6 +68,13 @@ struct AutoCaptionSheet: View {
                 Image(systemName: "captions.bubble").foregroundStyle(sky)
                 Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if !busy {
+                    Button { editingStyle = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(sky).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Customize style")
+                }
                 Button { dismiss() } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -89,7 +96,8 @@ struct AutoCaptionSheet: View {
         .background(slate)
         .preferredColorScheme(.dark)
         .presentationBackground(slate)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(540), .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(432), .large])
+        .presentationCornerRadius(18)
         .interactiveDismissDisabled(busy)
         .onDisappear(perform: cancelDetection)
         .alert("Captions unavailable", isPresented: Binding(
@@ -138,39 +146,34 @@ struct AutoCaptionSheet: View {
     private var options: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                Menu {
-                    Picker("Track", selection: $trackID) {
-                        Text("New captions track").tag(nil as UUID?)
-                        ForEach(model.project.tracks) { track in
-                            if track.clips.contains(where: { $0.title != nil }) {
-                                Text(trackName(track.id)).tag(Optional(track.id)).disabled(track.locked)
+                VStack(spacing: 0) {
+                    Menu {
+                        Picker("Track", selection: $trackID) {
+                            Text("New captions track").tag(nil as UUID?)
+                            ForEach(model.project.tracks) { track in
+                                if track.clips.contains(where: { $0.title != nil }) {
+                                    Text(trackName(track.id)).tag(Optional(track.id)).disabled(track.locked)
+                                }
                             }
                         }
+                        .pickerStyle(.inline)
+                    } label: {
+                        field("Track", value: trackName(trackID))
                     }
-                    .pickerStyle(.inline)
-                } label: {
-                    field("Track", value: trackName(trackID))
-                }
-                if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
-                   trackID == nil || trackID == model.targetCaptionTrack {
-                    CaptionSpeakerPicker(model: model, clip: clip)
-                }
-                if trackID == nil { sourceOptions }
-                HStack {
-                    Text("Style").accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 6)
-                    Button { editingStyle = true } label: {
-                        Label("Customize style", systemImage: "slider.horizontal.3")
-                            .foregroundStyle(sky).frame(minHeight: 44).contentShape(Rectangle())
+                    if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
+                       trackID == nil || trackID == model.targetCaptionTrack {
+                        CaptionSpeakerPicker(model: model, clip: clip)
                     }
+                    if trackID == nil { sourceOptions }
                 }
+                .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
                 presets
                 Text(guidance)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
             }
-            .padding(12)
+            .padding(.horizontal, 12).padding(.vertical, 6)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -179,7 +182,7 @@ struct AutoCaptionSheet: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(slate)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(sky, in: .rect(cornerRadius: 5))
+                    .background(sky, in: .rect(cornerRadius: 10))
             }
             .disabled(!model.isOpen || model.isImporting)
             .padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 6)
@@ -308,7 +311,6 @@ struct AutoCaptionSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 10).padding(.vertical, 4)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 5))
         .contentShape(Rectangle())
         .accessibilityLabel(name)
         .accessibilityValue(value)
@@ -345,7 +347,7 @@ struct AutoCaptionSheet: View {
 
     private func sample(_ name: String, _ look: TitleContent, active: Bool) -> some View {
         VStack(spacing: 0) {
-            CaptionSample(look: look, animate: active).frame(height: 76)
+            CaptionSample(look: look, animate: active).frame(height: 54).clipped()
             HStack(spacing: 4) {
                 Text(name)
                 Spacer(minLength: 0)
@@ -354,7 +356,7 @@ struct AutoCaptionSheet: View {
             .font(.caption.weight(.medium))
             .padding(8)
         }
-        .frame(width: typeSize.isAccessibilitySize ? 210 : 134)
+        .frame(width: typeSize.isAccessibilitySize ? 210 : 124)
         .background(active ? sky.opacity(0.15) : Color.white.opacity(0.06))
         .clipShape(.rect(cornerRadius: 5))
         .overlay {

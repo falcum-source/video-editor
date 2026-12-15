@@ -93,7 +93,14 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
                 .strokeBorder(front ? sky.opacity(0.7) : Color.white.opacity(0.18))
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(0.55), radius: front ? 14 : 6, y: 5)
+        // Shadow the fixed silhouette, so moving a live video never requires
+        // deriving a new shadow mask from the contents of the window.
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(slate)
+                .shadow(color: .black.opacity(0.55), radius: front ? 12 : 6, y: 5)
+                .allowsHitTesting(false)
+        }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { bringForward() })
         .overlay(alignment: .topLeading) {
@@ -155,6 +162,7 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
         DragGesture(minimumDistance: 3, coordinateSpace: .global)
             .updating($motion) { value, state, transaction in
                 transaction.animation = nil
+                transaction.disablesAnimations = true
                 state = Motion(resizing: resizing, delta: value.translation)
             }
             .onChanged { _ in

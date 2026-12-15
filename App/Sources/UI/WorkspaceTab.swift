@@ -27,9 +27,9 @@ struct WorkspaceTab: View {
         .padding(.horizontal, compactSymbol == nil ? 8 : 4)
         .frame(minWidth: 44, minHeight: 44)
         .background {
-            let shape = UnevenRoundedRectangle(topLeadingRadius: 5, topTrailingRadius: 5)
-            shape.fill(selected ? Studio.header : Studio.card.opacity(0.6))
-                .overlay { shape.strokeBorder(Studio.line) }
+            let shape = UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8)
+            shape.fill((selected ? Studio.header : Studio.card).gradient)
+                .overlay { shape.strokeBorder(selected ? Studio.sky.opacity(0.38) : Studio.line) }
                 .padding(.top, 4)
                 .padding(.horizontal, 1)
         }
@@ -47,8 +47,8 @@ struct WorkspaceGrip: View {
         VStack(spacing: 2) {
             ForEach(0..<3, id: \.self) { _ in
                 HStack(spacing: 2) {
-                    Circle().frame(width: 2.5, height: 2.5)
-                    Circle().frame(width: 2.5, height: 2.5)
+                    Circle().frame(width: 3, height: 3)
+                    Circle().frame(width: 3, height: 3)
                 }
             }
         }

@@ -79,6 +79,8 @@ final class AutoCaptionTests: XCTestCase {
         let generate = app.buttons["Generate captions"]
         XCTAssertTrue(app.buttons["Clean"].isSelected)
         XCTAssertGreaterThanOrEqual(generate.frame.height, 44)
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertLessThan(generate.frame.maxY - close.frame.minY, 460)
         if tablet && app.frame.width >= 900 {
             // The action should occupy a small panel and leave the workspace visible.
             XCTAssertLessThan(generate.frame.width, app.frame.width * 0.55)

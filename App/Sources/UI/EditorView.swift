@@ -139,7 +139,6 @@ struct EditorView: View {
             .padding(.top, 44)
             .overlay(alignment: .top) {
                 projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
-                    .disabled(showVoiceOver)
             }
         }
         .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
@@ -287,9 +286,17 @@ struct EditorView: View {
 
     private func projectBar(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
         HStack(spacing: 6) {
-            Button(action: showProjects) {
-                Image(systemName: "house")
-                    .frame(width: 44, height: 44)
+            Button {
+                guard !model.isDragging, !cannotLeaveProject else { return }
+                showProjects()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "house.fill")
+                    if docked { Text("Home").font(.footnote.weight(.semibold)) }
+                }
+                    .padding(.horizontal, docked ? 10 : 0)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Studio.sky.opacity(0.12), in: RoundedRectangle(cornerRadius: 9).inset(by: 4))
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Back to projects")
@@ -303,8 +310,10 @@ struct EditorView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             AutoCaptionButton(model: model, showsLabel: docked)
+                .disabled(showVoiceOver)
             Divider().frame(height: 18)
             layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
+                .disabled(showVoiceOver)
         }
         .tint(Studio.sky)
         .frame(height: 44)
@@ -506,6 +515,7 @@ struct EditorView: View {
 
     private var cannotLeaveProject: Bool {
         model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
+            || model.pendingVoiceOvers > 0
     }
 
     private func layoutMenu(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
