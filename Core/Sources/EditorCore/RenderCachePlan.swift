@@ -114,6 +114,8 @@ public enum RenderCachePlan {
         let frame = project.settings.frameRate.frame
         let step = Time(flicks: max(frame.flicks, settings.maxUnitDuration.flicks / frame.flicks * frame.flicks))
         var out: [RenderUnit] = []
+        // Project-wide, so worked out once rather than for every unit.
+        let pipeline = project.colorPipeline()
         for segment in RenderPlan.videoSegments(project) where segment.range.duration > .zero {
             let cost = self.cost(segment, in: project)
             var at = segment.range.start
@@ -123,7 +125,9 @@ public enum RenderCachePlan {
                 let end = min(segment.range.end, at + step)
                 let range = TimeRange(start: at, end: end)
                 let named = hashing?(range) ?? true
-                out.append(RenderUnit(range: range, hash: named ? hash(segment, range: range, in: project, settings: settings) : "",
+                out.append(RenderUnit(range: range,
+                                      hash: named ? memoHash(segment, range: range, in: project, settings: settings,
+                                                             pipeline: pipeline) : "",
                                       cost: cost, isEmpty: segment.layers.isEmpty))
                 at = end
             }
@@ -272,9 +276,76 @@ public enum RenderCachePlan {
         SHA256Digest.hex(fingerprint(segment, range: range, in: project, settings: settings))
     }
 
+    /// `hash`, remembered: the same unit (the same clips, range, media, project size and rate, colour pipeline and
+    /// settings: everything `fingerprint` reads) gets the hash it got before without its JSON being made again.
+    /// Working out every unit's hash costs tens to hundreds of milliseconds on a long timeline, and the engine asks
+    /// for the units after every edit (the render bar, the preview's build); an edit changes only a few of them.
+    static func memoHash(_ segment: RenderSegment, range: TimeRange, in project: Project, settings: RenderCacheSettings,
+                         pipeline: ColorPipeline) -> String {
+        var media: [MediaItem?] = []
+        func collect(_ layers: [RenderSegment.Layer]) {
+            for layer in layers {
+                media.append(project.mediaItem(layer.clip.mediaID))
+                if let nested = layer.nested { collect(nested) }
+            }
+        }
+        collect(segment.layers)
+        let key = HashMemo.Key(layers: segment.layers, range: range, settings: settings, project: project.settings,
+                               pipeline: pipeline, media: media)
+        if let known = HashMemo.shared.hash(for: key) { return known }
+        let made = SHA256Digest.hex(fingerprint(segment, range: range, in: project, settings: settings, pipeline: pipeline))
+        HashMemo.shared.keep(made, for: key)
+        return made
+    }
+
+    /// Unit hashes already worked out (`memoHash`). Safe from any thread: the units are worked out on the main
+    /// thread and, during a drag, on the timeline-build queue.
+    final class HashMemo: @unchecked Sendable {
+        static let shared = HashMemo()
+        /// Every input of `fingerprint`, as it was.
+        struct Key: Hashable {
+            let layers: [RenderSegment.Layer]
+            let range: TimeRange
+            let settings: RenderCacheSettings
+            let project: ProjectSettings
+            let pipeline: ColorPipeline
+            let media: [MediaItem?]
+        }
+        /// Enough for every unit of several long timelines; past it everything is forgotten and made again.
+        static let limit = 20_000
+        private let lock = NSLock()
+        private var hashes: [Key: String] = [:]
+
+        func hash(for key: Key) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            return hashes[key]
+        }
+
+        func keep(_ hash: String, for key: Key) {
+            lock.lock(); defer { lock.unlock() }
+            if hashes.count >= HashMemo.limit { hashes.removeAll() }
+            hashes[key] = hash
+        }
+
+        func removeAll() {
+            lock.lock(); defer { lock.unlock() }
+            hashes.removeAll()
+        }
+
+        var count: Int {
+            lock.lock(); defer { lock.unlock() }
+            return hashes.count
+        }
+    }
+
     /// What `hash` digests: canonical JSON (sorted keys). Internal so tests can show what differs.
     static func fingerprint(_ segment: RenderSegment, range: TimeRange, in project: Project,
                             settings: RenderCacheSettings) -> Data {
+        fingerprint(segment, range: range, in: project, settings: settings, pipeline: project.colorPipeline())
+    }
+
+    static func fingerprint(_ segment: RenderSegment, range: TimeRange, in project: Project,
+                            settings: RenderCacheSettings, pipeline: ColorPipeline) -> Data {
         let rate = project.settings.frameRate
         let frame = rate.frame.flicks
         var root: [String: Any] = [
@@ -290,7 +361,6 @@ public enum RenderCachePlan {
         if segment.layers.contains(where: hasTransition) { root["at"] = range.start.flicks }
         // HDR, or HDR clips drawn by the engine's own tone mapping, draw differently (left out for SDR, so the
         // names of units made before HDR stay the same).
-        let pipeline = project.colorPipeline()
         if pipeline != .sdr { root["color"] = pipeline.key }
         root["layers"] = segment.layers.map { layerPrint($0, range: range, project: project) }
         return (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? Data()
