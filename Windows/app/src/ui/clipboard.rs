@@ -11,9 +11,6 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
-    /// The core's clipboard, for Paste Attributes.
-    pub fn board(&self) -> Option<&ClipClipboard> { self.board.as_ref() }
-
     pub fn is_empty(&self) -> bool { self.board.as_ref().is_none_or(|b| b.is_empty()) }
 
     /// The clip `id` and the clips that go with it (linked and grouped) as they are now.
@@ -25,6 +22,9 @@ impl Clipboard {
             .unwrap_or(Time::ZERO);
         Clipboard { board: project.copy_clips(ids).ok(), origin }
     }
+
+    /// The core's clipboard, for Paste Attributes.
+    pub fn board(&self) -> Option<&ClipClipboard> { self.board.as_ref() }
 
     /// Where the first (earliest) copied clip started: what `paste`'s `start` refers to.
     pub fn first_start(&self) -> Option<Time> { self.board.as_ref().map(|_| self.origin) }
