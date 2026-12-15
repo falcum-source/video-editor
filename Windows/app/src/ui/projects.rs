@@ -63,6 +63,8 @@ pub struct ProjectsScreen {
     show_about: bool,
     /// Pinned and removed projects, remembered between runs (recent.rs).
     prefs: RecentPrefs,
+    /// The thumbnails read so far, by project folder (None: it has none, so the card shows initials).
+    thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
 }
 
 /// A project's row, and the card at its left.
@@ -91,7 +93,7 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), thumbs: Default::default() }
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
@@ -99,6 +101,7 @@ impl ProjectsScreen {
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
     fn reload(&mut self, store: &Store) {
         self.prefs = RecentPrefs::load(store);
+        self.thumbs.clear();
         let prefs = &self.prefs;
         let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
         all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
@@ -279,7 +282,16 @@ impl ProjectsScreen {
         let text = |at: egui::Pos2, s: String, colour, align| { painter.text(at, align, s, egui::FontId::proportional(theme::TEXT_SIZE), colour); };
         let cy = rect.center().y;
         let card = egui::Rect::from_center_size(egui::pos2(x + CARD_SIZE.x / 2.0, cy), CARD_SIZE);
-        recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some());
+        let ctx = ui.ctx().clone();
+        let thumb = self.thumbs.entry(p.folder.clone()).or_insert_with(|| {
+            recent::load_thumbnail(&p.folder).map(|image| ctx.load_texture(format!("thumb-{}", p.folder.display()), image, egui::TextureOptions::LINEAR))
+        });
+        match thumb {
+            Some(texture) if p.problem.is_none() => {
+                painter.image(texture.id(), card, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            _ => recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some()),
+        }
         let pinned = self.prefs.is_pinned(&p.folder);
         let name_x = x + CARD_SIZE.x + 10.0;
         if renaming_this {

@@ -30,7 +30,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LeftTab { Project, Effects }
+enum LeftTab { Project, Effects, Markers }
 
 /// What a file dialog running on its own thread gives back.
 enum Picked {
@@ -51,6 +51,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     left_tab: LeftTab,
+    markers_panel: super::markers_panel::MarkersPanel,
     layout: Layout,
     /// The layout as last written to disk.
     saved_layout: Layout,
@@ -89,7 +90,7 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project, markers_panel: Default::default(),
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
@@ -116,6 +117,7 @@ impl EditorScreen {
         // DESTINOVA_DEMO_SCENE sets up a screen for a screenshot (demo_scene.rs).
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
+        if scene.name == "markers" { self.left_tab = LeftTab::Markers; self.layout.left_open = true; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         if self.analysis.tab.is_some() { self.layout.right_open = true; }
@@ -347,20 +349,28 @@ impl EditorScreen {
         });
     }
 
+    /// Keeps the picture on the preview as the project's thumbnail for the start page.
+    pub fn save_thumbnail(&self) {
+        let Some(frame) = self.preview.shown_frame() else { return };
+        if !frame.rgba.is_empty() { super::recent::save_thumbnail(&self.editor.folder, frame.width, frame.height, &frame.rgba); }
+    }
+
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1 };
-        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects")], active, |ui| {
+        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1, LeftTab::Markers => 2 };
+        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects"), ("", "Markers")], active, |ui| {
             widgets::icon_button(ui, icons::CLOSE, "Close this panel (View menu brings it back)", true).clicked()
         });
         match clicked {
             Some(0) => self.left_tab = LeftTab::Project,
-            Some(_) => self.left_tab = LeftTab::Effects,
+            Some(1) => self.left_tab = LeftTab::Effects,
+            Some(_) => self.left_tab = LeftTab::Markers,
             None => {}
         }
         if close { self.layout.left_open = false; }
         match self.left_tab {
             LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); },
             LeftTab::Effects => if effects::ui(ui, &mut self.editor) { self.layout.right_open = true; },
+            LeftTab::Markers => self.markers_panel.ui(ui, &mut self.editor),
         }
     }
 
@@ -562,6 +572,9 @@ impl EditorScreen {
             OpenProject => self.ask_for_project(ctx),
             Save => {
                 let wrote = e.save_now();
+                if let Some(f) = self.preview.shown_frame().filter(|f| !f.rgba.is_empty()) {
+                    super::recent::save_thumbnail(&e.folder, f.width, f.height, &f.rgba);
+                }
                 e.show_message(if wrote { "Saved." } else { "Everything is saved: Destinova Studio saves each change as you make it." });
             }
             Import => self.ask_for_media(ctx),

@@ -16,7 +16,7 @@ mod markers;
 mod layout;
 mod look_worker;
 mod media_bin;
-mod detect; mod mixer; mod multi_select; mod recent; mod multicam; mod nesting;
+mod detect; mod markers_panel; mod mixer; mod multi_select; mod recent; mod multicam; mod nesting;
 mod menu;
 mod preview;
 mod program;
@@ -163,7 +163,10 @@ impl StudioApp {
 
     fn close_project(&mut self) {
         let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
-        if let Screen::Editor(e) = old { self.audio = Some(e.close()); }
+        if let Screen::Editor(e) = old {
+            e.save_thumbnail();
+            self.audio = Some(e.close());
+        }
         self.screen = Screen::Projects(Box::new(ProjectsScreen::new(&self.store)));
     }
 
