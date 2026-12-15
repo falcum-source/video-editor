@@ -82,6 +82,32 @@ final class AudioAnalysisEngineTests: XCTestCase {
         }
     }
 
+    func testBeatCutsUseOnlyTheRequestedRecording() async throws {
+        let model = try await openDemo()
+        await MainActor.run {
+            defer { model.close() }
+            let tone = model.project.audioTracks[0].clips[0]
+            let target = model.project.videoTracks[0].clips[0]
+            XCTAssertTrue(model.edit("Two beat sources") { project in
+                try project.setBeatGrid(BeatGrid(bpm: 120, beats: [Time(seconds: 0.5), Time(seconds: 1)]),
+                                        for: tone.mediaID)
+                // A second recording on the same timeline has different beats.
+                let extra = project.addTrack(.video)
+                let other = project.videoTracks[0].clips[1].mediaID
+                _ = try project.insert(media: other, inTrack: extra, at: .zero)
+                try project.setBeatGrid(BeatGrid(bpm: 100, beats: [Time(seconds: 0.6)]), for: other)
+            })
+            XCTAssertTrue(model.splitAtBeats([target.id], beatSource: tone.id))
+            let cuts = model.project.videoTracks[0].clips.filter { $0.start < target.end }.map(\.start)
+            XCTAssertEqual(cuts, [.zero, Time(seconds: 0.5), Time(seconds: 1)])
+            model.undo()
+            XCTAssertTrue(model.cutToBeats([target.id], beatSource: tone.id))
+            XCTAssertEqual(model.project.clip(target.id)?.end, Time(seconds: 1))
+            model.undo()
+            XCTAssertEqual(model.project.clip(target.id)?.range, target.range)
+        }
+    }
+
     func testSilencePreviewAndRemoval() async throws {
         let model = try await openDemo()
         // The tone plays 0…9 s; nothing heard after it.

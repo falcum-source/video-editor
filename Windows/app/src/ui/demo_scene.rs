@@ -110,6 +110,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "mixer" => scene.mixer = true,
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
+        "markers" => {}
         "marker" => scene.marker = editor.project().markers.first().map(|m| m.id),
         "captions" => editor.seek(secs(2.5)),
         "analysis" => {

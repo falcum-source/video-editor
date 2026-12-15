@@ -22,6 +22,7 @@ final class MarkerRibbon: UIView {
     private var positions: [(CGFloat, UIColor)] = []
 
     func update(_ markers: [Marker], scale: TimelineScale, left: CGFloat) {
+        if markers.isEmpty && positions.isEmpty { return }
         // Markers are ordered. Only inspect the ones in this viewport.
         var lo = 0, hi = markers.count
         while lo < hi {

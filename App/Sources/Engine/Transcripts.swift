@@ -33,17 +33,37 @@ final class TranscriptStore: ObservableObject {
         all[transcript.mediaID] = transcript
     }
 
+    private struct StaleTranscript: LocalizedError {
+        var errorDescription: String? {
+            "A saved transcript changed or couldn’t be read. Reopen the project before detecting speakers again."
+        }
+    }
+
+    // Each editor window has its own store. Only back up and replace the version this window analysed.
+    private func checkedOriginal(_ id: UUID) throws -> Data? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file(id))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && all[id] == nil {
+            return nil
+        } catch { throw StaleTranscript() }
+        guard let expected = all[id], Transcript.decode(data) == expected else { throw StaleTranscript() }
+        return data
+    }
+
     /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
     func saveDetected(_ changes: [UUID: Transcript]) throws {
+        guard !changes.isEmpty else { return }
         let fm = FileManager.default
-        let staging = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        // Project archives skip hidden folders, including backups retained after a failed rollback.
+        let staging = folder.appendingPathComponent(".speakers-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         var retainBackup = false
         defer { if !retainBackup { try? fm.removeItem(at: staging) } }
         for (id, value) in changes {
             let destination = file(id)
-            if fm.fileExists(atPath: destination.path) {
-                try fm.copyItem(at: destination, to: staging.appendingPathComponent(destination.lastPathComponent))
+            if let original = try checkedOriginal(id) {
+                try original.write(to: staging.appendingPathComponent(destination.lastPathComponent))
             }
             try value.encoded().write(to: staging.appendingPathComponent(id.uuidString))
         }
@@ -52,7 +72,7 @@ final class TranscriptStore: ObservableObject {
             for id in changes.keys {
                 let destination = file(id)
                 let replacement = staging.appendingPathComponent(id.uuidString)
-                if fm.fileExists(atPath: destination.path) {
+                if all[id] != nil {
                     _ = try fm.replaceItemAt(destination, withItemAt: replacement)
                 } else {
                     try fm.moveItem(at: replacement, to: destination)

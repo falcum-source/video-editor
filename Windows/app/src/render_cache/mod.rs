@@ -51,7 +51,12 @@ pub struct RenderCache {
 }
 
 impl Default for RenderCache {
-    fn default() -> Self { RenderCache::new(CacheStore::new(CacheStore::default_folder())) }
+    /// In the folder and with the size limit of the Preferences (read when a project opens).
+    fn default() -> Self {
+        let mut cache = RenderCache::new(CacheStore::new(crate::prefs::cache_folder()));
+        cache.limit = crate::prefs::cache_limit();
+        cache
+    }
 }
 
 impl RenderCache {

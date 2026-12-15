@@ -183,6 +183,20 @@ struct ClipEditMenu: View {
                     }
                 }
                 .padding(14)
+                if let clip = model.selectedClip, let original = model.project.mediaItem(clip.mediaID),
+                   original.kind != .title, original.kind != .adjustment {
+                    Divider()
+                    NavigationLink {
+                        ReplacementSources(model: model, clip: clip, original: original) { options = nil }
+                    } label: {
+                        Label("Replace with clip", systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(sky)
+                    .padding(.horizontal, 14)
+                    .accessibilityIdentifier("clips.replace")
+                }
                 if let clip = model.selectedClip, model.highlightMedia(nil) != nil {
                     Divider()
                     VStack(spacing: 0) {
