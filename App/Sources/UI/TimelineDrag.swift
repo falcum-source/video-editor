@@ -44,7 +44,7 @@ struct TimelineDrag {
     let origin: CGPoint
     let originalTrack: UUID
     private let kind: TrackKind
-    private let points: [Time]
+    private var points: [Time]
     private let scale: TimelineScale
 
     init?(mode: Mode, id: UUID, origin: CGPoint, project: Project, scale: TimelineScale, playhead: Time,
@@ -68,7 +68,14 @@ struct TimelineDrag {
         clip = track.clips[location.clip]
         originalTrack = track.id
         kind = track.kind
-        points = project.snapPoints(ignoring: id, extra: [scale.rate.snap(playhead)])
+        points = [scale.rate.snap(playhead)]
+    }
+
+    // Freeze the editor’s snap list once, before the first movement changes the timeline.
+    func snapping(using snapPoints: (UUID?, [Time]) -> [Time]) -> Self {
+        var drag = self
+        drag.points = snapPoints(clip.id, points)
+        return drag
     }
 
     func accepts(_ track: Track) -> Bool { track.kind == kind && !track.locked }
