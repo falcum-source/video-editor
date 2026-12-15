@@ -540,3 +540,32 @@ final class BinTests: XCTestCase {
         XCTAssertEqual(p.problems(), [])
     }
 }
+
+final class UnusedMediaAgreementTests: XCTestCase {
+    /// "Remove unused media" and archives must agree on what's used: every timeline counts, multicam angles too.
+    func testRemoveUnusedAndArchiveAgreeOnEveryTimeline() throws {
+        var (p, video, audio, image, v1, _) = makeProject()
+        let second = MediaItem(name: "cam2", kind: .video, fileName: "cam2.mov", duration: s(10), width: 1920,
+                               height: 1080, frameRate: .fps30, hasAudio: true)
+        let spare = MediaItem(name: "spare", kind: .video, fileName: "spare.mov", duration: s(10), width: 1920,
+                              height: 1080, frameRate: .fps30)
+        p.media += [second, spare]
+        // The image is only inside a compound clip; video and cam2 only inside a multicam sequence.
+        let still = try p.insert(media: image, inTrack: v1, at: .zero)
+        try p.nest(clipIDs: [still.id])
+        let multicam = try p.createMulticam(media: [video, second.id], sync: .start)
+        _ = try p.insert(media: multicam, inTrack: v1, at: s(20))
+        let used = p.mediaUsedAnywhere
+        let unused = Set(p.unusedMedia.map(\.id))
+        XCTAssertTrue(used.isDisjoint(with: unused))
+        for id in [video, second.id, image, multicam] { XCTAssertTrue(used.contains(id)) }
+        XCTAssertEqual(unused, [audio, spare.id])
+        // The archive leaves out exactly the unused files.
+        let archived = Set(p.trimmingMedia([:]).media.map(\.id))
+        XCTAssertEqual(Set(p.media.map(\.id)).subtracting(archived), unused)
+        // Removing unused media keeps everything any timeline shows.
+        var removed = p
+        XCTAssertEqual(Set(removed.removeUnusedMedia().map(\.id)), unused)
+        XCTAssertEqual(Set(removed.media.map(\.id)), archived)
+    }
+}
