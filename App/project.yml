@@ -38,7 +38,9 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "To save the videos you export to your photo library."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Destinova Studio shows your videos and photos so you can add them to projects."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Destinova Studio records your voice for voice-overs."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Destinova Studio turns what is said in your videos into captions."
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO

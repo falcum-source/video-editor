@@ -1,0 +1,264 @@
+import Foundation
+
+/// Reads Final Cut Pro 7 XML (`xmeml`), which Premiere Pro and DaVinci Resolve write. Times are whole frames at a
+/// `timebase`, with `ntsc` meaning the rate is really timebase × 1000/1001. Picture and sound are separate clips on
+/// video and audio tracks.
+enum XMEMLImporter {
+    static func read(_ root: XMLNode, name: String) throws -> ImportBuilder {
+        guard root.name == "xmeml" else { throw ImportError.unreadable("not a Final Cut Pro 7 XML file") }
+        var sequences: [XMLNode] = []
+        topSequences(root, into: &sequences)
+        guard let sequence = sequences.first(where: { $0.child("media") != nil }) else { throw ImportError.noSequence }
+        var reader = Reader(root: root, sequence: sequence, fallbackName: name)
+        if sequences.count > 1 {
+            reader.builder.warn("The file holds \(sequences.count) sequences; only \u{201C}\(reader.builder.name)\u{201D} was brought in.")
+        }
+        reader.run()
+        return reader.builder
+    }
+
+    /// Sequences that aren't nested inside a clip.
+    private static func topSequences(_ node: XMLNode, into out: inout [XMLNode]) {
+        for child in node.children {
+            if child.name == "sequence" { out.append(child) } else if child.name != "clipitem" { topSequences(child, into: &out) }
+        }
+    }
+
+    static func rate(_ node: XMLNode?) -> FrameRate? {
+        guard let r = node?.child("rate"), let tb = ImportTime.integer(r.value("timebase")), (1...1000).contains(tb) else { return nil }
+        return r.value("ntsc")?.uppercased() == "TRUE" ? FrameRate(tb * 1000, 1001) : FrameRate(tb)
+    }
+
+    static func int(_ node: XMLNode?, _ name: String) -> Int64? {
+        ImportTime.integer(node?.value(name))
+    }
+
+    struct Reader {
+        let sequence: XMLNode
+        var builder: ImportBuilder
+        let rate: FrameRate
+        var files: [String: XMLNode] = [:]
+
+        init(root: XMLNode, sequence: XMLNode, fallbackName: String) {
+            self.sequence = sequence
+            var settings = ProjectSettings(sizeChosen: true)  // the file's own size, not a default
+            rate = XMEMLImporter.rate(sequence) ?? .fps30
+            settings.frameRate = rate
+            let chars = sequence.path(["media", "video", "format", "samplecharacteristics"])
+            if let w = XMEMLImporter.int(chars, "width"), let h = XMEMLImporter.int(chars, "height"), w > 0, h > 0 {
+                settings.width = Int(w); settings.height = Int(h)
+            }
+            let title = sequence.value("name") ?? ""
+            builder = ImportBuilder(name: title.isEmpty ? fallbackName : title, settings: settings)
+            builder.mergeChannelCopies = true
+            builder.videoClipsSilent = true
+            if XMEMLImporter.rate(sequence) == nil { builder.warn("The sequence's frame rate isn't given; 30 frames per second was used.") }
+            // A file is described in full once and then referred to by its id.
+            var all: [XMLNode] = []
+            root.all("file", into: &all)
+            for file in all { if let id = file["id"], !file.children.isEmpty, files[id] == nil { files[id] = file } }
+        }
+
+        mutating func run() {
+            let media = sequence.child("media")
+            for (i, track) in (media?.child("video")?.children("track") ?? []).enumerated() { readTrack(track, video: true, key: i) }
+            for (i, track) in (media?.child("audio")?.children("track") ?? []).enumerated() { readTrack(track, video: false, key: i) }
+            for marker in sequence.children("marker") {
+                guard let at = XMEMLImporter.int(marker, "in"), at >= 0 else { continue }
+                let name = [marker.value("name"), marker.value("comment")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+                builder.markers.append(Marker(time: ImportTime.frames(at, rate), name: name))
+            }
+        }
+
+        struct Cut { var start: Int64; var end: Int64; var cut: Int64; var kind: TransitionKind; var alignment: String }
+
+        mutating func readTrack(_ track: XMLNode, video: Bool, key: Int) {
+            var draft = ImportBuilder.TrackDraft()
+            if track.value("enabled")?.uppercased() == "FALSE" { if video { draft.hidden = true } else { draft.muted = true } }
+            if track.value("locked")?.uppercased() == "TRUE" { draft.locked = true }
+            if video { builder.video[key] = draft } else { builder.audio[key] = draft }
+
+            let items = track.children.filter { ["clipitem", "transitionitem", "generatoritem"].contains($0.name) }
+            func cut(_ i: Int) -> Cut? {
+                guard items.indices.contains(i), items[i].name == "transitionitem" else { return nil }
+                let t = items[i]
+                let r = XMEMLImporter.rate(t) ?? rate
+                guard let s = XMEMLImporter.int(t, "start"), let e = XMEMLImporter.int(t, "end") else { return nil }
+                let (s2, e2) = (frames(s, from: r), frames(e, from: r))
+                let alignment = t.value("alignment")?.lowercased() ?? "center"
+                let at = alignment.hasPrefix("start") ? s2 : alignment.hasPrefix("end") ? e2 : (s2 + e2) / 2
+                let name = t.path(["effect", "name"])?.text ?? t.path(["effect", "effectid"])?.text ?? ""
+                let kind = FCPXMLImporter.Reader.transitionKind(named: name.trimmingCharacters(in: .whitespacesAndNewlines)) { builder.warn($0) }
+                return Cut(start: s2, end: e2, cut: at, kind: kind, alignment: alignment)
+            }
+            for (i, item) in items.enumerated() where item.name != "transitionitem" {
+                let label = "\u{201C}\(item.value("name") ?? "clip")\u{201D}"
+                if item.value("enabled")?.uppercased() == "FALSE" {
+                    builder.warn("The disabled clip \(label) was left out.")
+                    continue
+                }
+                let r = XMEMLImporter.rate(item) ?? rate
+                let before = cut(i - 1), after = cut(i + 1)
+                guard var s = XMEMLImporter.int(item, "start"), var e = XMEMLImporter.int(item, "end") else { continue }
+                let explicit = s >= 0 && e >= 0
+                s = s < 0 ? (before?.cut ?? -1) : frames(s, from: r)
+                e = e < 0 ? (after?.cut ?? -1) : frames(e, from: r)
+                if s < 0, e >= 0, let i0 = XMEMLImporter.int(item, "in"), let o0 = XMEMLImporter.int(item, "out") { s = e - (o0 - i0) }
+                if e < 0, s >= 0, let i0 = XMEMLImporter.int(item, "in"), let o0 = XMEMLImporter.int(item, "out") { e = s + (o0 - i0) }
+                guard s >= 0, e > s else { continue }
+                var raw: ImportBuilder.RawClip
+                if item.name == "generatoritem" {
+                    guard let title = generatorTitle(item, label: label) else { continue }
+                    raw = ImportBuilder.RawClip(media: nil, title: title, name: label, start: ImportTime.frames(s, rate),
+                                                duration: ImportTime.frames(e - s, rate))
+                } else {
+                    guard let key = mediaKey(item, label: label) else { continue }
+                    raw = ImportBuilder.RawClip(media: key, name: label, start: ImportTime.frames(s, rate),
+                                                duration: ImportTime.frames(e - s, rate))
+                    let inFrame = XMEMLImporter.int(item, "in") ?? 0, outFrame = XMEMLImporter.int(item, "out") ?? (inFrame + e - s)
+                    var speed = 1.0
+                    var source = ImportTime.frames(max(0, inFrame), r)
+                    if let percent = filterValue(item, effect: "timeremap", parameter: "speed", label: label), percent != 0 {
+                        speed = ImportTime.speed(percent / 100)
+                        if percent < 0 || filterValue(item, effect: "timeremap", parameter: "reverse", label: label) == 1 {
+                            builder.warn("\(label) plays backwards in the original; it plays forwards here.")
+                        }
+                        // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
+                        // frames: the length tells which.
+                        let timeline = Double(frames(e - s, to: r))
+                        if abs(Double(outFrame - inFrame) - timeline * speed) > abs(Double(outFrame - inFrame) - timeline) {
+                            source = source.scaled(by: speed)
+                        }
+                    } else if explicit, outFrame > inFrame, frames(outFrame - inFrame, from: r) != e - s {
+                        speed = ImportTime.speed(Double(frames(outFrame - inFrame, from: r)) / Double(e - s))
+                    }
+                    raw.sourceStart = source
+                    raw.speed = speed
+                    if let level = filterValue(item, effect: "audiolevels", parameter: "level", label: label) { raw.volume = level }
+                    if let opacity = filterValue(item, effect: "opacity", parameter: "opacity", label: label) { raw.opacity = opacity / 100 }
+                    otherFilters(item, label: label)
+                }
+                // Transitions on each side: between two clips, or from or to nothing (a fade).
+                if let b = before {
+                    let length = ImportTime.frames(b.end - b.start, rate)
+                    let fromClip = items.indices.contains(i - 2) && items[i - 2].name != "transitionitem"
+                    if fromClip && !b.alignment.hasPrefix("start") { raw.transitionIn = Transition(kind: b.kind, duration: length) }
+                    else { raw.fadeIn = length }
+                }
+                if let a = after {
+                    let toClip = items.indices.contains(i + 2) && items[i + 2].name != "transitionitem"
+                    if !toClip || a.alignment.hasPrefix("end") { raw.fadeOut = ImportTime.frames(a.end - a.start, rate) }
+                }
+                if video { builder.add(raw, video: key) } else { builder.add(raw, audio: key) }
+            }
+        }
+
+        /// Frames at another rate counted in the sequence's frames.
+        func frames(_ n: Int64, from r: FrameRate) -> Int64 {
+            r == rate ? n : Int64((Double(n) * rate.framesPerSecond / r.framesPerSecond).rounded())
+        }
+        func frames(_ n: Int64, to r: FrameRate) -> Int64 {
+            r == rate ? n : Int64((Double(n) * r.framesPerSecond / rate.framesPerSecond).rounded())
+        }
+
+        mutating func mediaKey(_ item: XMLNode, label: String) -> String? {
+            if item.child("sequence") != nil {
+                builder.warn("The nested sequence \(label) wasn't brought in.")
+                return nil
+            }
+            guard let ref = item.child("file"), let id = ref["id"], let file = files[id] ?? (ref.children.isEmpty ? nil : ref) else {
+                builder.warn("The clip \(label) has no file and was left out.")
+                return nil
+            }
+            let key = "file:" + id
+            if builder.hasMedia(key) { return key }
+            let path = file.value("pathurl") ?? ""
+            let fileName = file.value("name") ?? (path as NSString).lastPathComponent
+            let ext = ((path.isEmpty ? fileName : path) as NSString).pathExtension.lowercased()
+            if ["prtl", "aegraphic", "mogrt", "prgraphic"].contains(ext) {
+                builder.warn("The Premiere title or graphic \(label) can't be read; it was left out.")
+                return nil
+            }
+            var d = ImportBuilder.MediaDraft(key: key, name: fileName.isEmpty ? (item.value("name") ?? "Media") : fileName, path: path)
+            let fileRate = XMEMLImporter.rate(file)
+            let hasVideo = file.path(["media", "video"]) != nil, hasAudio = file.path(["media", "audio"]) != nil
+            d.kind = ImportBuilder.looksLikeImage(path.isEmpty ? fileName : path) ? .image
+                : hasVideo ? .video : hasAudio ? .audio : nil
+            if d.kind != .image, let n = XMEMLImporter.int(file, "duration"), n > 0 {
+                d.duration = ImportTime.frames(n, fileRate ?? rate)
+            }
+            if hasVideo || hasAudio { d.hasAudio = hasAudio }
+            let chars = file.path(["media", "video", "samplecharacteristics"])
+            d.width = Int(XMEMLImporter.int(chars, "width") ?? 0)
+            d.height = Int(XMEMLImporter.int(chars, "height") ?? 0)
+            if hasVideo { d.frameRate = XMEMLImporter.rate(chars) ?? fileRate }
+            d.reel = file.path(["timecode", "reel"])?.value("name")
+            builder.addMedia(d)
+            return key
+        }
+
+        /// A setting's value from a filter, e.g. the speed of `timeremap` (keyframed values: the first one).
+        mutating func filterValue(_ item: XMLNode, effect: String, parameter: String, label: String) -> Double? {
+            for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
+                guard let fx = filter.child("effect"), fx.value("effectid")?.lowercased() == effect else { continue }
+                for p in fx.children("parameter") where p.value("parameterid")?.lowercased() == parameter {
+                    let keyframes = p.children("keyframe")
+                    if keyframes.count > 1 { builder.warn("Changes over time to \(fx.value("name") ?? effect) on \(label) weren't brought in.") }
+                    let text = p.value("value") ?? keyframes.first?.value("value")
+                    if let text, text.uppercased() == "TRUE" { return 1 }
+                    if let text, text.uppercased() == "FALSE" { return 0 }
+                    return text.flatMap(Double.init)
+                }
+            }
+            return nil
+        }
+
+        mutating func otherFilters(_ item: XMLNode, label: String) {
+            for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
+                guard let fx = filter.child("effect") else { continue }
+                let id = fx.value("effectid")?.lowercased() ?? ""
+                if ["timeremap", "audiolevels", "opacity", "audiopan"].contains(id) { continue }
+                if id == "basic" {
+                    // Basic Motion at its defaults changes nothing.
+                    let changed = fx.children("parameter").contains { p in
+                        switch p.value("parameterid") {
+                        case "scale": return p.value("value").flatMap(Double.init).map { $0 != 100 } ?? true
+                        case "rotation": return p.value("value").flatMap(Double.init).map { $0 != 0 } ?? true
+                        case "center": return p.path(["value", "horiz"]).flatMap { Double($0.text) } != 0
+                            || p.path(["value", "vert"]).flatMap { Double($0.text) } != 0
+                        default: return false
+                        }
+                    }
+                    if changed { builder.warn("The position, size and turn of \(label) weren't brought in.") }
+                    continue
+                }
+                builder.warn("The effect \u{201C}\(fx.value("name") ?? id)\u{201D} on \(label) wasn't brought in.")
+            }
+        }
+
+        /// Final Cut Pro 7's text generators become titles; other generators (colour mattes, slugs) aren't supported.
+        mutating func generatorTitle(_ item: XMLNode, label: String) -> TitleContent? {
+            guard let fx = item.child("effect") else { return nil }
+            let params = fx.children("parameter")
+            func param(_ id: String) -> XMLNode? { params.first { $0.value("parameterid")?.lowercased() == id } }
+            guard let words = param("str")?.value("value") else {
+                builder.warn("The generator \(label) isn't supported and was left out.")
+                return nil
+            }
+            var title = TitleContent(text: words.replacingOccurrences(of: "\r", with: "\n"))
+            if let font = param("fontname")?.value("value"), !font.isEmpty { title.fontName = font.replacingOccurrences(of: " ", with: "") }
+            // Final Cut Pro 7's text sizes are points on a 480-high frame.
+            if let size = param("fontsize")?.value("value").flatMap(Double.init) { title.size = size / 480 }
+            if let c = param("fontcolor")?.child("value") {
+                func part(_ n: String) -> Double { (c.value(n).flatMap(Double.init) ?? 255) / 255 }
+                title.color = RGBA(part("red"), part("green"), part("blue"), part("alpha"))
+            }
+            switch param("alignment")?.value("value") {
+            case "1": title.alignment = .leading
+            case "3": title.alignment = .trailing
+            default: title.alignment = .center
+            }
+            return title
+        }
+    }
+}

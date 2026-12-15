@@ -1,0 +1,247 @@
+import Foundation
+import EditorCore
+
+/// One audio effect of one clip, ready to run: its settings (keyframes included) and its sound processing with the
+/// memory it needs, all made before playback. `run` neither allocates nor locks.
+final class AudioEffectUnit {
+    let kind: AudioEffectKind
+    private let processor: AudioProcessor
+    /// In the order of `kind.parameters`.
+    private let settings: [Animatable]
+    private let ranges: [ClosedRange<Double>]
+    private let defaults: [Double]
+    private let values: SampleBuffer<Double>
+
+    init(_ effect: AudioEffect, format: AudioFormat) {
+        kind = effect.kind
+        let parameters = effect.kind.parameters
+        settings = parameters.map { effect.parameters[$0.key] ?? Animatable(value: $0.defaultValue) }
+        ranges = parameters.map(\.range)
+        defaults = parameters.map(\.defaultValue)
+        values = SampleBuffer(parameters.count)
+        switch effect.kind {
+        case .equalizer: processor = EqualizerProcessor(format)
+        case .highPass: processor = FilterProcessor(format, shape: .highPass)
+        case .lowPass: processor = FilterProcessor(format, shape: .lowPass)
+        case .compressor: processor = CompressorProcessor(format)
+        case .noiseGate: processor = GateProcessor(format)
+        case .reverb: processor = ReverbProcessor(format)
+        case .delay: processor = DelayProcessor(format)
+        case .pitch: processor = PitchProcessor(format)
+        case .voiceEnhance: processor = VoiceEnhanceProcessor(format)
+        }
+    }
+
+    func reset() { processor.reset() }
+
+    /// Processes `frames` samples of each channel in place, with the settings at a source time of the clip (the
+    /// start of this stretch: settings change once per stretch, a few milliseconds).
+    func run(at sourceTime: Time, _ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        for j in 0..<settings.count {
+            let v = settings[j].value(at: sourceTime)
+            values[j] = v.isFinite ? min(max(v, ranges[j].lowerBound), ranges[j].upperBound) : defaults[j]
+        }
+        processor.configure(UnsafePointer(values.pointer))
+        processor.process(channels, count: count, frames: frames)
+    }
+}
+
+/// The sound processing of one kind of effect. `configure` gets the settings in the order of the kind's
+/// `parameters` and only recalculates when they changed.
+class AudioProcessor {
+    func configure(_ v: UnsafePointer<Double>) {}
+    func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {}
+    func reset() {}
+}
+
+/// Low shelf at 120 Hz, a bell at the mid frequency, high shelf at 8 kHz. Settings: low, mid, midFrequency, high.
+private final class EqualizerProcessor: AudioProcessor {
+    let low, mid, high: Biquad
+    let sampleRate: Double
+    var last = (Double.nan, Double.nan, Double.nan, Double.nan)
+
+    init(_ format: AudioFormat) {
+        sampleRate = format.sampleRate
+        low = Biquad(channels: format.channels)
+        mid = Biquad(channels: format.channels)
+        high = Biquad(channels: format.channels)
+    }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        guard (v[0], v[1], v[2], v[3]) != last else { return }
+        last = (v[0], v[1], v[2], v[3])
+        low.coefficients = BiquadCoefficients(.lowShelf, frequency: 120, gain: v[0], sampleRate: sampleRate)
+        mid.coefficients = BiquadCoefficients(.peak, frequency: v[2], q: 1, gain: v[1], sampleRate: sampleRate)
+        high.coefficients = BiquadCoefficients(.highShelf, frequency: 8000, gain: v[3], sampleRate: sampleRate)
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        for c in 0..<count {
+            // A band at 0 dB is left out: it would change nothing.
+            if last.0 != 0 { low.process(channels[c], frames: frames, channel: c) }
+            if last.1 != 0 { mid.process(channels[c], frames: frames, channel: c) }
+            if last.3 != 0 { high.process(channels[c], frames: frames, channel: c) }
+        }
+    }
+
+    override func reset() { low.reset(); mid.reset(); high.reset() }
+}
+
+/// High or low pass, 12 dB per octave. Setting: frequency.
+private final class FilterProcessor: AudioProcessor {
+    let filter: Biquad
+    let shape: BiquadCoefficients.Shape
+    let sampleRate: Double
+    var last = Double.nan
+
+    init(_ format: AudioFormat, shape: BiquadCoefficients.Shape) {
+        filter = Biquad(channels: format.channels)
+        self.shape = shape
+        sampleRate = format.sampleRate
+    }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        guard v[0] != last else { return }
+        last = v[0]
+        filter.coefficients = BiquadCoefficients(shape, frequency: v[0], sampleRate: sampleRate)
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        for c in 0..<count { filter.process(channels[c], frames: frames, channel: c) }
+    }
+
+    override func reset() { filter.reset() }
+}
+
+/// Settings: threshold, ratio, attack, release, makeup.
+private final class CompressorProcessor: AudioProcessor {
+    let compressor: Compressor
+
+    init(_ format: AudioFormat) { compressor = Compressor(sampleRate: format.sampleRate) }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        compressor.set(threshold: v[0], ratio: v[1], attackMs: v[2], releaseMs: v[3], makeup: v[4])
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        compressor.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { compressor.reset() }
+}
+
+/// Setting: threshold.
+private final class GateProcessor: AudioProcessor {
+    let gate: NoiseGate
+
+    init(_ format: AudioFormat) { gate = NoiseGate(sampleRate: format.sampleRate) }
+
+    override func configure(_ v: UnsafePointer<Double>) { gate.set(threshold: v[0]) }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        gate.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { gate.reset() }
+}
+
+/// Settings: mix, size.
+private final class ReverbProcessor: AudioProcessor {
+    let reverb: Reverb
+    var mix = 0.0
+
+    init(_ format: AudioFormat) { reverb = Reverb(format: format) }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        mix = v[0]
+        reverb.set(size: v[1])
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        reverb.process(channels, count: count, frames: frames, mix: mix)
+    }
+
+    override func reset() { reverb.reset() }
+}
+
+/// Settings: time, feedback, mix.
+private final class DelayProcessor: AudioProcessor {
+    let delay: Delay
+    var feedback = 0.0, mix = 0.0
+
+    init(_ format: AudioFormat) { delay = Delay(format: format) }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        delay.set(milliseconds: v[0])
+        feedback = v[1]
+        mix = v[2]
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        delay.process(channels, count: count, frames: frames, feedback: feedback, mix: mix)
+    }
+
+    override func reset() { delay.reset() }
+}
+
+/// Setting: semitones.
+private final class PitchProcessor: AudioProcessor {
+    let shifter: PitchShifter
+
+    init(_ format: AudioFormat) { shifter = PitchShifter(format: format) }
+
+    override func configure(_ v: UnsafePointer<Double>) { shifter.set(semitones: v[0]) }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        shifter.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { shifter.reset() }
+}
+
+/// One knob for speech: a high pass (80…120 Hz) against rumble, less mud at 300 Hz, more presence at 3.5 kHz and a
+/// little air at 10 kHz, then gentle compression with makeup. Setting: amount.
+private final class VoiceEnhanceProcessor: AudioProcessor {
+    let highPass, mud, presence, air: Biquad
+    let compressor: Compressor
+    let sampleRate: Double
+    var last = Double.nan
+
+    init(_ format: AudioFormat) {
+        sampleRate = format.sampleRate
+        highPass = Biquad(channels: format.channels)
+        mud = Biquad(channels: format.channels)
+        presence = Biquad(channels: format.channels)
+        air = Biquad(channels: format.channels)
+        compressor = Compressor(sampleRate: format.sampleRate)
+    }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        let a = v[0]
+        guard a != last else { return }
+        last = a
+        highPass.coefficients = BiquadCoefficients(.highPass, frequency: 80 + 40 * a, sampleRate: sampleRate)
+        mud.coefficients = BiquadCoefficients(.peak, frequency: 300, q: 1, gain: -4 * a, sampleRate: sampleRate)
+        presence.coefficients = BiquadCoefficients(.peak, frequency: 3500, q: 0.8, gain: 6 * a, sampleRate: sampleRate)
+        air.coefficients = BiquadCoefficients(.highShelf, frequency: 10_000, gain: 2 * a, sampleRate: sampleRate)
+        let threshold = -(12 + 12 * a), ratio = 1 + 2 * a
+        // About half of what the compression takes off at the threshold's level comes back.
+        let makeup = -threshold * (1 - 1 / ratio) * 0.5
+        compressor.set(threshold: threshold, ratio: ratio, attackMs: 5, releaseMs: 120, makeup: makeup)
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        for c in 0..<count {
+            highPass.process(channels[c], frames: frames, channel: c)
+            mud.process(channels[c], frames: frames, channel: c)
+            presence.process(channels[c], frames: frames, channel: c)
+            air.process(channels[c], frames: frames, channel: c)
+        }
+        compressor.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() {
+        highPass.reset(); mud.reset(); presence.reset(); air.reset()
+        compressor.reset()
+    }
+}

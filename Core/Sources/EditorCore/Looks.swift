@@ -72,31 +72,168 @@ public struct Transition: Hashable, Codable, Sendable {
 public enum TextAlignment: String, Codable, CaseIterable, Sendable { case leading, center, trailing }
 
 /// The words of a title and how they look. Sizes are fractions of the frame's height, so a title looks the same in
-/// any project size.
+/// any project size; outline, shadow and offsets are fractions of the letters' size, so they grow with the text.
 public struct TitleContent: Hashable, Codable, Sendable {
     public var text: String
-    /// A font's PostScript name; when the device lacks it, the system font is used.
+    /// A font's PostScript name; when the device lacks it, the system font is used (`TitleFont.choices` lists some).
     public var fontName: String
     /// The letters' height, as a fraction of the frame's height.
     public var size: Double
     public var color: RGBA
     public var alignment: TextAlignment
-    /// A box behind the text; `.clear` for none.
+    /// The colour of the box behind the text; `.clear` for none. Its shape is `backgroundStyle`.
     public var background: RGBA
+    /// The shape of the box behind the text.
+    public var backgroundStyle: TitleBackgroundStyle
+    /// A line around every letter; nil for none.
+    public var outline: RGBA?
+    /// The outline's thickness, as a fraction of the letters' size (0…0.5).
+    public var outlineWidth: Double
+    /// A soft shadow under the letters; nil for none.
+    public var shadow: RGBA?
+    /// How soft the shadow is (its blur), as a fraction of the letters' size (0…2).
+    public var shadowRadius: Double
+    /// How far the shadow falls, as fractions of the letters' size (−1…1), right and down.
+    public var shadowOffsetX: Double
+    public var shadowOffsetY: Double
+    /// Shown in capitals (the words themselves are kept as typed).
+    public var uppercase: Bool
+    /// The colour of the word being said (see `TitleFrameState`); nil keeps every word in `color`.
+    public var highlight: RGBA?
+    /// A box behind the word being said; nil for none.
+    public var highlightBackground: RGBA?
+    /// The colour of emphasised words (`TitleWord.emphasis`, or typed with "!" or in capitals); nil for none. They
+    /// are also drawn a little bigger.
+    public var emphasisColor: RGBA?
+    /// How the title comes in and goes out.
+    public var animation: TitleAnimation
+    /// When each word is said, for word-by-word styles and the highlight. Optional: when empty, or when the text no
+    /// longer has as many words (it was edited), the words are spread evenly over the clip.
+    public var words: [TitleWord]
 
     public init(text: String = "Title", fontName: String = "HelveticaNeue-Bold", size: Double = 0.08,
-                color: RGBA = .white, alignment: TextAlignment = .center, background: RGBA = .clear) {
+                color: RGBA = .white, alignment: TextAlignment = .center, background: RGBA = .clear,
+                backgroundStyle: TitleBackgroundStyle = .box, outline: RGBA? = nil, outlineWidth: Double = 0.08,
+                shadow: RGBA? = nil, shadowRadius: Double = 0.15, shadowOffsetX: Double = 0,
+                shadowOffsetY: Double = 0.06, uppercase: Bool = false, highlight: RGBA? = nil,
+                highlightBackground: RGBA? = nil, emphasisColor: RGBA? = nil, animation: TitleAnimation = .none, words: [TitleWord] = []) {
         self.text = text; self.fontName = fontName; self.size = size; self.color = color
-        self.alignment = alignment; self.background = background
+        self.alignment = alignment; self.background = background; self.backgroundStyle = backgroundStyle
+        self.outline = outline; self.outlineWidth = outlineWidth
+        self.shadow = shadow; self.shadowRadius = shadowRadius
+        self.shadowOffsetX = shadowOffsetX; self.shadowOffsetY = shadowOffsetY
+        self.uppercase = uppercase; self.highlight = highlight; self.highlightBackground = highlightBackground
+        self.emphasisColor = emphasisColor
+        self.animation = animation; self.words = words
+    }
+
+    // Titles saved before styles and animation open looking as they did.
+    private enum CodingKeys: String, CodingKey {
+        case text, fontName, size, color, alignment, background
+        case backgroundStyle, outline, outlineWidth, shadow, shadowRadius, shadowOffsetX, shadowOffsetY
+        case uppercase, highlight, highlightBackground, emphasisColor, animation, words
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TitleContent()
+        text = try c.decode(String.self, forKey: .text)
+        fontName = try c.decode(String.self, forKey: .fontName)
+        size = try c.decode(Double.self, forKey: .size)
+        color = try c.decode(RGBA.self, forKey: .color)
+        alignment = try c.decode(TextAlignment.self, forKey: .alignment)
+        background = try c.decode(RGBA.self, forKey: .background)
+        backgroundStyle = try c.decodeIfPresent(TitleBackgroundStyle.self, forKey: .backgroundStyle) ?? d.backgroundStyle
+        outline = try c.decodeIfPresent(RGBA.self, forKey: .outline)
+        outlineWidth = try c.decodeIfPresent(Double.self, forKey: .outlineWidth) ?? d.outlineWidth
+        shadow = try c.decodeIfPresent(RGBA.self, forKey: .shadow)
+        shadowRadius = try c.decodeIfPresent(Double.self, forKey: .shadowRadius) ?? d.shadowRadius
+        shadowOffsetX = try c.decodeIfPresent(Double.self, forKey: .shadowOffsetX) ?? d.shadowOffsetX
+        shadowOffsetY = try c.decodeIfPresent(Double.self, forKey: .shadowOffsetY) ?? d.shadowOffsetY
+        uppercase = try c.decodeIfPresent(Bool.self, forKey: .uppercase) ?? false
+        highlight = try c.decodeIfPresent(RGBA.self, forKey: .highlight)
+        highlightBackground = try c.decodeIfPresent(RGBA.self, forKey: .highlightBackground)
+        emphasisColor = try c.decodeIfPresent(RGBA.self, forKey: .emphasisColor)
+        animation = try c.decodeIfPresent(TitleAnimation.self, forKey: .animation) ?? .none
+        words = try c.decodeIfPresent([TitleWord].self, forKey: .words) ?? []
+    }
+
+    /// The text as drawn: in capitals when `uppercase` is on.
+    public var displayText: String { uppercase ? text.uppercased() : text }
+
+    /// This title's words and timing with another title's look (font, colours, outline, shadow, box, animation).
+    public func withLook(of look: TitleContent) -> TitleContent {
+        var out = look
+        out.text = text
+        out.words = words
+        return out
     }
 
     func clamped() -> TitleContent {
+        func c(_ v: Double, _ low: Double, _ high: Double, _ normal: Double) -> Double {
+            v.isFinite ? min(max(v, low), high) : normal
+        }
         var t = self
-        t.size = size.isFinite ? min(max(size, 0.01), 1) : 0.08
+        t.size = c(size, 0.01, 1, 0.08)
         t.color = color.clamped()
         t.background = background.clamped()
+        t.outline = outline?.clamped()
+        t.outlineWidth = c(outlineWidth, 0, 0.5, 0.08)
+        t.shadow = shadow?.clamped()
+        t.shadowRadius = c(shadowRadius, 0, 2, 0.15)
+        t.shadowOffsetX = c(shadowOffsetX, -1, 1, 0)
+        t.shadowOffsetY = c(shadowOffsetY, -1, 1, 0.06)
+        t.highlight = highlight?.clamped()
+        t.highlightBackground = highlightBackground?.clamped()
+        t.emphasisColor = emphasisColor?.clamped()
+        t.animation = animation.clamped()
+        t.words = words.map { w in
+            TitleWord(text: w.text, start: max(.zero, w.start), duration: max(.zero, w.duration), emphasis: w.emphasis)
+        }
         return t
     }
+}
+
+/// The shape of the box behind a title.
+public enum TitleBackgroundStyle: String, Codable, CaseIterable, Sendable {
+    /// No box, whatever its colour.
+    case none
+    /// One box with slightly rounded corners around all the lines.
+    case box
+    /// A rounded pill behind each line.
+    case pill
+
+    public var title: String {
+        switch self {
+        case .none: return "None"
+        case .box: return "Box"
+        case .pill: return "Pill"
+        }
+    }
+}
+
+/// A font offered for titles: its name to show and its PostScript name (`TitleContent.fontName`).
+public struct TitleFont: Hashable, Sendable, Identifiable {
+    public var name: String
+    public var postScriptName: String
+    public var id: String { postScriptName }
+    public init(name: String, postScriptName: String) { self.name = name; self.postScriptName = postScriptName }
+
+    /// Fonts every iPhone and iPad has.
+    public static let choices: [TitleFont] = [
+        TitleFont(name: "Helvetica Bold", postScriptName: "HelveticaNeue-Bold"),
+        TitleFont(name: "Avenir Heavy", postScriptName: "AvenirNext-Heavy"),
+        TitleFont(name: "Avenir", postScriptName: "AvenirNext-DemiBold"),
+        TitleFont(name: "Futura Condensed", postScriptName: "Futura-CondensedExtraBold"),
+        TitleFont(name: "Futura", postScriptName: "Futura-Medium"),
+        TitleFont(name: "Gill Sans", postScriptName: "GillSans-SemiBold"),
+        TitleFont(name: "Georgia", postScriptName: "Georgia-Bold"),
+        TitleFont(name: "Typewriter", postScriptName: "AmericanTypewriter-Bold"),
+        TitleFont(name: "Mono", postScriptName: "Menlo-Bold"),
+        TitleFont(name: "Marker", postScriptName: "MarkerFelt-Wide"),
+        TitleFont(name: "Chalkboard", postScriptName: "ChalkboardSE-Bold"),
+        TitleFont(name: "Rounded", postScriptName: "ArialRoundedMTBold"),
+    ]
 }
 
 public enum MarkerColor: String, Codable, CaseIterable, Sendable { case red, orange, yellow, green, blue, purple }

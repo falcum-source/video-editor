@@ -5,7 +5,8 @@ import EditorCore
 /// Plays the timeline. Used from the main thread.
 final class PlayerEngine: ObservableObject {
     let player: AVPlayer
-    /// The playhead. While playing it follows the player (about 30 times a second); a seek sets it at once.
+    /// The playhead. While playing it follows the player (about 60 times a second, so the timeline scrolling
+    /// under it is as smooth as a 60 fps picture); a seek sets it at once.
     @Published private(set) var time: Time = .zero
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var duration: Time = .zero
@@ -15,6 +16,9 @@ final class PlayerEngine: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var rateObservation: NSKeyValueObservation?
+    /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
+    /// timeline only draws or mixes differently.
+    private var loadedLayout: [Int64] = []
 
     // The chased seek: one seek in flight, and the newest target that came in meanwhile.
     private var seekInFlight = false
@@ -32,7 +36,7 @@ final class PlayerEngine: ObservableObject {
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
 
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30),
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60),
                                                       queue: DispatchQueue.main) { [weak self] now in
             guard let self = self else { return }
             // Paused, the playhead is what the last seek asked for; during a seek the player still reports the
@@ -80,6 +84,7 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
 
         guard let built = built else {
+            loadedLayout = []
             player.pause()
             player.replaceCurrentItem(with: nil)
             setPlaying(false)
@@ -97,6 +102,7 @@ final class PlayerEngine: ObservableObject {
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
         duration = built.duration
+        loadedLayout = PlayerEngine.layout(of: built.composition)
         player.replaceCurrentItem(with: item)
 
         let kept = time.clamped(.zero, duration)
@@ -109,6 +115,44 @@ final class PlayerEngine: ObservableObject {
                 setPlaying(false)
             }
         }
+    }
+
+    /// Shows a rebuilt timeline that plays the same pieces of the same files at the same times as the loaded one
+    /// (only how frames are drawn or the sound is mixed changed: a clip's scale, colour, volume… while a slider
+    /// is dragged). Only the drawing and the mix are swapped, so the player keeps its item, its time and its
+    /// playing, and doesn't flash or stall as with `load`. Paused, the frame on screen is drawn again. False, and
+    /// nothing changes, when the timeline is laid out differently: `load` it instead.
+    @discardableResult
+    func update(_ built: BuiltTimeline) -> Bool {
+        guard let item = player.currentItem, built.duration == duration,
+              !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
+        item.videoComposition = built.videoComposition
+        item.audioMix = built.audioMix
+        let oneFrame = Time(built.videoComposition.frameDuration)
+        if oneFrame > .zero { frame = oneFrame }
+        if !isPlaying { seek(to: time) }
+        return true
+    }
+
+    /// The composition's tracks and their pieces (which file, which part of it, where on the timeline), as
+    /// numbers. The new drawing and mix point at tracks by their ids, so these must match for `update`.
+    private static func layout(of composition: AVComposition) -> [Int64] {
+        var out: [Int64] = []
+        for track in composition.tracks {
+            out.append(Int64(track.trackID))
+            out.append(track.mediaType == .video ? 1 : 2)
+            for piece in track.segments {
+                let m = piece.timeMapping
+                for t in [m.source.start, m.source.duration, m.target.start, m.target.duration] {
+                    out.append(t.value)
+                    out.append(Int64(t.timescale))
+                }
+                out.append(piece.isEmpty ? -1 : Int64(piece.sourceTrackID))
+                out.append(Int64(piece.sourceURL?.path.hashValue ?? 0))
+            }
+            out.append(Int64.min)  // the end of a track
+        }
+        return out
     }
 
     /// From the start when the playhead is at the end.
