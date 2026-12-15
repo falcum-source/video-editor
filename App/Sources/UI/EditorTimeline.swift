@@ -25,7 +25,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let addMarker = UIButton(type: .system)
     private let markers = MarkerRibbon()
     private let playhead = UIView()
-    private let rowHeight: CGFloat = 92
+    private var rowHeight: CGFloat { traitCollection.userInterfaceIdiom == .pad ? 70 : 92 }
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
@@ -52,7 +52,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = UIColor(Studio.canvas)
         addInteraction(UIDropInteraction(delegate: self))
         scroll.delegate = self
         scroll.contentInsetAdjustmentBehavior = .never
@@ -71,7 +71,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ghost.clipsToBounds = true
         scroll.addSubview(ghost)
         headers.clipsToBounds = true
-        ruler.backgroundColor = .tertiarySystemBackground
+        ruler.backgroundColor = UIColor(Studio.panel)
+        addMarker.tintColor = UIColor(Studio.gold)
         ruler.contentMode = .redraw
         ruler.addSubview(markers)
         addMarker.setImage(UIImage(systemName: "bookmark.fill"), for: .normal)
@@ -134,7 +135,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func header(_ track: Track) -> UIButton {
         let button = UIButton(type: .system)
-        button.backgroundColor = .tertiarySystemBackground
+        let video = track.kind == .video
+        button.tintColor = UIColor(video ? Studio.sky : Studio.mint)
+        button.backgroundColor = button.tintColor.withAlphaComponent(0.16)
+        button.layer.cornerRadius = 4
+        button.titleLabel?.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
+        button.setImage(UIImage(systemName: video ? "film" : "waveform"), for: .normal)
         button.setTitle(track.name, for: .normal)
         button.titleLabel?.lineBreakMode = .byTruncatingTail
         button.accessibilityLabel = "\(track.name) track controls"
@@ -356,7 +362,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
               let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
         let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
         let right = scroll.frame.midX + scale.x(clip.end) - scroll.contentOffset.x
-        let y = scroll.convert(view.center, to: self).y
+        // Keep both 44-point drag targets reachable at the first and last compact row.
+        let rowCenter = scroll.convert(view.center, to: self).y
+        guard rowCenter >= scroll.frame.minY, rowCenter <= scroll.frame.maxY else { return }
+        let y = scroll.frame.height >= 88
+            ? min(max(rowCenter, scroll.frame.minY + 44), scroll.frame.maxY - 44)
+            : rowCenter
         let first = left + scale.x(clip.fadeIn)
         let last = right - scale.x(clip.fadeOut)
         let offset = max(0, (44 - (last - first)) / 2)
@@ -373,6 +384,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
             guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
             handle.center = CGPoint(x: x, y: y + 22)
+            let height = min(42, max(10, rowCenter + rowHeight / 2 - 3 - y))
+            handle.subviews.first?.frame = CGRect(x: 18, y: 0, width: 8, height: height)
             handle.isHidden = false
         }
     }
@@ -380,9 +393,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func makeFadeHandle(_ incoming: Bool) -> UIView {
         let handle = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
         let icon = UIImageView(image: UIImage(systemName: incoming ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill"))
-        icon.frame = CGRect(x: 10, y: 0, width: 24, height: 24)
+        icon.frame = CGRect(x: 12, y: 12, width: 20, height: 20)
         icon.backgroundColor = .black
-        icon.layer.cornerRadius = 12
+        icon.layer.cornerRadius = 10
         icon.tintColor = .systemMint
         handle.addSubview(icon)
         handle.isAccessibilityElement = true

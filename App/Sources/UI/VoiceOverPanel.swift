@@ -38,7 +38,7 @@ struct VoiceOverPanel: View {
                     } label: {
                         Text(recording ? "Discard" : "Cancel").frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(StudioButton())
                     .accessibilityHint(recording ? "Deletes this take." : "Returns to the timeline.")
 
                     Button {
@@ -64,7 +64,7 @@ struct VoiceOverPanel: View {
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Studio.panel)
         .task(id: starting) { @MainActor in
             guard starting else { return }
             let started = await model.startVoiceOver()
