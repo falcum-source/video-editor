@@ -69,7 +69,12 @@ final class EditorLayoutTests: XCTestCase {
             selected.lifetime = .keepAlways
             add(selected)
             for name in ["Effects", "Effect Controls"] {
-                app.buttons[name].tap()
+                if docked && name == "Effect Controls" {
+                    XCTAssertTrue(app.buttons["Combine effects tabs"].exists)
+                } else {
+                    XCTAssertTrue(app.buttons[name].isHittable)
+                    app.buttons[name].tap()
+                }
                 let motion = app.buttons.matching(NSPredicate(
                     format: "label == 'Open motion controls' OR label == 'Zoom in'"
                 )).firstMatch

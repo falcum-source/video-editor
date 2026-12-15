@@ -13,12 +13,14 @@ struct EditorEffects: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
-                    effectPanels(clip, on: model.project.tracks[location.track])
                     let track = model.project.tracks[location.track]
-                    Text(clip.title?.text ?? model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
-                        .font(.headline).lineLimit(1)
+                    if controls || track.kind == .audio {
+                        Text(clip.title?.text ?? model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                            .font(.footnote.weight(.semibold)).lineLimit(1)
+                    }
+                    effectPanels(clip, on: track)
                     if controls, clip.title != nil, !track.locked {
                         Button {
                             finishAdjustment()
@@ -28,12 +30,13 @@ struct EditorEffects: View {
                             Label("Edit title", systemImage: "textformat")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(StudioButton())
                     }
                     if track.locked {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
                         if !(paired && controls) && model.canHaveTransition(clip.id) {
+                            StudioHeading("Transitions")
                             Button {
                                 model.player.pause()
                                 cut = TransitionCut(id: clip.id)
@@ -41,7 +44,7 @@ struct EditorEffects: View {
                                 Label("Incoming transition", systemImage: "arrow.left.arrow.right")
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(StudioButton())
                         }
                         if controls {
                             if let title = clip.title {
@@ -63,7 +66,7 @@ struct EditorEffects: View {
                                 Label("Motion", systemImage: "move.3d")
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(StudioButton())
                             .accessibilityLabel("Open motion controls")
                         } else {
                             preset("Half volume") { $0.volume = 0.5 }
@@ -78,12 +81,15 @@ struct EditorEffects: View {
                         LabeledContent("Duration", value: rate.timecode(clip.duration))
                     }
                 } else {
-                    Text("Select a clip on the timeline first.").foregroundStyle(.secondary)
+                    Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                    if !controls {
+                        EffectBrowser(model: model, clip: nil, revealControls: revealControls)
+                    }
                 }
             }
-            .font(.subheadline.monospacedDigit())
+            .font(.footnote.monospacedDigit())
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(10)
         }
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
@@ -115,7 +121,7 @@ struct EditorEffects: View {
                 } label: {
                     Text("Reset all colour").frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(StudioButton())
                 .disabled(clip.color.isIdentity)
             } label: {
                 Label("Colour", systemImage: "slider.horizontal.3")
@@ -139,7 +145,7 @@ struct EditorEffects: View {
         }
 
         if track.kind == .video {
-            Text("Motion").font(.headline)
+            StudioHeading("Motion")
             if item.kind == .video || item.kind == .image {
                 PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
             }
@@ -157,7 +163,7 @@ struct EditorEffects: View {
             } label: {
                 Text("Reset motion").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(StudioButton())
         }
 
         Divider()
@@ -187,7 +193,7 @@ struct EditorEffects: View {
                     .disabled(soundTrack.locked || (clip.muted && sound.id == clip.id))
             }
         }
-        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
+        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(StudioButton())
         action("Duplicate clip", id: clip.id, detach: false)
     }
 
@@ -203,7 +209,7 @@ struct EditorEffects: View {
             HStack(spacing: 4) {
                 Text(name)
                 Spacer(minLength: 0)
-                Text(reading).foregroundStyle(Color.accentColor)
+                Text(reading).foregroundStyle(Studio.sky)
                 Button {
                     value.wrappedValue = normal
                 } label: {
@@ -277,7 +283,7 @@ struct EditorEffects: View {
         } label: {
             Text(name).frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(StudioButton())
     }
 
     private func finishAdjustment() {
@@ -293,7 +299,7 @@ struct EditorEffects: View {
         } label: {
             Text(name).frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(StudioButton())
     }
 
     @ViewBuilder
