@@ -327,6 +327,11 @@ fn fill_pooled(sample: &IMFSample, frame: Frame, w: usize, h: usize, ten_bit: bo
                 && frame_copy::copy_frame(frame, w, h, ten_bit, std::slice::from_raw_parts_mut(scan0, need), pitch)
         };
         let _ = b2.Unlock2D();
+        // A buffer's data length isn't set by writing through a lock; the sink writer refuses one that says it
+        // holds nothing.
+        if ok {
+            if let Ok(len) = b2.GetContiguousLength() { let _ = buffer.SetCurrentLength(len); }
+        }
         ok
     }
 }
@@ -386,20 +391,27 @@ impl MfEncoder {
         let given = match frame { Frame::Nv12(f) => f.len(), Frame::P010(f) => f.len() };
         if given < frame_copy::nv12_len(w, h) { return Err("The video encoder was given a frame of the wrong size.".into()); }
         self.wait_for_encoder();
-        let sample = match self.pooled_sample(frame) {
-            Some(s) => {
-                unsafe {
-                    s.SetSampleTime(time).map_err(fail)?;
-                    s.SetSampleDuration(duration.max(1)).map_err(fail)?;
-                }
-                s
+        // A pooled sample the writer refuses (the self-test saw "The parameter is incorrect" on the first frame
+        // in software) isn't the end of the export: the pool is dropped and the frame goes in plain memory, as
+        // every later one then does.
+        let mut pool_error = None;
+        if let Some(s) = self.pooled_sample(frame) {
+            let written = unsafe {
+                s.SetSampleTime(time)
+                    .and_then(|_| s.SetSampleDuration(duration.max(1)))
+                    .and_then(|_| self.writer.sink.WriteSample(self.writer.video, &s))
+            };
+            match written {
+                Ok(()) => return Ok(()),
+                Err(e) => { self.pool = None; pool_error = Some(e.message()); }
             }
-            None => {
-                let pitch = frame_copy::row_bytes(w, ten);
-                memory_sample(frame_copy::needed(h, pitch), |d| frame_copy::copy_frame(frame, w, h, ten, d, pitch), time, duration).map_err(fail)?
-            }
-        };
-        unsafe { self.writer.sink.WriteSample(self.writer.video, &sample) }.map_err(fail)
+        }
+        let pitch = frame_copy::row_bytes(w, ten);
+        let sample = memory_sample(frame_copy::needed(h, pitch), |d| frame_copy::copy_frame(frame, w, h, ten, d, pitch), time, duration).map_err(fail)?;
+        unsafe { self.writer.sink.WriteSample(self.writer.video, &sample) }.map_err(|e| match &pool_error {
+            Some(p) => format!("The video encoder failed: {} (and with the pooled frame: {p})", e.message()),
+            None => fail(e),
+        })
     }
 }
 
