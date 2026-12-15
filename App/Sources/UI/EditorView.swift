@@ -610,6 +610,7 @@ struct EditorView: View {
                     .padding(6)
             }
         }
+        .modifier(MediaDropTarget(model: model))
         .clipped()
         .overlay(alignment: .topLeading) {
             if showPlaybackStats && model.isOpen && !model.project.isEmpty {
@@ -621,6 +622,19 @@ struct EditorView: View {
     }
 
     private var mediaList: some View {
+        browserContent.modifier(MediaDropTarget(model: model))
+    }
+
+    private func mediaTab(photos: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(photos ? "Gallery" : "Project media")
+                .font(.footnote.weight(.semibold))
+                .fixedSize()
+            Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
+        }
+    }
+
+    private var browserContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Image(systemName: "circle.grid.2x2.fill")
@@ -631,17 +645,16 @@ struct EditorView: View {
                     .accessibilityLabel("Move media browser")
                 ForEach([true, false], id: \.self) { photos in
                     Button { browsePhotos = photos } label: {
-                        Text(photos ? "Gallery" : "Project media")
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                        mediaTab(photos: photos)
                             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                             .background(browsePhotos == photos ? Studio.sky.opacity(0.18) : Color.clear)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(photos ? "Gallery" : "Project media")
                     .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
                 }
+                MediaPasteButton(model: model, identifier: "browser.paste")
             }
             Divider()
             if browsePhotos {
