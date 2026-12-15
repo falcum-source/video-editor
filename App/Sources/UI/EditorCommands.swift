@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 enum EditorCommandSheet: Hashable, Identifiable {
     case palette(inputID: String?), shortcuts, export, captions
+    case exchange(ExchangeFormat)
     var id: Self { self }
 }
 
@@ -35,7 +36,11 @@ struct EditorCommands: ViewModifier {
                 case "file.import":
                     model.player.pause()
                     importing = true
-                default: break
+                default:
+                    if let format = ExchangeFormat(actionID: request.actionID) {
+                        model.player.pause()
+                        sheet = .exchange(format)
+                    }
                 }
             }
             .sheet(item: $sheet, onDismiss: runPending) { target in
@@ -45,6 +50,7 @@ struct EditorCommands: ViewModifier {
                         pending = (id, argument)
                         sheet = nil
                     }
+                case .exchange(let format): EditorExchangeSheet(model: model, format: format)
                 case .shortcuts: ShortcutEditor(model: model)
                 case .export: ExportSheet(model: model, exporter: model.exporter)
                 case .captions: AutoCaptionSheet(model: model, progress: model.captionProgress)
