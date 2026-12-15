@@ -93,7 +93,7 @@ impl MediaBin {
             let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, true, Some(theme::ACCENT));
             import = r.clicked();
             let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
-                .desired_width(ui.available_width() - 5.0 * theme::CONTROL - 16.0).margin(egui::vec2(8.0, 4.0)).background_color(Color32::from_rgb(17, 21, 30)));
+                .desired_width((ui.available_width() - 5.0 * theme::CONTROL - 16.0).max(80.0)).margin(egui::vec2(8.0, 4.0)).background_color(Color32::from_rgb(17, 21, 30)));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search the media"));
             let icons_view = &mut self.icons_view;
             widgets::tool_group(ui, |ui| {

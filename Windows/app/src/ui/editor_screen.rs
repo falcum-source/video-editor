@@ -203,6 +203,11 @@ impl EditorScreen {
             "maximised" => self.maximized = Some(Panel::Timeline),
             // Shuttling forwards at 4× (its badge on the Program monitor).
             "shuttle" => self.shuttle = 4.0,
+            // High contrast at 120 %, with Preferences open on Appearance.
+            "appearance" => {
+                crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
+                self.preferences.open_on_appearance();
+            }
             // The Project panel in icon view.
             "project-icons" => { self.bin.show_icons(); self.workspaces.focus(Panel::Project); }
             "command-palette" => self.palette.set_up_demo("panel"),
