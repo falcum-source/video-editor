@@ -416,6 +416,14 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
         }
     });
     ui.end_row();
+    ui.label("Burn in");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut choice.options.burn_timecode, "Timecode")
+            .on_hover_text("The timeline's timecode at the bottom of every frame, for review copies");
+        ui.checkbox(&mut choice.options.captions, "Captions")
+            .on_hover_text("Draw the caption tracks into the picture; off leaves them out");
+    });
+    ui.end_row();
     ui.label("Encoder");
     ui.checkbox(&mut choice.options.hardware, "Use the graphics chip (faster)")
         .on_hover_text(encoder_list_text(encoders));

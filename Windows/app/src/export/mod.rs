@@ -247,7 +247,10 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
     let deep = plan.attempts.first().is_some_and(|a| a.ten_bit);
     let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
-    driver::run_hdr(project, folder, &settings, &mut media, encoder, shared, deep, options.colour.range())
+    // Captions off: their tracks are hidden in what is drawn (the soft subtitle track, when there is one, is apart).
+    let shown = if options.captions { project.clone() } else { project.hiding_captions() };
+    let out = driver::PictureOut { range: options.colour.range(), timecode: options.burn_timecode };
+    driver::run_hdr(&shown, folder, &settings, &mut media, encoder, shared, deep, out)
 }
 
 #[cfg(not(windows))]
