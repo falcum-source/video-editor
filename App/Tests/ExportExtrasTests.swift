@@ -1,0 +1,112 @@
+import AVFoundation
+import EditorCore
+import ImageIO
+import XCTest
+@testable import Editor
+
+/// Stills, frames, animated pictures and the text tracks of a video export, on the demo project (1280 × 720, 9 s).
+@MainActor
+final class ExportExtrasTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("export-extras-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeModel() async throws -> EditorModel {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = EditorModel(project: project, store: store)
+        await model.open()
+        return model
+    }
+
+    private func pixelSize(_ url: URL) throws -> (width: Int, height: Int, frames: Int) {
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return (image.width, image.height, CGImageSourceGetCount(source))
+    }
+
+    func testStillAtProjectAndChosenSize() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        let full = try await model.exportStill(at: Time(seconds: 1), settings: StillExportSettings(format: .png))
+        let a = try pixelSize(full)
+        XCTAssertEqual([a.width, a.height], [1280, 720])
+        let small = try await model.exportStill(at: Time(seconds: 1), settings: StillExportSettings(
+            format: .jpeg, resolution: .custom(width: 640, height: 0), quality: 0.8))
+        let b = try pixelSize(small)
+        XCTAssertEqual([b.width, b.height], [640, 360])
+        XCTAssertEqual(small.pathExtension, "jpg")
+        // HEIC where the device writes it.
+        if model.stillFormats.contains(.heic) {
+            let heic = try await model.exportStill(at: Time(seconds: 8.9), settings: StillExportSettings(format: .heic))
+            XCTAssertEqual(try pixelSize(heic).width, 1280)
+        }
+    }
+
+    func testFramesAndContactSheet() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        let settings = FrameSequenceSettings(still: StillExportSettings(format: .png, resolution: .custom(width: 320, height: 0)),
+                                             interval: 3, contactSheetColumns: 2)
+        let urls = try await model.exportFrames(settings)
+        XCTAssertEqual(urls.count, 4)   // 0, 3 and 6 s, and the sheet
+        XCTAssertEqual(try pixelSize(urls[0]).width, 320)
+        let sheet = try pixelSize(urls[3])
+        XCTAssertGreaterThan(sheet.width, 640)
+        XCTAssertGreaterThan(sheet.height, 360)
+    }
+
+    func testAnimatedGIF() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        let settings = AnimatedExportSettings(format: .gif, width: 160, fps: 10, loopCount: 0, colorQuality: .low,
+                                              range: .range(TimeRange(start: .zero, end: Time(seconds: 1))))
+        let job = model.exportAnimated(settings: settings)
+        let url = try await job.finished()
+        let file = try pixelSize(url)
+        XCTAssertEqual([file.width, file.height, file.frames], [160, 90, 10])
+        XCTAssertEqual(url.pathExtension, "gif")
+    }
+
+    func testTextTracksInTheVideo() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        XCTAssertTrue(model.edit("Captions") {
+            try $0.addCaptions([(text: "Hello", range: TimeRange(start: Time(seconds: 1), end: Time(seconds: 2)))])
+        })
+        XCTAssertTrue(model.edit("Markers") {
+            _ = $0.addMarker(at: Time(seconds: 4), name: "Two")
+        })
+        let settings = ExportSettings(resolution: .hd720, audio: .none, includeCaptions: false, embedSubtitles: true,
+                                      embedChapters: true)
+        let url = try await model.export(settings: settings).finished()
+        let asset = AVURLAsset(url: url)
+        let subtitles = try await asset.loadTracks(withMediaType: .subtitle)
+        let texts = try await asset.loadTracks(withMediaType: .text)
+        // Only checked where this device's writer takes the tracks; otherwise the file is made without them.
+        if model.canEmbedSubtitles(.mp4) { XCTAssertEqual(subtitles.count, 1) }
+        if model.canEmbedChapters(.mp4) { XCTAssertEqual(texts.count, 1) }
+        let video = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(video.count, 1)
+    }
+
+    func testSubtitleFile() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        XCTAssertThrowsError(try model.exportSubtitles(format: .srt))
+        XCTAssertTrue(model.edit("Captions") {
+            try $0.addCaptions([(text: "Hello", range: TimeRange(start: Time(seconds: 1), end: Time(seconds: 2)))])
+        })
+        let url = try model.exportSubtitles(format: .webVTT)
+        XCTAssertEqual(url.pathExtension, "vtt")
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix("WEBVTT\n"))
+    }
+}

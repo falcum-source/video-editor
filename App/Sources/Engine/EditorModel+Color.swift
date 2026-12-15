@@ -86,6 +86,14 @@ extension EditorModel {
         edit("Remove keyframe") { try $0.removeLUTIntensityKeyframe(of: id, at: time) }
     }
 
+    /// How the selected clip's look intensity goes on from its keyframe at the playhead, keeping its value.
+    @discardableResult
+    func setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool {
+        guard let id = selection else { return false }
+        let time = player.time
+        return edit("Keyframe easing") { try $0.setLUTIntensityKeyframeEasing(easing, of: id, at: time) }
+    }
+
     // MARK: Grade
 
     /// Changes the selected clip's grade (curves, wheels, secondary); values are kept in range.

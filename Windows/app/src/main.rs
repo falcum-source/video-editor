@@ -1,0 +1,169 @@
+//! Destinova Studio for Windows.
+//!
+//! `DestinovaStudio.exe [--demo] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
+//! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
+//! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
+//! `--export-dialog` opens the demo's Export window, for the build's screenshot of it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod editor;
+mod export;
+mod media;
+mod store;
+mod ui;
+
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, PartialEq)]
+pub struct Args {
+    pub demo: bool,
+    pub export_dialog: bool,
+    pub screenshot: Option<PathBuf>,
+    pub size: (f32, f32),
+}
+
+impl Args {
+    fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+        let mut out = Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) };
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--demo" => out.demo = true,
+                "--export-dialog" => out.export_dialog = true,
+                "--screenshot" => out.screenshot = Some(args.next().ok_or("--screenshot needs a file name")?.into()),
+                "--size" => {
+                    let v = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
+                    out.size = parse_size(&v).ok_or_else(|| format!("Not a size: {v} (use e.g. 1600x900)"))?;
+                }
+                // Windows passes a file opened with the app (a double-clicked project) here; not used yet.
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn parse_size(v: &str) -> Option<(f32, f32)> {
+    let (w, h) = v.to_ascii_lowercase().split_once('x').map(|(w, h)| (w.trim().parse::<u32>(), h.trim().parse::<u32>()))?;
+    let (w, h) = (w.ok()?, h.ok()?);
+    (200..=16_384).contains(&w).then_some(())?;
+    (200..=16_384).contains(&h).then_some(())?;
+    Some((w as f32, h as f32))
+}
+
+fn main() {
+    let args = match Args::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let exit_code = Arc::new(AtomicI32::new(0));
+    let screenshot_mode = args.screenshot.is_some();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Destinova Studio")
+            .with_app_id("DestinovaStudio")
+            .with_inner_size([args.size.0, args.size.1])
+            .with_min_inner_size([900.0, 560.0]),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: graphics_setup(),
+        // The window's place and size are remembered by Windows itself; nothing of egui's is kept between runs.
+        persist_window: false,
+        centered: true,
+        ..Default::default()
+    };
+    let code = exit_code.clone();
+    let result = eframe::run_native(
+        "Destinova Studio",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::StudioApp::new(cc, args, code)))),
+    );
+    if let Err(e) = result {
+        exit_code.store(1, Ordering::SeqCst);
+        if !screenshot_mode {
+            rfd::MessageDialog::new()
+                .set_title("Destinova Studio")
+                .set_description(format!("Destinova Studio couldn't start its window: {e}"))
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        } else {
+            eprintln!("Couldn't start the window: {e}");
+        }
+    }
+    std::process::exit(exit_code.load(Ordering::SeqCst));
+}
+
+/// The picture is drawn on the graphics card through Direct3D 12, with Vulkan and OpenGL as fallbacks. The best
+/// card is picked, but a machine without one still starts: Windows' software renderer (WARP, as on GitHub's
+/// build machines) is accepted when nothing better is there.
+fn graphics_setup() -> WgpuConfiguration {
+    let mut create = WgpuSetupCreateNew::default();
+    create.instance_descriptor.backends =
+        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL);
+    create.power_preference = wgpu::PowerPreference::HighPerformance;
+    create.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .max_by_key(|a| {
+                let info = a.get_info();
+                adapter_rank(info.device_type, info.backend)
+            })
+            .cloned()
+            .ok_or_else(|| "No graphics adapter can draw this window.".to_string())
+    }));
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }
+}
+
+/// Higher is better: a real graphics card before a software one, then Direct3D 12 before Vulkan before OpenGL.
+fn adapter_rank(device: wgpu::DeviceType, backend: wgpu::Backend) -> (u8, u8) {
+    let d = match device {
+        wgpu::DeviceType::DiscreteGpu => 4,
+        wgpu::DeviceType::IntegratedGpu => 3,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 1,
+        wgpu::DeviceType::Cpu => 0,
+    };
+    let b = match backend {
+        wgpu::Backend::Dx12 => 3,
+        wgpu::Backend::Vulkan => 2,
+        wgpu::Backend::Gl => 1,
+        _ => 0,
+    };
+    (d, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Result<Args, String> { Args::parse(s.split_whitespace().map(String::from)) }
+
+    #[test]
+    fn arguments() {
+        let a = parse("").unwrap();
+        assert_eq!(a, Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) });
+        assert!(parse("--demo --export-dialog").unwrap().export_dialog);
+        let a = parse("--demo --screenshot shot.png --size 1280x720").unwrap();
+        assert!(a.demo);
+        assert_eq!(a.screenshot, Some(PathBuf::from("shot.png")));
+        assert_eq!(a.size, (1280.0, 720.0));
+        assert!(parse("--screenshot").is_err());
+        assert!(parse("--size big").is_err());
+        assert!(parse("--size 10x10").is_err());
+        assert_eq!(parse("--size 1920X1080").unwrap().size, (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn real_cards_first_then_direct3d() {
+        use wgpu::{Backend, DeviceType};
+        assert!(adapter_rank(DeviceType::DiscreteGpu, Backend::Gl) > adapter_rank(DeviceType::IntegratedGpu, Backend::Dx12));
+        assert!(adapter_rank(DeviceType::Cpu, Backend::Dx12) > adapter_rank(DeviceType::Cpu, Backend::Vulkan));
+        assert!(adapter_rank(DeviceType::IntegratedGpu, Backend::Dx12) > adapter_rank(DeviceType::Cpu, Backend::Dx12));
+    }
+}

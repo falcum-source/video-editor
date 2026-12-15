@@ -17,6 +17,10 @@ struct ExportRequest {
     /// The writer's sound settings and the PCM the reader hands it; nil for no sound.
     let audioSettings: [String: Any]?
     let readerAudioSettings: [String: Any]?
+    /// Gain and true-peak limit on the finished sound (a loudness target); nil: as mixed.
+    var audioFinish: AudioFinish? = nil
+    /// Soft subtitles and chapters (ExportTextTracks.swift); left out when the writer won't take one.
+    var textTracks: [ExportTextTrack] = []
 }
 
 /// Renders a request with AVAssetReader (the compositor draws each frame through the video composition, the audio
@@ -93,6 +97,8 @@ final class ExportRenderer: @unchecked Sendable {
         writer.shouldOptimizeForNetworkUse = request.fileType == .mp4
 
         var pairs: [(output: AVAssetReaderOutput, input: AVAssetWriterInput, isVideo: Bool)] = []
+        /// The sound's loudness finish, when asked for (ExportAudioFinish.swift).
+        let finisher = request.audioFinish.map(ExportAudioFinisher.init)
 
         if let composition = request.videoComposition, let settings = request.videoSettings {
             let tracks = request.asset.tracks(withMediaType: .video)
@@ -119,6 +125,8 @@ final class ExportRenderer: @unchecked Sendable {
             } else {
                 let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: request.readerAudioSettings)
                 output.audioMix = request.audioMix
+                // Speed changes and ramps keep the sound's pitch, as in the preview.
+                output.audioTimePitchAlgorithm = .spectral
                 output.alwaysCopiesSampleData = false
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
                 input.expectsMediaDataInRealTime = false
@@ -129,6 +137,25 @@ final class ExportRenderer: @unchecked Sendable {
             }
         }
         guard !pairs.isEmpty else { throw request.videoComposition == nil ? Failure.noSound : Failure.noVideo }
+
+        // Text tracks: their samples are all made beforehand and fed like the others, on their own queue.
+        var texts: [(input: AVAssetWriterInput, samples: [CMSampleBuffer])] = []
+        for track in request.textTracks {
+            let input = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: track.format)
+            input.expectsMediaDataInRealTime = false
+            input.languageCode = track.languageCode
+            // A chapter track isn't shown as a track of its own: players read it through the video's association.
+            if track.role == .chapters { input.marksOutputTrackAsEnabled = false }
+            guard writer.canAdd(input) else { continue }
+            writer.add(input)
+            if track.role == .chapters, let video = pairs.first(where: \.isVideo)?.input {
+                let type = AVAssetTrack.AssociationType.chapterList.rawValue
+                if video.canAddTrackAssociation(withTrackOf: input, type: type) {
+                    video.addTrackAssociation(withTrackOf: input, type: type)
+                }
+            }
+            texts.append((input, track.samples))
+        }
 
         lock.lock()
         if cancelled { lock.unlock(); throw CancellationError() }
@@ -153,14 +180,24 @@ final class ExportRenderer: @unchecked Sendable {
             group.enter()
             return PairEnd(pair.input) { group.leave() }
         }
-        lock.lock(); self.ends = ends; lock.unlock()
+        let textQueues = texts.map { _ in DispatchQueue(label: "editor.export.text", qos: .userInitiated) }
+        let textEnds: [PairEnd] = texts.map { text in
+            group.enter()
+            return PairEnd(text.input) { group.leave() }
+        }
+        lock.lock(); self.ends = ends + textEnds; lock.unlock()
         for (index, pair) in pairs.enumerated() {
             let end = ends[index], queue = queues[index]
             pair.input.requestMediaDataWhenReady(on: queue) { [self] in
                 while pair.input.isReadyForMoreMediaData {
                     while isPaused && !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
-                    guard !isCancelled, reader.status == .reading,
-                          let sample = pair.output.copyNextSampleBuffer() else {
+                    let next: CMSampleBuffer?
+                    if !pair.isVideo, let finisher {
+                        next = finisher.next(from: pair.output, reader: reader)
+                    } else {
+                        next = reader.status == .reading ? pair.output.copyNextSampleBuffer() : nil
+                    }
+                    guard !isCancelled, let sample = next else {
                         // Marked finished only here, on its own queue: never while an append may be going on.
                         end.run(markFinished: writer.status == .writing && !isCancelled); return
                     }
@@ -175,10 +212,27 @@ final class ExportRenderer: @unchecked Sendable {
             }
         }
 
+        for (index, text) in texts.enumerated() {
+            let end = textEnds[index]
+            var next = 0
+            text.input.requestMediaDataWhenReady(on: textQueues[index]) { [self] in
+                while text.input.isReadyForMoreMediaData {
+                    guard !isCancelled, next < text.samples.count, writer.status == .writing else {
+                        end.run(markFinished: writer.status == .writing && !isCancelled); return
+                    }
+                    if !text.input.append(text.samples[next]) {
+                        reader.cancelReading()
+                        endAll(); return
+                    }
+                    next += 1
+                }
+            }
+        }
+
         group.notify(queue: .global(qos: .userInitiated)) { [self] in
             let url = request.url
             // A side ended by a cancel or failure may still be in its last append: let it get out first.
-            queues.forEach { $0.sync {} }
+            (queues + textQueues).forEach { $0.sync {} }
             if isCancelled {
                 if writer.status == .writing { writer.cancelWriting() }
                 try? FileManager.default.removeItem(at: url)

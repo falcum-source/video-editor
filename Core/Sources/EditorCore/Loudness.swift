@@ -8,9 +8,14 @@ public struct LoudnessPoint: Hashable, Sendable {
 }
 
 extension Clip {
+    /// The fewest points a curved volume stretch is followed with, and how close they may get.
+    static let curvePoints: Int64 = 32
+    static let finestStep = Time(seconds: 0.005)
+
     /// From the start of `rise` (or the clip's start) to the end of `fall` (or the clip's end). `rise` and `fall`
     /// are the transition windows into and out of the clip, when it has them; otherwise its fades are used. Eased
-    /// keyframes are followed with a point every `step`.
+    /// keyframes are followed with a point every `step`, closer on short stretches (at least
+    /// `curvePoints` per stretch, at most every 5 ms).
     public func loudness(rise transitionIn: TimeRange? = nil, fall transitionOut: TimeRange? = nil,
                          step: Time = Time(seconds: 0.05)) -> [LoudnessPoint] {
         var rise = transitionIn ?? (fadeIn > .zero ? TimeRange(start: start, duration: fadeIn) : nil)
@@ -39,19 +44,25 @@ extension Clip {
         for r in [rise, fall].compactMap({ $0 }) { times.insert(r.start); times.insert(r.end) }
         let keys = keyframes.volume
         for (i, k) in keys.enumerated() {
-            let at = start + (speed == 1 ? k.time - sourceStart : (k.time - sourceStart).scaled(by: 1 / speed))
+            let at = timelineTime(atSource: k.time)
             times.insert(at)
             // Between an eased keyframe and the next one, the curve isn't straight: follow it closely. A hold
             // jumps at the next keyframe: a point just before it keeps the jump short.
             guard i + 1 < keys.count else { continue }
-            let next = start + (speed == 1 ? keys[i + 1].time - sourceStart : (keys[i + 1].time - sourceStart).scaled(by: 1 / speed))
+            let next = timelineTime(atSource: keys[i + 1].time)
             switch k.easing {
             case .linear: break
-            case .easeInOut:
-                var t = at + step
-                while t < next { times.insert(t); t += step }
             case .hold:
                 times.insert(next - Time(flicks: max(1, step.flicks / 10)))
+            case .easeIn, .easeOut, .easeInOut, .cubicBezier:
+                // At least `curvePoints` points over the stretch however short it is, but none closer than
+                // `finestStep`: the mix joins them with straight ramps.
+                let finest = Time(flicks: min(step.flicks, Self.finestStep.flicks))
+                // A reversed clip plays its keyframes backwards: the stretch runs from the later one.
+                let low = min(at, next), high = max(at, next)
+                let every = Time(flicks: max(1, finest.flicks, min(step.flicks, (high - low).flicks / Self.curvePoints)))
+                var t = low + every
+                while t < high { times.insert(t); t += every }
             }
         }
         return times.filter { $0 >= first && $0 <= last }.sorted().map {

@@ -1,0 +1,10 @@
+[package]
+name = "editor-core"
+description = "The editor's model and edit rules, the same as the Swift core in Core/"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

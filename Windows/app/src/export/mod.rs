@@ -1,0 +1,222 @@
+//! Exporting the timeline to an .mp4 file: H.264 (or HEVC) video and AAC sound, written by Windows' own media
+//! engine (Media Foundation), on a thread of its own.
+//!
+//! THE INTERFACE: `ExportSettings` and `ExportJob` below. Start a job with `ExportJob::start`, show its `progress`,
+//! check `is_done` now and then; `cancel` stops it and deletes the half-written file. Dropping a job that is still
+//! running cancels it.
+//!
+//! A media file that can't be read (moved, deleted, damaged) doesn't stop the export: its clips are black and
+//! silent, the export still succeeds, and `missing_files` names those files so the screen can say so.
+//!
+//! How it works: every frame is drawn on the processor (picture.rs) from each clip's frames, decoded in order with
+//! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs); the timeline rules are in plan.rs,
+//! the same as the iPad app's. Only reading files and encoding are Windows' (windows_media.rs, windows_writer.rs).
+
+// Elsewhere only the platform-neutral parts are built, for their tests: nothing calls them outside the tests.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+mod driver;
+mod picture;
+mod plan;
+mod sound;
+mod title;
+
+#[cfg(windows)]
+mod windows_media;
+#[cfg(windows)]
+mod windows_writer;
+
+use editor_core::{FrameRate, Project};
+use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+/// How much the file is squeezed: a bigger file looks better.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quality { High, Medium, Small }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    /// Plays everywhere.
+    H264,
+    /// About a third smaller for the same look; needs a recent computer or phone to play. When this computer can't
+    /// write it, H.264 is written instead.
+    Hevc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: FrameRate,
+    pub quality: Quality,
+    pub codec: Codec,
+}
+
+impl ExportSettings {
+    /// The project's own size and frame rate, high quality, H.264.
+    pub fn for_project(p: &Project) -> Self {
+        ExportSettings {
+            width: p.settings.width.clamp(16, 8192) as u32,
+            height: p.settings.height.clamp(16, 8192) as u32,
+            frame_rate: p.settings.frame_rate,
+            quality: Quality::High,
+            codec: Codec::H264,
+        }
+        .checked()
+    }
+
+    /// Sizes encoders accept: even, 16 to 8192 pixels.
+    fn checked(self) -> Self {
+        let fix = |v: u32| v.clamp(16, 8192) & !1;
+        ExportSettings { width: fix(self.width), height: fix(self.height), ..self }
+    }
+
+    /// Bits per second of video: a share of a bit per pixel per frame, less for HEVC, which squeezes better.
+    pub fn video_bitrate(&self) -> u32 {
+        let pixels_per_second = self.width as f64 * self.height as f64 * self.frame_rate.per_second();
+        let bits_per_pixel = match self.quality { Quality::High => 0.3, Quality::Medium => 0.15, Quality::Small => 0.07 };
+        let codec = match self.codec { Codec::H264 => 1.0, Codec::Hevc => 0.65 };
+        (pixels_per_second * bits_per_pixel * codec).clamp(1_000_000.0, 150_000_000.0) as u32
+    }
+
+    /// Bytes per second of AAC sound (one of the rates Windows' AAC encoder takes: 12 000, 16 000, 20 000, 24 000).
+    pub fn audio_bytes_per_second(&self) -> u32 {
+        match self.quality { Quality::High | Quality::Medium => 24_000, Quality::Small => 16_000 }
+    }
+}
+
+/// What the export's thread and the screen share.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// f32 bits, 0…1.
+    progress: AtomicU32,
+    cancel: AtomicBool,
+    result: Mutex<Option<Result<(), String>>>,
+    missing: Mutex<Vec<String>>,
+}
+
+impl Shared {
+    fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    fn set_progress(&self, p: f32) { self.progress.store(p.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+}
+
+/// An export running on its own thread.
+pub struct ExportJob {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ExportJob {
+    /// Starts exporting `project` (its media files are in `media_folder`) to `output`, replacing a file there.
+    pub fn start(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings) -> ExportJob {
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
+        let thread = std::thread::Builder::new().name("export".into()).spawn(move || {
+            let _ = std::fs::remove_file(&output);
+            let result = run(&project, &media_folder, &output, settings.checked(), &s);
+            if result.is_err() {
+                remove_partial(&output);
+            } else {
+                s.set_progress(1.0);
+            }
+            *s.result.lock() = Some(result);
+        });
+        match thread {
+            Ok(t) => ExportJob { shared, thread: Some(t) },
+            Err(e) => {
+                *shared.result.lock() = Some(Err(format!("Couldn't start the export: {e}")));
+                ExportJob { shared, thread: None }
+            }
+        }
+    }
+
+    /// 0…1.
+    pub fn progress(&self) -> f32 { f32::from_bits(self.shared.progress.load(Ordering::Relaxed)) }
+
+    /// None while it runs; then Ok, or the reason it stopped (also after `cancel`).
+    pub fn is_done(&self) -> Option<Result<(), String>> { self.shared.result.lock().clone() }
+
+    /// Stops the export soon after and deletes the half-written file. `is_done` says when it has.
+    pub fn cancel(&self) { self.shared.cancel.store(true, Ordering::SeqCst); }
+
+    /// Media files that couldn't be read: their clips were exported black and silent. Complete once `is_done`.
+    #[allow(dead_code)]
+    pub fn missing_files(&self) -> Vec<String> { self.shared.missing.lock().clone() }
+}
+
+impl Drop for ExportJob {
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            if self.is_done().is_none() { self.cancel(); }
+            let _ = t.join();
+        }
+    }
+}
+
+/// Deletes what was written of a file that failed or was cancelled. Windows can hold a file a moment after it is
+/// closed, so it tries a few times.
+fn remove_partial(output: &Path) {
+    for _ in 0..20 {
+        if std::fs::remove_file(output).is_ok() || !output.exists() { return; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, shared: &Shared) -> Result<(), String> {
+    let mut media = windows_media::MfMedia::new()?;
+    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings);
+    driver::run(project, folder, &settings, &mut media, encoder, shared)
+}
+
+#[cfg(not(windows))]
+fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: &Shared) -> Result<(), String> {
+    Err("Exporting a video needs Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_the_project() {
+        let mut p = Project::new("T");
+        p.settings.width = 1081;
+        p.settings.height = 1921;
+        p.settings.frame_rate = FrameRate::NTSC30;
+        let s = ExportSettings::for_project(&p);
+        assert_eq!((s.width, s.height), (1080, 1920));
+        assert_eq!(s.frame_rate, FrameRate::NTSC30);
+        assert_eq!((s.quality, s.codec), (Quality::High, Codec::H264));
+        p.settings.width = 3;
+        assert_eq!(ExportSettings::for_project(&p).width, 16);
+    }
+
+    #[test]
+    fn bitrates() {
+        let p = Project::new("T");
+        let mut s = ExportSettings::for_project(&p);
+        assert_eq!(s.video_bitrate(), 18_662_400);
+        s.quality = Quality::Small;
+        let small = s.video_bitrate();
+        s.codec = Codec::Hevc;
+        assert!(s.video_bitrate() < small);
+        assert_eq!(s.audio_bytes_per_second(), 16_000);
+        s.width = 16;
+        s.height = 16;
+        assert_eq!(s.video_bitrate(), 1_000_000);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn elsewhere_it_says_it_needs_windows() {
+        let dir = std::env::temp_dir().join(format!("export-test-{}", std::process::id()));
+        let job = ExportJob::start(Project::new("T"), dir.clone(), dir.join("out.mp4"), ExportSettings::for_project(&Project::new("T")));
+        while job.is_done().is_none() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(job.is_done().unwrap().is_err());
+        assert_eq!(job.progress(), 0.0);
+    }
+}

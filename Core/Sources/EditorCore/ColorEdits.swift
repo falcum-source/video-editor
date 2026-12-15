@@ -29,7 +29,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             lut.intensityKeyframes.set(at: try keyframeTime(clip, time), value: v, easing: nil,
-                                       tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                       tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].color.lut = lut
     }
@@ -51,13 +51,24 @@ extension Project {
         tracks[at.track].clips[at.clip].color.lut = lut
     }
 
+    /// Changes how the look's intensity goes on from its keyframe at a timeline time, keeping its value. Nothing
+    /// happens when there is no keyframe there.
+    public mutating func setLUTIntensityKeyframeEasing(_ easing: Easing, of clipID: UUID, at time: Time) throws {
+        let at = try unlockedClip(clipID)
+        let clip = tracks[at.track].clips[at.clip]
+        guard var lut = clip.color.lut else { return }
+        lut.intensityKeyframes.setEasing(easing, at: clip.sourceTime(at: settings.frameRate.snap(time)),
+                                         tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+        tracks[at.track].clips[at.clip].color.lut = lut
+    }
+
     /// Removes the look's intensity keyframe at a timeline time (if there is one there).
     public mutating func removeLUTIntensityKeyframe(of clipID: UUID, at time: Time) throws {
         let at = try unlockedClip(clipID)
         let clip = tracks[at.track].clips[at.clip]
         guard var lut = clip.color.lut else { return }
         lut.intensityKeyframes.remove(at: clip.sourceTime(at: settings.frameRate.snap(time)),
-                                      tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                      tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         tracks[at.track].clips[at.clip].color.lut = lut
     }
 

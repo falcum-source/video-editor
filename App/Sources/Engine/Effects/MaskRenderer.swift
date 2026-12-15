@@ -62,11 +62,11 @@ enum MaskRenderer {
         }
     }
 
-    private static let stepKernel: CIColorKernel? = EffectRenderer.library.flatMap {
-        try? CIColorKernel(functionName: "maskStep", fromMetalLibraryData: $0)
+    private static let stepKernel: CIColorKernel? = EffectRenderer.kernel("maskStep") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
     }
 
-    private static let applyKernel: CIColorKernel? = EffectRenderer.library.flatMap {
-        try? CIColorKernel(functionName: "maskApply", fromMetalLibraryData: $0)
+    private static let applyKernel: CIColorKernel? = EffectRenderer.kernel("maskApply") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
     }
 }

@@ -3,6 +3,9 @@
 # For Claude
 - Push to `main` without asking. Before pushing a change to `Core/`, run `cd Core && swift test` (a Linux Swift
   toolchain downloads from download.swift.org in about a minute).
+- Before pushing a change to `Core/` or `Windows/`, also run `cd Windows && cargo test` with the Swift helper built
+  (`cd Core && swift build --product EditorService`), so the Rust rules are compared with the Swift ones; after the
+  push, read the `Windows` workflow's result.
 - The app can't be compiled in a cloud session: the `App` workflow builds it on a GitHub Mac and runs it in the
   simulator. Read its result after each push that touches `App/`.
 - **At the start of every piece of work** (the owner asked for this, Dec 15, 2026): list all open pull requests,

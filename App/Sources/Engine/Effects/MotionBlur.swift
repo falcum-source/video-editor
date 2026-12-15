@@ -1,7 +1,13 @@
 import AVFoundation
 import CoreImage
 import EditorCore
+import ImageIO
+import os
 import Vision
+
+/// Where motion blur says what went wrong (a kernel that didn't load, optical flow that failed): nothing on screen
+/// does, the clip is only drawn without the blur.
+let motionBlurLog = Logger(subsystem: "Destinova", category: "motion-blur")
 
 /// How a picture's content moves over one frame: optical flow laid over the picture (x and y motion in its first
 /// two channels, rows running down), and what turns those numbers into the picture's pixels.
@@ -69,76 +75,142 @@ extension ClipKeyframes {
     var animatesPlacement: Bool { !scale.isEmpty || !x.isEmpty || !y.isEmpty || !rotation.isEmpty }
 }
 
-/// The optical flow of each video layer since the frame drawn just before it. Keeps a small copy of the last frame
-/// of every composition track that has motion blur, and uses it only when it is the frame right before (playing
-/// or exporting in order); after a jump there is none, and the content isn't blurred for that frame.
+/// The optical flow of a video layer between its frame and the media frame before it, which the clip's own
+/// "previous frame" track brings with every request (`FrameLayer.previous`). Nothing depends on which frame was drawn
+/// before, so the blur is the same paused, scrubbing, playing and exporting.
 ///
-/// Only used on the compositor's queue: no locking.
+/// Small copies of frames are kept for a moment: playing, the frame drawn now is the next frame's previous one.
+/// The flows measured lately are kept too, so a paused frame drawn again (a slider being dragged) isn't measured
+/// again. Only used on the compositor's queue: no locking.
 final class MotionTracker {
-    private struct Last {
+    private struct Shot: Hashable {
         let clipID: UUID
-        let time: Time
-        let sourceTime: Time
-        let quality: Int
-        let buffer: CVPixelBuffer
+        /// The media time shown, in flicks.
+        let sourceTime: Int64
+        /// The stabilisation it was steadied with (its hash), since that changes the picture.
+        let variant: Int
+        let width: Int
+        let height: Int
     }
 
-    private var last: [CMPersistentTrackID: Last] = [:]
-    private var pools: [String: CVPixelBufferPool] = [:]
-    private var touched: Set<CMPersistentTrackID> = []
-    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private struct FlowKey: Hashable {
+        let from: Shot
+        let to: Shot
+        let quality: Int
+    }
 
-    /// The flow of `picture` (the track's frame at timeline `time`) since the previous frame, if that one was drawn.
+    /// Small copies, oldest first.
+    private var shots: [(Shot, CVPixelBuffer)] = []
+    private var flows: [(FlowKey, CVPixelBuffer)] = []
+    private static let keptShots = 8
+    private static let keptFlows = 4
+    private var pools: [String: CVPixelBufferPool] = [:]
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    /// Failures logged so far (only some are, so a failing device doesn't log every frame).
+    private var failures = 0
+
+    /// How the clip's picture (the track's frame at timeline `time`, `fitting` its extent) moved since its media
+    /// frame before, over one frame of what is drawn (`outputFrame`). nil at the clip's first media frame, for a
+    /// clip that doesn't move through its media there, or if it can't be measured.
     /// Quality 2 measures it at a quarter of the picture's size, 3 at half.
-    func field(for picture: CIImage, track: CMPersistentTrackID, clip: Clip, time: Time, frame: Time,
-               quality: Int, context: CIContext) -> MotionField? {
-        touched.insert(track)
-        let extent = picture.extent
-        guard extent.width >= 16, extent.height >= 16, !extent.isInfinite else { return nil }
+    func field(clip: Clip, track: CMPersistentTrackID, previous lane: ShiftedLane,
+               orientation: CGImagePropertyOrientation, request: AVAsynchronousVideoCompositionRequest, at time: Time,
+               outputFrame: Time, quality: Int, fitting extent: CGRect, context: CIContext) -> MotionField? {
+        let mediaFrame = lane.mediaFrame
+        guard mediaFrame > .zero, extent.width >= 16, extent.height >= 16, !extent.isInfinite else { return nil }
+        // How far through its media the clip moves in one drawn frame, in media frames (slow motion: less than one).
+        let speed = abs(clip.speed(atClipTime: time - clip.start))
+        let perFrame = speed * Double(outputFrame.flicks) / Double(mediaFrame.flicks)
+        guard perFrame > 0.001, perFrame.isFinite else { return nil }
+        let sourceTime = clip.sourceTime(at: time)
+        // The frame before in the order the clip plays (a reversed clip plays the original backwards).
+        let earlier = clip.reversed ? sourceTime + mediaFrame : sourceTime - mediaFrame
+        // The clip's first media frame: nothing before it, so nothing to blur (that track holds the same frame).
+        guard earlier >= .zero, earlier < lane.mediaLength else { return nil }
+        guard let nowBuffer = request.sourceFrame(byTrackID: track),
+              let beforeBuffer = request.sourceFrame(byTrackID: lane.track) else {
+            fail("no frame from the clip's track or its previous-frame track at \(time.seconds) s")
+            return nil
+        }
+        let now = AnalysisRenderer.stabilize(CIImage(cvPixelBuffer: nowBuffer).oriented(orientation), clip.stabilization,
+                                             sourceTime: sourceTime)
+        let before = AnalysisRenderer.stabilize(CIImage(cvPixelBuffer: beforeBuffer).oriented(orientation),
+                                                clip.stabilization, sourceTime: earlier)
+
         let share: CGFloat = quality >= 3 ? 0.5 : 0.25
         let width = max(16, Int((extent.width * share / 2).rounded()) * 2)
         let height = max(16, Int((extent.height * share / 2).rounded()) * 2)
-        guard let small = shrink(picture, width: width, height: height, context: context) else {
-            last[track] = nil
-            return nil
+        let variant = clip.stabilization?.hashValue ?? 0
+        let from = Shot(clipID: clip.id, sourceTime: earlier.flicks, variant: variant, width: width, height: height)
+        let to = Shot(clipID: clip.id, sourceTime: sourceTime.flicks, variant: variant, width: width, height: height)
+        let key = FlowKey(from: from, to: to, quality: quality)
+
+        let flow: CVPixelBuffer
+        if let kept = flows.first(where: { $0.0 == key })?.1 {
+            flow = kept
+        } else {
+            guard let smallBefore = small(before, as: from, context: context),
+                  let smallNow = small(now, as: to, context: context) else {
+                fail("couldn't make the small copies of the frames")
+                return nil
+            }
+            // The motion from the frame before to this one (Vision measures from the handler's picture to the
+            // targeted one; the blur runs both ways along it, so only its size and line matter).
+            let flowRequest = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: smallBefore, options: [:])
+            flowRequest.computationAccuracy = quality >= 3 ? .medium : .low
+            flowRequest.outputPixelFormat = kCVPixelFormatType_TwoComponent16Half
+            do {
+                try VNImageRequestHandler(cvPixelBuffer: smallNow, options: [:]).perform([flowRequest])
+            } catch {
+                fail("optical flow failed: \(error.localizedDescription)")
+                return nil
+            }
+            guard let measured = flowRequest.results?.first?.pixelBuffer else {
+                fail("optical flow gave no result")
+                return nil
+            }
+            flow = measured
+            flows.append((key, measured))
+            if flows.count > Self.keptFlows { flows.removeFirst() }
         }
-        let sourceTime = clip.sourceTime(at: time)
-        let previous = last[track]
-        last[track] = Last(clipID: clip.id, time: time, sourceTime: sourceTime, quality: quality, buffer: small)
-
-        guard let previous, previous.clipID == clip.id, previous.quality == quality,
-              CVPixelBufferGetWidth(previous.buffer) == width, CVPixelBufferGetHeight(previous.buffer) == height
-        else { return nil }
-        // Only the frame right before, on the timeline and in the media.
-        let half = frame.flicks / 2
-        guard abs((time - previous.time - frame).flicks) <= half,
-              abs((sourceTime - previous.sourceTime - frame.scaled(by: clip.speed)).flicks) <= half,
-              sourceTime != previous.sourceTime else { return nil }
-
-        let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: previous.buffer, options: [:])
-        request.computationAccuracy = quality >= 3 ? .medium : .low
-        request.outputPixelFormat = kCVPixelFormatType_TwoComponent16Half
-        let handler = VNImageRequestHandler(cvPixelBuffer: small, options: [:])
-        guard (try? handler.perform([request])) != nil, let flow = request.results?.first?.pixelBuffer else { return nil }
 
         let flowWidth = CGFloat(CVPixelBufferGetWidth(flow)), flowHeight = CGFloat(CVPixelBufferGetHeight(flow))
         guard flowWidth > 0, flowHeight > 0 else { return nil }
         // Raw numbers, not colours: no colour management.
-        let image = CIImage(cvPixelBuffer: flow, options: [.colorSpace: NSNull()])
+        let raw = CIImage(cvPixelBuffer: flow, options: [.colorSpace: NSNull()])
+        guard !raw.extent.isEmpty else {
+            fail("the optical flow can't be read as a picture")
+            return nil
+        }
+        let image = raw
             .clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: extent.width / flowWidth, y: extent.height / flowHeight)
                 .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY)))
-        return MotionField(image: image, scale: extent.width / flowWidth)
+        // The flow's numbers are pixels of the small copy Vision was given; into the picture's pixels, and from one
+        // media frame to one drawn frame.
+        return MotionField(image: image, scale: extent.width / CGFloat(width) * CGFloat(perFrame))
     }
 
-    /// Call after each frame: tracks that had no motion-blurred layer in it let go of their last frame.
-    func endFrame() {
-        for track in last.keys where !touched.contains(track) { last[track] = nil }
-        touched.removeAll(keepingCapacity: true)
+    private func fail(_ what: String) {
+        failures += 1
+        if failures <= 5 || failures % 500 == 0 {
+            motionBlurLog.error("Motion blur: \(what, privacy: .public) (\(self.failures) so far)")
+        }
+    }
+
+    /// A small copy of a frame, kept for a moment (playing, this frame is the next one's previous frame).
+    private func small(_ picture: CIImage, as shot: Shot, context: CIContext) -> CVPixelBuffer? {
+        if let kept = shots.first(where: { $0.0 == shot })?.1 { return kept }
+        guard let buffer = shrink(picture, width: shot.width, height: shot.height, context: context) else { return nil }
+        shots.append((shot, buffer))
+        if shots.count > Self.keptShots { shots.removeFirst() }
+        return buffer
     }
 
     /// The picture drawn small into a buffer of our own (the decoder's frames go back to it at once).
     private func shrink(_ picture: CIImage, width: Int, height: Int, context: CIContext) -> CVPixelBuffer? {
+        let extent = picture.extent
+        guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return nil }
         let key = "\(width)x\(height)"
         if pools[key] == nil {
             // Only a few sizes are ever in use at once.
@@ -158,7 +230,6 @@ final class MotionTracker {
         var buffer: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess,
               let buffer else { return nil }
-        let extent = picture.extent
         let fitted = picture
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
                 .concatenating(CGAffineTransform(scaleX: CGFloat(width) / extent.width, y: CGFloat(height) / extent.height)),
