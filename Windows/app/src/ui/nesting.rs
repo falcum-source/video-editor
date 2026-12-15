@@ -8,8 +8,6 @@
 //! made on that view and written back (`Project::absorb`) as one undo step, as the session's ops openSequence,
 //! closeSequence and `perform` do: `Editor::project` is what to draw, `Editor::edit` makes an edit.
 
-// Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
-#![allow(dead_code)]
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -58,12 +56,16 @@ pub fn is_compound_clip(editor: &Editor, clip_id: Id) -> bool {
 }
 
 /// Whether a clip is an adjustment layer (the timeline draws it as a plain bar with its name).
+// For the timeline (not wired yet).
+#[allow(dead_code)]
 pub fn is_adjustment_layer(editor: &Editor, clip_id: Id) -> bool {
     let view = editor.project();
     view.clip(clip_id).is_some_and(|c| view.is_adjustment_layer(c))
 }
 
 /// For the timeline's double-click on a clip: opens it when it is a compound clip. Gives whether it did.
+// For the timeline (not wired yet).
+#[allow(dead_code)]
 pub fn open_on_double_click(editor: &mut Editor, clip_id: Id) -> bool {
     is_compound_clip(editor, clip_id) && editor.open_sequence_for_editing(clip_id)
 }
@@ -185,6 +187,8 @@ pub fn nesting_menu(ui: &mut Ui, editor: &mut Editor) -> Option<NestingCommand> 
 
 /// For the build's screenshot (the demo project): the title and the clips under it nested into "Compound 1",
 /// opened. Gives whether it worked.
+// For a build screenshot scene (demo_scene.rs, not wired yet).
+#[allow(dead_code)]
 pub fn set_up_demo(editor: &mut Editor) -> bool {
     let title = editor.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.title.is_some()).map(|c| c.id);
     let Some(title) = title else { return false };
