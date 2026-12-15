@@ -32,13 +32,24 @@ final class SceneDetectionTests: XCTestCase {
         XCTAssertTrue(app.sliders["Sensitivity"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.sliders["Shortest shot"].exists)
         XCTAssertTrue(app.switches["Ignore flashes"].exists)
+        let split = app.buttons["Cut at each scene change"]
+        let shots = app.buttons["Make subclips in a new bin"]
+        XCTAssertEqual(split.value as? String, "On")
+        XCTAssertEqual(shots.value as? String, "Off")
+        split.tap()
+        shots.tap()
+        XCTAssertEqual(split.value as? String, "Off")
+        XCTAssertEqual(shots.value as? String, "On")
+        let bin = app.descendants(matching: .any)["scene.newBin"]
+        XCTAssertTrue(bin.waitForExistence(timeout: 3))
+        XCTAssertTrue(bin.label.contains("Red shots"))
         app.buttons["Analyse"].tap()
         // The demo's three colours are separate files. The red one has no internal cuts.
         XCTAssertTrue(app.staticTexts["No scene changes found"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Apply"].exists)
         XCTAssertFalse(app.buttons["Apply"].isEnabled)
         let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "Scene edit detection"
+        shot.name = "Scene detection with shot bin only"
         shot.lifetime = .keepAlways
         add(shot)
         app.buttons["Close scene detection"].tap()
