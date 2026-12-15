@@ -61,7 +61,8 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(Delete), Some(RippleDelete), None, Some(Deselect)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
-            Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(AutoCaptions), Some(Stabilize),
+            Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
+            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(AutoCaptions), Some(Stabilize),
             Some(TrackObject), Some(ReverseClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut),
@@ -72,7 +73,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();
-            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit)], o);
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleControlsPanel), Some(ShowCaptions), Some(ShowProxies),
@@ -87,6 +88,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             }
             items(ui, s, &[None, Some(ResetLayout), Some(FullScreen)], o);
         });
+        ui.menu_button("Window", |ui| items(ui, s, &[Some(ToggleMixer), Some(ToggleMulticamView)], o));
         ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
