@@ -493,6 +493,7 @@ impl EditorScreen {
             Redo => self.editor.can_redo(),
             Delete | RippleDelete | Duplicate | Speed | Cut => unlocked,
             Copy | Deselect => clip.is_some(),
+            SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
             Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
@@ -548,24 +549,26 @@ impl EditorScreen {
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
             Cut | Copy => {
-                if let Some(id) = e.selection {
-                    self.clipboard = super::clipboard::Clipboard::of(e.project(), id);
-                    if a == Cut { e.delete_selection(false); }
+                if e.selection.is_some() {
+                    self.clipboard = super::multi_select::copy(e);
+                    if a == Cut { super::multi_select::delete(e, false); }
                 }
             }
             Paste => {
                 let board = self.clipboard.clone();
-                let mut pasted = None;
-                if e.edit("Paste", |p: &mut Project| board.paste(p, playhead, None).map(|id| pasted = Some(id))) {
-                    e.selection = pasted;
+                let mut pasted = vec![];
+                if e.edit("Paste", |p: &mut Project| board.paste_many(p, playhead, None).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
-                    if let Some(end) = pasted.and_then(|id| e.project().clip(id)).map(|c| c.end()) { e.seek(end); }
+                    let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
+                    super::multi_select::select(e, pasted);
+                    if let Some(end) = end { e.seek(end); }
                 }
             }
             Redo => e.redo(),
-            Delete => e.delete_selection(false),
-            RippleDelete => e.delete_selection(true),
-            Deselect => e.selection = None,
+            Delete => super::multi_select::delete(e, false),
+            RippleDelete => super::multi_select::delete(e, true),
+            SelectAll => super::multi_select::select_all(e),
+            Deselect => super::multi_select::clear(e),
             Split => e.split_at_playhead(),
             SplitAll => {
                 let cut = e.project().settings.frame_rate.snap(playhead);

@@ -70,6 +70,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     painter.rect_filled(a.lanes, 0, LANE);
 
     let selected = s.editor.selection;
+    let picked = s.editor.selected_ids();
     let linked: Vec<editor_core::Id> = selected.map(|id| project.linked_clips(id).iter().map(|c| c.id).collect()).unwrap_or_default();
     let lanes = painter.with_clip_rect(a.lanes);
     let headers = painter.with_clip_rect(a.headers);
@@ -89,7 +90,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             let x0 = s.view.x(clip.start);
             let x1 = s.view.x(clip.end()).max(x0 + 2.0);
             let rect = Rect::from_min_max(egui::pos2(x0, top + 3.0), egui::pos2(x1, top + row.height - 3.0));
-            let state = if selected == Some(clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
+            let state = if selected == Some(clip.id) || picked.contains(&clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
             draw_clip(&lanes, ctx, s, project, track, audio, clip, rect, state, thumbs, files);
         }
         // Transitions and the selected clip's fade handles go over the clips beside them.
