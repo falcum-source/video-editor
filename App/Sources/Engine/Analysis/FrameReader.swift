@@ -53,8 +53,10 @@ final class FrameReader {
     /// The upright picture's width over its height.
     var aspect: Double { Double(uprightSize.width / max(1, uprightSize.height)) }
 
-    /// Every frame in a stretch of media time, in order. `each` returns false to stop early.
-    func forEachFrame(in range: TimeRange, _ each: (Frame) throws -> Bool) throws {
+    /// Every frame in a stretch of media time, in order. `each` returns false to stop early. With `every`, only a
+    /// frame at least that long after the last one handed over (the others are decoded but not made small: for
+    /// analyses that need a few frames a second of a long recording).
+    func forEachFrame(in range: TimeRange, every: Time? = nil, _ each: (Frame) throws -> Bool) throws {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range.cm
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -65,6 +67,7 @@ final class FrameReader {
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? Failure.unreadable }
         defer { if reader.status == .reading { reader.cancelReading() } }
+        var lastHandedOver: Time?
         while let sample = output.copyNextSampleBuffer() {
             // A hot device: wait (PerformanceMonitor.swift).
             BackgroundWork.shared.waitWhilePaused()
@@ -73,7 +76,9 @@ final class FrameReader {
             let time = Time(CMSampleBufferGetPresentationTimeStamp(sample))
             // A reader can hand over a frame just before the range (the one shown at its start).
             guard time + Time(seconds: 0.001) >= range.start, time < range.end else { continue }
+            if let every, let last = lastHandedOver, time < last + every { continue }
             guard let small = upright(source) else { continue }
+            lastHandedOver = time
             if try !each(Frame(time: time, buffer: small)) { return }
         }
         if reader.status == .failed { throw reader.error ?? Failure.unreadable }

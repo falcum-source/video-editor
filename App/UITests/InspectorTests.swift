@@ -17,7 +17,19 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
+        let motion = app.buttons["Motion settings"]
+        XCTAssertTrue(motion.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.sliders["Scale"].exists)
+        XCTAssertFalse(app.buttons["Clip speed"].exists)
+        XCTAssertFalse(app.buttons["Add mask"].exists)
+        let compact = XCTAttachment(screenshot: app.screenshot())
+        compact.name = "No effects, collapsed inspector"
+        compact.lifetime = .keepAlways
+        add(compact)
+        app.buttons["Timing settings"].tap()
         XCTAssertTrue(app.buttons["Clip speed"].waitForExistence(timeout: 3))
+        motion.tap()
+        XCTAssertFalse(app.buttons["Clip speed"].exists)
         XCTAssertTrue(app.sliders["Horizontal position"].exists)
         XCTAssertTrue(app.sliders["Vertical position"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -40,16 +52,12 @@ final class InspectorTests: XCTestCase {
         app.buttons["Reset all colour"].tap()
         XCTAssertFalse(app.buttons["Reset Contrast"].isEnabled)
 
+        app.buttons["Clip settings"].tap()
         let duplicate = app.buttons["Duplicate clip"]
-        // The growing inspector may put the actions several screens below the picture sliders.
-        let inspector = app.scrollViews.containing(.button, identifier: "Duplicate clip").firstMatch
-        for _ in 0..<8 where !duplicate.isHittable {
-            guard inspector.exists else { break }
-            inspector.swipeUp()
-        }
+        XCTAssertTrue(duplicate.waitForExistence(timeout: 3))
         XCTAssertTrue(duplicate.isHittable)
         let actions = XCTAttachment(screenshot: app.screenshot())
-        actions.name = "Clip actions below the sliders"
+        actions.name = "Clip actions in their own section"
         actions.lifetime = .keepAlways
         add(actions)
         duplicate.tap()

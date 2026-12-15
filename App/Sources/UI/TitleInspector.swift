@@ -6,6 +6,7 @@ struct TitleInspector: View {
     let clipID: UUID?
     @State private var content: TitleContent
     @State private var editing = false
+    @State private var shape: ShapeKind?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -20,14 +21,33 @@ struct TitleInspector: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Title text") {
+                if clipID == nil {
+                    Menu {
+                        Button("Text only") { shape = nil }
+                        ForEach(ShapeKind.allCases, id: \.self) { kind in
+                            Button(kind.title) { shape = kind }
+                        }
+                    } label: {
+                        Label(shape?.title ?? "Add shape", systemImage: "square.on.circle")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .accessibilityLabel("Add shape")
+                    .accessibilityValue(shape?.title ?? "Text only")
+                }
+                Section(hasGraphic ? "Title text (optional)" : "Title text") {
                     TextEditor(text: $content.text)
                         .frame(minHeight: 88)
                         .accessibilityLabel("Title text")
                         .accessibilityIdentifier("title.text")
                 }
                 Section("Style") {
-                    sample
+                    if hasGraphic && content.text.isEmpty {
+                        Text("Open Effect Controls to style and animate the shape.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        sample
+                    }
                     Picker("Font", selection: $content.fontName) {
                         ForEach(fonts.contains(content.fontName) ? fonts : fonts + [content.fontName], id: \.self) { font in
                             Text(font.replacingOccurrences(of: "-", with: " ")).font(.custom(font, size: 17)).tag(font)
@@ -67,7 +87,7 @@ struct TitleInspector: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { save() }
-                        .disabled(content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!hasGraphic && content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -83,6 +103,10 @@ struct TitleInspector: View {
         .onChange(of: phase) { _, value in
             if value == .background { cancelEdits() }
         }
+    }
+
+    private var hasGraphic: Bool {
+        shape != nil || (clipID != nil && model.selectedGraphic?.shapes.isEmpty == false)
     }
 
     private var sample: some View {
@@ -121,7 +145,12 @@ struct TitleInspector: View {
             }
         } else {
             // Wait until Done so cancelling a new title leaves no empty clip or undo step.
-            guard model.addTitle(content) else { dismiss(); return }
+            if let shape {
+                let graphic = GraphicContent.shape(shape, fill: RGBA(0.14, 0.43, 0.78))
+                guard model.addGraphic(graphic, title: content) else { dismiss(); return }
+            } else {
+                guard model.addTitle(content) else { dismiss(); return }
+            }
             if let clip = model.selectedClip { model.editorSeek(clip.start) }
         }
         dismiss()

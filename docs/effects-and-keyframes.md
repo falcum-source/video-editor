@@ -296,13 +296,17 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
     case limiter                                     // see "Track effects, submixes and sends"
+    case mood                                        // a sound mood, see "Sound moods" below
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
 public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {   // like Effect
     public var id: UUID; public var kind: AudioEffectKind; public var enabled: Bool
     public var parameters: [String: Animatable]
-    public init(kind: AudioEffectKind)
+    public var mood: SoundMood?                     // .mood only (always set there), nil for the others
+    public init(kind: AudioEffectKind)              // a .mood starts as .behindWall
+    public init(mood: SoundMood)
+    public var title: String                        // the mood's title for .mood, else kind.title (use it for names)
     public func value(_ key: String, at sourceTime: Time) -> Double
 }
 public var audioEffects: [AudioEffect]              // on Clip, run in order, after the clip's volume and fades
@@ -317,8 +321,9 @@ public mutating func removeAudioEffectKeyframe(parameter key: String, of effectI
 ```
 Parameters (key: range, default, unit):
 - equalizer: low −24...24, 0, "dB" (shelf at 120 Hz); mid −24...24, 0, "dB"; midFrequency 200...5000, 1000, "Hz"; high −24...24, 0, "dB" (shelf at 8 kHz)
-- highPass: frequency 20...2000, 80, "Hz"
-- lowPass: frequency 500...20000, 8000, "Hz"
+- highPass: frequency 20...2000, 80, "Hz"; resonance 0.5...10, 0.7071, "" (the Q: 0.7071 flat, higher rings at the cutoff)
+- lowPass: frequency (title "Cutoff") 50...20000, 8000, "Hz"; resonance 0.5...10, 0.7071, "" (as high pass). Older
+  files open with a flat resonance; the range used to start at 500 Hz
 - compressor: threshold −60...0, −18, "dB"; ratio 1...20, 4, ""; attack 0.1...200, 10, "ms"; release 10...2000, 150, "ms"; makeup 0...24, 0, "dB"
 - noiseGate: threshold −90...0, −50, "dB"
 - reverb: mix 0...1, 0.3, ""; size 0...1, 0.5, ""
@@ -330,9 +335,64 @@ Parameters (key: range, default, unit):
 - deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
 - limiter (title "Limiter"): gain 0...24, 0, "dB" (input gain); ceiling −24...0, −1, "dB"; release 10...1000, 100, "ms".
   No look-ahead, so no delay (sample peaks, not true peaks); mostly for submixes and the master (next sections)
+- mood (title "Sound mood"; show `effect.title`): amount 0...1, 1, ""; tone −1...1, 0, ""; space 0...2, 1, "";
+  character 0...2, 1, "" (see "Sound moods")
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
+
+### Sound moods (Core: SoundMoods.swift, MoodDSP.swift; engine: Audio/AudioMoods.swift)
+One-tap effects that make a sound seem to come from somewhere or someone else. Each is a designed chain of DSP, not
+one filter, turned by ONE `amount` (0 untouched, 1 the full mood). Keyframe `amount` to fade a mood in and out (muffled
+hearing after an explosion coming back): inside, it is glided over ~15 ms and every block follows it (filters glide
+from wide open to their place on a log scale, bells, gain, pitch, drive, modulation, noise and room grow with it, the
+ringing tone with its square so it dies sooner than the muffle); below 0.25 the result also crossfades to the sound
+itself, and at exactly 0 the sound passes untouched, bit for bit (tested). Advanced: `tone` (−1 darker … +1 brighter:
+moves the filters an octave), `space` (0 dry … 2 twice the room: reverb, echo), `character` (0 … 2: what makes the
+mood: wobble, bubbles, ringing, hiss and squelch, distortion, ring modulation, pitch).
+```swift
+public enum SoundMood: String, Codable, CaseIterable, Sendable {   // menu order; `group`: muffled, devices, places, voices
+    case behindWall, nextRoom, underwater, muffled, earRinging
+    case phoneCall, walkieTalkie, megaphone, carRadio, smallSpeaker
+    case farAway, helmet, smallRoom, bigHall, cave, stadium
+    case slowed, chipmunk, deepVoice, robot, alien, monster
+    var title: String; var summary: String; var symbol: String; var group: Group   // Group.title for headers
+    var fade: [EffectPreset.Key]                    // earRinging: holds 0.5 s, wears off by 4.5 s; others none
+    var recipe: SoundMoodRecipe                     // what the chain is made of
+}
+@discardableResult mutating func addSoundMood(_ mood: SoundMood, to clipID: UUID, at time: Time? = nil) throws -> AudioEffect
+    // after the clip's audio effects; a mood with a `fade` gets amount keyframes from `time` (none without a time)
+mutating func setSoundMood(_ mood: SoundMood, of effectID: UUID, in clipID: UUID) throws   // .mood only; keeps settings
+final class SoundMoodProcessor { init(mood:sampleRate:channels:); set(amount:tone:space:character:); process(_:count:frames:); reset() }
+```
+Engine: `EditorModel.addSoundMood(_:to:)` (the selected clip's sound, undo step named after the mood; earRinging
+fades from the playhead), `setSoundMood(_:of:in:)`. Actions: `audio.mood.<rawValue>` ("Sound Mood: Underwater"…),
+optional clip argument. Also works as a track/submix/master effect (`addMixEffect(.mood, …)` starts as Behind a wall).
+
+How each is built (values at amount 1; LP/HP = 12 dB/octave low/high pass, cascaded when two are listed):
+- Behind a wall: LP 650 Hz (Q 0.55) + LP 1.8 kHz, +4 dB at 180 Hz, small dark room (12 %), −6 dB
+- Next room: LP 1.1 kHz + 3 kHz, +2 dB at 250 Hz, room 25 % with 12 ms pre-delay, dry 0.8, −4 dB
+- Underwater: resonant LP 420 Hz (Q 1.4) + 1 kHz, +4 dB at 250 Hz, 0.7 Hz pitch wobble (3 ms), 2.5 Hz tremolo,
+  bubbles (rising blips, ~3 a second, only while there is sound), dark reverb, −3 dB
+- Muffled: LP 450 + 900 Hz, low shelf +3 dB, −6 dB
+- Ears ringing: LP 350 + 800 Hz, −9 dB, a 3.6 kHz tone at −16 dBFS (× amount²); added with keyframes from the playhead
+- Phone call: HP 320 Hz ×2, LP 3.4 kHz ×2, +4 dB at 1.5 kHz, soft-clip drive 1.8
+- Walkie-talkie: HP 500 ×2, LP 2.7 kHz ×2, +6 dB at 1.8 kHz, drive 5, hiss −34 dB while the carrier is open (held
+  0.15 s through gaps), a squelch burst when it closes after ≥ 0.25 s
+- Megaphone: HP 550 ×2, LP 4.2 + 6 kHz, +8 dB at 2 kHz, drive 3.5, 120 ms slap echo
+- Car radio: HP 110, LP 6 + 9 kHz, +5 dB boom at 120 Hz, −3 dB at 2.5 kHz, drive 1.5, tiny cabin
+- Small speaker: resonant HP 650 Hz (Q 1.3), LP 7.5 kHz, +4 dB at 2.5 kHz, drive 1.3
+- Far away: HP 180, LP 2.2 kHz, reverb 50 % (size 0.7, 60 ms pre-delay), dry 0.35, −8 dB
+- Inside a helmet: HP 120, LP 5 kHz, +6 dB at 500 Hz (Q 2), +3 dB at 1.2 kHz, 1.6 ms comb, tiny reflections
+- Small room / Big hall: reverb 30 % size 0.35 / 40 % size 0.85 (25 ms pre-delay)
+- Cave: reverb 45 % size 0.95 (40 ms) + 320 ms echoes; Stadium: reverb 30 % size 0.9 + 220 ms echoes
+- Slowed and dreamy: −3 semitones, LP 7 kHz, reverb 35 % size 0.8
+- Chipmunk: +7 st (character 2: +12), HP 150; Deep voice: −6 st, low shelf +3 dB
+- Robot: 70 Hz ring modulation (depth 0.8), 5 ms metallic comb, drive 1.2
+- Alien: +3 st, 450 Hz ring modulation (0.5), 5 Hz wobble, reverb; Monster: −8 st, low shelf +5 dB, drive 2.5, reverb
+Distortion takes back half its small-signal gain (in dB), so crunchy moods aren't much louder. Pitch moods delay the
+sound by ~25 ms while they shift (like Pitch) and fade in over 50–100 ms after a seek; while a pitch or echo mood is
+at amount 0 it keeps listening, so turning it up doesn't start from silence.
 
 ## Title and caption styles (Core: Looks.swift, TitleAnimation.swift, Captions.swift)
 `TitleContent` gains (all decode from older files; sizes are fractions of the letters' size unless said):
@@ -2748,6 +2808,101 @@ from `suggestFaceBox`), pick a corner, size and shape, or, in a tall project, "S
 for the game. "Reset layout" puts a clip back. While a layout is chosen, show a live preview of the cells over the
 viewer.
 
+## Find highlights (Core: Highlights.swift; engine: Analysis/HighlightAnalysis.swift, EditorModel+Highlights.swift)
+
+Finds the best moments of a long gameplay recording on the device, with no cloud service: every second of the file
+gets a score from several cues, and the best stretches become highlights. They can be marked on the timeline, made
+into subclips in a "Highlights" bin, or put in order in a new sequence (a first cut of a montage), each one undo
+step.
+
+```swift
+// Core
+enum HighlightCue { action, intensity, voice, keywords, motion, region; var title }   // "Action", "Voice", "Words", "On screen"…
+struct HighlightKeywords { phrases: [String: Double]; stretchedWordWeight: Double = 0.5
+    static let standard                    // en, nl/Flemish, fr, de, es, pt, it: "let's go", "oh my god", "clutch", "ace", "kom op"…
+    static func tokens(_ text) -> [String] // lower case, no accents/apostrophes, "gooooo" → "go"
+    func hits(in words: [TranscriptWord]) -> [HighlightKeywordHit] }   // longest phrase wins; held letters ("noooo") are a hint
+struct HighlightAudioAnalyzer { init(sampleRate:tracksPitch:); add(_ samples); finish() -> HighlightAudioFeatures }  // streaming
+struct HighlightAudioFeatures { loudness, transients, bursts, pitch, voiced: [Float] /* per second */ }
+struct HighlightRegion { x, y, width, height /* 0…1 from top left */; static topRightFeed, topLeftFeed; clamped
+    pixelBounds(width:height:); static detail(_ luma, width:); static difference(_:_:) }
+struct HighlightVideoAccumulator { add(time:histogram:region:regionWidth:); finish(seconds:) -> HighlightVideoFeatures }
+struct HighlightVideoFeatures { motion, region: [Float]; init(scenes: SceneSignal, seconds:) }   // motion from scene detection's reading
+struct HighlightSignals: Codable { mediaID, duration, audio, voice, voiceStream: Int?, video, region; var seconds }
+struct HighlightWeights { action 1, intensity 0.6, voice 1, keywords 1.2, motion 0.4, region 1; subscript(cue) }
+enum HighlightScorer { static func score(_ signals, keywordHits:, weights:) -> HighlightScores; static let strongestShare = 0.5 }
+struct HighlightScores { seconds: [Double] /* 0…1 */; parts: [HighlightCue: [Double]]; keywordHits }
+struct HighlightSettings { padBefore 3 s, padAfter 2 s, minLength 4 s, maxLength 30 s, mergeGap 3 s, maxCount: Int? = 10,
+                           threshold: Double? = nil /* auto */; clamped; static standard }
+struct Highlight: Codable { range: TimeRange /* media time */, peak: Time, score: Double, cues: [HighlightCue], keywords: [String]; summary }
+enum HighlightFinder { static func find(_ scores, duration:, settings:, within: TimeRange?, frameRate:) -> [Highlight]
+                       static func automaticThreshold(_ scores) -> Double }
+enum HighlightError { noHighlights, notOnTimeline }
+extension Project {
+    mutating func addHighlightMarkers(_ highlights, mediaID:, clipIDs: Set<UUID>? = nil, color: .red) throws -> [Marker]  // "Highlight 1"…
+    mutating func makeHighlightSubclips(_ highlights, mediaID:, binName: "Highlights", addedAt:) throws -> (bin: UUID?, subclips: [UUID])
+    mutating func assembleHighlights(_ highlights, mediaID:, name: String? = nil, crossfade: Time = .zero) throws -> UUID   // new sequence
+}
+
+// EditorModel
+struct HighlightOptions { settings, weights, keywords, region: HighlightRegion?, voiceStream: Int?, readPicture: Bool }
+model.findHighlights(inMedia: mediaID, options:, within: TimeRange? = nil) async -> [Highlight]?   // reads once, then picks
+model.findHighlights(inClip: clipID?, options:) async -> [Highlight]?      // the part of the file the clip plays
+model.highlights(inMedia:, options:, within:) -> [Highlight]?              // instant, once read (sliders); nil: not read
+model.highlightScores(inMedia:, options:) -> HighlightScores?              // per-second curve and each cue's part
+model.soundStreamCount(of: mediaID) async -> Int                          // for a voice stream picker
+model.addHighlightMarkers(_ highlights, mediaID:, clipID: UUID? = nil) -> Bool                 // "Add highlight markers"
+model.makeHighlightSubclips(_ highlights, mediaID:) -> (bin: UUID?, subclips: [UUID])?        // "Make highlight subclips"
+model.assembleHighlights(_ highlights, mediaID:, name:, crossfade: 0.5 s, open: false) -> UUID? // "Assemble highlights"
+model.markHighlights(inClip:) / makeHighlightSubclips(ofMedia:) / assembleHighlights(ofMedia:)  // find + use, for the actions
+model.highlightProgress   // phase (.sound "Listening for action", .voice, .picture), fraction, mediaID; model.cancelHighlights()
+```
+
+- The cues, each per second of the file and scaled against the recording itself (its median is 0, its 98th
+  percentile 1, with a minimum spread so a quiet file's noise doesn't become a highlight):
+  - action: sudden rises in loudness (25 ms blocks, dB above the quieter part of the 200 ms before: gunfire, hits,
+    explosions) and how many such shots come in three seconds (a burst of fire);
+  - intensity: the level over five seconds;
+  - voice: the player's voice louder (2 dB, full at 10 dB) and higher (a semitone, full at 6) than their own usual
+    voice (its median over the seconds they speak), weighted by how much of the second is voiced: shouting and
+    laughing. Pitch by normalised autocorrelation, 75–500 Hz;
+  - keywords: excited words in the file's transcript, when it has one (transcribe first for this cue);
+  - motion: the change between frames (colour histograms, as scene detection);
+  - region: new detail (text, icons) appearing in a chosen part of the picture, such as the kill feed.
+  The score is half the weighted mean of the cues and half the strongest weighted cue, so a moment only one cue
+  shows (only the kill feed, only a shout) still counts and moments where several agree count more; then each
+  second is smoothed with its neighbours.
+- Picking: peaks above the threshold (auto: the scores' mean plus 1.5 standard deviations, 0.25…0.8), best first;
+  each runs from where its score falls under half its peak, padded (3 s before, 2 s after); a peak within
+  `mergeGap` of a better one joins it while the two fit in `maxLength`, else it is dropped; then lengthened to
+  `minLength` or cut to `maxLength` around the peak; never overlapping, on frames, at most `maxCount`, in time order.
+- Reading (engine): the sound is streamed through the analyzer, never held whole (an hour costs a few seconds and
+  little memory). A file with several sound streams (OBS, ShadowPlay with the microphone separate): the first is
+  the game, the last (or `voiceStream`) the voice; with one stream the voice is listened for in it. The picture is
+  only read when a region is watched (or `readPicture`): every frame is decoded, but only 8 a second are made small
+  (256 pixels with a region, 64 without), so it takes about as long as scene detection. A file already read for
+  scene detection gives its motion for nothing. What was read is saved per file
+  (`Analysis/highlights-<media id>.json`): changing the settings, weights or keywords, or transcribing the file
+  afterwards, picks again at once with `highlights(inMedia:options:)`.
+- Markers go where each highlight starts in every clip that plays part of it (at the first frame it shows; linked
+  picture and sound give one), named "Highlight 1"… in red; a frame that has a marker gets none. Subclips are
+  "Highlight 1"… in a new bin "Highlights" ("Highlights 2" beside one) next to the recording. The sequence
+  ("<media> highlights") has each highlight placed as the file is placed (picture with its sound linked), back to
+  back, with a cross dissolve of `crossfade` on picture and sound between them; the main timeline doesn't change.
+- Actions: `markers.addHighlightMarkers` (clip), `media.highlightSubclips` and `sequence.assembleHighlights` (media;
+  the selected clip's when left out), all background, with the standard options.
+
+Suggested interface (ChatGPT's side): "Find Highlights…" in the clip's menu, the Project panel's item menu and the
+source viewer opens a compact sheet: a "Watch the kill feed" switch with a box to drag over the preview (prefilled
+`topRightFeed`, or `topLeftFeed`), a voice stream picker when `soundStreamCount` is above one ("Mic: stream 2"),
+and a Find button with the bar from `model.highlightProgress` (its phase title) and Cancel. Then the results: a
+score curve under the source viewer (`highlightScores(inMedia:).seconds`) with the highlights as bands, and a list
+of them (thumbnail at `peak`, length, `summary`, a checkbox each), with sliders for "How many" (`maxCount`),
+"Sensitivity" (`threshold`) and "Before / After" padding that re-pick instantly with `highlights(inMedia:options:)`,
+and an "Advanced" disclosure with the cue weights. Three buttons act on the checked ones: "Add markers", "Make
+subclips" and "Make a montage" (`assembleHighlights(…, open: true)`, with a crossfade switch). If the file has no
+transcript, a hint "Transcribe it to also catch excited words" with a Transcribe button.
+
 ## Actions and shortcuts (Core: Actions.swift, ActionList.swift, KeyShortcuts.swift; engine: EditorActions.swift, EditorModel+Actions.swift, ShortcutSettings.swift)
 
 Every editing command is an action with a stable id. Menus, hardware-keyboard shortcuts, Pencil and trackpad
@@ -2802,7 +2957,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
 - Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media"), `media.replaceEverywhere`
   (argument: the media item to use instead of the selected clip's media).
 
-- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media").
+- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media"),
+  `media.highlightSubclips` (background; media: "Find highlights").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
@@ -2818,7 +2974,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `playback.stepForward5` ⇧→, `playback.previousEdit` ↑, `playback.nextEdit` ↓, `playback.goToStart` Home,
   `playback.goToEnd` End, `playback.goToTime` (argument: time).
 - Markers: `markers.add` M (argument: name), `markers.next` ⇧M, `markers.previous` ⇧⌘M, `markers.remove` ⌥M (the
-  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip).
+  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip), `markers.addHighlightMarkers`
+  (background; clip: "Find highlights").
 - Clip: `clip.unlink` ⌘L, `clip.freezeFrame` (seconds, 2), `clip.stabilize`, `clip.removeStabilization`,
   `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`,
   `clip.sceneEditDetection` (background; clip), `clip.replaceWithMedia` (media, required), `clip.resetLayout`,
@@ -2841,7 +2998,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),
   `audio.syncBySound` (clip), `audio.removeSilences` (threshold, −40).
 - Tracks: `tracks.addVideo`, `tracks.addAudio`.
-- Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`.
+- Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`,
+  `sequence.assembleHighlights` (background; media).
 - Transcript: `transcript.transcribe`, `transcript.removeFillers`.
 - View (interface): `view.zoomIn` =, `view.zoomOut` -, `view.zoomToFit` \, `view.commandPalette` ⇧⌘P,
   `view.shortcuts` ⌥⌘K.
