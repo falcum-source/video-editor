@@ -359,7 +359,28 @@ boldOutline, gamerPunch, bounce, typewriter, neon, pill, minimalLower), `Caption
 heard words' timing (`Project.timedCaptionLines`, `addCaptions(timed:style:)`); words typed with "!" or in capitals
 are emphasised. `Project.restyleCaptions(trackID:style:)` changes the look of every caption on a track.
 Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption style"),
-`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
+`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:listenTo:)`.
+
+What captions listen to (Core: CaptionListening.swift, SpeechPresence.swift; engine: Captions.swift):
+```swift
+public enum CaptionAudioChoice { case automatic, everything, tracks([UUID]) }   // listenTo:, default .automatic
+public struct CaptionAudioSource { trackID, name, kind, looksLikeVoice: Bool, streams: [String] }   // for a picker
+model.captionAudioSources: [CaptionAudioSource]      // tracks with sound (video tracks for videos playing their own)
+Project.captionListening(_:) -> Project              // the timeline as captions hear it (never saved)
+Project.captionsPreferVoiceStreams: Bool             // .automatic differs from .everything
+SpeechPresence.analyze(_ samples: [Float], sampleRate:) -> SpeechPresence   // isSilent, mayHaveSpeech
+```
+- `.automatic` (default): files with several sound tracks (game recordings) are heard through their voice streams
+  only (`MediaItem.likelyVoiceStreams`: tracks named like a microphone or voice chat, else the mono tracks next to a
+  stereo one), even where the timeline plays another stream of them; everything else as it plays. When that finds
+  no words it listens again to everything as it plays. `.tracks`: only those tracks, even muted ones.
+- Each piece (about a minute) is mixed down with AVAssetReader as export reads the sound, at 16 kHz mono, and
+  checked first: a silent piece isn't sent to the recogniser. A piece the device's recogniser fails on is tried
+  again with Apple's server. A language that isn't offered ("English (Belgium)") is heard in the same language of
+  another region (British English first).
+- Messages say which it was: "Couldn't hear anything" (all silent), "Something that sounds like speech was heard,
+  but no … words could be made out" (speech-like sound, no words), "Speech recognition failed: <reason>",
+  "… can't be recognised on this device without the internet", or "No speech was found on the timeline (<language>)".
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
 ```swift
@@ -413,6 +434,48 @@ clip blocks it. `detachAudio` on a linked picture only unlinks. Audio effects ca
 For the timeline: draw the sound clip on its audio track; when one clip of a group is selected, show the whole
 group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
 "Unlink" / "Link" in the clip menu.
+
+### Files with several sound tracks (Core: AudioStreams.swift; engine: EditorModel+AudioStreams.swift)
+Game recordings often hold the game, the microphone and voice chat on sound tracks of their own (OBS tracks; an
+iPhone or iPad screen recording with the microphone on). Import notes every one (`MediaItem.audioStreams`; files
+brought in before are read when the project opens, with no undo step, and keep playing their first track).
+```swift
+public struct MediaAudioStream { index, trackID, channels, name: String?, language: String?, duration, enabled; label }
+public var audioStreams: [MediaAudioStream]?          // on MediaItem; nil: not noted (counts as one stream)
+MediaItem.audioStreamCount, likelyVoiceStreams: [Int]
+public var audioStream: Int?                          // on Clip; nil: the first; Clip.allAudioStreams (-1): all mixed
+Clip.audioStreams(of count:) -> [Int]; Project.audioStreams(of clip:) -> [Int]
+public enum AudioStreamLayout { case separate, merged }        // ProjectSettings.audioStreamLayout (default separate)
+// Core (Project)
+insert(media:inTrack:at:mode:linkSound:streams: AudioStreamLayout? = nil)   // also append(…streams:), insert(item:…streams:)
+setAudioStream(_ clipID:, to: Int?) throws            // outOfRange for a stream the file doesn't have; noSound
+mergeAudioStreams(_ clipID:) throws -> Clip           // one clip of them all (the top sound clip stays)
+separateAudioStreams(_ clipID:) throws -> [Clip]      // a linked clip per stream, on free audio tracks below
+Waveform.combined(_:) -> Waveform?                    // several streams drawn as one
+// Engine (EditorModel)
+func audioStreams(of mediaID: UUID) -> [MediaAudioStream]
+var audioStreamLayout: AudioStreamLayout; func setAudioStreamLayout(_:) -> Bool      // "Audio tracks"
+func place(_ mediaID:, streams:); func placeItem(_:at:track:mode:streams:)            // a choice for one placing
+func audioStream(of clipID: UUID?) -> Int?; func setAudioStream(_ stream: Int, clipID: UUID?) -> Bool   // "Audio track"
+func mergeAudioStreams(clipID:) -> Bool; func separateAudioStreams(clipID:) -> Bool
+waveforms.waveform(for clip: Clip, of item: MediaItem, completion:)    // the clip's stream(s); also (for:stream:completion:)
+```
+- Placing a video with N streams (as Premiere does): N linked sound clips on N audio tracks (the first free track
+  and the ones below it, adding tracks), one per stream; with `.merged` one sound clip playing them all. On an
+  audio track: its streams on that track and the ones below it. Unlinked (`linkSound: false`) the picture plays
+  them all itself. Three-point edits follow the project's layout; a multicam angle plays all of its file's streams.
+- The stream clips are ordinary linked clips: move, trim, split, ripple, delete, duplicate, copy and paste, nest and
+  speed act on them together, each keeping its stream. Replacing the media drops the clips of streams the new file
+  doesn't have.
+- Every stream plays: the timeline builder puts each stream a clip plays on its own composition track with the
+  clip's volume, fades, effects and track fader. Proxies take the sound from the original; an optimised
+  (constant-frame-rate) copy keeps every sound track; reversed clips reverse each stream; a trimmed archive keeps
+  the whole file when the trimmed copy would lose a sound track. Auto ducking, silences, sync by sound and noise
+  learning read the stream the clip plays; a file's transcript listens to its voice streams.
+- For the timeline: a stream clip's waveform is its own stream's (`waveform(for:of:completion:)`); label it with
+  `audioStreams(of:)[i].label` ("Track 2 · Mic · mono"). Suggested clip menu: "Audio track" (pick a stream or
+  "All"), "Merge audio tracks" / "Separate audio tracks"; a setting "Files with several audio tracks: each on its own
+  / all in one clip" (`setAudioStreamLayout`), and the same choice when placing.
 
 ## Trim tools, marks and shuttle (Core: TrimTools.swift, Marks.swift, Shuttle.swift, Ducking.swift; engine: EditorModel+Trim.swift, EditorModel+Ducking.swift, PlayerEngine.swift)
 

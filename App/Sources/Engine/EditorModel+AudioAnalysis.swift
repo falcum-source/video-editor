@@ -209,20 +209,21 @@ extension EditorModel {
         guard audioAnalysis.begin(.sync) else { return [:] }
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
-        let others = clips.compactMap { id -> (UUID, MediaItem)? in
+        // Each clip's own stream of its file (a game recording's microphone clip syncs by the microphone).
+        let others = clips.compactMap { id -> (UUID, MediaItem, Int)? in
             guard id != reference, let c = soundClip(of: id), let item = project.mediaItem(c.mediaID) else { return nil }
-            return (id, item)
+            return (id, item, c.audioStreamIndex)
         }
         let parts = others.count + 1
-        guard let refSignal = await analysisAudio.signal(for: refItem, cancel: flag,
+        guard let refSignal = await analysisAudio.signal(for: refItem, stream: refClip.audioStreamIndex, cancel: flag,
                                                          progress: audioAnalysis.reporter(part: 0, of: parts)) else {
             if !flag.isCancelled { message = "The sound of \(refItem.name) couldn't be read." }
             return [:]
         }
         var out: [UUID: AudioSyncResult] = [:]
-        for (i, (id, item)) in others.enumerated() {
+        for (i, (id, item, stream)) in others.enumerated() {
             guard !flag.isCancelled,
-                  let signal = await analysisAudio.signal(for: item, cancel: flag,
+                  let signal = await analysisAudio.signal(for: item, stream: stream, cancel: flag,
                                                           progress: audioAnalysis.reporter(part: i + 1, of: parts)) else { continue }
             let result = await Task.detached(priority: .utility) {
                 AudioSync.offset(of: signal, against: refSignal, maxLag: maxLag)
@@ -272,14 +273,13 @@ extension EditorModel {
         guard audioAnalysis.begin(.silence) else { return [] }
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
-        let ids = Set(project.tracks.filter { tracks?.contains($0.id) ?? true }.flatMap(\.clips).map(\.mediaID))
-        var waves: [UUID: Waveform] = [:]
+        let clips = project.tracks.filter { tracks?.contains($0.id) ?? true }.flatMap(\.clips)
+            .filter { project.mediaItem($0.mediaID)?.hasAudio == true }
         let report = audioAnalysis.reporter()
-        for (i, id) in ids.enumerated() {
-            guard !flag.isCancelled else { return [] }
-            if let item = project.mediaItem(id), item.hasAudio, let wave = await soundWaveform(of: item) { waves[id] = wave }
-            report(Double(i + 1) / Double(max(1, ids.count)))
-        }
+        // Each file's streams as its clips there play them (a clip per stream: those streams drawn as one).
+        let waves = await streamWaveforms(for: clips)
+        guard !flag.isCancelled else { return [] }
+        report(1)
         return project.findSilences(waveforms: waves, settings: settings, tracks: tracks, within: within ?? markedRange)
     }
 
@@ -310,13 +310,4 @@ extension EditorModel {
 
     /// Stops a beat, sync or silence analysis going on.
     func cancelAudioAnalysis() { audioAnalysis.cancel() }
-
-    @MainActor
-    private func soundWaveform(of item: MediaItem) async -> Waveform? {
-        await withCheckedContinuation { (done: CheckedContinuation<Waveform?, Never>) in
-            if let ready = waveforms.waveform(for: item, completion: { done.resume(returning: $0) }) {
-                done.resume(returning: ready)
-            }
-        }
-    }
 }

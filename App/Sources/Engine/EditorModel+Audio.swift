@@ -236,7 +236,7 @@ extension EditorModel {
     func learnNoiseProfile(clipID: UUID, range: TimeRange?) async -> Bool {
         await open()
         guard let sound = project.soundClip(for: clipID), let item = project.mediaItem(sound.mediaID),
-              let media = library.entry(item.id), let track = media.audio else {
+              let media = library.entry(item.id), let track = media.audio(for: sound).first?.track else {
             message = "That clip has no sound to learn the noise from."
             return false
         }

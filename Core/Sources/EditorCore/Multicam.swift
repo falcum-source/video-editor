@@ -175,8 +175,10 @@ extension Project {
                 video.append(track)
             }
             if item.kind == .audio || item.hasAudio {
-                let track = Track(kind: .audio, name: name,
-                                  clips: [Clip(mediaID: item.id, start: starts[i], duration: length, linkID: link)])
+                var sound = Clip(mediaID: item.id, start: starts[i], duration: length, linkID: link)
+                // One audio track per angle: a file with several sound tracks plays them all there.
+                if item.audioStreamCount > 1 { sound.audioStream = Clip.allAudioStreams }
+                let track = Track(kind: .audio, name: name, clips: [sound])
                 angle.audioTrackID = track.id
                 audio.append(track)
             }
