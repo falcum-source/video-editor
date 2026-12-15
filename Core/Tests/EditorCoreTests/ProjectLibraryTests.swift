@@ -149,7 +149,7 @@ final class ProjectSummaryTests: XCTestCase {
     func testMadeFromTheProject() throws {
         var (p, video, audio, _, v1, a1) = makeProject()
         p.name = "Holiday"
-        try p.insert(media: video, inTrack: v1, at: .zero)
+        try p.insert(media: video, inTrack: v1, at: .zero, linkSound: false)
         try p.insert(media: audio, inTrack: a1, at: s(1))
         let created = Date(timeIntervalSince1970: 1_700_000_000.25)
         let summary = ProjectSummary(project: p, created: created, modified: created.addingTimeInterval(60))
