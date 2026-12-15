@@ -4,6 +4,12 @@ public enum MediaKind: String, Codable, Sendable {
     case video, audio, image
     /// Text drawn by the app (a title): no file, and its words are on the clip (`Clip.title`).
     case title
+    /// An adjustment layer: no file and no picture of its own. Its effects, colour, masks, opacity and blend mode
+    /// apply to everything drawn under it (Adjustment.swift).
+    case adjustment
+    /// A nested sequence (compound clip): the media item's id is the id of a `NestedSequence` in
+    /// `Project.nested`, and its duration that sequence's length (Nesting.swift).
+    case sequence
 }
 
 /// A file brought into a project. Clips point at it; the file itself is never changed.
@@ -125,6 +131,9 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var freeze: Bool = false
     /// How it is drawn where it plays slower than its media's frames.
     public var slowMotionQuality: SlowMotionQuality = .frameSampling
+    /// For a clip of a multicam sequence: the angle it shows (an index into its `MulticamInfo.angles`).
+    /// nil for every other clip (Multicam.swift).
+    public var multicamAngle: Int? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -149,6 +158,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case audioEffects
         case linkID
         case speedRamp, reversed, freeze, slowMotionQuality
+        case multicamAngle
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +188,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         reversed = try c.decodeIfPresent(Bool.self, forKey: .reversed) ?? false
         freeze = try c.decodeIfPresent(Bool.self, forKey: .freeze) ?? false
         slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
+        multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
     }
 
     public var end: Time { start + duration }
@@ -265,10 +276,16 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public var outPoint: Time?
     /// In and out marks in media files, for the source viewer, one entry per marked file (Marks.swift).
     public var sourceMarks: [SourceMarks]
+    /// Timelines of their own, placed on a timeline as compound clips (Nesting.swift). Older files have none.
+    public var nested: [NestedSequence] = []
+    /// Set (and never saved) on a project made by `focused(on:)`: `tracks` are then this nested sequence's tracks,
+    /// being edited, and the main timeline waits in the project it came from.
+    public internal(set) var focusedSequence: UUID? = nil
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
         case inPoint, outPoint, sourceMarks
+        case nested
     }
 
     public init(from decoder: Decoder) throws {
@@ -283,6 +300,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         inPoint = try c.decodeIfPresent(Time.self, forKey: .inPoint)
         outPoint = try c.decodeIfPresent(Time.self, forKey: .outPoint)
         sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
+        nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {

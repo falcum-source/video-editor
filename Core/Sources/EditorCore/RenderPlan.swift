@@ -10,6 +10,11 @@ public struct RenderSegment: Hashable, Sendable {
         /// first; either may be shown past its own edge (its source time is then before its start or past its end:
         /// hold the file's edge frame where the file has no more).
         public var transition: LayerTransition? = nil
+        /// An adjustment layer: it has no picture; its effects, colour and masks change what is drawn under it.
+        public var isAdjustment: Bool = false
+        /// For a compound clip: the layers of its content at this time (lowest first, empty where it has no
+        /// picture), drawn together before the compound clip's own effects apply. nil for any other clip.
+        public var nested: [Layer]? = nil
 
         public init(trackIndex: Int, clip: Clip, transition: LayerTransition? = nil) {
             self.trackIndex = trackIndex; self.clip = clip; self.transition = transition
@@ -76,6 +81,6 @@ public enum RenderPlan {
                 out.append(RenderSegment(range: range, layers: layers))
             }
         }
-        return out
+        return finishLayers(out, in: project)
     }
 }
