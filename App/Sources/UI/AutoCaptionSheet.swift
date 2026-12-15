@@ -22,7 +22,7 @@ struct AutoCaptionButton: View {
         .disabled(!model.isOpen || model.project.isEmpty || model.isImporting || model.isRecordingVoiceOver)
         .popover(isPresented: $presented) {
             AutoCaptionSheet(model: model, progress: model.captionProgress)
-                .frame(idealWidth: 390, idealHeight: 490)
+                .frame(idealWidth: 390, idealHeight: 540)
                 .presentationCompactAdaptation(.sheet)
         }
     }
@@ -40,6 +40,7 @@ struct AutoCaptionSheet: View {
     }
 
     @State private var source = Source.audio
+    @State private var listen = CaptionAudioChoice.automatic
     @State private var detection: Task<Void, Never>?
     @State private var trackID: UUID?
     @State private var selected = "clean"
@@ -88,7 +89,7 @@ struct AutoCaptionSheet: View {
         .background(slate)
         .preferredColorScheme(.dark)
         .presentationBackground(slate)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(490), .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(540), .large])
         .interactiveDismissDisabled(busy)
         .onDisappear(perform: cancelDetection)
         .alert("Captions unavailable", isPresented: Binding(
@@ -199,6 +200,7 @@ struct AutoCaptionSheet: View {
         .accessibilityLabel("Source")
         .accessibilityValue(source.rawValue)
         .accessibilityIdentifier("captions.source")
+        if source == .audio { listeningOptions }
         if source != .transcript {
             Menu {
                 Picker("Spoken language", selection: $language) {
@@ -215,6 +217,55 @@ struct AutoCaptionSheet: View {
         }
     }
 
+    private var listeningOptions: some View {
+        let sources = model.captionAudioSources
+        let label = listeningLabel(sources)
+        return Menu {
+            Button("Automatic") { listen = .automatic }
+            Button("Full mix") { listen = .everything }
+            if !sources.isEmpty {
+                Section("Include tracks, even if muted") {
+                    ForEach(sources) { track in
+                        Toggle(isOn: selectedTrack(track.id)) {
+                            let name = track.streams.isEmpty ? track.name : track.name + " · " + track.streams.joined(separator: ", ")
+                            Label(name, systemImage: track.looksLikeVoice ? "mic" : "waveform")
+                        }
+                        .menuActionDismissBehavior(.disabled)
+                    }
+                }
+            }
+        } label: {
+            field("Listen to", value: label)
+        }
+        .accessibilityLabel("Listen to")
+        .accessibilityValue(label)
+        .accessibilityHint("Automatic favours voice tracks. Explicitly selected tracks include muted audio.")
+        .accessibilityIdentifier("captions.listen")
+    }
+
+    private func listeningLabel(_ sources: [CaptionAudioSource]) -> String {
+        switch listen {
+        case .automatic: return "Automatic"
+        case .everything: return "Full mix"
+        case .tracks(let ids):
+            let chosen = sources.filter { ids.contains($0.id) }
+            guard chosen.count == ids.count else { return "Check tracks" }
+            return chosen.count == 1 ? chosen[0].name : "\(chosen.count) tracks"
+        }
+    }
+
+    private func selectedTrack(_ id: UUID) -> Binding<Bool> {
+        Binding(get: {
+            guard case .tracks(let ids) = listen else { return false }
+            return ids.contains(id)
+        }, set: { selected in
+            var tracks: [UUID] = []
+            if case .tracks(let ids) = listen { tracks = ids.filter { $0 != id } }
+            if selected { tracks.append(id) }
+            listen = tracks.isEmpty ? .automatic : .tracks(tracks)
+        })
+    }
+
     private var guidance: String {
         if trackID != nil {
             return "Update the style and position of all titles on this track. Words, timing and speaker colours stay the same."
@@ -223,7 +274,11 @@ struct AutoCaptionSheet: View {
         if source == .transcript {
             return "Assign speakers in Layout → Transcript. Only transcribed words are included. Each speaker gets a colour." + availability
         }
-        return "Apple may process timeline audio on its servers when on-device speech recognition is unavailable." + availability
+        let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
+        if source == .audio, case .tracks = listen {
+            return "Selected tracks are heard even when muted. " + privacy + availability
+        }
+        return privacy + availability
     }
 
     private func trackName(_ id: UUID?) -> String {
@@ -345,9 +400,17 @@ struct AutoCaptionSheet: View {
         }
         switch source {
         case .audio:
+            if case .tracks(let ids) = listen {
+                let available = Set(model.captionAudioSources.map(\.id))
+                guard !ids.isEmpty && ids.allSatisfy(available.contains) else {
+                    error = "An audio track changed. Choose what to listen to again."
+                    listen = .automatic
+                    return
+                }
+            }
             submitting = true
             Task { @MainActor in
-                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style)
+                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style, listenTo: listen)
                 finish(added)
             }
         case .transcript:
