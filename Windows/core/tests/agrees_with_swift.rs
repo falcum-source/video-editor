@@ -212,6 +212,9 @@ enum Target {
     /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
     /// mask (with its clip).
     Effect(usize, usize), Mask(usize),
+    /// The mixer: a submix; a send (with its track); an effect on a strip (with the strip and the k-th setting of
+    /// its kind: `concrete` sets them all).
+    Submix(usize), Send(usize), MixEffect(usize, usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -276,7 +279,8 @@ fn resolve(project: &Project, target: Target) -> Value {
             }
             return json!(sets.get(i % sets.len().max(1)).cloned().unwrap_or_default());
         }
-        Target::Effect(..) | Target::Mask(_) => unreachable!("set by concrete"),
+        Target::Submix(i) => { let m = project.mix(); m.submixes.get(i % m.submixes.len().max(1)).map(|s| s.id) }
+        Target::Effect(..) | Target::Mask(_) | Target::Send(_) | Target::MixEffect(..) => unreachable!("set by concrete"),
         Target::Clips(bits) => {
             return json!(clips.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, c)| c.id).collect::<Vec<_>>());
         }
@@ -736,7 +740,74 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(37) {
+    match rng.below(43) {
+        // The mixer's routing: submixes and where tracks and submixes go.
+        37 | 40 => {
+            let sub = |rng: &mut Rng| ("submixID", Target::Submix(rng.below(4)));
+            let output = |rng: &mut Rng, v: &mut Vec<(&'static str, Target)>| if rng.chance(70) { v.push(("output", Target::Submix(rng.below(4)))) };
+            match rng.below(10) {
+                0 | 1 => {
+                    let mut request = json!({"op": "addSubmix"});
+                    if rng.chance(50) { request["name"] = json!(rng.pick(&["", "  ", "Music", "Submix 1", "Submix 2"])); }
+                    (request, vec![])
+                }
+                2 => (json!({"op": "removeSubmix"}), vec![sub(rng)]),
+                3 => (json!({"op": "renameSubmix", "name": rng.pick(&["", " FX ", "Voices"])}), vec![sub(rng)]),
+                4 => (json!({"op": "moveSubmix", "index": rng.below(5) as i64 - 1}), vec![sub(rng)]),
+                5 => match rng.below(4) {
+                    0 => (json!({"op": "setSubmixVolume", "volume": rng.unit() * 5.0 - 0.5}), vec![sub(rng)]),
+                    1 => (json!({"op": "setSubmixPan", "pan": rng.unit() * 3.0 - 1.5}), vec![sub(rng)]),
+                    2 => (json!({"op": "setSubmixMuted", "muted": rng.chance(50)}), vec![sub(rng)]),
+                    _ => (json!({"op": "setSubmixSolo", "solo": rng.chance(60), "exclusive": rng.chance(30)}), vec![sub(rng)]),
+                },
+                6 | 7 => { let mut v = vec![sub(rng)]; output(rng, &mut v); (json!({"op": "setSubmixOutput"}), v) }
+                _ => { let mut v = vec![("trackID", Target::Track(rng.below(8)))]; output(rng, &mut v); (json!({"op": "setTrackOutput"}), v) }
+            }
+        }
+        // Sends.
+        38 | 41 => match rng.below(5) {
+            0 | 1 => {
+                let mut request = json!({"op": "addSend"});
+                if rng.chance(50) { request["level"] = json!(rng.unit() * 5.0 - 0.5); }
+                if rng.chance(50) { request["preFader"] = json!(rng.chance(50)); }
+                (request, vec![("trackID", Target::Track(rng.below(8))), ("submixID", Target::Submix(rng.below(4)))])
+            }
+            2 => (json!({"op": "removeSend"}), vec![("send", Target::Send(rng.below(6)))]),
+            3 => (json!({"op": "setSendLevel", "level": rng.unit() * 5.0 - 0.5}), vec![("send", Target::Send(rng.below(6)))]),
+            _ => (json!({"op": "setSendPreFader", "preFader": rng.chance(50)}), vec![("send", Target::Send(rng.below(6)))]),
+        },
+        // Effects on the mixer's strips.
+        39 | 42 => {
+            let effect = vec![("mixEffect", Target::MixEffect(rng.below(10), rng.below(6)))];
+            let time = json!(rng.time(30));
+            match rng.below(10) {
+                0 | 1 => {
+                    let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["nope"]).collect();
+                    let mut request = json!({"op": "addMixEffect", "effectKind": rng.pick(&kinds)});
+                    let targets = match rng.below(3) {
+                        0 => { request["strip"] = json!("master"); vec![] }
+                        1 => { request["strip"] = json!("track"); vec![("trackID", Target::Track(rng.below(8)))] }
+                        _ => { request["strip"] = json!("submix"); vec![("submixID", Target::Submix(rng.below(4)))] }
+                    };
+                    (request, targets)
+                }
+                2 => (json!({"op": "removeMixEffect"}), effect),
+                3 => (json!({"op": "moveMixEffect", "index": rng.below(4) as i64 - 1}), effect),
+                4 => (json!({"op": "setMixEffectEnabled", "enabled": rng.chance(50)}), effect),
+                5 | 6 => {
+                    let mut request = json!({"op": "setMixEffectParameter", "value": rng.unit() * 200.0 - 100.0});
+                    if rng.chance(60) { request["time"] = time; }
+                    (request, effect)
+                }
+                7 => (json!({"op": "setMixEffectKeyframing", "on": rng.chance(60), "time": time}), effect),
+                8 => match rng.below(3) {
+                    0 => (json!({"op": "setMixEffectKeyframeEasing", "easing": easing(rng), "time": time}), effect),
+                    1 => (json!({"op": "removeMixEffectKeyframe", "time": time}), effect),
+                    _ => (json!({"op": "setMixVoiceMic", "voiceMic": rng.pick(&["general", "headset", "deskMic", "laptop", "phone"])}), effect),
+                },
+                _ => (json!({"op": "setTrackSolo", "solo": rng.chance(60), "exclusive": rng.chance(50)}), vec![("trackID", Target::Track(rng.below(8)))]),
+            }
+        }
         // Replace with clip.
         30 => {
             let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
@@ -948,6 +1019,51 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
                     request["key"] = json!("radius");
                 }
             }
+        } else if key == "send" {
+            let Target::Send(i) = target else { unreachable!() };
+            let m = project.mix();
+            let sends: Vec<(Id, Id)> = m.tracks.iter().flat_map(|t| t.sends.iter().map(move |s| (t.track_id, s.id))).collect();
+            // With no send yet, mostly make one, so that the edits of sends meet some.
+            if sends.is_empty() && !m.submixes.is_empty() && i % 4 != 0 {
+                request = json!({"op": "addSend", "trackID": resolve(project, Target::Track(i)), "submixID": m.submixes[0].id});
+                break;
+            }
+            let (track, send) = sends.get(i % sends.len().max(1)).map(|&(t, s)| (json!(t), json!(s)))
+                .unwrap_or_else(|| (resolve(project, Target::Track(i)), json!("00000000-0000-0000-0000-000000000000")));
+            request["trackID"] = track;
+            request["sendID"] = send;
+        } else if key == "mixEffect" {
+            // The i-th effect on any strip (master, then submixes, then tracks), and the k-th setting of its kind.
+            let Target::MixEffect(i, k) = target else { unreachable!() };
+            let m = project.mix();
+            let mut effects: Vec<(Value, &editor_core::audio_effects::AudioEffect)> =
+                m.master_effects.iter().map(|e| (json!({"strip": "master"}), e)).collect();
+            for sub in &m.submixes { effects.extend(sub.effects.iter().map(|e| (json!({"strip": "submix", "submixID": sub.id}), e))); }
+            for t in &m.tracks { effects.extend(t.effects.iter().map(|e| (json!({"strip": "track", "trackID": t.track_id}), e))); }
+            match effects.get(i % effects.len().max(1)) {
+                Some((strip, e)) => {
+                    for (k, v) in strip.as_object().unwrap() { request[k] = v.clone(); }
+                    request["effectID"] = json!(e.id);
+                    let params = e.info().map(|k| k.params).unwrap_or(&[]);
+                    if request.get("key").is_none() {
+                        request["key"] = json!(params.get(k % params.len().max(1)).map_or("amount", |p| p.key));
+                    }
+                }
+                // With no effect yet, mostly add one, so that the edits of strip effects meet some.
+                None if i % 4 != 0 => {
+                    let kinds = &editor_core::audio_effects::AUDIO_EFFECTS;
+                    request = json!({"op": "addMixEffect", "strip": "master", "effectKind": kinds[k * 3 % kinds.len()].raw});
+                }
+                None => {
+                    request["strip"] = json!("master");
+                    request["effectID"] = json!("00000000-0000-0000-0000-000000000000");
+                    request["key"] = json!("amount");
+                }
+            }
+        } else if matches!(target, Target::Submix(i) if i % 4 != 0) && project.mix().submixes.is_empty() {
+            // With no submix yet, mostly make one, so that the edits of submixes meet some.
+            request = json!({"op": "addSubmix"});
+            break;
         } else if key == "mask" {
             let Target::Mask(i) = target else { unreachable!() };
             let masks: Vec<(&Clip, Mask)> = project.tracks.iter().flat_map(|t| &t.clips)
@@ -1010,6 +1126,11 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                 2 if rng.chance(60) => (json!({"op": "insertTitle", "time": rng.time(20), "title": title_content(&mut rng)}),
                                         vec![("trackID", Target::VideoTrack(0))]),
                 3 if rng.chance(60) => (json!({"op": "addEffect", "effectKind": "glow"}), vec![("clipID", Target::Clip(0))]),
+                // And a submix, a send to it and an effect on a track's strip, for the mixer's edits.
+                4 if rng.chance(40) => (json!({"op": "addSubmix"}), vec![]),
+                5 if rng.chance(40) => (json!({"op": "addSend"}), vec![("trackID", Target::Track(0)), ("submixID", Target::Submix(0))]),
+                6 if rng.chance(40) => (json!({"op": "addMixEffect", "strip": "track", "effectKind": rng.pick(&["compressor", "enhanceVoice"])}),
+                                        vec![("trackID", Target::Track(1))]),
                 _ => random_request(&mut rng, dragging),
             };
             let rust_request = concrete(&template, &targets, &on(rust.project(), rust_open));

@@ -108,6 +108,17 @@ struct Request {
     attributes: Option<crate::ClipAttributes>,
     streams: Option<crate::audio_streams::AudioStreamLayout>,
     audio_stream: Option<i64>,
+    // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
+    // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`), a microphone.
+    #[serde(rename = "submixID")]
+    submix_id: Option<Id>,
+    output: Option<Id>,
+    #[serde(rename = "sendID")]
+    send_id: Option<Id>,
+    level: Option<f64>,
+    pre_fader: Option<bool>,
+    strip: Option<String>,
+    voice_mic: Option<String>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -154,6 +165,17 @@ const MISSING: &str = "A value the request needs is missing.";
 
 fn need<T>(v: Option<T>) -> Result<T, String> { v.ok_or_else(|| MISSING.to_string()) }
 fn edit<T>(r: Result<T, EditError>) -> Result<T, String> { r.map_err(|e| e.to_string()) }
+
+/// The mixer strip a request names.
+fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
+    use crate::mix::MixStrip;
+    match r.strip.as_deref() {
+        Some("master") => Ok(MixStrip::Master),
+        Some("track") => Ok(MixStrip::Track(need(r.track_id)?)),
+        Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
+        _ => Err(MISSING.to_string()),
+    }
+}
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
 fn view(h: &History, open: Option<Id>) -> Project {
@@ -813,6 +835,103 @@ impl Session {
                 let c = need(r.clip_id)?;
                 let clips = edit(perform(h, open, "Separate audio tracks", |p| p.separate_audio_streams(c)))?;
                 out["clipIDs"] = json!(clips.iter().map(|c| c.id).collect::<Vec<_>>());
+            }
+            // Submixes, sends and strip effects (mix.rs).
+            "addSubmix" => {
+                let name = r.name.clone();
+                out["itemID"] = json!(edit(perform(h, open, "Add submix", |p| Ok(p.add_submix(name.as_deref()).id)))?);
+            }
+            "removeSubmix" => { let id = need(r.submix_id)?; edit(perform(h, open, "Remove submix", |p| p.remove_submix(id)))?; }
+            "renameSubmix" => {
+                let (id, name) = (need(r.submix_id)?, need(r.name.clone())?);
+                edit(perform(h, open, "Rename submix", |p| p.rename_submix(id, &name)))?;
+            }
+            "moveSubmix" => {
+                let (id, index) = (need(r.submix_id)?, need(r.index)?);
+                edit(perform(h, open, "Move submix", |p| p.move_submix(id, index)))?;
+            }
+            "setSubmixVolume" => {
+                let (id, v) = (need(r.submix_id)?, need(r.volume)?);
+                edit(perform(h, open, "Submix volume", |p| p.set_submix_volume(id, v)))?;
+            }
+            "setSubmixPan" => {
+                let (id, v) = (need(r.submix_id)?, need(r.pan)?);
+                edit(perform(h, open, "Submix pan", |p| p.set_submix_pan(id, v)))?;
+            }
+            "setSubmixMuted" => {
+                let (id, m) = (need(r.submix_id)?, need(r.muted)?);
+                edit(perform(h, open, if m { "Mute submix" } else { "Unmute submix" }, |p| p.set_submix_muted(id, m)))?;
+            }
+            "setSubmixSolo" => {
+                let (id, solo, exclusive) = (need(r.submix_id)?, need(r.solo)?, r.exclusive.unwrap_or(false));
+                edit(perform(h, open, if solo { "Solo submix" } else { "Unsolo submix" }, |p| p.set_submix_solo(id, solo, exclusive)))?;
+            }
+            "setSubmixOutput" => {
+                let (id, o) = (need(r.submix_id)?, r.output);
+                edit(perform(h, open, "Submix output", |p| p.set_submix_output(id, o)))?;
+            }
+            "setTrackOutput" => {
+                let (id, o) = (need(r.track_id)?, r.output);
+                edit(perform(h, open, "Track output", |p| p.set_track_output(id, o)))?;
+            }
+            "addSend" => {
+                let (t, s) = (need(r.track_id)?, need(r.submix_id)?);
+                let (level, pre) = (r.level.unwrap_or(1.0), r.pre_fader.unwrap_or(false));
+                out["itemID"] = json!(edit(perform(h, open, "Add send", |p| p.add_send(t, s, level, pre)))?.id);
+            }
+            "removeSend" => {
+                let (s, t) = (need(r.send_id)?, need(r.track_id)?);
+                edit(perform(h, open, "Remove send", |p| p.remove_send(s, t)))?;
+            }
+            "setSendLevel" => {
+                let (s, t, l) = (need(r.send_id)?, need(r.track_id)?, need(r.level)?);
+                edit(perform(h, open, "Send level", |p| p.set_send_level(s, t, l)))?;
+            }
+            "setSendPreFader" => {
+                let (s, t, pre) = (need(r.send_id)?, need(r.track_id)?, need(r.pre_fader)?);
+                edit(perform(h, open, "Send pre-fader", |p| p.set_send_pre_fader(s, t, pre)))?;
+            }
+            "addMixEffect" => {
+                let (strip, kind) = (mix_strip(&r)?, need(r.effect_kind.clone())?);
+                if crate::audio_effects::audio_effect_kind(&kind).is_none() { return Err(EditError::OutOfRange.to_string()); }
+                out["effectID"] = json!(edit(perform(h, open, "Add mix effect", |p| p.add_mix_effect(&kind, strip)))?.id);
+            }
+            "removeMixEffect" => {
+                let (strip, e) = (mix_strip(&r)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove mix effect", |p| p.remove_mix_effect(e, strip)))?;
+            }
+            "moveMixEffect" => {
+                let (strip, e, index) = (mix_strip(&r)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move mix effect", |p| p.move_mix_effect(e, strip, index)))?;
+            }
+            "setMixEffectEnabled" => {
+                let (strip, e, on) = (mix_strip(&r)?, need(r.effect_id)?, need(r.enabled)?);
+                let name = if on { "Turn on mix effect" } else { "Turn off mix effect" };
+                edit(perform(h, open, name, |p| p.set_mix_effect_enabled(e, strip, on)))?;
+            }
+            "setMixEffectParameter" => {
+                let (strip, e, key, v) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.value)?);
+                let time = r.time;
+                edit(perform(h, open, "Mix effect setting", |p| p.set_mix_effect_parameter(&key, e, strip, v, time)))?;
+            }
+            "setMixEffectKeyframing" => {
+                let (strip, e, key) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?);
+                let (on, time) = (need(r.on)?, need(r.time)?);
+                let name = if on { "Animate mix effect" } else { "Stop animating mix effect" };
+                edit(perform(h, open, name, |p| p.set_mix_effect_keyframing(on, &key, e, strip, time)))?;
+            }
+            "setMixEffectKeyframeEasing" => {
+                let (strip, e, key) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?);
+                let (easing, time) = (need(r.easing)?, need(r.time)?);
+                edit(perform(h, open, "Mix keyframe easing", |p| p.set_mix_effect_keyframe_easing(easing, &key, e, strip, time)))?;
+            }
+            "removeMixEffectKeyframe" => {
+                let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
+                edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
+            }
+            "setMixVoiceMic" => {
+                let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
+                edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
             }
             "addTemplate" => {
                 let (template, time) = (need(r.template)?, need(r.time)?);

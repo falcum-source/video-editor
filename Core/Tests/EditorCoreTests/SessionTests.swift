@@ -591,6 +591,28 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try undoName(), "Add lower third")
     }
 
+    func testSubmixesSendsAndStripEffects() throws {
+        try ok(["op": "new"])
+        let a1 = session.project.audioTracks[0].id.uuidString
+        let bus = try XCTUnwrap(try ok(["op": "addSubmix"])["itemID"] as? String)
+        XCTAssertEqual(session.project.mix.submixes.first?.name, "Submix 1")
+        try ok(["op": "setTrackOutput", "trackID": a1, "output": bus])
+        try ok(["op": "setSubmixVolume", "submixID": bus, "volume": 9])
+        XCTAssertEqual(session.project.mix.submixes[0].volume, 4, "kept in range")
+        XCTAssertEqual(try send(["op": "setSubmixOutput", "submixID": bus, "output": bus])["ok"] as? Bool, false,
+                       "a submix can't go into itself")
+        let send = try XCTUnwrap(try ok(["op": "addSend", "trackID": a1, "submixID": bus, "level": 0.5])["itemID"] as? String)
+        try ok(["op": "setSendPreFader", "sendID": send, "trackID": a1, "preFader": true])
+        XCTAssertEqual(session.project.trackMix(UUID(uuidString: a1)!).sends.first?.preFader, true)
+        let effect = try XCTUnwrap(try ok(["op": "addMixEffect", "strip": "submix", "submixID": bus,
+                                           "effectKind": "enhanceVoice"])["effectID"] as? String)
+        try ok(["op": "setMixVoiceMic", "strip": "submix", "submixID": bus, "effectID": effect, "voiceMic": "headset"])
+        XCTAssertEqual(session.project.mix.submixes[0].effects.first?.voiceMic, .headset)
+        XCTAssertEqual(try undoName(), "Microphone")
+        try ok(["op": "removeSubmix", "submixID": bus])
+        XCTAssertTrue(session.project.mix.isEmpty, "the track's routing and send go with it")
+    }
+
     func testReplaceClipAndAttributes() throws {
         try ok(["op": "new"])
         try ok(["op": "addMedia", "media": [video(seconds: 4), video(seconds: 8)], "time": 0])

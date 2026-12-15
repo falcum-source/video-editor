@@ -165,6 +165,16 @@ public final class EditorSession {
         /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
         var streams: AudioStreamLayout?
         var audioStream: Int?
+        /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
+        /// level and pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`) and
+        /// an "Enhance voice" microphone.
+        var submixID: UUID?
+        var output: UUID?
+        var sendID: UUID?
+        var level: Double?
+        var preFader: Bool?
+        var strip: String?
+        var voiceMic: VoiceMic?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -794,6 +804,87 @@ public final class EditorSession {
             let id = try need(r.clipID)
             out.clipIDs = try perform("Separate audio tracks") { try $0.separateAudioStreams(id).map(\.id) }
 
+        // MARK: Submixes, sends and strip effects (MixRouting.swift)
+        case "addSubmix":
+            out.itemID = try perform("Add submix") { $0.addSubmix(name: r.name).id }
+        case "removeSubmix":
+            let id = try need(r.submixID)
+            try perform("Remove submix") { try $0.removeSubmix(id) }
+        case "renameSubmix":
+            let id = try need(r.submixID), name = try need(r.name)
+            try perform("Rename submix") { try $0.renameSubmix(id, to: name) }
+        case "moveSubmix":
+            let id = try need(r.submixID), index = try need(r.index)
+            try perform("Move submix") { try $0.moveSubmix(id, to: index) }
+        case "setSubmixVolume":
+            let id = try need(r.submixID), volume = try need(r.volume)
+            try perform("Submix volume") { try $0.setSubmixVolume(id, to: volume) }
+        case "setSubmixPan":
+            let id = try need(r.submixID), pan = try need(r.pan)
+            try perform("Submix pan") { try $0.setSubmixPan(id, to: pan) }
+        case "setSubmixMuted":
+            let id = try need(r.submixID), muted = try need(r.muted)
+            try perform(muted ? "Mute submix" : "Unmute submix") { try $0.setSubmixMuted(id, muted) }
+        case "setSubmixSolo":
+            let id = try need(r.submixID), solo = try need(r.solo)
+            try perform(solo ? "Solo submix" : "Unsolo submix") { try $0.setSubmixSolo(id, solo, exclusive: r.exclusive ?? false) }
+        case "setSubmixOutput":
+            let id = try need(r.submixID)
+            try perform("Submix output") { try $0.setSubmixOutput(id, to: r.output) }
+        case "setTrackOutput":
+            let id = try need(r.trackID)
+            try perform("Track output") { try $0.setTrackOutput(id, to: r.output) }
+        case "addSend":
+            let track = try need(r.trackID), submix = try need(r.submixID)
+            out.itemID = try perform("Add send") {
+                try $0.addSend(from: track, to: submix, level: r.level ?? 1, preFader: r.preFader ?? false).id
+            }
+        case "removeSend":
+            let send = try need(r.sendID), track = try need(r.trackID)
+            try perform("Remove send") { try $0.removeSend(send, from: track) }
+        case "setSendLevel":
+            let send = try need(r.sendID), track = try need(r.trackID), level = try need(r.level)
+            try perform("Send level") { try $0.setSendLevel(send, of: track, to: level) }
+        case "setSendPreFader":
+            let send = try need(r.sendID), track = try need(r.trackID), pre = try need(r.preFader)
+            try perform("Send pre-fader") { try $0.setSendPreFader(send, of: track, pre) }
+        case "addMixEffect":
+            let strip = try mixStrip(r)
+            guard let kind = AudioEffectKind(rawValue: try need(r.effectKind)) else { throw EditError.outOfRange }
+            out.effectID = try perform("Add mix effect") { try $0.addMixEffect(kind, to: strip).id }
+        case "removeMixEffect":
+            let strip = try mixStrip(r), effect = try need(r.effectID)
+            try perform("Remove mix effect") { try $0.removeMixEffect(effect, from: strip) }
+        case "moveMixEffect":
+            let strip = try mixStrip(r), effect = try need(r.effectID), index = try need(r.index)
+            try perform("Move mix effect") { try $0.moveMixEffect(effect, in: strip, to: index) }
+        case "setMixEffectEnabled":
+            let strip = try mixStrip(r), effect = try need(r.effectID), on = try need(r.enabled)
+            try perform(on ? "Turn on mix effect" : "Turn off mix effect") { try $0.setMixEffectEnabled(effect, in: strip, on) }
+        case "setMixEffectParameter":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
+            try perform("Mix effect setting") {
+                try $0.setMixEffectParameter(key, of: effect, in: strip, to: value, at: r.time)
+            }
+        case "setMixEffectKeyframing":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key)
+            let on = try need(r.on), time = try need(r.time)
+            try perform(on ? "Animate mix effect" : "Stop animating mix effect") {
+                try $0.setMixEffectKeyframing(on, parameter: key, of: effect, in: strip, at: time)
+            }
+        case "setMixEffectKeyframeEasing":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key)
+            let easing = try need(r.easing), time = try need(r.time)
+            try perform("Mix keyframe easing") {
+                try $0.setMixEffectKeyframeEasing(easing, parameter: key, of: effect, in: strip, at: time)
+            }
+        case "removeMixEffectKeyframe":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
+            try perform("Remove mix keyframe") { try $0.removeMixEffectKeyframe(parameter: key, of: effect, in: strip, at: time) }
+        case "setMixVoiceMic":
+            let strip = try mixStrip(r), effect = try need(r.effectID), mic = try need(r.voiceMic)
+            try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
+
         case "addTemplate":
             let template = try need(r.template), time = try need(r.time)
             out.clipIDs = try perform("Add \(template.title.lowercased())") {
@@ -901,6 +992,16 @@ public final class EditorSession {
     private func need<T>(_ value: T?) throws -> T {
         guard let value else { throw Unknown.missing }
         return value
+    }
+
+    /// The mixer strip a request names.
+    private func mixStrip(_ r: Request) throws -> MixStrip {
+        switch r.strip {
+        case "master": return .master
+        case "track": return .track(try need(r.trackID))
+        case "submix": return .submix(try need(r.submixID))
+        default: throw Unknown.missing
+        }
     }
 
     private func clipProperty(_ name: String?) throws -> ClipProperty {

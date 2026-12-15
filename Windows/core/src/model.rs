@@ -468,6 +468,10 @@ pub struct Project {
     /// while there is none. Read and change it through `panel()` and `set_panel`.
     #[serde(rename = "panel", skip_serializing_if = "Option::is_none", default)]
     pub panel_store: Option<crate::bins::ProjectPanel>,
+    /// Submixes, sends and the strips' effects (mix.rs); None, and not saved, while nothing is set. Read and
+    /// change it through `mix()` and `set_mix`.
+    #[serde(rename = "mix", skip_serializing_if = "Option::is_none", default)]
+    pub mix_store: Option<crate::mix::MixRouting>,
     /// Set (and never saved) on a project made by `focused`: `tracks` are then this nested sequence's tracks.
     #[serde(skip)]
     pub focused_sequence: Option<Id>,
@@ -483,7 +487,7 @@ impl Project {
         Project {
             format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
             media: vec![], markers: vec![], in_point: None, out_point: None, source_marks: vec![], nested: vec![],
-            master_volume: 1.0, focused_sequence: None, panel_store: None, extra: Default::default(),
+            master_volume: 1.0, focused_sequence: None, panel_store: None, mix_store: None, extra: Default::default(),
             tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
         }
     }

@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod attributes;
+pub mod audio_effects;
 pub mod audio_streams;
 pub mod audio_sync;
 pub mod beats;
@@ -26,6 +27,7 @@ pub mod keyframes;
 pub mod layouts;
 pub mod marks;
 pub mod masks;
+pub mod mix;
 pub mod mixer;
 pub mod model;
 pub mod multicam;
