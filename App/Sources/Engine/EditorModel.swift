@@ -1,0 +1,433 @@
+import Combine
+import EditorCore
+import Foundation
+import PhotosUI
+import SwiftUI
+
+/// One open project: what the screens read and the only thing they call. Used from the main thread.
+final class EditorModel: ObservableObject {
+    let store: ProjectStore
+    let library: MediaLibrary
+    let player: PlayerEngine
+    let exporter: Exporter
+    let thumbnails: ThumbnailCache
+
+    @Published private(set) var history: History
+    /// The selected clip, if any.
+    @Published var selection: UUID? = nil
+    /// False until the project's media is open and the timeline can play.
+    @Published private(set) var isOpen = false
+    @Published private(set) var isImporting = false
+    /// Something to tell the user (an import that failed…). The interface shows it and sets it back to nil.
+    @Published var message: String? = nil
+
+    var project: Project { history.project }
+    var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
+    var undoName: String? { history.undoName }
+    var redoName: String? { history.redoName }
+
+    /// Why an export didn't start.
+    enum Failure: LocalizedError {
+        case nothingToExport, alreadyExporting
+
+        var errorDescription: String? {
+            switch self {
+            case .nothingToExport: return "There is nothing on the timeline to export."
+            case .alreadyExporting: return "An export is already going on."
+            }
+        }
+    }
+
+    /// The black video the timeline builder puts under everything; made in `open()`.
+    private var filler: MediaLibrary.Loaded?
+    /// The opening that is going on or done: a second `open()` waits for it instead of starting over.
+    private var opening: Task<Void, Never>?
+    /// The project as it was when the drag that is going on began; nil outside a drag.
+    private var dragStart: Project?
+    /// The project the player's timeline was last built from, and the project as it is on disk. After a change,
+    /// only what is out of date is done again.
+    private var shown: Project?
+    private var saved: Project?
+    private var pendingSave: DispatchWorkItem?
+    private var exporting = false
+    /// How many imports are going on (one from the photo picker and one from the Files app can overlap).
+    private var imports = 0 {
+        didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
+    }
+
+    init(project: Project, store: ProjectStore = .shared) {
+        self.store = store
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        self.library = library
+        player = PlayerEngine()
+        exporter = Exporter()
+        thumbnails = ThumbnailCache(library: library)
+        history = History(project)
+        // A project the store doesn't have yet counts as not saved: the first save writes it.
+        saved = store.projects.first { $0.id == project.id }
+    }
+
+    /// Opens the project's media and gives the player its timeline. Safe to call twice: a later call waits for the
+    /// first one.
+    @MainActor
+    func open() async {
+        let task: Task<Void, Never>
+        if let opening {
+            task = opening
+        } else {
+            // A task of its own: the caller's can be cancelled half-way (its screen went away), which would leave
+            // files half-opened for good, and the same model can be shown again later.
+            task = Task { @MainActor in await self.openMedia() }
+            opening = task
+        }
+        await task.value
+    }
+
+    /// Pauses and saves now.
+    func close() {
+        // A drag that never ended (its screen went away under the finger) didn't happen.
+        cancelDrag()
+        player.pause()
+        saveNow()
+    }
+
+    // MARK: Edits
+
+    /// One edit as one undo step. False (and nothing changes) if the edit isn't possible.
+    @discardableResult
+    func edit(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
+        var next = history
+        do {
+            try next.perform(name, change)
+        } catch {
+            return false
+        }
+        // An edit that leaves everything as it was is no undo step, and nobody needs to hear of it.
+        guard next.project != history.project else { return true }
+        history = next
+        projectChanged()
+        return true
+    }
+
+    /// From here to `endDrag` or `cancelDrag`, edits change the project (the timeline follows the finger) but the
+    /// player keeps its timeline and nothing is saved.
+    func beginDrag() {
+        guard dragStart == nil else { return }
+        dragStart = project
+        history.beginDrag()
+        // What was waiting to be saved is saved after the drag.
+        cancelSave()
+    }
+
+    /// Everything since `beginDrag` becomes one undo step.
+    func endDrag(_ name: String) {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        history.endDrag(name)
+        projectChanged()
+    }
+
+    /// Puts everything back as it was at `beginDrag`.
+    func cancelDrag() {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        history.cancelDrag()
+        projectChanged()
+    }
+
+    func undo() {
+        guard history.canUndo || dragStart != nil else { return }
+        // The history gives up a drag that is going on before it steps back.
+        dragStart = nil
+        history.undo()
+        projectChanged()
+    }
+
+    func redo() {
+        guard history.canRedo || dragStart != nil else { return }
+        dragStart = nil
+        history.redo()
+        projectChanged()
+    }
+
+    // MARK: Ready-made edits, one undo step each
+
+    @MainActor
+    func importPicked(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        // A task of its own, so that an import always runs to its end: stopped half-way (the caller's task
+        // cancelled) it would report files as unreadable that are fine.
+        await Task { @MainActor in await self.runImport(picked: items) }.value
+    }
+
+    /// From the Files app: security-scoped access handled here.
+    @MainActor
+    func importFiles(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
+        await Task { @MainActor in await self.runImport(files: urls) }.value
+    }
+
+    /// A media item of the project, onto the timeline at the playhead.
+    func place(_ mediaID: UUID) {
+        guard let item = project.mediaItem(mediaID) else { return }
+        guard let track = EditorModel.track(for: item.kind, in: project) else {
+            message = EditorModel.lockedMessage(item.kind)
+            return
+        }
+        let time = player.time
+        edit("Add clip") { _ = try $0.insert(media: mediaID, inTrack: track, at: time) }
+    }
+
+    /// The selected clip if the playhead is in it, else every clip under it.
+    func splitAtPlayhead() {
+        let cut = project.settings.frameRate.snap(player.time)
+        if let clip = selectedClip, cut > clip.start, cut < clip.end {
+            edit("Split") { _ = try $0.split(clip.id, at: cut) }
+        } else {
+            edit("Split") { $0.splitAll(at: cut) }
+        }
+    }
+
+    func deleteSelection(ripple: Bool = false) {
+        guard let id = selection else { return }
+        edit(ripple ? "Ripple delete" : "Delete") { try $0.remove(id, ripple: ripple) }
+    }
+
+    func addTrack(_ kind: TrackKind) {
+        edit(kind == .video ? "Add video track" : "Add audio track") { _ = $0.addTrack(kind) }
+    }
+
+    /// The selected clip.
+    func setSpeed(_ speed: Double) {
+        guard let id = selection, speed.isFinite else { return }
+        edit("Change speed") { _ = try $0.setSpeed(id, speed) }
+    }
+
+    /// Volume, opacity, transform… of the selected clip.
+    func adjustSelection(_ name: String, _ change: (inout Clip) -> Void) {
+        guard let id = selection else { return }
+        edit(name) { project in
+            try project.adjust(id, change)
+            // A value that is no number (a gesture that divided by a width of zero…) can't be drawn and can't be
+            // written to the project file: the change is refused.
+            guard let clip = project.clip(id), EditorModel.isDrawable(clip) else { throw EditError.outOfRange }
+        }
+    }
+
+    /// Renders the timeline to a temporary .mp4 named after the project and gives its place.
+    @MainActor
+    func export(quality: Exporter.Quality = .h264) async throws -> URL {
+        guard !exporting else { throw Failure.alreadyExporting }
+        exporting = true
+        defer { exporting = false }
+        // The media must be open, or the file would come out black and silent.
+        await open()
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
+            throw Failure.nothingToExport
+        }
+        // The preview doesn't keep playing (and decoding the same files) under the export.
+        player.pause()
+        let url = try EditorModel.exportURL(for: project.name)
+        try await exporter.export(built, to: url, quality: quality)
+        return url
+    }
+
+    // MARK: Opening and importing
+
+    @MainActor
+    private func openMedia() async {
+        await library.open(project.media)
+        filler = await SampleMedia.filler()
+        isOpen = true
+        projectChanged()
+    }
+
+    @MainActor
+    private func runImport(picked items: [PhotosPickerItem]) async {
+        imports += 1
+        defer { imports -= 1 }
+        var added: [MediaItem] = []
+        for item in items {
+            // The picker's file is gone the moment this returns: PickedFile is a copy of it.
+            guard let file = try? await item.loadTransferable(type: PickedFile.self) else {
+                message = "Couldn't open one of the chosen items."
+                continue
+            }
+            if let media = await importOne(at: file.url) { added.append(media) }
+            file.remove()
+        }
+        await add(added)
+    }
+
+    @MainActor
+    private func runImport(files urls: [URL]) async {
+        imports += 1
+        defer { imports -= 1 }
+        var added: [MediaItem] = []
+        for url in urls {
+            // A file from outside the app (the Files app, another app's folder) can only be read between these two
+            // calls. False: it needs no such permission (a file of the app's own).
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let media = await importOne(at: url) { added.append(media) }
+        }
+        await add(added)
+    }
+
+    /// Copies one file into the project's media folder. nil, and a message for the user, if that fails.
+    @MainActor
+    private func importOne(at url: URL) async -> MediaItem? {
+        do {
+            return try await library.importFile(at: url)
+        } catch {
+            let name = url.lastPathComponent
+            message = EditorModel.isOutOfSpace(error) ? "Couldn't add \(name): the storage is full."
+                : "Couldn't open \(name)."
+            return nil
+        }
+    }
+
+    /// Puts newly imported media in the project and on the timeline, as one undo step.
+    @MainActor
+    private func add(_ items: [MediaItem]) async {
+        guard !items.isEmpty else { return }
+        // Opened before the step is made: the player gets its new timeline the moment the project changes.
+        await library.open(items)
+        let playhead = player.time
+        var locked: MediaKind?
+        edit("Add media") { project in
+            project.media.append(contentsOf: items)
+            // Per track, where the clip that was placed last ends.
+            var ends: [UUID: Time] = [:]
+            for item in items {
+                guard let trackID = EditorModel.track(for: item.kind, in: project) else {
+                    locked = item.kind
+                    continue
+                }
+                // The first one as near to the playhead as there is room; each next one after the one before
+                // it, in the order they were chosen, skipping what is in the way.
+                var start = playhead
+                if let end = ends[trackID], let track = project.track(trackID) {
+                    let length = EditorModel.length(of: item, in: project)
+                    start = EditorModel.freeStart(on: track, from: end, length: length)
+                }
+                if let clip = try? project.insert(media: item.id, inTrack: trackID, at: start) {
+                    ends[trackID] = clip.end
+                }
+            }
+        }
+        // The files are in the project all the same; they just couldn't go on the timeline.
+        if let locked { message = EditorModel.lockedMessage(locked) }
+    }
+
+    // MARK: After a change
+
+    /// Brings the selection, the player and the saved file in line with the project. Called after every change;
+    /// does nothing during a drag, whose end calls it again.
+    private func projectChanged() {
+        guard dragStart == nil else { return }
+        if let id = selection, project.clip(id) == nil { selection = nil }
+        if isOpen, shown != project {
+            shown = project
+            player.load(CompositionBuilder.build(project, library: library, filler: filler))
+        }
+        if saved != project { scheduleSave() } else { cancelSave() }
+    }
+
+    /// Saves half a second from now, unless another change comes first and puts it off again.
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        // The work keeps hold of the model on purpose: a change made just before the screen goes away is still
+        // saved.
+        let work = DispatchWorkItem { self.saveNow() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func cancelSave() {
+        pendingSave?.cancel()
+        pendingSave = nil
+    }
+
+    private func saveNow() {
+        cancelSave()
+        // Never the half-moved state of a drag: the end of the drag saves.
+        guard dragStart == nil, saved != project else { return }
+        do {
+            try store.save(project)
+            saved = project
+        } catch {
+            message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
+                : "Couldn't save the project."
+        }
+    }
+
+    // MARK: Helpers
+
+    /// Where new media goes: a video or picture on the lowest video track that isn't locked, a sound on the first
+    /// audio track that isn't.
+    private static func track(for kind: MediaKind, in project: Project) -> UUID? {
+        let tracks = kind == .audio ? project.audioTracks : project.videoTracks
+        return tracks.first(where: { !$0.locked })?.id
+    }
+
+    private static func lockedMessage(_ kind: MediaKind) -> String {
+        kind == .audio ? "Every audio track is locked." : "Every video track is locked."
+    }
+
+    /// The length a media item gets when it is first placed on the timeline (as `Project.insert` gives it).
+    private static func length(of item: MediaItem, in project: Project) -> Time {
+        let rate = project.settings.frameRate
+        return max(rate.frame, rate.floor(item.kind == .image ? Project.stillDuration : item.duration))
+    }
+
+    /// The first place at or after `time` where a clip of this length fits on the track.
+    private static func freeStart(on track: Track, from time: Time, length: Time) -> Time {
+        var start = time
+        for clip in track.clips where clip.end > start {
+            if clip.start - start >= length { break }
+            start = clip.end
+        }
+        return start
+    }
+
+    private static func isDrawable(_ clip: Clip) -> Bool {
+        let t = clip.transform
+        return clip.volume.isFinite && clip.opacity.isFinite
+            && t.x.isFinite && t.y.isFinite && t.scale.isFinite && t.rotation.isFinite
+    }
+
+    private static func isOutOfSpace(_ error: Error) -> Bool {
+        (error as? CocoaError)?.code == .fileWriteOutOfSpace
+    }
+
+    /// Where an exported video goes: a folder of the temporary folder that holds the last export only (videos are
+    /// large, and the system clears the temporary folder only now and then).
+    private static func exportURL(for name: String) throws -> URL {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("Export", isDirectory: true)
+        try? files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(fileName(for: name) + ".mp4", isDirectory: false)
+    }
+
+    /// The project's name without what a file name can't hold.
+    private static func fileName(for name: String) -> String {
+        // "/" and ":" can't be in a file name here; the others can't on Windows, where the video may well end up.
+        let unwanted = "/\\:*?\"<>|".unicodeScalars
+        var cleaned = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: cleaned.append(" ")
+            default: cleaned.append(unwanted.contains(scalar) ? " " : scalar)
+            }
+        }
+        var stem = String(String(cleaned).split(separator: " ").joined(separator: " ").prefix(60))
+        // A file name holds 255 bytes, and one character can be many.
+        while stem.utf8.count > 180 { stem.removeLast() }
+        stem = stem.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        return stem.isEmpty ? "Video" : stem
+    }
+}
