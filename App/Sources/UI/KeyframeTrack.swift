@@ -4,6 +4,7 @@ import Foundation
 enum KeyframeTrack {
     case lookIntensity
     case property(ClipProperty)
+    case audio(AudioEffect, EffectParameter)
     case parameter(Effect, EffectParameter)
     case mask(Mask, MaskParameter)
 
@@ -11,6 +12,7 @@ enum KeyframeTrack {
         switch self {
         case .lookIntensity: return .lutIntensity
         case let .property(property): return .clip(property)
+        case let .audio(effect, parameter): return .audioEffect(effect.id, parameter: parameter.key)
         case let .parameter(effect, parameter): return .effect(effect.id, parameter: parameter.key)
         case let .mask(mask, parameter): return .mask(mask.id, parameter)
         }
@@ -21,6 +23,7 @@ enum KeyframeTrack {
         case .lookIntensity: return clip.color.lut?.intensityKeyframes ?? []
         case let .property(property): return clip.keyframes[property]
         case let .mask(mask, parameter): return mask[parameter].keyframes
+        case let .audio(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
         case let .parameter(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
         }
     }
@@ -30,6 +33,8 @@ enum KeyframeTrack {
         case .lookIntensity: return clip.color.lut?.intensity(at: clip.sourceTime(at: time)) ?? 0
         case let .property(property): return clip.value(of: property, at: time)
         case let .mask(mask, parameter): return mask.value(parameter, at: clip.sourceTime(at: time))
+        case let .audio(effect, parameter):
+            return effect.value(parameter.key, at: clip.sourceTime(at: time))
         case let .parameter(effect, parameter):
             return effect.value(parameter.key, at: clip.sourceTime(at: time))
         }
@@ -83,6 +88,13 @@ enum KeyframeTrack {
         }
         for key in clip.color.lut?.intensityKeyframes ?? [] {
             if let time = position(key, in: clip) { times.insert(time) }
+        }
+        for effect in clip.audioEffects {
+            for parameter in effect.parameters.values {
+                for key in parameter.keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
         }
         for effect in clip.effects {
             for parameter in effect.parameters.values {

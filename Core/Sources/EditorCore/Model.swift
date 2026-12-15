@@ -163,6 +163,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// Which sound track of its media it plays, for media with several (AudioStreams.swift): nil the first (as
     /// before streams existed), `Clip.allAudioStreams` all of them mixed.
     public var audioStream: Int? = nil
+    public var censors: [WordCensor]? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -192,7 +193,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case graphic
         case toneMapping
         case groupID
-        case audioStream
+        case audioStream, censors
     }
 
     public init(from decoder: Decoder) throws {
@@ -228,6 +229,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         toneMapping = try c.decodeIfPresent(HDRToneMapping.self, forKey: .toneMapping)
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         audioStream = try c.decodeIfPresent(Int.self, forKey: .audioStream)
+        censors = try c.decodeIfPresent([WordCensor].self, forKey: .censors)
     }
 
     public var end: Time { start + duration }

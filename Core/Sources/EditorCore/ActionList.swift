@@ -339,6 +339,8 @@ extension ActionSpec {
                                               maximum: LoudnessTarget.customRange.upperBound, defaultValue: .number(-14))
 
     static let audio: [ActionSpec] = [
+        ActionSpec("audio.autoCensor", "Auto Censor…", .audio, symbol: "speaker.slash", effect: .interface,
+                   summary: "Review words to bleep or mute and mask in timed captions."),
         ActionSpec("audio.normalizeClip", "Normalise Clip Loudness", .audio, symbol: "speaker.wave.2", effect: .background,
                    parameter: lufs, summary: "Brings the selected clip's sound to a loudness."),
         ActionSpec("audio.normalizeMix", "Normalise Mix Loudness", .audio, symbol: "speaker.wave.3", effect: .background,
@@ -368,6 +370,16 @@ extension ActionSpec {
                                               minimum: SilenceSettings.thresholdRange.lowerBound,
                                               maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
                    summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
+        ActionSpec("audio.enhanceVoice", "Enhance Voice", .audio, symbol: "waveform.and.mic",
+                   parameter: ActionParameter("strength", .number, "How much: 0 untouched, 1 the whole clean-up.",
+                                              minimum: 0, maximum: 1, defaultValue: .number(VoiceEnhancer.defaultStrength)),
+                   summary: "Cleans up the selected clip's voice in one go: hum, rumble, noise, echo, muddiness, harsh s sounds and uneven level."),
+        ActionSpec("audio.makeVoiceLevel", "Make Voice Level", .audio, symbol: "dial.medium", effect: .background,
+                   parameter: ActionParameter("lufs", .number, "The loudness to reach; −16 suits speech.",
+                                              minimum: VoiceLevel.targetRange.lowerBound,
+                                              maximum: VoiceLevel.targetRange.upperBound,
+                                              defaultValue: .number(VoiceLevel.defaultTarget)),
+                   summary: "Sets the gain of the selected voice clips so they all reach the same loudness."),
     ] + SoundMood.allCases.map { mood in
         ActionSpec("audio.mood.\(mood.rawValue)", "Sound Mood: \(mood.title)", .audio, symbol: mood.symbol,
                    parameter: clipParameter,

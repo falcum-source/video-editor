@@ -193,6 +193,9 @@ struct EditorEffects: View {
             .disabled(soundTrack.locked)
             adjustment("Volume", .volume, 0...4, percent: true)
                 .disabled(sound.muted || soundTrack.locked)
+            AudioEffectStack(model: model, clip: sound)
+                .id("effects-\(sound.id)")
+                .disabled(soundTrack.locked)
             if track.kind == .video {
                 action("Detach audio", id: clip.id, detach: true)
                     .disabled(soundTrack.locked || (clip.muted && sound.id == clip.id))

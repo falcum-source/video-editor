@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Photos
 import UniformTypeIdentifiers
+import os
 
 /// Copies a photo library item to a temporary file the importer can read, downloading it from iCloud if needed.
 enum GalleryFetch {

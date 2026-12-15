@@ -1,4 +1,5 @@
 import Combine
+import EditorCore
 import UIKit
 import SwiftUI
 
@@ -86,10 +87,14 @@ struct ClipEditMenu: View {
             .accessibilityIdentifier("timeline.edit")
             .popover(item: $options) { menu in
                 let height: CGFloat = menu.commands.count <= 3 ? 226 : typeSize.isAccessibilitySize ? 530 : 345
-                commands(menu)
-                    .frame(idealWidth: menu.commands.count <= 3 ? 260 : 370, idealHeight: height)
+                let hasTools = model.highlightMedia(nil) != nil
+                let panelHeight = hasTools ? max(height, 404) : height
+                NavigationStack {
+                    commands(menu).toolbar(.hidden, for: .navigationBar)
+                }
+                    .frame(idealWidth: hasTools || menu.commands.count > 3 ? 370 : 260, idealHeight: panelHeight)
                     .presentationCompactAdaptation(.sheet)
-                    .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(height), .large])
+                    .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(panelHeight), .large])
                     .onDisappear(perform: runPending)
                     .preferredColorScheme(.dark)
             }
@@ -171,6 +176,37 @@ struct ClipEditMenu: View {
                     }
                 }
                 .padding(14)
+                if let clip = model.selectedClip, model.highlightMedia(nil) != nil {
+                    Divider()
+                    VStack(spacing: 0) {
+                        if let sound = model.soundClip(of: clip.id) {
+                            StreamPicker(model: model, clip: sound) { options = nil }
+                        }
+                        if let music = model.remixClip {
+                            NavigationLink {
+                                MusicLengthPanel(model: model, clip: music, progress: model.audioAnalysis) {
+                                    options = nil
+                                }
+                            } label: {
+                                Label("Remix to length", systemImage: "music.note")
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                            .accessibilityIdentifier("clips.remix")
+                        }
+                        NavigationLink {
+                            HighlightPanel(model: model, clip: clip, progress: model.highlightProgress) {
+                                options = nil
+                            }
+                        } label: {
+                            Label("Find highlights", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("clips.highlights")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(sky)
+                    .padding(.horizontal, 14)
+                }
                 if menu.commands.count > 3 {
                     Divider()
                     Text("Cut moves the selection to the clipboard. Split keeps both pieces on the timeline.")

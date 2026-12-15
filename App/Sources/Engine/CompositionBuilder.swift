@@ -105,7 +105,8 @@ enum CompositionBuilder {
                             if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
                                let mix = mixes2[k][l] {
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
-                                programs[k][l]?.add(clip, before: before, after: after, boost: boost)
+                                programs[k][l]?.add(clip, before: before, after: after, boost: boost, stream: source.stream,
+                                                    rise: into?.window, fall: outOf?.window)
                             }
                         }
                     }
@@ -131,7 +132,13 @@ enum CompositionBuilder {
                             program.meters = meters
                             program.meterSlot = meters.slot()
                         }
-                        if program.needsTap { mix.audioTapProcessor = AudioEffectsTap.make(program) }
+                        if program.needsTap {
+                            mix.audioTapProcessor = AudioEffectsTap.make(program)
+                            // Never knowingly export uncensored speech if a tap could not be made.
+                            if mix.audioTapProcessor == nil && program.pieces.contains(where: { !$0.censors.isEmpty }) {
+                                return nil
+                            }
+                        }
                         mixes.append(mix)
                     }
                 }
@@ -229,7 +236,7 @@ private struct AudioPath {
     let rampGain: Double
 
     static func plan(_ paths: [MixPath], track: Track, metered: Bool) -> [AudioPath] {
-        let clipEffects = track.clips.contains { $0.audioEffects.contains(where: \.enabled) }
+        let clipEffects = track.clips.contains { $0.censors != nil || $0.audioEffects.contains(where: \.enabled) }
         return paths.map { path -> AudioPath in
             guard !metered, !clipEffects else { return AudioPath(path: path, rampGain: 1) }
             let folded = path.foldingGains()

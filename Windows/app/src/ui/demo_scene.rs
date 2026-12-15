@@ -101,6 +101,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.seek(start + secs(2.0));
             scene.key_lines = true;
         }
+        "detect-beats" | "detect-scenes" => { if let Some((clip, _)) = first_video { editor.selection = Some(clip); } }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.
             let ids: Vec<Id> = editor.project().tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();

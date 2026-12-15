@@ -96,6 +96,7 @@ extension EditorModel {
             return nil
         }
         while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !flag.isCancelled, !isGone else { return nil }
         var pieces: [UUID] = []
         var failure: Error?
         let done = edit("Remix music") { p in

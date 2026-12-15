@@ -29,6 +29,7 @@ final class AudioEffectUnit {
         case .delay: processor = DelayProcessor(format)
         case .pitch: processor = PitchProcessor(format)
         case .voiceEnhance: processor = VoiceEnhanceProcessor(format)
+        case .enhanceVoice: processor = SpeechCleanupProcessor(format, effect: effect)
         // Noise reduction, de-esser and hum removal: the core's DSP (AudioRepair.swift).
         case .denoise: processor = DenoiseProcessor(format, profile: effect.noiseProfile)
         case .deEss: processor = DeEssProcessor(format)

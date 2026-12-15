@@ -11,6 +11,7 @@ struct EditorView: View {
     @Environment(\.scenePhase) private var phase
 
     @State private var showTranscript = false
+    @State private var showCensor = false
     @State private var reviewCuts = false
     @State private var showVoiceOver = false
     @State private var showProjectSettings = false
@@ -139,7 +140,7 @@ struct EditorView: View {
             .padding(.top, 44)
             .overlay(alignment: .top) {
                 projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
-                    .disabled(showVoiceOver)
+                    .disabled(model.isDragging)
             }
         }
         .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
@@ -182,6 +183,14 @@ struct EditorView: View {
         .onReceive(model.interfaceRequests) { request in
             if request.actionID == "transcript.removeFillers" { reviewCuts = true }
             if request.actionID == "transcript.transcribe" { showTranscript = true }
+            if request.actionID == "audio.autoCensor" {
+                model.player.pause()
+                showCensor = true
+            }
+        }
+        .popover(isPresented: $showCensor) {
+            AutoCensorPanel(model: model, store: model.transcripts)
+                .presentationCompactAdaptation(.popover)
         }
         .sheet(isPresented: $reviewCuts) {
             TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")
@@ -287,9 +296,17 @@ struct EditorView: View {
 
     private func projectBar(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
         HStack(spacing: 6) {
-            Button(action: showProjects) {
-                Image(systemName: "house")
-                    .frame(width: 44, height: 44)
+            Button {
+                guard !model.isDragging, !cannotLeaveProject else { return }
+                showProjects()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "house.fill")
+                    if docked { Text("Home").font(.footnote.weight(.semibold)) }
+                }
+                    .padding(.horizontal, docked ? 10 : 0)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Studio.sky.opacity(0.12), in: RoundedRectangle(cornerRadius: 9).inset(by: 4))
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Back to projects")
@@ -303,8 +320,10 @@ struct EditorView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             AutoCaptionButton(model: model, showsLabel: docked)
+                .disabled(showVoiceOver)
             Divider().frame(height: 18)
             layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
+                .disabled(showVoiceOver)
         }
         .tint(Studio.sky)
         .frame(height: 44)
@@ -453,6 +472,7 @@ struct EditorView: View {
                     ClipLinkAction(model: model, clip: clip, compact: true)
                 }
             }
+            .disabled(model.isDragging)
             .modifier(PanelToolbar(scroll: docked && !dockData.isEmpty))
             .padding(.trailing, docked && !dockData.isEmpty && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
             if !docked && (tab == .effects || tab == .controls) {
@@ -466,6 +486,8 @@ struct EditorView: View {
                     .frame(height: compact ? 44 : 56)
                     .padding(.leading, 44)
                     .overlay(alignment: .leading) { multiSelectButton }
+                    // A gesture reapplies its original tracks, overwriting any second-finger edit.
+                    .disabled(model.isDragging)
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
@@ -506,6 +528,7 @@ struct EditorView: View {
 
     private var cannotLeaveProject: Bool {
         model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
+            || model.pendingVoiceOvers > 0
     }
 
     private func layoutMenu(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
@@ -530,13 +553,12 @@ struct EditorView: View {
                 }
             }
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(cannotLeaveProject || model.isDragging)
+                .disabled(cannotLeaveProject)
             Button("Versions", systemImage: "clock.arrow.circlepath") {
                 model.player.pause()
                 showVersions = true
             }
-                .disabled(model.isDragging)
-                .disabled(cannotLeaveProject)
+            .disabled(cannotLeaveProject)
             Button("Project settings", systemImage: "slider.horizontal.3") {
                 model.player.pause()
                 showProjectSettings = true
@@ -729,7 +751,7 @@ struct EditorView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add \(item.name) at playhead")
                     .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
-                    .disabled(!model.isOpen)
+                    .disabled(!model.isOpen || model.isDragging)
                 }
             }
             .padding(10)
