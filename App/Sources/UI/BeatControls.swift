@@ -10,6 +10,7 @@ struct BeatControls: View {
     var body: some View {
         let grid = model.beatGrid(of: sound.mediaID)
         VStack(alignment: .leading, spacing: 4) {
+            StreamPicker(model: model, clip: sound) {}
             Toggle(isOn: $model.snapToBeats) {
                 Label("Snap to beats", systemImage: "metronome")
             }
