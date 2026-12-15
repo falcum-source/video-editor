@@ -161,7 +161,7 @@ impl ExportDialog {
         let encoders = &self.encoders;
         let running = matches!(stage, Stage::Running { .. } | Stage::Saving(..));
         let modal = egui::Modal::new(egui::Id::new("export-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {

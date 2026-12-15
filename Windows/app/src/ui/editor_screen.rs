@@ -341,7 +341,7 @@ impl EditorScreen {
     fn save_workspace_window(&mut self, ctx: &egui::Context) {
         let Some(mut name) = self.new_workspace.take() else { return };
         let (mut save, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("save-workspace")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("save-workspace")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.label(RichText::new("New workspace").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(6.0);
@@ -929,7 +929,7 @@ impl EditorScreen {
         let Some(mut value) = self.speed else { return };
         let mut close = false;
         let mut apply = false;
-        let modal = egui::Modal::new(egui::Id::new("speed-dialog")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("speed-dialog")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label(RichText::new("Clip speed").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(6.0);
