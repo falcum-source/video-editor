@@ -462,6 +462,18 @@ extension Project {
         tracks[at.track].clips[at.clip].graphic!.shapes[at.shape].parameters[parameter.rawValue] = a
     }
 
+    /// Changes how a shape's number goes on from its keyframe at a timeline time (if there is one there).
+    public mutating func setShapeKeyframeEasing(_ easing: Easing, _ parameter: GraphicParameter, of shapeID: UUID,
+                                                in clipID: UUID, at time: Time) throws {
+        let at = try locatedShape(shapeID, in: clipID)
+        let clip = tracks[at.track].clips[at.clip]
+        guard var a = clip.graphic!.shapes[at.shape].parameters[parameter.rawValue] else { return }
+        let t = clip.sourceTime(at: settings.frameRate.snap(time))
+        guard a.keyframes.setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+        else { return }
+        tracks[at.track].clips[at.clip].graphic!.shapes[at.shape].parameters[parameter.rawValue] = a
+    }
+
     /// Removes a shape's keyframe at a timeline time, if there is one. The last one going turns animation off at
     /// its value.
     public mutating func removeShapeKeyframe(_ parameter: GraphicParameter, of shapeID: UUID, in clipID: UUID,

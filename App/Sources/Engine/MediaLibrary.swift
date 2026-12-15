@@ -105,7 +105,11 @@ final class MediaLibrary {
             else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
             if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
-            return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
+            var item = MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero,
+                                 width: w, height: h)
+            // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
+            item.animation = AnimatedImage.animation(of: source)
+            return item
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)

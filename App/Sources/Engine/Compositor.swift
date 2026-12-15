@@ -11,6 +11,10 @@ struct FrameLayer {
         case track(CMPersistentTrackID, orientation: CGImagePropertyOrientation)
         case still(URL)
         case title(TitleContent)
+        /// A moving picture (an animated GIF, APNG or WebP): its frame at the clip's own time (AnimatedImages.swift).
+        case animated(URL, StillAnimation)
+        /// A graphic: its shapes, with the title's words (or its counter) over them (GraphicRenderer.swift).
+        case graphic(GraphicContent, TitleContent?)
         /// An adjustment layer: its picture is everything drawn under it (Compositor+Nesting.swift).
         case adjustment
         /// A compound clip: its content's layers, drawn together first (Compositor+Nesting.swift).
@@ -366,6 +370,23 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
                                        wordClockOffset: layer.clip.sourceStart)
             return TitleRenderer.shared.image(content, size: size, state: state)
+        case .animated(let url, let animation):
+            let frame = animation.frameIndex(at: layer.clip.sourceTime(at: time))
+            return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2)
+        case .graphic(let graphic, let title):
+            let clip = layer.clip
+            let clipTime = time - clip.start
+            let progress = clip.duration > .zero ? Double(clipTime.flicks) / Double(clip.duration.flicks) : 0
+            var picture = GraphicRenderer.shared.image(graphic, size: size, sourceTime: clip.sourceTime(at: time),
+                                                       clipProgress: progress)
+            if let title {
+                let words = graphic.words(title, atClipTime: clipTime, clipDuration: clip.duration)
+                let state = words.layout(at: clipTime, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
+                if let drawn = TitleRenderer.shared.image(words, size: size, state: state) {
+                    picture = drawn.composited(over: picture).cropped(to: CGRect(origin: .zero, size: size))
+                }
+            }
+            return picture
         case .adjustment, .nested:
             return nil   // drawn by `draw` from the layers under it or inside it
         }
