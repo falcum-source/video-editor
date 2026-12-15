@@ -51,46 +51,51 @@ impl MediaBin {
         ui.horizontal(|ui| {
             let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, true, Some(theme::ACCENT));
             import = r.clicked();
-            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(format!("{}  Search", icons::SEARCH))
-                .desired_width(f32::INFINITY).margin(egui::vec2(4.0, 2.0)));
+            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
+                .desired_width(f32::INFINITY).margin(egui::vec2(8.0, 4.0)).background_color(egui::Color32::from_rgb(17, 21, 30)));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search the media"));
         });
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         let rate = editor.project().settings.frame_rate;
         let items: Vec<_> = editor.project().media.iter()
             .filter(|m| m.kind != MediaKind::Title)
             .filter(|m| self.filter.is_empty() || m.name.to_lowercase().contains(&self.filter.to_lowercase()))
             .cloned().collect();
         // Column headings, as in a desktop file list.
-        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover()).0;
+        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::hover()).0;
         let p = ui.painter();
-        p.rect_filled(head, 0, theme::BG);
-        let small = egui::FontId::proportional(theme::SMALL_SIZE);
-        p.text(egui::pos2(head.min.x + 24.0, head.center().y), egui::Align2::LEFT_CENTER, "Name", small.clone(), theme::TEXT_DIM);
-        p.text(egui::pos2(head.max.x - 6.0, head.center().y), egui::Align2::RIGHT_CENTER, "Length", small, theme::TEXT_DIM);
+        let small = widgets::spaced("NAME", theme::bold(10.0), theme::TEXT_FAINT, 0.8);
+        let g = p.layout_job(small);
+        p.galley(egui::pos2(head.min.x + 34.0, head.center().y - g.size().y / 2.0), g, theme::TEXT_FAINT);
+        let g = p.layout_job(widgets::spaced("LENGTH", theme::bold(10.0), theme::TEXT_FAINT, 0.8));
+        p.galley(egui::pos2(head.max.x - 8.0 - g.size().x, head.center().y - g.size().y / 2.0), g, theme::TEXT_FAINT);
+        p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+        ui.add_space(2.0);
         if items.is_empty() {
-            ui.add_space(16.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No media yet").color(theme::TEXT_DIM));
-                ui.label(RichText::new("Import files, or drop them on the window.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            });
+            if self.filter.is_empty() {
+                widgets::empty_state(ui, icons::DOWNLOAD, "No media yet", "Import files, or drop them on the window.");
+            } else {
+                widgets::empty_state(ui, icons::SEARCH, "Nothing found", "No media has that in its name.");
+            }
             return import;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, item) in items.iter().enumerate() {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for item in items.iter() {
                 let id = egui::Id::new(("bin-item", item.id));
                 let missing = !self.files.exists(&editor.media_path(item));
                 let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 6.0), Sense::hover());
                     let hovered = ui.rect_contains_pointer(rect);
                     let p = ui.painter();
-                    if hovered { p.rect_filled(rect, 0, theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, 0, egui::Color32::from_rgb(26, 30, 40)); }
-                    p.text(egui::pos2(rect.min.x + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, kind_icon(item.kind),
-                        egui::FontId::proportional(theme::ICON_SIZE), kind_colour(item.kind));
+                    if hovered { p.rect_filled(rect, theme::RADIUS, theme::HOVER); }
+                    // The kind's icon on a small tile of its colour.
+                    let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 15.0, rect.center().y), egui::vec2(22.0, 22.0));
+                    p.rect_filled(tile, theme::RADIUS, kind_colour(item.kind).gamma_multiply(0.18));
+                    p.text(tile.center(), egui::Align2::CENTER_CENTER, kind_icon(item.kind), egui::FontId::proportional(theme::ICON_SIZE - 1.0), kind_colour(item.kind));
                     let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
-                    let len = p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, length,
-                        egui::FontId::monospace(10.5), theme::TEXT_DIM);
+                    let len = p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, length,
+                        theme::timecode(10.5), theme::TEXT_DIM);
                     let colour = theme::TEXT;
                     if missing {
                         // A small red mark for media whose file isn't there; the tooltip says so in words.
@@ -99,7 +104,7 @@ impl MediaBin {
                     let mut job = egui::text::LayoutJob::simple_singleline(item.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), colour);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 40.0).max(20.0));
                     let galley = p.layout_job(job);
-                    p.galley(egui::pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, colour);
+                    p.galley(egui::pos2(rect.min.x + 34.0, rect.center().y - galley.size().y / 2.0), galley, colour);
                 }).response;
                 let r = ui.interact(response.rect, id.with("click"), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to open in the Source monitor", kind_name(item.kind), item.name)));

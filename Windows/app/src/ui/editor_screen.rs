@@ -224,12 +224,15 @@ impl EditorScreen {
         }
 
         let state = self.menu_state();
-        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
+        egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| {
                 // The project's name at the right first, then the menus in the room left of it.
                 let chosen = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.rename_field(ui);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| menu::bar(ui, &state)).inner
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        menu::app_mark(ui);
+                        menu::bar(ui, &state)
+                    }).inner
                 }).inner;
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
@@ -240,8 +243,8 @@ impl EditorScreen {
             });
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
-            .show_separator_line(true)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(8, 0)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
         for mode in std::mem::take(&mut self.source.asks) { self.source_edit(mode); }
@@ -444,18 +447,24 @@ impl EditorScreen {
     /// The sequence panel: its toolbar (tools, edits, zoom, Export) and the timeline.
     fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let full = ui.max_rect();
-        let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, full.min.y),
-            egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, widgets::HEADER_HEIGHT));
-        ui.painter().rect_filled(strip, 0, theme::BG);
+        widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
+            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
+            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
             ui.spacing_mut().item_spacing.x = 2.0;
-            for tool in Tool::ALL {
-                let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
-                if widgets::tool_toggle(ui, tool.icon(), &label, self.timeline.tool == tool).clicked() { self.timeline.tool = tool; }
-            }
+            ui.add_space(6.0);
+            let current = &mut self.timeline.tool;
+            widgets::tool_group(ui, |ui| {
+                for tool in Tool::ALL {
+                    let label = format!("{} ({}): {}", tool.action().title(), shortcuts::text(tool.action()), tool.hint());
+                    if widgets::tool_toggle(ui, tool.icon(), &label, *current == tool).clicked() { *current = tool; }
+                }
+            });
             ui.add_space(2.0);
-            ui.separator();
+            widgets::tool_divider(ui);
             let mut pressed = None;
             let tools: [(Action, &str, Option<egui::Color32>); 6] = [
                 (Action::Import, icons::SQUARE_PLUS, None), (Action::AddTitle, icons::TYPE, None), (Action::Split, icons::SCISSORS, None),
@@ -486,21 +495,22 @@ impl EditorScreen {
                 let export = widgets::flat_tool(ui, icons::SHARE, "Export", &shortcuts::tip("Export the video", Action::Export), !empty, true, Some(theme::ACCENT))
                     .on_disabled_hover_text("Put something on the timeline to export it");
                 if export.clicked() { pressed = Some(Action::Export); }
-                ui.separator();
+                widgets::tool_divider(ui);
                 let on = self.timeline.key_lines;
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
-                ui.separator();
-                for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
-                    let label = shortcuts::tip(action.title(), action);
-                    if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
-                }
-                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM))
+                widgets::tool_divider(ui);
+                widgets::tool_group(ui, |ui| {
+                    for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
+                        let label = shortcuts::tip(action.title(), action);
+                        if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
+                    }
+                });
+                ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM))
                     .on_hover_text("How far the timeline is zoomed in: 100% shows the whole sequence");
             });
             pressed
         });
-        ui.painter().hline(strip.x_range(), row.response.rect.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         if let Some(a) = row.inner { if self.can(a) { self.run(a, ctx); } }
         super::nesting::sequence_breadcrumb(ui, &mut self.editor);
         // The timeline reaches the panel's sides.

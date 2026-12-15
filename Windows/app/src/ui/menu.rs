@@ -132,7 +132,20 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
 
 /// The frame of the menu bar: the window's darkest colour, a line under it.
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 4, right: 8, top: 1, bottom: 1 })
+    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 2, bottom: 0 })
+}
+
+/// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.
+pub fn app_mark(ui: &mut egui::Ui) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS + 1, theme::ACCENT_DIM);
+    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Destinova Studio"));
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE));
+    ui.add_space(10.0);
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {
