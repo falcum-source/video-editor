@@ -9,13 +9,14 @@ import Foundation
 /// What an audio analysis is doing, for the screens: observe `model.audioAnalysis`. Used from the main thread.
 final class AudioAnalysisProgress: ObservableObject {
     enum Job: String {
-        case beats, sync, silence
+        case beats, sync, silence, remix
 
         var title: String {
             switch self {
             case .beats: return "Finding the beats"
             case .sync: return "Lining up by sound"
             case .silence: return "Finding silences"
+            case .remix: return "Remixing the music"
             }
         }
     }
