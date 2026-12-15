@@ -7,10 +7,12 @@ struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
     @Binding var duckingTrack: Track?
 
+    @EnvironmentObject private var zoom: TimelineZoom
     let openCut: (UUID) -> Void
 
     func makeUIView(context: Context) -> TimelineSurface { TimelineSurface(frame: .zero) }
     func updateUIView(_ view: TimelineSurface, context: Context) {
+        view.attach(zoom)
         view.openCut = openCut
         view.duckingTrack = $duckingTrack
         view.update(model)
@@ -37,12 +39,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
+    private var zoomRequest: AnyCancellable?
     private weak var model: EditorModel?
     private var project: Project?
     private var opened = false
     private var position = Time.zero
     private var updating = false
     private var zoomStart: CGFloat?
+    private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
     private weak var activeRecognizer: UIGestureRecognizer?
@@ -140,6 +144,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             self.model = model
             subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.followPlayer()
+            }
+            zoomRequest = model.interfaceRequests.sink { [weak self] request in
+                // A panel move can briefly leave the old surface alive.
+                guard let self, self.zoom?.surface === self, self.window != nil else { return }
+                switch request.actionID {
+                case "view.zoomIn": self.changeZoom(.wider)
+                case "view.zoomOut": self.changeZoom(.narrower)
+                case "view.zoomToFit": self.changeZoom(.fit)
+                default: break
+                }
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
@@ -288,6 +302,30 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scroll.contentOffset.x = scale.x(position)
     }
 
+    func attach(_ controls: TimelineZoom) {
+        guard zoom !== controls else { return }
+        zoom = controls
+        controls.surface = self
+        if let saved = controls.lastScale { scale.pointsPerSecond = saved }
+    }
+
+    func changeZoom(_ step: TimelineZoom.Step) {
+        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
+              scale.duration > .zero, scroll.bounds.width > 0 else { return }
+        model?.player.pause()
+        let fit = scale.fittedScale(width: scroll.bounds.width, around: position)
+        switch step {
+        case .fit: scale.pointsPerSecond = fit
+        case .wider: scale.zoom(from: scale.pointsPerSecond, by: 1.5)
+        case .narrower:
+            let minimum = min(4, fit, scale.pointsPerSecond)
+            scale.pointsPerSecond = max(minimum, scale.pointsPerSecond / 1.5)
+        }
+        zoom?.lastScale = scale.pointsPerSecond
+        recycle(Set(visible.keys))
+        setNeedsLayout()
+    }
+
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -301,6 +339,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             setNeedsLayout()
         default:
             zoomStart = nil
+            zoom?.lastScale = scale.pointsPerSecond
             recycle(Set(visible.keys))
             setNeedsLayout()
         }
