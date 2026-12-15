@@ -36,6 +36,8 @@ final class EditorModel: ObservableObject {
     let captionProgress = CaptionProgress()
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
+    /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
+    let reverseProgress = ReverseProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -293,6 +295,7 @@ final class EditorModel: ObservableObject {
         filler = await SampleMedia.filler()
         mediaIsOpen = true
         projectChanged()
+        prepareReversedMedia()
         isOpen = true
     }
 
@@ -445,8 +448,20 @@ final class EditorModel: ObservableObject {
         if mediaIsOpen, shown != project {
             shown = project
             player.load(CompositionBuilder.build(project, library: library, filler: filler))
+            if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != project { scheduleSave() } else { cancelSave() }
+    }
+
+    /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
+    func rebuildPlayer() {
+        guard mediaIsOpen else { return }
+        guard dragStart == nil else {
+            shown = nil   // built when the drag ends
+            return
+        }
+        shown = project
+        player.load(CompositionBuilder.build(project, library: library, filler: filler))
     }
 
     /// Shows a drag's newest state in the player, at most about 30 times a second: a slider or a gesture on a
@@ -486,7 +501,7 @@ final class EditorModel: ObservableObject {
             for c in track.clips {
                 let audible = c.volume > 0 || c.keyframes.volume.contains { $0.value > 0 }
                 out.append([c.id, c.mediaID, c.start, c.duration, c.sourceStart, c.speed, c.muted, audible,
-                            c.transitionIn] as [AnyHashable])
+                            c.transitionIn, c.speedRamp, c.reversed, c.freeze, c.slowMotionQuality] as [AnyHashable])
             }
         }
         return out

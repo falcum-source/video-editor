@@ -1,0 +1,154 @@
+import AVFoundation
+import EditorCore
+import Foundation
+
+// Speed ramps, reverse, freeze frames and smooth slow motion (Core: TimeRemap.swift; engine:
+// TimeRemapRenderer.swift, ReverseProxy.swift). Each edit acts on the selected clip and its linked clips, as one
+// undo step. Screens observe `model.reverseProgress` (`fraction` 0…1, `isRunning`, `mediaIDs`) while reversed
+// copies of files are made.
+extension EditorModel {
+    /// The selected clip's speed ramp (keys at clip times, read on the clip as it plays now; each key stays on its
+    /// picture). No keys clears it. False when it can't be set.
+    @discardableResult
+    func setSpeedRamp(_ keys: [SpeedKey]) -> Bool {
+        guard let id = selection else { return false }
+        return edit("Speed ramp") { _ = try $0.setSpeedRamp(id, keys) }
+    }
+
+    /// A ready-made ramp on the selected clip; the slow-mo hit slows down for the moment under the playhead.
+    @discardableResult
+    func applySpeedRampPreset(_ preset: SpeedRampPreset) -> Bool {
+        guard let id = selection else { return false }
+        let time = player.time
+        return edit(preset.title) { _ = try $0.applySpeedRampPreset(preset, to: id, at: time) }
+    }
+
+    /// Back to one steady speed on the selected clip.
+    @discardableResult
+    func clearSpeedRamp() -> Bool {
+        guard let id = selection else { return false }
+        return edit("Remove speed ramp") { _ = try $0.clearSpeedRamp(id) }
+    }
+
+    /// Plays the selected clip (and its sound) backwards, or forwards again. The reversed copy of its file is made in
+    /// the background (`reverseProgress`); until then the preview steps backwards and is silent.
+    @discardableResult
+    func setReversed(_ on: Bool) -> Bool {
+        guard let id = selection else { return false }
+        return edit(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(id, on) }
+    }
+
+    /// Holds the frame under the playhead for `duration` (the selected clip's, else the top video clip there), and
+    /// selects the still.
+    @discardableResult
+    func freezeFrame(duration: Time = Time(seconds: 2)) -> Bool {
+        let time = player.time
+        let target = selectedClip.flatMap { clip in
+            clip.range.contains(project.settings.frameRate.snap(time)) ? clip.id : nil
+        }
+        var still: UUID?
+        let done = edit("Freeze frame") { still = try $0.freezeFrame(at: time, duration: duration, in: target).id }
+        if done, let still { selection = still }
+        return done
+    }
+
+    /// How the selected clip is drawn where it plays slower than its media's frames.
+    @discardableResult
+    func setSlowMotionQuality(_ quality: SlowMotionQuality) -> Bool {
+        guard let id = selection else { return false }
+        return edit("Slow motion") { try $0.setSlowMotionQuality(id, quality) }
+    }
+
+    // MARK: Reversed copies
+
+    /// Starts making the reversed copies the project's reversed clips need and opens those already made. Cheap when
+    /// there is nothing to do; called after every change and when the project opens. From the main thread.
+    func prepareReversedMedia() {
+        let needed = Set(project.tracks.flatMap(\.clips).filter { $0.reversed && !$0.freeze }.map(\.mediaID))
+        for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
+            guard let item = project.mediaItem(id), item.kind == .video || item.kind == .audio else { continue }
+            let source = library.url(item)
+            let urls = ReversedMedia.urls(for: item, mediaFolder: library.folder)
+            let progress = reverseProgress
+            progress.begin(id)
+            progress.jobs[id] = Task { @MainActor [weak self] in
+                defer { progress.end(id) }
+                do {
+                    let copy = try await Task.detached(priority: .utility) {
+                        try await EditorModel.makeReversedCopy(of: item, source: source, urls: urls) { value in
+                            Task { @MainActor in progress.report(id, value) }
+                        }
+                    }.value
+                    guard let self else { return }
+                    self.library.reversed.set(copy, for: id)
+                    self.rebuildPlayer()
+                } catch is CancellationError {
+                } catch {
+                    importLog.error("A reversed copy of \(item.name, privacy: .private) couldn't be made: \(error.localizedDescription, privacy: .public)")
+                    self?.message = "The reversed clip couldn't be prepared, so it plays as a rough preview."
+                }
+            }
+        }
+    }
+
+    /// Waits until the reversed copies being made are done (an export waits, so it never has the rough preview).
+    @MainActor
+    func waitForReversedMedia() async {
+        prepareReversedMedia()
+        for job in Array(reverseProgress.jobs.values) { await job.value }
+    }
+
+    /// Opens a file's reversed copies, making them first if they aren't in the project's folder yet.
+    private static func makeReversedCopy(of item: MediaItem, source: URL, urls: (video: URL, audio: URL),
+                                         progress: @escaping (Double) -> Void) async throws -> ReversedMedia.Copy {
+        let files = FileManager.default
+        try files.createDirectory(at: urls.video.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        var video: AVAssetTrack?, audio: AVAssetTrack?
+        if item.kind == .video { video = try await asset.loadTracks(withMediaType: .video).first }
+        if item.hasAudio || item.kind == .audio { audio = try await asset.loadTracks(withMediaType: .audio).first }
+        let share = video != nil && audio != nil ? 0.8 : 1.0   // the picture takes most of the time
+        // Made under a scratch name and moved into place when done, so a half-made copy is never used.
+        func make(_ url: URL, _ work: (URL) async throws -> Void) async throws {
+            guard !files.fileExists(atPath: url.path) else { return }
+            let scratch = url.deletingLastPathComponent().appendingPathComponent("making-" + url.lastPathComponent)
+            try? files.removeItem(at: scratch)
+            do {
+                try await work(scratch)
+                try files.moveItem(at: scratch, to: url)
+            } catch {
+                try? files.removeItem(at: scratch)
+                throw error
+            }
+        }
+        if let video {
+            try await make(urls.video) { url in
+                try await ReverseProxyMaker.reverseVideo(asset, track: video, length: item.duration, to: url) { done in
+                    progress(done * share)
+                }
+            }
+        }
+        if let audio {
+            let before = video == nil ? 0 : share
+            try await make(urls.audio) { url in
+                try await ReverseProxyMaker.reverseAudio(asset, track: audio, length: item.duration, to: url) { done in
+                    progress(before + (1 - before) * done)
+                }
+            }
+        }
+        let options = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        var reversedVideo: AVAssetTrack?, reversedAudio: AVAssetTrack?
+        var assets: [AVURLAsset] = []
+        if video != nil {
+            let copy = AVURLAsset(url: urls.video, options: options)
+            reversedVideo = try await copy.loadTracks(withMediaType: .video).first
+            assets.append(copy)
+        }
+        if audio != nil {
+            let copy = AVURLAsset(url: urls.audio, options: options)
+            reversedAudio = try await copy.loadTracks(withMediaType: .audio).first
+            assets.append(copy)
+        }
+        return ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
+    }
+}

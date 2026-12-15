@@ -20,6 +20,8 @@ struct FrameLayer {
     /// The picture's width at one file pixel per frame pixel, in frame widths, for `FitMode.original` (0: unknown,
     /// drawn as `.fit`).
     var original: CGFloat = 0
+    /// For a slowed clip mixed with its next frame (`Clip.slowMotionQuality`): where that frame comes from.
+    var blend: SlowMotionBlend? = nil
 
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
@@ -52,6 +54,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.layers = layers
         self.frame = frame
         var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
+        ids += layers.compactMap { $0.blend?.track }
         ids = Array(Set(ids)).sorted()
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
         if ids.isEmpty, filler != kCMPersistentTrackID_Invalid { ids = [filler] }
@@ -265,7 +268,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     static func passthroughFrame(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest,
                                  at time: Time) -> CVPixelBuffer? {
         guard let layer = plainLayer(instruction, at: time), case .track(let id, let orientation) = layer.source,
-              orientation == .up, let buffer = request.sourceFrame(byTrackID: id) else { return nil }
+              orientation == .up, layer.blend == nil, let buffer = request.sourceFrame(byTrackID: id) else { return nil }
         let extent = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         guard isIdentity(placement(extent, in: request.renderContext.size, layer.clip.transform(at: time),
                                    original: layer.original)) else { return nil }
@@ -309,7 +312,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         switch layer.source {
         case .track(let id, let orientation):
             guard let buffer = request.sourceFrame(byTrackID: id) else { return nil }
-            return CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            guard let blend = layer.blend else { return image }
+            return SlowMotion.picture(image, layer: layer, blend: blend, orientation: orientation, request: request,
+                                      at: time, context: context)
         case .still(let url):
             return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):

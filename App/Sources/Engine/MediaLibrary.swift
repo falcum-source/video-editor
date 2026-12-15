@@ -17,6 +17,8 @@ final class MediaLibrary {
     }
 
     let folder: URL
+    /// Reversed copies of files, for reversed clips (ReverseProxy.swift).
+    let reversed = ReversedMedia()
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
 
