@@ -3,6 +3,13 @@ import XCTest
 
 func s(_ seconds: Double) -> Time { Time(seconds: seconds) }
 
+/// A named easing or a custom curve, its handles sometimes out of range (the edits keep them in).
+func randomEasing<R: RandomNumberGenerator>(_ dice: inout R) -> Easing {
+    if Int.random(in: 0..<3, using: &dice) > 0 { return Easing.presets.randomElement(using: &dice)! }
+    return .cubicBezier(x1: Double.random(in: -0.5...1.5, using: &dice), y1: Double.random(in: -3...3, using: &dice),
+                        x2: Double.random(in: -0.5...1.5, using: &dice), y2: Double.random(in: -3...3, using: &dice))
+}
+
 func makeProject() -> (Project, video: UUID, audio: UUID, image: UUID, v1: UUID, a1: UUID) {
     var p = Project(name: "Test")
     let video = MediaItem(name: "clip", kind: .video, fileName: "clip.mov", duration: s(10), width: 1920, height: 1080,
@@ -470,10 +477,11 @@ final class RandomEditTests: XCTestCase {
                         if let clip, let effect = clip.effects.randomElement(using: &dice),
                            let key = effect.kind.parameters.randomElement(using: &dice)?.key {
                             let value = Double.random(in: -500...500, using: &dice)
-                            switch Int.random(in: 0..<4, using: &dice) {
+                            switch Int.random(in: 0..<5, using: &dice) {
                             case 0: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
                             case 1: try p.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
                             case 2: try p.setKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
+                            case 3: try p.setEffectKeyframeEasing(randomEasing(&dice), parameter: key, of: effect.id, in: clip.id, at: time)
                             default: try p.moveEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
                             }
                         }
@@ -481,7 +489,7 @@ final class RandomEditTests: XCTestCase {
                         if let clip {
                             let property = ClipProperty.allCases.randomElement(using: &dice)!
                             try p.setKeyframe(property, of: clip.id, at: time, value: Double.random(in: -200...200, using: &dice),
-                                              easing: Easing.allCases.randomElement(using: &dice)!)
+                                              easing: randomEasing(&dice))
                         }
                     case 21:
                         if let clip {
@@ -489,6 +497,9 @@ final class RandomEditTests: XCTestCase {
                             if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
                                 // Back to the timeline time of that keyframe.
                                 try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                            } else if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
+                                try p.setKeyframeEasing(randomEasing(&dice), property, of: clip.id,
+                                                        at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
                             } else {
                                 try p.clearKeyframes(property, of: clip.id)
                             }
@@ -510,7 +521,7 @@ final class RandomEditTests: XCTestCase {
                             switch Int.random(in: 0..<4, using: &dice) {
                             case 0: try p.setMaskParameter(parameter, of: mask.id, in: clip.id, to: value, at: time)
                             case 1: try p.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value,
-                                                          easing: Easing.allCases.randomElement(using: &dice)!)
+                                                          easing: randomEasing(&dice))
                             case 2: try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
                             default:
                                 try p.updateMask(mask.id, in: clip.id) {
@@ -524,8 +535,12 @@ final class RandomEditTests: XCTestCase {
                         if let clip, let mask = clip.masks.randomElement(using: &dice) {
                             let parameter = MaskParameter.allCases.randomElement(using: &dice)!
                             if let k = mask[parameter].keyframes.randomElement(using: &dice) {
-                                try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
-                                                         at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                let at = clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed)
+                                if Bool.random(using: &dice) {
+                                    try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id, at: at)
+                                } else {
+                                    try p.setMaskKeyframeEasing(randomEasing(&dice), parameter, of: mask.id, in: clip.id, at: at)
+                                }
                             }
                         }
                     case 25: if let clip { try p.addAudioEffect(AudioEffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }

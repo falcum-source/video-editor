@@ -1,20 +1,202 @@
 import Foundation
 
-/// How a value goes from one keyframe to the next.
-public enum Easing: String, Codable, CaseIterable, Sendable {
+/// How a value goes from one keyframe to the next, applied from the earlier keyframe to the next one.
+///
+/// Every curve but `hold` is a cubic Bézier from (0, 0) to (1, 1) with two handles, as in CSS `cubic-bezier()`:
+/// x is the share of the time between the two keyframes, y the share of the way from the earlier value to the next.
+/// - `x1`, `x2` are kept inside 0…1, so the curve never goes back in time.
+/// - `y1`, `y2` may go past the ends, inside −1…2 (`Easing.handleY`), so a value can overshoot and come back
+///   (a bounce). The value it gives is then kept inside the setting's range by whatever uses it.
+///
+/// Saved as before for the named ones (`"linear"`, `"hold"`, `"easeInOut"`, `"easeIn"`, `"easeOut"`), so older
+/// project files open unchanged; a custom curve is saved as `{"cubicBezier": {"x1": …, "y1": …, "x2": …, "y2": …}}`.
+public enum Easing: Hashable, Sendable {
     case linear
     /// Stays at this keyframe's value until the next one.
     case hold
-    /// Starts and ends slowly (smoothstep).
+    /// Starts slowly (CSS `ease-in`: 0.42, 0, 1, 1).
+    case easeIn
+    /// Ends slowly (CSS `ease-out`: 0, 0, 0.58, 1).
+    case easeOut
+    /// Starts and ends slowly: smoothstep, which is exactly the curve with handles 1/3, 0, 2/3, 1. Kept as it was
+    /// so projects made before the other curves look the same.
     case easeInOut
+    /// A curve with its own two handles. Use `Easing(controlPoints:)` (or `normalized`) to keep them in range.
+    case cubicBezier(x1: Double, y1: Double, x2: Double, y2: Double)
+
+    /// How far a handle's y may go: past 0…1 for an overshoot.
+    public static let handleY: ClosedRange<Double> = -1...2
+
+    /// The named curves, in the order to offer them. A custom curve is added by the interface.
+    public static let presets: [Easing] = [.linear, .hold, .easeIn, .easeOut, .easeInOut]
+    /// The named curves (`presets`), for screens written before custom curves.
+    public static var allCases: [Easing] { presets }
 
     public var title: String {
         switch self {
         case .linear: return "Linear"
         case .hold: return "Hold"
+        case .easeIn: return "Ease in"
+        case .easeOut: return "Ease out"
         case .easeInOut: return "Ease in and out"
+        case .cubicBezier: return "Custom"
         }
     }
+
+    /// A curve with handles the user set.
+    public var isCustom: Bool {
+        if case .cubicBezier = self { return true }
+        return false
+    }
+
+    /// The two handles of the curve, for drawing it and dragging them; nil for `hold`, which has no curve.
+    public var controlPoints: EasingControlPoints? {
+        switch self {
+        case .linear: return EasingControlPoints(x1: 0, y1: 0, x2: 1, y2: 1)
+        case .hold: return nil
+        case .easeIn: return EasingControlPoints(x1: 0.42, y1: 0, x2: 1, y2: 1)
+        case .easeOut: return EasingControlPoints(x1: 0, y1: 0, x2: 0.58, y2: 1)
+        case .easeInOut: return EasingControlPoints(x1: 1.0 / 3, y1: 0, x2: 2.0 / 3, y2: 1)
+        case let .cubicBezier(x1, y1, x2, y2): return EasingControlPoints(x1: x1, y1: y1, x2: x2, y2: y2)
+        }
+    }
+
+    /// The curve for two handles (kept in range): a named one when the handles are exactly its own, else custom.
+    public init(controlPoints: EasingControlPoints) {
+        let p = controlPoints.clamped
+        if let named = Easing.presets.first(where: { $0.controlPoints == p }) {
+            self = named
+        } else {
+            self = .cubicBezier(x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2)
+        }
+    }
+
+    /// The same curve with its handles in range (x 0…1, y −1…2; a handle that isn't a number goes to linear's).
+    public var normalized: Easing {
+        guard case let .cubicBezier(x1, y1, x2, y2) = self else { return self }
+        return .cubicBezier(x1: EasingControlPoints.x(x1, 0), y1: EasingControlPoints.y(y1, 0),
+                            x2: EasingControlPoints.x(x2, 1), y2: EasingControlPoints.y(y2, 1))
+    }
+
+    /// Its handles are in range (always for the named ones).
+    var isSound: Bool { self == normalized }
+
+    /// The share of the way from the earlier value to the next at a share `x` (0…1) of the time between them.
+    /// 0 at 0 and 1 at 1; between, a custom curve may go past 0…1.
+    public func progress(_ x: Double) -> Double {
+        guard x > 0 else { return 0 }
+        guard x < 1 else { return 1 }
+        switch self {
+        case .linear: return x
+        case .hold: return 0
+        case .easeInOut: return x * x * (3 - 2 * x)
+        case .easeIn, .easeOut, .cubicBezier:
+            guard let p = normalized.controlPoints else { return x }
+            return UnitBezier(p).y(atX: x)
+        }
+    }
+}
+
+/// The two handles of an easing curve that runs from (0, 0) to (1, 1); see `Easing`.
+public struct EasingControlPoints: Hashable, Sendable {
+    public var x1: Double, y1: Double, x2: Double, y2: Double
+
+    public init(x1: Double, y1: Double, x2: Double, y2: Double) {
+        self.x1 = x1; self.y1 = y1; self.x2 = x2; self.y2 = y2
+    }
+
+    /// x inside 0…1, y inside −1…2.
+    public var clamped: EasingControlPoints {
+        EasingControlPoints(x1: Self.x(x1, 0), y1: Self.y(y1, 0), x2: Self.x(x2, 1), y2: Self.y(y2, 1))
+    }
+
+    static func x(_ v: Double, _ fallback: Double) -> Double { v.isFinite ? min(max(v, 0), 1) : fallback }
+    static func y(_ v: Double, _ fallback: Double) -> Double {
+        v.isFinite ? min(max(v, Easing.handleY.lowerBound), Easing.handleY.upperBound) : fallback
+    }
+}
+
+extension Easing: Codable {
+    private enum Name: String { case linear, hold, easeIn, easeOut, easeInOut }
+    private enum CodingKeys: String, CodingKey { case cubicBezier }
+    private enum PointKeys: String, CodingKey { case x1, y1, x2, y2 }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            // A curve name from a newer version opens as linear rather than not opening the project.
+            switch Name(rawValue: raw) ?? .linear {
+            case .linear: self = .linear
+            case .hold: self = .hold
+            case .easeIn: self = .easeIn
+            case .easeOut: self = .easeOut
+            case .easeInOut: self = .easeInOut
+            }
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let p = try c.nestedContainer(keyedBy: PointKeys.self, forKey: .cubicBezier)
+        self = Easing.cubicBezier(x1: try p.decode(Double.self, forKey: .x1), y1: try p.decode(Double.self, forKey: .y1),
+                                  x2: try p.decode(Double.self, forKey: .x2), y2: try p.decode(Double.self, forKey: .y2))
+            .normalized
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        let name: Name
+        switch self {
+        case .linear: name = .linear
+        case .hold: name = .hold
+        case .easeIn: name = .easeIn
+        case .easeOut: name = .easeOut
+        case .easeInOut: name = .easeInOut
+        case let .cubicBezier(x1, y1, x2, y2):
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            var p = c.nestedContainer(keyedBy: PointKeys.self, forKey: .cubicBezier)
+            try p.encode(x1, forKey: .x1); try p.encode(y1, forKey: .y1)
+            try p.encode(x2, forKey: .x2); try p.encode(y2, forKey: .y2)
+            return
+        }
+        var c = encoder.singleValueContainer()
+        try c.encode(name.rawValue)
+    }
+}
+
+/// A cubic Bézier from (0, 0) to (1, 1), solved for y at an x the way WebKit does for CSS `cubic-bezier()`: a few
+/// Newton steps, and bisection when they don't settle (flat spots in x).
+struct UnitBezier {
+    private let ax, bx, cx, ay, by, cy: Double
+
+    init(_ p: EasingControlPoints) {
+        cx = 3 * p.x1; bx = 3 * (p.x2 - p.x1) - cx; ax = 1 - cx - bx
+        cy = 3 * p.y1; by = 3 * (p.y2 - p.y1) - cy; ay = 1 - cy - by
+    }
+
+    func x(_ t: Double) -> Double { ((ax * t + bx) * t + cx) * t }
+    func y(_ t: Double) -> Double { ((ay * t + by) * t + cy) * t }
+    private func dx(_ t: Double) -> Double { (3 * ax * t + 2 * bx) * t + cx }
+
+    /// The curve's parameter where its x is `x` (0…1). With x1 and x2 inside 0…1, x only grows with t, so there is
+    /// one answer.
+    func t(atX x: Double, epsilon: Double = 1e-12) -> Double {
+        var t = x
+        for _ in 0..<8 {
+            let error = self.x(t) - x
+            if abs(error) < epsilon { return t }
+            let slope = dx(t)
+            if abs(slope) < 1e-9 { break }
+            t -= error / slope
+        }
+        var low = 0.0, high = 1.0
+        t = min(max(t, low), high)
+        for _ in 0..<64 {
+            let value = self.x(t)
+            if abs(value - x) < epsilon { return t }
+            if value < x { low = t } else { high = t }
+            t = (low + high) / 2
+        }
+        return t
+    }
+
+    func y(atX x: Double) -> Double { y(t(atX: x)) }
 }
 
 /// A value at a moment of a clip. The time is the clip's source time (`Clip.sourceTime(at:)`), so cutting, trimming
@@ -26,7 +208,7 @@ public struct Keyframe: Hashable, Codable, Sendable {
     public var easing: Easing
 
     public init(time: Time, value: Double, easing: Easing = .linear) {
-        self.time = time; self.value = value; self.easing = easing
+        self.time = time; self.value = value; self.easing = easing.normalized
     }
 
     /// The value at a source time: before the first keyframe its value, after the last its value, in between by the
@@ -43,13 +225,9 @@ public struct Keyframe: Hashable, Codable, Sendable {
         }
         let a = keyframes[low], b = keyframes[low + 1]
         let span = Double((b.time - a.time).flicks)
-        var f = span > 0 ? Double((time - a.time).flicks) / span : 1
-        switch a.easing {
-        case .linear: break
-        case .hold: return a.value
-        case .easeInOut: f = f * f * (3 - 2 * f)
-        }
-        return a.value + (b.value - a.value) * f
+        let f = span > 0 ? Double((time - a.time).flicks) / span : 1
+        if a.easing == .hold { return a.value }
+        return a.value + (b.value - a.value) * a.easing.progress(f)
     }
 }
 
@@ -57,12 +235,13 @@ extension Array where Element == Keyframe {
     /// Sorted by time with no time twice, every value finite and inside `range`.
     func isSound(in range: ClosedRange<Double>) -> Bool {
         for (a, b) in zip(self, dropFirst()) where a.time >= b.time { return false }
-        return allSatisfy { $0.value.isFinite && range.contains($0.value) }
+        return allSatisfy { $0.value.isFinite && range.contains($0.value) && $0.easing.isSound }
     }
 
     /// Sets the keyframe at a time: one closer than `tolerance` is changed in place (keeping its time), else a new
     /// one is added. `easing` nil keeps the old one's easing (linear for a new one).
     mutating func set(at time: Time, value: Double, easing: Easing?, tolerance: Time) {
+        let easing = easing?.normalized
         if let i = firstIndex(where: { abs(($0.time - time).flicks) < tolerance.flicks }) {
             self[i].value = value
             if let easing { self[i].easing = easing }
@@ -70,6 +249,14 @@ extension Array where Element == Keyframe {
             append(Keyframe(time: time, value: value, easing: easing ?? .linear))
             sort { $0.time < $1.time }
         }
+    }
+
+    /// Changes the easing of the keyframe at a time (within `tolerance`), keeping its value. False if there is none.
+    @discardableResult
+    mutating func setEasing(_ easing: Easing, at time: Time, tolerance: Time) -> Bool {
+        guard let i = firstIndex(where: { abs(($0.time - time).flicks) < tolerance.flicks }) else { return false }
+        self[i].easing = easing.normalized
+        return true
     }
 
     mutating func remove(at time: Time, tolerance: Time) {
@@ -187,9 +374,12 @@ extension Clip {
         }
     }
 
-    /// A setting at a TIMELINE time, with its animation applied.
+    /// A setting at a TIMELINE time, with its animation applied. A curve that overshoots stays inside the
+    /// setting's range.
     public func value(of property: ClipProperty, at time: Time) -> Double {
-        Keyframe.value(keyframes[property], at: sourceTime(at: time), fallback: staticValue(of: property))
+        let v = Keyframe.value(keyframes[property], at: sourceTime(at: time), fallback: staticValue(of: property))
+        guard !keyframes[property].isEmpty else { return v }
+        return min(max(v, property.range.lowerBound), property.range.upperBound)
     }
 
     /// At a TIMELINE time: the clip's settings with animation applied (fades not included).
@@ -237,6 +427,18 @@ extension Project {
         let v = min(max(value, property.range.lowerBound), property.range.upperBound)
         tracks[at.track].clips[at.clip].keyframes[property]
             .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+    }
+
+    /// Changes how a clip setting goes on from its keyframe at a timeline time, keeping its value. Nothing happens
+    /// when there is no keyframe there.
+    public mutating func setKeyframeEasing(_ easing: Easing, _ property: ClipProperty, of clipID: UUID,
+                                           at time: Time) throws {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        let clip = tracks[at.track].clips[at.clip]
+        let t = clip.sourceTime(at: settings.frameRate.snap(time))
+        tracks[at.track].clips[at.clip].keyframes[property]
+            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
     }
 
     /// Removes a clip setting's keyframe at a timeline time, if there is one.

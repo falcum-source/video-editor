@@ -8,9 +8,14 @@ public struct LoudnessPoint: Hashable, Sendable {
 }
 
 extension Clip {
+    /// The fewest points a curved volume stretch is followed with, and how close they may get.
+    static let curvePoints: Int64 = 32
+    static let finestStep = Time(seconds: 0.005)
+
     /// From the start of `rise` (or the clip's start) to the end of `fall` (or the clip's end). `rise` and `fall`
     /// are the transition windows into and out of the clip, when it has them; otherwise its fades are used. Eased
-    /// keyframes are followed with a point every `step`.
+    /// keyframes are followed with a point every `step`, closer on short stretches (at least
+    /// `curvePoints` per stretch, at most every 5 ms).
     public func loudness(rise transitionIn: TimeRange? = nil, fall transitionOut: TimeRange? = nil,
                          step: Time = Time(seconds: 0.05)) -> [LoudnessPoint] {
         var rise = transitionIn ?? (fadeIn > .zero ? TimeRange(start: start, duration: fadeIn) : nil)
@@ -47,11 +52,15 @@ extension Clip {
             let next = start + (speed == 1 ? keys[i + 1].time - sourceStart : (keys[i + 1].time - sourceStart).scaled(by: 1 / speed))
             switch k.easing {
             case .linear: break
-            case .easeInOut:
-                var t = at + step
-                while t < next { times.insert(t); t += step }
             case .hold:
                 times.insert(next - Time(flicks: max(1, step.flicks / 10)))
+            case .easeIn, .easeOut, .easeInOut, .cubicBezier:
+                // At least `curvePoints` points over the stretch however short it is, but none closer than
+                // `finestStep`: the mix joins them with straight ramps.
+                let finest = Time(flicks: min(step.flicks, Self.finestStep.flicks))
+                let every = Time(flicks: max(1, finest.flicks, min(step.flicks, (next - at).flicks / Self.curvePoints)))
+                var t = at + every
+                while t < next { times.insert(t); t += every }
             }
         }
         return times.filter { $0 >= first && $0 <= last }.sorted().map {

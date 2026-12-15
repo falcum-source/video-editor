@@ -5,7 +5,28 @@ titles, which have sourceStart 0 and speed 1, that is time since the clip's star
 changes never move keyframes relative to the picture.
 
 ```swift
-public enum Easing: String, Codable, CaseIterable, Sendable { case linear, hold, easeInOut }
+/// How a value goes from a keyframe to the next one (applied from the earlier key to the next).
+public enum Easing: Hashable, Codable, Sendable {
+    case linear
+    case hold                                   // stays at this keyframe's value until the next one
+    case easeIn                                 // handles 0.42, 0, 1, 1 (CSS ease-in)
+    case easeOut                                // handles 0, 0, 0.58, 1 (CSS ease-out)
+    case easeInOut                              // smoothstep = handles 1/3, 0, 2/3, 1 (unchanged from before)
+    case cubicBezier(x1: Double, y1: Double, x2: Double, y2: Double)   // custom, CSS cubic-bezier() style
+    public static let presets: [Easing]         // [.linear, .hold, .easeIn, .easeOut, .easeInOut], in menu order
+    public static var allCases: [Easing]        // = presets (kept for older screens)
+    public static let handleY: ClosedRange<Double>   // -1...2
+    public var title: String                    // "Linear", "Hold", "Ease in", "Ease out", "Ease in and out", "Custom"
+    public var isCustom: Bool                   // true for .cubicBezier
+    public var controlPoints: EasingControlPoints?   // the two handles to draw; nil for .hold
+    public init(controlPoints: EasingControlPoints)  // clamps; handles equal to a named one give that one
+    public var normalized: Easing               // handles clamped into range
+    public func progress(_ x: Double) -> Double // 0 at 0, 1 at 1; may go past 0…1 between for a custom curve
+}
+public struct EasingControlPoints: Hashable, Sendable {
+    public var x1, y1, x2, y2: Double
+    public var clamped: EasingControlPoints
+}
 public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
@@ -29,6 +50,17 @@ public struct Effect: Identifiable, Hashable, Codable, Sendable {
     public func value(_ key: String, at sourceTime: Time) -> Double   // clamped to the parameter's range; default if missing
 }
 ```
+Easing curves: every one but `hold` is a cubic Bézier from (0, 0) to (1, 1), x = share of the time between the
+two keyframes, y = share of the way from the earlier value to the next, solved for y at x like WebKit (Newton steps,
+bisection fallback). `x1`, `x2` are kept inside 0…1 (time never runs back); `y1`, `y2` inside −1…2, so a custom curve
+can overshoot and come back (a bounce). The value it gives is then kept inside the setting's range (clip settings,
+effect, audio effect and mask numbers). The edits clamp handles; so does decoding. Saved files: the named curves stay
+plain strings (`"linear"`, `"hold"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`), so older files open unchanged; a custom
+curve is `{"cubicBezier":{"x1":…,"y1":…,"x2":…,"y2":…}}`; an unknown name opens as linear. The same curve drives the
+preview and the export: the picture (clip opacity and transform, effects, masks) through the compositor, and the
+volume through the audio mix, whose ramps follow a curved volume stretch with a point every 50 ms, at least 32 points
+per stretch (none closer than 5 ms). Colour isn't keyframed.
+
 Parameters (key: range, default, unit):
 - motionBlur: shutterAngle 0...720, 180, "°"; quality 1...3, 2, "" (1 = transform only, 2 = + optical flow at 1/4 size, 3 = flow at 1/2 size)
 - gaussianBlur: radius 0...100, 10, "px" (px at 1080 frame height; renderer scales with frame height)
@@ -68,7 +100,14 @@ public enum ClipProperty: String, CaseIterable, Sendable { case opacity, volume,
 public mutating func setKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
 public mutating func removeKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func clearKeyframes(_ property: ClipProperty, of clipID: UUID) throws
+/// Changes a keyframe's easing at a timeline time, keeping its value; nothing when there's no keyframe there.
+public mutating func setKeyframeEasing(_ easing: Easing, _ property: ClipProperty, of clipID: UUID, at time: Time) throws
+public mutating func setEffectKeyframeEasing(_ easing: Easing, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
 ```
+EditorModel (App/Sources/Engine/EditorModel+Keyframes.swift), each one undo step "Keyframe easing", false if it
+can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in:at:)`,
+`setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
+arguments as the Project edits).
 
 ## Blend modes and masks (Core: Masks.swift)
 
@@ -115,6 +154,7 @@ public mutating func setMaskParameter(_ p: MaskParameter, of maskID: UUID, in cl
 public mutating func setMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
 public mutating func removeMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
 public mutating func clearMaskKeyframes(_ p: MaskParameter, of maskID: UUID, in clipID: UUID) throws
+public mutating func setMaskKeyframeEasing(_ easing: Easing, _ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws   // keeps the value
 ```
 `adjust` doesn't change blend modes or masks; use these. `hasKeyframe(mask[p].keyframes, of: clip, at:)` for a
 filled keyframe button.

@@ -335,6 +335,17 @@ extension Project {
                  tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
     }
 
+    /// Changes how a mask's number goes on from its keyframe at a timeline time, keeping its value. Nothing happens
+    /// when there is no keyframe there.
+    public mutating func setMaskKeyframeEasing(_ easing: Easing, _ parameter: MaskParameter, of maskID: UUID,
+                                               in clipID: UUID, at time: Time) throws {
+        let at = try locatedMask(maskID, in: clipID)
+        let clip = tracks[at.track].clips[at.clip]
+        let t = clip.sourceTime(at: settings.frameRate.snap(time))
+        tracks[at.track].clips[at.clip].masks[at.mask][parameter].keyframes
+            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+    }
+
     /// Removes a mask number's keyframe at a timeline time, if there is one. The last one going stops the animation
     /// at its value.
     public mutating func removeMaskKeyframe(_ parameter: MaskParameter, of maskID: UUID, in clipID: UUID,
