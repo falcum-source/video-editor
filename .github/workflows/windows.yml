@@ -307,8 +307,9 @@ jobs:
             range="-n 20 $GITHUB_SHA"
             intro="Latest changes:"
           fi
-          # The first line of each commit message, newest first, without duplicates.
-          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++' | head -n 40 | sed 's/^/- /')
+          # The first line of each commit message, newest first, without duplicates, at most 40. (awk counts
+          # rather than `head`, which would stop reading early and fail the step under pipefail.)
+          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++ && n++ < 40' | sed 's/^/- /')
           {
             echo "Destinova Studio for Windows, build $BUILD."
             echo
