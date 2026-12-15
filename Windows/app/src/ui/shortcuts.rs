@@ -30,12 +30,12 @@ pub enum Action {
     // View
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Help
-    Shortcuts, About,
+    Shortcuts, CheckUpdates, About,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 63] = {
+    pub const ALL: [Action; 64] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
@@ -47,7 +47,7 @@ impl Action {
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
-         Shortcuts, About]
+         Shortcuts, CheckUpdates, About]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -73,7 +73,7 @@ impl Action {
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
             ToggleProjectPanel => "Project and Effects panel", ToggleControlsPanel => "Effect Controls panel",
             TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset layout", FullScreen => "Full screen",
-            Shortcuts => "Keyboard shortcuts…", About => "About Destinova Studio",
+            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
         }
     }
 
@@ -91,7 +91,7 @@ impl Action {
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
-            Shortcuts | About => "Help",
+            Shortcuts | CheckUpdates | About => "Help",
         }
     }
 

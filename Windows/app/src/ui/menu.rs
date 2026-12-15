@@ -85,7 +85,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             }
             items(ui, s, &[None, Some(ResetLayout), Some(FullScreen)], o);
         });
-        ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
 }
@@ -94,13 +94,13 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
 pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     use Action::*;
     let mut s = MenuState::default();
-    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, About] { s.enabled.insert(a, true); }
+    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
-        ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     match out { Some(Chosen::Action(a)) => Some(a), _ => None }
 }
@@ -115,6 +115,8 @@ pub fn about_window(ctx: &egui::Context, open: &mut bool) {
         .show(ctx, |ui| {
             ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.label(egui::RichText::new(format!("Version {} for Windows", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(crate::update::about_text(&crate::update::updater())).color(theme::TEXT_DIM));
             ui.add_space(6.0);
             ui.label("A multi-track video editor. Projects open on the iPad and iPhone too.");
             ui.label(egui::RichText::new("Icons: Lucide (ISC licence).").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));

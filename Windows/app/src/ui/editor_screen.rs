@@ -106,12 +106,6 @@ impl EditorScreen {
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
     }
 
-    /// Shows the Color tab of the right panel (also for the build's screenshot of it).
-    pub fn open_color(&mut self) {
-        self.layout.right_open = true;
-        self.color.active = true;
-    }
-
     /// Opens the Export window (also for the build's screenshot of it).
     pub fn open_export(&mut self) { self.export.open(&mut self.editor); }
 
@@ -377,6 +371,7 @@ impl EditorScreen {
             }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
@@ -571,6 +566,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
+            CheckUpdates => crate::update::updater().check_now(),
             About => self.show_about = true,
         }
     }

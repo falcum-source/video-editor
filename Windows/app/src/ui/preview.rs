@@ -174,6 +174,7 @@ impl Preview {
         let source = clip.source_time(t);
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         let frame = frames.frame(&path, source, editor.is_playing(), width);
+        if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
         match &frame {
@@ -219,14 +220,30 @@ impl Preview {
     }
 }
 
+/// While playing, about a second before a cut: has the next clip's first picture decoded on its own thread, so
+/// the cut doesn't wait for a file to open and seek.
+fn prefetch_next(project: &Project, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time, width: u32) {
+    let lead = Time(Time::PER_SECOND);
+    if clip.end() - t > lead { return; }
+    let Some(track) = project.tracks.iter().find(|tr| tr.clips.iter().any(|c| c.id == clip.id)) else { return };
+    let Some(next) = track.clips.iter().find(|c| c.start >= clip.end()) else { return };
+    if next.start - clip.end() > lead { return; }
+    let Some(item) = project.media_item(next.media_id) else { return };
+    if item.kind != MediaKind::Video { return; }
+    frames.prefetch(&editor.media_path(item), next.source_time(next.start), width);
+}
+
 impl Preview {
     /// The readout in the picture's top-left corner: pictures a second, frames dropped since playing began, and the
     /// size pictures are decoded at.
     fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
         let fps = editor.project().settings.frame_rate.per_second();
         let lines = if self.stats.playing() {
-            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame", self.stats.fps(), fps, self.stats.dropped,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 })
+            let m = crate::media::stats();
+            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+                self.stats.fps(), fps, self.stats.dropped,
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
+                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
         } else {
             "Paused\nplay to measure".to_string()
         };
