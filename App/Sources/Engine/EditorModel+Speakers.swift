@@ -51,21 +51,26 @@ extension EditorModel {
             if !missing.isEmpty, !(await TimelineTranscriber.requestPermission()) {
                 throw TimelineTranscriber.Failure.notAllowed
             }
+            var firstMiss: (UUID, Time)?
             for (i, id) in missing.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let source = sources[id] else { throw TimelineTranscriber.Failure.noSound }
                 let job = Task {
-                    try await MediaTranscriber.transcribe(source.entry, locale: locale, streams: source.streams,
+                    try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
                                                           onDeviceOnly: true) {
                         report(0.6 * (Double(i) + $0) / Double(missing.count))
                     }
                 }
                 progress.attach(job)
                 do {
-                    let heard = try await withTaskCancellationHandler {
+                    let outcome = try await withTaskCancellationHandler {
                         try await job.value
                     } onCancel: { job.cancel() }
-                    working[id] = Self.transcriptForSpeakerDetection(mediaID: id, locale: locale, heard: heard)
+                    working[id] = Self.transcriptForSpeakerDetection(mediaID: id, locale: outcome.locale, heard: outcome.words)
+                    if firstMiss == nil, let gap = outcome.firstPossibleGap,
+                       snapshot.transcribedClips().contains(where: {
+                           $0.clip.mediaID == id && $0.clip.sourceRange.contains(gap)
+                       }) { firstMiss = (id, gap) }
                 } catch TimelineTranscriber.Failure.silent {
                     continue
                 } catch TimelineTranscriber.Failure.speechNotRecognized {
@@ -146,6 +151,9 @@ extension EditorModel {
                                                              streams: sources.mapValues { $0.streams }, to: transcripts) {
                 message = notice
                 return false
+            }
+            if let (id, time) = firstMiss, let item = snapshot.mediaItem(id) {
+                message = "Check \(item.name) near \(snapshot.settings.frameRate.timecode(time)) for possible missed speech."
             }
             return true
         } catch {
