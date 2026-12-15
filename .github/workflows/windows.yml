@@ -3,6 +3,9 @@
 #   and must end with the same project; a change to one side without the other turns this red.
 # - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
 #   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
+# - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
+#   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
+#   kept.
 name: Windows
 on:
   push:
@@ -77,6 +80,10 @@ jobs:
     name: Build and start the app on Windows
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # The build number baked into the app (src/update reads it). Only builds that get published have one; the
+      # rest are "dev" builds, which never offer updates.
+      DESTINOVA_BUILD: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && github.run_number || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Rust
@@ -165,7 +172,9 @@ jobs:
             'Click "More info", then "Run anyway".',
             '',
             'Your projects are kept in Documents\Destinova Studio\Projects.',
-            "Built from commit $env:GITHUB_SHA."
+            'The app updates itself: when a new build is out, the status bar offers it (or use Help > Check for updates).',
+            'Keep this folder somewhere you can change, such as Documents or the Desktop, so it can.',
+            "Build $(if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { 'dev' }), from commit $env:GITHUB_SHA."
           )
           Set-Content -Path "$dir/How to run.txt" -Value $lines -Encoding utf8
       - name: Keep the app
@@ -181,3 +190,91 @@ jobs:
           name: windows-screenshots
           path: Windows/shots
           if-no-files-found: ignore
+
+  publish:
+    name: Publish the app as a release
+    needs: [rules, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only this job may write to the repository (to make releases); the others only read.
+    permissions:
+      contents: write
+    # Two pushes close together publish one after the other, never at the same time.
+    concurrency:
+      group: windows-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ github.run_number }}
+      TAG: windows-build-${{ github.run_number }}
+      ZIP: DestinovaStudio-windows-x64.zip
+      KEEP: '10'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, to list the changes since the previous release.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Destinova-Studio-Windows
+          path: dist
+      - name: Zip the app and describe it
+        run: |
+          set -euo pipefail
+          test -f "dist/Destinova Studio/DestinovaStudio.exe"
+          (cd dist && zip -r -9 "../$ZIP" "Destinova Studio")
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Windows/Cargo.toml | head -n1)
+          sha=$(sha256sum "$ZIP" | cut -d' ' -f1)
+          size=$(stat -c %s "$ZIP")
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          jq -n --argjson build "$BUILD" --arg version "${version:-0.0.0}" --arg sha256 "$sha" --argjson size "$size" \
+            --arg date "$date" --arg zip "$ZIP" --arg commit "$GITHUB_SHA" \
+            '{build: $build, version: $version, sha256: $sha256, size: $size, date: $date, zip: $zip, commit: $commit}' \
+            > update.json
+          cat update.json
+      - name: Write what changed
+        run: |
+          set -euo pipefail
+          # The newest earlier Windows release, by build number.
+          prev=$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E '^windows-build-[0-9]+$' | grep -vx "$TAG" | sort -t- -k3,3n | tail -n1 || true)
+          git fetch --tags --force --quiet || true
+          if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev^{commit}" >/dev/null; then
+            range="$prev..$GITHUB_SHA"
+            intro="Changes since build ${prev#windows-build-}:"
+          else
+            range="-n 20 $GITHUB_SHA"
+            intro="Latest changes:"
+          fi
+          # The first line of each commit message, newest first, without duplicates.
+          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++' | head -n 40 | sed 's/^/- /')
+          {
+            echo "Destinova Studio for Windows, build $BUILD."
+            echo
+            if [ -n "$changes" ]; then echo "$intro"; echo; echo "$changes"; else echo "Small fixes and improvements."; fi
+            echo
+            echo "To install: download $ZIP below, unzip it and double-click DestinovaStudio.exe."
+            echo "If you already have it, the app offers this update by itself."
+          } > notes.md
+          cat notes.md
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run of the same workflow run: replace the files.
+            gh release upload "$TAG" "$ZIP" update.json --clobber
+          else
+            gh release create "$TAG" "$ZIP" update.json --target "$GITHUB_SHA" \
+              --title "Destinova Studio for Windows, build $BUILD" --notes-file notes.md --latest
+          fi
+      - name: Keep only the newest releases
+        run: |
+          set -euo pipefail
+          gh release list --limit 200 --json tagName --jq '.[].tagName' \
+            | grep -E '^windows-build-[0-9]+$' | sort -t- -k3,3nr | tail -n +"$((KEEP + 1))" \
+            | while read -r old; do
+                echo "Deleting $old"
+                gh release delete "$old" --yes --cleanup-tag
+              done

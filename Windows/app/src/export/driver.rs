@@ -9,7 +9,10 @@ use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
-use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
+use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
+use crate::media::audio_fx::LoudnessTarget;
+use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -262,6 +265,27 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
     let total = plan::frame_count(project.duration(), rate);
     if total == 0 { return Err("There is nothing to export: the timeline is empty.".into()); }
     let threads = picture::threads();
+    // The pictures and the sound both read files through `media`, the sound sometimes from inside the mix.
+    let media = RefCell::new(media);
+
+    // With a loudness target the whole mix is measured first (the same mix, read the same way), then exported
+    // through the gain that brings it to the target and the true-peak limiter. The measuring is the first part
+    // of the progress bar.
+    let measuring_share = if settings.loudness_target.is_some() { 0.3 } else { 0.0 };
+    let mut finished_mix = match settings.loudness_target {
+        None => None,
+        Some(target) => {
+            let range = TimeRange::new(Time::ZERO, project.duration());
+            let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
+            let report = mix::measure(project, folder, open, range, &mut |x| shared.set_progress((x * measuring_share) as f32),
+                                      &|| shared.is_cancelled())
+                .map_err(|e| if shared.is_cancelled() { CANCELLED.to_string() } else { e })?;
+            // Silence has no loudness to bring anywhere: left as it is.
+            let gain = crate::media::normalising_gain(&report, target).unwrap_or(0.0);
+            let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
+            Some(FinishedMix::new(OfflineMix::new(project, folder, open), gain, LoudnessTarget::TRUE_PEAK_CEILING))
+        }
+    };
 
     let (to_encoder, packets) = bounded::<Packet>(3);
     let (recycle, recycled) = bounded::<Packet>(4);
@@ -295,31 +319,39 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             let t = plan::frame_time(n, rate);
 
             // The picture.
-            drawer.frame(&timeline, t, &mut canvas, media);
+            drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
             canvas.write_bgra_premultiplied(&mut finished.bgra);
 
             // The sound of this frame.
             let s0 = plan::sample_index(t);
             let s1 = plan::sample_index(plan::frame_time(n + 1, rate));
             let until = Time(s1 * FLICKS_PER_SAMPLE);
-            while next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
+            while finished_mix.is_none() && next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
                 let s = sounds[next_sound];
                 next_sound += 1;
                 let clip = &project.tracks[s.track].clips[s.clip];
                 let Some(item) = project.media_item(clip.media_id) else { continue };
                 let from = clip.source_time(s.envelope.first).max(Time::ZERO);
                 let path = folder.join(&item.file_name);
-                match media.sound(&path, from) {
-                    Ok(source) => playing.push(ClipSound::new(source, clip, s.envelope)),
+                let opened = media.borrow_mut().sound(&path, from);
+                match opened {
+                    Ok(source) => {
+                        let track_mix = TrackMix::of(project, &project.tracks[s.track]);
+                        playing.push(ClipSound::with_mix(source, clip, s.envelope, track_mix));
+                    }
                     // A video file that is there but has no sound isn't missing.
                     Err(_) if path.exists() => {}
                     Err(_) => { drawer.missing.insert(item.file_name.clone()); }
                 }
             }
-            mix.clear();
-            mix.resize((s1 - s0).max(0) as usize * 2, 0.0);
-            for p in &mut playing { p.mix_into(&mut mix, s0); }
-            playing.retain(|p| !p.finished_by(s1));
+            if let Some(finish) = finished_mix.as_mut() {
+                finish.render(s0, s1, &mut mix);
+            } else {
+                mix.clear();
+                mix.resize((s1 - s0).max(0) as usize * 2, 0.0);
+                for p in &mut playing { p.mix_into(&mut mix, s0); }
+                playing.retain(|p| !p.finished_by(s1));
+            }
 
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
@@ -328,9 +360,12 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             sound::to_pcm16(&mix, &mut packet.pcm);
             // The encoder stopped (it failed): its error is the export's.
             if to_encoder.send(packet).is_err() { break; }
-            shared.set_progress(0.99 * (n + 1) as f32 / total as f32);
+            shared.set_progress(measuring_share as f32 + (0.99 - measuring_share as f32) * (n + 1) as f32 / total as f32);
         }
         drop(to_encoder);
+        if let Some(finish) = &finished_mix {
+            drawer.missing.extend(finish.missing().iter().cloned());
+        }
         let mut names: Vec<String> = drawer.missing.into_iter().collect();
         names.sort();
         *shared.missing.lock() = names;
@@ -366,8 +401,19 @@ mod tests {
         fn read(&mut self) -> Option<(i64, Vec<f32>)> { Some((0, vec![0.5; 2 * 48_000 * 60])) }
     }
 
+    /// A 1 kHz sine at half of full scale, on both sides.
+    struct Sine { done: bool }
+    impl SoundSource for Sine {
+        fn rate(&self) -> u32 { 48_000 }
+        fn read(&mut self) -> Option<(i64, Vec<f32>)> {
+            if std::mem::replace(&mut self.done, true) { return None; }
+            let n = 48_000 * 20;
+            Some((0, (0..n * 2).map(|i| 0.5 * ((i / 2) as f32 * std::f32::consts::TAU * 1000.0 / 48_000.0).sin()).collect()))
+        }
+    }
+
     #[derive(Default)]
-    struct FakeMedia { opened: Vec<(String, Time)> }
+    struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
     impl Media for FakeMedia {
         fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
@@ -378,12 +424,13 @@ mod tests {
         fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
         fn sound(&mut self, path: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
-            Ok(Box::new(Tone))
+            self.sounds_opened += 1;
+            if self.sine { Ok(Box::new(Sine { done: false })) } else { Ok(Box::new(Tone)) }
         }
     }
 
     #[derive(Default, Clone)]
-    struct Written { frames: Vec<(i64, i64, u8)>, audio: Vec<(i64, i64, usize, i16)>, finished: bool }
+    struct Written { frames: Vec<(i64, i64, u8)>, audio: Vec<(i64, i64, usize, i16)>, pcm: Vec<i16>, finished: bool }
     struct FakeEncoder(Arc<Mutex<Written>>);
     impl Encoder for FakeEncoder {
         fn video(&mut self, nv12: &[u8], time: i64, duration: i64) -> Result<(), String> {
@@ -391,7 +438,9 @@ mod tests {
             Ok(())
         }
         fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String> {
-            self.0.lock().audio.push((time, duration, pcm.len(), pcm[0]));
+            let mut w = self.0.lock();
+            w.audio.push((time, duration, pcm.len(), pcm[0]));
+            w.pcm.extend_from_slice(pcm);
             Ok(())
         }
         fn finish(self: Box<Self>) -> Result<(), String> { self.0.lock().finished = true; Ok(()) }
@@ -415,9 +464,15 @@ mod tests {
     }
 
     fn export(p: &Project, media: &mut FakeMedia, shared: &Shared) -> (Result<(), String>, Written) {
+        export_to(p, media, shared, None)
+    }
+
+    fn export_to(p: &Project, media: &mut FakeMedia, shared: &Shared, loudness_target: Option<LoudnessTarget>)
+                 -> (Result<(), String>, Written) {
         let written = Arc::new(Mutex::new(Written::default()));
         let w = written.clone();
-        let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High, codec: Codec::H264 };
+        let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
+                                        codec: Codec::H264, loudness_target };
         let result = run(p, Path::new("media"), &settings, media, Box::new(move || Ok(Box::new(FakeEncoder(w)) as Box<dyn Encoder>)), shared);
         let out = written.lock().clone();
         (result, out)
@@ -557,6 +612,64 @@ mod tests {
         assert!(shared.missing.lock().is_empty());
         // Frames get brighter as the clip's frame number (its blue) grows.
         assert!(w.frames[9].2 > w.frames[0].2);
+    }
+
+    /// The integrated loudness of exported sound, LUFS.
+    fn loudness_of(pcm: &[i16]) -> f64 {
+        let mut meter = crate::media::audio_fx::LoudnessMeter::new(48_000.0, 2, false, false);
+        let samples: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32767.0).collect();
+        meter.process(&samples);
+        meter.report().integrated.unwrap()
+    }
+
+    #[test]
+    fn a_loudness_target_measures_first_then_brings_the_mix_to_it() {
+        let p = project(&["a.mp4", "b.mp4"]);
+        let mut media = FakeMedia { sine: true, ..Default::default() };
+        let (result, plain) = export_to(&p, &mut media, &Shared::default(), None);
+        assert_eq!(result, Ok(()));
+        assert!((loudness_of(&plain.pcm) - -16.0).abs() > 3.0, "{}", loudness_of(&plain.pcm));
+        assert_eq!(media.sounds_opened, 2);
+
+        let mut media = FakeMedia { sine: true, ..Default::default() };
+        let shared = Shared::default();
+        let (result, w) = export_to(&p, &mut media, &shared, Some(LoudnessTarget::Podcast));
+        assert_eq!(result, Ok(()));
+        // Each file read twice: once to measure, once to export.
+        assert_eq!(media.sounds_opened, 4);
+        assert_eq!(w.pcm.len(), plain.pcm.len());
+        assert!(w.audio.windows(2).all(|p| p[0].0 + p[0].1 == p[1].0));
+        let lufs = loudness_of(&w.pcm);
+        assert!((lufs - -16.0).abs() < 0.5, "{lufs}");
+        assert!(w.pcm.iter().all(|&s| (s as f64 / 32767.0).abs() <= 10f64.powf(-1.0 / 20.0) + 1e-3));
+        assert!(f32::from_bits(shared.progress.load(std::sync::atomic::Ordering::Relaxed)) > 0.9);
+    }
+
+    #[test]
+    fn faders_and_solo_reach_the_export() {
+        let mut p = project(&["a.mp4", "b.mp4"]);
+        p.tracks[0].volume = 0.5;
+        let (_, w) = export(&p, &mut FakeMedia::default(), &Shared::default());
+        // Tone 0.5 times the fader's 0.5, centred.
+        assert!((w.audio[0].3 as i32 - 8192).abs() <= 1, "{}", w.audio[0].3);
+        // Another track soloed: nothing of this one is heard.
+        let mut other = p.tracks[0].clone();
+        other.id = Default::default();
+        other.clips.clear();
+        other.solo = true;
+        p.tracks.push(other);
+        let (_, w) = export(&p, &mut FakeMedia::default(), &Shared::default());
+        assert!(w.audio.iter().all(|a| a.3 == 0));
+    }
+
+    #[test]
+    fn cancelling_while_measuring_stops_the_export() {
+        let p = project(&["a.mp4"]);
+        let shared = Shared::default();
+        shared.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (result, w) = export_to(&p, &mut FakeMedia { sine: true, ..Default::default() }, &shared, Some(LoudnessTarget::Streaming));
+        assert_eq!(result, Err(CANCELLED.to_string()));
+        assert!(w.frames.is_empty());
     }
 
     #[test]

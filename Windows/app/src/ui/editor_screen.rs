@@ -73,7 +73,7 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector, color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_shortcuts: false, show_about: false, go: None,
         }
     }
@@ -94,6 +94,10 @@ impl EditorScreen {
         self.saved_layout = self.layout;
         self.fresh_layout = true;
         self.color.set_up_demo();
+        // DESTINOVA_DEMO_SCENE sets up a screen for a screenshot (demo_scene.rs).
+        let scene = super::demo_scene::apply(&mut self.editor);
+        if scene.effects_tab { self.left_tab = LeftTab::Effects; }
+        if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
     }
 
     /// Shows the Color tab of the right panel (also for the build's screenshot of it).
@@ -289,7 +293,7 @@ impl EditorScreen {
         if close { self.layout.left_open = false; }
         match self.left_tab {
             LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); },
-            LeftTab::Effects => effects::ui(ui, &mut self.editor),
+            LeftTab::Effects => if effects::ui(ui, &mut self.editor) { self.layout.right_open = true; },
         }
     }
 

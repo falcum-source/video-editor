@@ -3,10 +3,13 @@
 
 mod color;
 mod editor_screen;
+mod demo_scene;
 mod effects;
 mod export_dialog;
 mod icons;
 mod inspector;
+mod keyframes;
+mod markers;
 mod layout;
 mod media_bin;
 mod menu;
@@ -15,6 +18,7 @@ mod projects;
 mod shortcuts;
 mod theme;
 mod timeline;
+mod titles;
 mod widgets;
 
 use crate::editor::{Editor, Waker};

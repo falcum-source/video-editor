@@ -278,8 +278,14 @@ impl Envelope {
         }
         let first = rise.map(|r| r.start).unwrap_or(clip.start);
         let last = fall.map(|f| f.end()).unwrap_or(clip.end());
-        if last <= first || clip.volume.is_nan() || clip.volume <= 0.0 { return None; }
-        Some(Envelope { first, last, rise, fall, volume: clip.volume.clamp(0.0, 4.0) })
+        // Silent all along: no keyframe louder than 0, or (with none) a volume of 0.
+        let silent = match crate::media::audio_fx::VolumeCurve::of(clip) {
+            Some(curve) => curve.loudest() <= 0.0,
+            None => clip.volume.is_nan() || clip.volume <= 0.0,
+        };
+        if last <= first || silent { return None; }
+        let volume = if clip.volume.is_finite() { clip.volume.clamp(0.0, 4.0) } else { 0.0 };
+        Some(Envelope { first, last, rise, fall, volume })
     }
 
     pub fn gain(&self, t: Time) -> f64 {
@@ -308,10 +314,12 @@ pub struct Sound {
 pub fn sounds(project: &Project, timeline: &Timeline) -> Vec<Sound> {
     let mut out = vec![];
     for (ti, track) in project.tracks.iter().enumerate() {
-        if track.muted { continue; }
+        // Muted, or soloed out (the mixer's rule): not heard.
+        if track.muted || project.mix_gain(track) <= 0.0 { continue; }
         let played = timeline.transitions(ti);
         for (ci, clip) in track.clips.iter().enumerate() {
-            if clip.muted || clip.volume.is_nan() || clip.volume <= 0.0 { continue; }
+            // A clip at volume 0 can still be heard through its volume keyframes: Envelope::new decides.
+            if clip.muted { continue; }
             let Some(item) = project.media_item(clip.media_id) else { continue };
             if !matches!(item.kind, MediaKind::Video | MediaKind::Audio) || !project.plays_own_sound(clip) { continue; }
             let into = played.iter().find(|p| p.incoming == ci).map(|p| p.window);
@@ -553,6 +561,30 @@ mod tests {
         // A video without sound isn't heard.
         p.tracks[0].muted = false;
         p.media[0].has_audio = false;
+        assert!(sounds(&p, &Timeline::new(&p)).is_empty());
+    }
+
+    #[test]
+    fn volume_keyframes_and_solo_decide_who_is_heard() {
+        let mut p = project_with(&[(0.0, 4.0), (4.0, 4.0)]);
+        // At volume 0, but turned up by its keyframes: heard. Keyframes all at 0: not heard.
+        p.tracks[0].clips[0].volume = 0.0;
+        p.tracks[0].clips[0].keyframes["volume"] = serde_json::json!([{"time": 0, "value": 0.0}, {"time": 1, "value": 0.8}]);
+        p.tracks[0].clips[1].keyframes["volume"] = serde_json::json!([{"time": 0, "value": 0.0}]);
+        let heard = sounds(&p, &Timeline::new(&p));
+        assert_eq!(heard.iter().map(|h| h.clip).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(heard[0].envelope.volume, 0.0);
+        // Another track soloed: this one is soloed out.
+        let mut other = p.tracks[0].clone();
+        other.id = Default::default();
+        other.clips.clear();
+        other.solo = true;
+        p.tracks.push(other);
+        assert!(sounds(&p, &Timeline::new(&p)).is_empty());
+        p.tracks[0].solo = true;
+        assert_eq!(sounds(&p, &Timeline::new(&p)).len(), 1);
+        // A fader at 0 (or the master) silences it too.
+        p.tracks[0].volume = 0.0;
         assert!(sounds(&p, &Timeline::new(&p)).is_empty());
     }
 }

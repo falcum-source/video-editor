@@ -17,6 +17,7 @@ mod render;
 mod scopes;
 mod store;
 mod ui;
+mod update;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use std::path::PathBuf;
@@ -82,6 +83,8 @@ fn main() {
     };
     let exit_code = Arc::new(AtomicI32::new(0));
     let screenshot_mode = args.screenshot.is_some();
+    // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots).
+    update::startup(!screenshot_mode);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")
@@ -114,6 +117,8 @@ fn main() {
             eprintln!("Couldn't start the window: {e}");
         }
     }
+    // After "Restart to update": the window has closed normally, so the new version can start now.
+    update::relaunch_if_pending();
     std::process::exit(exit_code.load(Ordering::SeqCst));
 }
 

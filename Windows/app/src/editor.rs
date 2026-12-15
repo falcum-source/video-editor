@@ -1319,4 +1319,299 @@ mod tests {
         let _ = Clip::new(Id::new(), Time::ZERO, Time::ZERO);
         let _ = std::fs::remove_dir_all(&e.folder);
     }
+
+    // MARK: Effects, keyframes and titles
+
+    use looks::{ClipProperty, EFFECT_KINDS};
+    use serde_json::json;
+
+    /// A project with one 4 s video clip at 0 on V1 (30 fps), and that clip.
+    fn one_clip() -> (Project, Id) {
+        let mut p = Project::new("t");
+        let a = item(MediaKind::Video, 4, false);
+        p.media.push(a.clone());
+        let v = p.tracks[0].id;
+        let clip = p.insert(a.id, v, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
+        (p, clip)
+    }
+
+    fn secs(s: f64) -> Time { Time::seconds(s) }
+
+    #[test]
+    fn effects_are_written_as_swift_writes_them() {
+        let (mut p, clip) = one_clip();
+        let blur = looks::add_effect(&mut p, &EFFECT_KINDS[1], clip).unwrap();
+        let glow = looks::add_effect(&mut p, &EFFECT_KINDS[5], clip).unwrap();
+        let written = &p.clip(clip).unwrap().effects;
+        assert_eq!(written[0], json!({"id": blur.to_string(), "kind": "gaussianBlur", "enabled": true,
+            "parameters": {"radius": {"value": 10.0, "keyframes": []}}}));
+        assert_eq!(written[1]["kind"], "glow");
+        assert_eq!(written[1]["parameters"]["intensity"], json!({"value": 0.6, "keyframes": []}));
+
+        // Values are kept in range; the order, switch and removal work by id.
+        looks::set_effect_parameter(&mut p, "radius", blur, clip, 500.0, None).unwrap();
+        assert_eq!(p.clip(clip).unwrap().effects[0]["parameters"]["radius"]["value"], json!(100.0));
+        assert!(looks::set_effect_parameter(&mut p, "nothing", blur, clip, 1.0, None).is_err());
+        looks::move_effect(&mut p, glow, clip, 0).unwrap();
+        assert_eq!(p.clip(clip).unwrap().effects[0]["kind"], "glow");
+        looks::set_effect_enabled(&mut p, glow, clip, false).unwrap();
+        assert_eq!(p.clip(clip).unwrap().effects[0]["enabled"], json!(false));
+        looks::remove_effect(&mut p, glow, clip).unwrap();
+        assert_eq!(looks::effects(p.clip(clip).unwrap()).len(), 1);
+        assert!(p.problems().is_empty());
+
+        // Not on a sound clip, nor on a locked track.
+        let music = item(MediaKind::Audio, 4, false);
+        p.media.push(music.clone());
+        let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let sound = p.insert(music.id, a1, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
+        assert_eq!(looks::add_effect(&mut p, &EFFECT_KINDS[0], sound), Err(EditError::WrongTrackKind));
+        p.tracks[0].locked = true;
+        assert_eq!(looks::add_effect(&mut p, &EFFECT_KINDS[0], clip), Err(EditError::TrackLocked));
+    }
+
+    #[test]
+    fn effect_settings_from_the_ipad_are_read_and_tidied() {
+        let (mut p, clip) = one_clip();
+        let id = Id::new();
+        // An older file: a missing setting opens at its default, an unknown one is dropped when it is written.
+        p.tracks[0].clips[0].effects.push(json!({"id": id.to_string(), "kind": "vignette",
+            "parameters": {"radius": {"value": 1.5, "keyframes": []}, "old": {"value": 1, "keyframes": []}}}));
+        let e = looks::effects(p.clip(clip).unwrap())[0].clone().unwrap();
+        assert!(e.enabled);
+        assert_eq!(e.value("intensity", Time::ZERO), 0.8);
+        assert_eq!(e.value("radius", Time::ZERO), 1.5);
+        looks::set_effect_enabled(&mut p, id, clip, true).unwrap();
+        let params = p.clip(clip).unwrap().effects[0]["parameters"].as_object().unwrap().clone();
+        assert_eq!(params.keys().collect::<Vec<_>>(), vec!["intensity", "radius"]);
+        // One from a newer app is shown as unreadable and left alone.
+        p.tracks[0].clips[0].effects.push(json!({"id": Id::new().to_string(), "kind": "hologram"}));
+        let all = looks::effects(p.clip(clip).unwrap());
+        assert!(all[1].as_ref().is_some_and(|e| e.info().is_none()));
+    }
+
+    #[test]
+    fn clip_keyframes_add_remove_and_jump() {
+        let (mut p, clip) = one_clip();
+        let rate = p.settings.frame_rate;
+        // Without keyframes a value is set plainly.
+        looks::set_clip_value(&mut p, ClipProperty::Scale, clip, 2.0, secs(1.0)).unwrap();
+        assert_eq!(p.clip(clip).unwrap().transform.scale, 2.0);
+        assert!(looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Scale).is_empty());
+
+        looks::set_keyframe(&mut p, ClipProperty::Scale, clip, secs(1.0), 1.0, Easing::Linear).unwrap();
+        looks::set_keyframe(&mut p, ClipProperty::Scale, clip, secs(3.0), 3.0, Easing::Linear).unwrap();
+        let c = p.clip(clip).unwrap().clone();
+        let keys = looks::clip_keys(&c, ClipProperty::Scale);
+        assert_eq!(c.keyframes["scale"][0], json!({"time": secs(1.0).0, "value": 1.0, "easing": "linear"}));
+        assert_eq!(looks::clip_value(&c, ClipProperty::Scale, secs(2.0)), 2.0);
+        assert_eq!(looks::clip_value(&c, ClipProperty::Scale, secs(0.5)), 1.0);
+        assert_eq!(looks::clip_value(&c, ClipProperty::Scale, secs(3.5)), 3.0);
+        assert_eq!(looks::keyframe_times(&c), vec![rate.snap(secs(1.0)), rate.snap(secs(3.0))]);
+
+        // Jumping: from between them, from one of them, and from before the first.
+        let n = looks::neighbours(&p, &c, &keys, secs(2.0));
+        assert_eq!((n.previous, n.current, n.next), (Some(secs(1.0)), None, Some(secs(3.0))));
+        let n = looks::neighbours(&p, &c, &keys, secs(1.0));
+        assert_eq!(n.previous, None);
+        assert_eq!(n.current.map(|k| k.value), Some(1.0));
+        assert_eq!(n.next, Some(secs(3.0)));
+        let n = looks::neighbours(&p, &c, &keys, Time::ZERO);
+        assert_eq!((n.previous, n.next), (None, Some(secs(1.0))));
+
+        // With keyframes, a slider sets the keyframe at the playhead, keeping its easing.
+        looks::set_keyframe_easing(&mut p, ClipProperty::Scale, clip, secs(1.0), Easing::EaseIn).unwrap();
+        looks::set_clip_value(&mut p, ClipProperty::Scale, clip, 1.5, secs(1.0)).unwrap();
+        let keys = looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Scale);
+        assert_eq!((keys.len(), keys[0].value, keys[0].easing), (2, 1.5, Easing::EaseIn));
+        assert_eq!(p.clip(clip).unwrap().keyframes["scale"][0]["easing"], "easeIn");
+        // Hold keeps the value until the next keyframe; ease in starts slowly.
+        looks::set_keyframe_easing(&mut p, ClipProperty::Scale, clip, secs(1.0), Easing::Hold).unwrap();
+        assert_eq!(looks::clip_value(p.clip(clip).unwrap(), ClipProperty::Scale, secs(2.9)), 1.5);
+        assert!(looks::progress(Easing::EaseIn, 0.5) < 0.5 && looks::progress(Easing::EaseOut, 0.5) > 0.5);
+
+        // A keyframe within half a frame is the same one; outside the clip there is none to add.
+        looks::set_keyframe(&mut p, ClipProperty::Scale, clip, secs(3.0) + Time(10), 2.5, Easing::Linear).unwrap();
+        assert_eq!(looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Scale).len(), 2);
+        assert_eq!(looks::set_keyframe(&mut p, ClipProperty::Scale, clip, secs(9.0), 1.0, Easing::Linear), Err(EditError::OutOfRange));
+        // Values are kept in the setting's range.
+        looks::set_keyframe(&mut p, ClipProperty::Opacity, clip, secs(2.0), 7.0, Easing::Linear).unwrap();
+        assert_eq!(looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Opacity)[0].value, 1.0);
+
+        looks::remove_keyframe(&mut p, ClipProperty::Scale, clip, secs(3.0)).unwrap();
+        assert_eq!(looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Scale).len(), 1);
+        looks::clear_keyframes(&mut p, ClipProperty::Scale, clip).unwrap();
+        assert!(looks::clip_keys(p.clip(clip).unwrap(), ClipProperty::Scale).is_empty());
+        assert_eq!(p.clip(clip).unwrap().keyframes["scale"], json!([]));
+        assert!(p.problems().is_empty());
+    }
+
+    #[test]
+    fn keyframes_follow_the_picture_when_the_clip_is_trimmed() {
+        let (mut p, clip) = one_clip();
+        looks::set_keyframe(&mut p, ClipProperty::X, clip, secs(2.0), 0.5, Easing::Linear).unwrap();
+        p.trim_start(clip, secs(1.0)).unwrap();
+        let c = p.clip(clip).unwrap().clone();
+        // Still at 2 s on the timeline: keyframes are in the media's own time.
+        assert_eq!(looks::keyframe_times(&c), vec![secs(2.0)]);
+        p.trim_start(clip, secs(2.5)).unwrap();
+        assert!(looks::keyframe_times(p.clip(clip).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn effect_keyframes_turn_on_and_off() {
+        let (mut p, clip) = one_clip();
+        let v = looks::add_effect(&mut p, &EFFECT_KINDS[4], clip).unwrap();
+        let read = |p: &Project| looks::effects(p.clip(clip).unwrap())[0].clone().unwrap();
+        // Without keyframes a time isn't needed; with them it is.
+        looks::set_effect_parameter(&mut p, "intensity", v, clip, 1.2, None).unwrap();
+        looks::set_effect_keyframing(&mut p, true, "intensity", v, clip, secs(1.0)).unwrap();
+        assert_eq!(read(&p).keys("intensity").len(), 1);
+        assert_eq!(read(&p).keys("intensity")[0].value, 1.2);
+        assert_eq!(looks::set_effect_parameter(&mut p, "intensity", v, clip, 0.2, None), Err(EditError::OutOfRange));
+        looks::set_effect_parameter(&mut p, "intensity", v, clip, 0.2, Some(secs(3.0))).unwrap();
+        let c = p.clip(clip).unwrap().clone();
+        assert!((read(&p).value("intensity", c.source_time(secs(2.0))) - 0.7).abs() < 1e-9);
+        looks::set_effect_keyframe_easing(&mut p, Easing::EaseInOut, "intensity", v, clip, secs(1.0)).unwrap();
+        assert_eq!(read(&p).keys("intensity")[0].easing, Easing::EaseInOut);
+        assert_eq!(looks::keyframe_times(&c).len(), 2);
+        // Removing the last keyframe keeps its value.
+        looks::remove_effect_keyframe(&mut p, "intensity", v, clip, secs(1.0)).unwrap();
+        looks::remove_effect_keyframe(&mut p, "intensity", v, clip, secs(3.0)).unwrap();
+        assert!(!read(&p).parameters["intensity"].is_animated());
+        assert_eq!(read(&p).parameters["intensity"].value, 0.2);
+        // Turning animation off keeps the value at that time.
+        looks::set_effect_keyframing(&mut p, true, "intensity", v, clip, secs(1.0)).unwrap();
+        looks::set_effect_parameter(&mut p, "intensity", v, clip, 1.0, Some(secs(3.0))).unwrap();
+        looks::set_effect_keyframing(&mut p, false, "intensity", v, clip, secs(2.0)).unwrap();
+        assert!((read(&p).parameters["intensity"].value - 0.6).abs() < 1e-9);
+        assert!(p.problems().is_empty());
+    }
+
+    #[test]
+    fn titles_are_added_above_and_typing_is_one_step() {
+        let (p, _) = one_clip();
+        let mut e = temp_editor(p);
+        e.seek(secs(1.0));
+        e.add_title();
+        let id = e.selection.expect("the new title is selected");
+        let clip = e.project().clip(id).unwrap().clone();
+        let (t, _) = e.project().locate(id).unwrap();
+        // On a new video track above V1, five seconds long at the playhead.
+        assert_eq!(e.project().tracks[t].name, "V2");
+        assert_eq!((clip.start, clip.duration), (secs(1.0), Project::STILL_DURATION));
+        assert_eq!(e.project().media_item(clip.media_id).unwrap().kind, MediaKind::Title);
+        assert_eq!(e.undo_name(), Some("Add title"));
+
+        // Typing: many changes, one undo step.
+        let mut content = clip.title.clone().unwrap();
+        e.begin_drag();
+        for words in ["H", "He", "Hello\nworld"] {
+            content["text"] = json!(words);
+            e.drag_update(|p| looks::set_title(p, id, &content)).unwrap();
+        }
+        e.end_drag("Edit title");
+        assert_eq!(e.project().clip(id).unwrap().title_text(), Some("Hello\nworld"));
+        assert_eq!(e.project().media_item(clip.media_id).unwrap().name, "Hello");
+        assert_eq!(e.undo_name(), Some("Edit title"));
+        e.undo();
+        assert_eq!(e.project().clip(id).unwrap().title_text(), Some("Title"));
+
+        // Its look is kept in range.
+        content["size"] = json!(4.0);
+        content["color"] = json!({"red": 2, "green": -1, "blue": 0.5, "alpha": 1});
+        content["animation"] = json!({"inStyle": "pop", "outStyle": "fade", "inDuration": -5, "outDuration": Time::seconds(30.0).0});
+        e.edit("Edit title", |p| looks::set_title(p, id, &content));
+        let t = e.project().clip(id).unwrap().title.clone().unwrap();
+        assert_eq!(t["size"], json!(1.0));
+        assert_eq!(looks::rgba(&t, "color"), [1.0, 0.0, 0.5, 1.0]);
+        assert_eq!(t["animation"]["inDuration"], json!(0));
+        assert_eq!(t["animation"]["outDuration"], json!(Time::seconds(10.0).0));
+        assert!(e.project().problems().is_empty());
+
+        // A second title goes on the same track; a picture clip isn't a title.
+        e.seek(secs(1.0));
+        e.add_title();
+        assert_eq!(e.project().tracks[t_index(e.project(), e.selection.unwrap())].name, "V2");
+        let first = e.project().tracks[0].clips[0].id;
+        assert!(e.drag_update(|p| looks::set_title(p, first, &content)).is_err());
+        let _ = std::fs::remove_dir_all(&e.folder);
+    }
+
+    fn t_index(p: &Project, clip: Id) -> usize { p.locate(clip).unwrap().0 }
+
+    /// What we write, read by the iPad's own code (the Swift helper the core's comparison test uses): it must open
+    /// without problems and come back the same. Skipped without the helper, as there.
+    #[test]
+    fn swift_reads_effects_keyframes_and_titles() {
+        use std::io::{BufRead, BufReader, Write};
+        let path = std::env::var("SWIFT_EDITOR_SERVICE").map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Core/.build/debug/EditorService"));
+        if !path.exists() {
+            assert!(std::env::var("REQUIRE_SWIFT").is_err(), "no Swift helper at {}", path.display());
+            eprintln!("Skipped: no Swift helper at {}", path.display());
+            return;
+        }
+        let (mut p, clip) = one_clip();
+        let blur = looks::add_effect(&mut p, &EFFECT_KINDS[1], clip).unwrap();
+        let blur_m = looks::add_effect(&mut p, &EFFECT_KINDS[0], clip).unwrap();
+        looks::set_effect_keyframing(&mut p, true, "radius", blur, clip, secs(1.0)).unwrap();
+        looks::set_effect_parameter(&mut p, "radius", blur, clip, 42.5, Some(secs(2.0))).unwrap();
+        looks::set_effect_keyframe_easing(&mut p, Easing::EaseOut, "radius", blur, clip, secs(1.0)).unwrap();
+        looks::set_effect_enabled(&mut p, blur_m, clip, false).unwrap();
+        looks::set_keyframe(&mut p, ClipProperty::Rotation, clip, secs(1.0), 45.0, Easing::Hold).unwrap();
+        looks::set_keyframe(&mut p, ClipProperty::Opacity, clip, secs(2.0), 0.5, Easing::EaseInOut).unwrap();
+        let title = looks::add_title(&mut p, secs(0.5)).unwrap();
+        let mut content = p.clip(title).unwrap().title.clone().unwrap();
+        content["text"] = json!("Two\nlines");
+        content["fontName"] = json!("Georgia");
+        content["alignment"] = json!("trailing");
+        content["background"] = looks::rgba_value([0.1, 0.2, 0.3, 0.8]);
+        content["animation"] = json!({"inStyle": "slideUp", "outStyle": "slideDown", "inDuration": Time::seconds(0.5).0, "outDuration": Time::seconds(0.25).0});
+        looks::set_title(&mut p, title, &content).unwrap();
+
+        let mut child = std::process::Command::new(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |request: serde_json::Value| -> serde_json::Value {
+            writeln!(input, "{request}").unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let opened = send(json!({"op": "open", "file": p.encode()}));
+        assert_eq!(opened["ok"], json!(true), "Swift couldn't open it: {opened}");
+        let problems = send(json!({"op": "problems"}));
+        assert_eq!(problems["ok"], json!(true), "Swift finds problems: {problems}");
+        let saved = send(json!({"op": "save"}));
+        let back: serde_json::Value = serde_json::from_str(saved["file"].as_str().unwrap()).unwrap();
+        drop(input);
+        let _ = child.wait();
+
+        // Numbers compare as numbers (Swift writes 10 where Rust writes 10.0).
+        fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+            use serde_json::Value::*;
+            match (a, b) {
+                (Number(x), Number(y)) => x.as_f64() == y.as_f64(),
+                (Array(x), Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b)),
+                (Object(x), Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
+                _ => a == b,
+            }
+        }
+        let find = |project: &serde_json::Value, id: Id| -> serde_json::Value {
+            project["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap().iter())
+                .find(|c| c["id"] == json!(id.to_string())).cloned().unwrap()
+        };
+        let ours: serde_json::Value = serde_json::from_str(&p.encode()).unwrap();
+        let (mine, theirs) = (find(&ours, clip), find(&back, clip));
+        assert!(same(&mine["effects"], &theirs["effects"]), "effects:\n{}\n{}", mine["effects"], theirs["effects"]);
+        assert!(same(&mine["keyframes"], &theirs["keyframes"]), "keyframes:\n{}\n{}", mine["keyframes"], theirs["keyframes"]);
+        // Swift fills in the title's other settings with their defaults; every one we wrote comes back as it was.
+        let (mine, theirs) = (find(&ours, title)["title"].clone(), find(&back, title)["title"].clone());
+        for (key, value) in mine.as_object().unwrap() {
+            assert!(same(value, &theirs[key]), "title {key}: {value} became {}", theirs[key]);
+        }
+    }
+
 }

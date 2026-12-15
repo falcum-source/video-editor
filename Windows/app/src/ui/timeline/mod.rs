@@ -8,6 +8,7 @@
 //!   the track or the place clicked; a double-click on a clip selects it and asks for its Effect Controls.
 
 mod draw;
+pub use draw::marker_colour;
 pub mod geometry;
 mod thumbs;
 
@@ -115,6 +116,8 @@ pub struct Timeline {
     fitted: bool,
     /// The zoom that shows the whole project: 100%.
     fit_zoom: f64,
+    /// The window a click on a marker's pin opens (markers.rs).
+    markers: super::markers::MarkerPopup,
     /// Where the timeline was drawn last, to tell where files dropped on the window landed.
     last_areas: Option<Areas>,
     last_rows: Vec<Row>,
@@ -129,7 +132,7 @@ impl Default for Timeline {
         Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
-            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, last_areas: None,
+            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], wants_controls: false,
         }
     }
@@ -158,6 +161,12 @@ impl Areas {
 }
 
 impl Timeline {
+    /// Opens a marker's window under its pin, as a click on the pin does.
+    pub fn open_marker(&mut self, editor: &Editor, id: Id) {
+        if let Some(t) = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.time) { self.view.follow(t); }
+        self.markers.open(editor, id);
+    }
+
     pub fn zoom_around_playhead(&mut self, factor: f32, playhead: Time) {
         let x = self.view.x(playhead).clamp(self.view.x0, self.view.x0 + self.view.width);
         self.view.zoom_around(factor as f64, x);
@@ -225,6 +234,8 @@ impl Timeline {
         self.in_out(&painter, editor.project(), areas);
         self.hover(ui, &response, editor, &rows, areas);
         self.headers(ui, editor, &rows, areas);
+        let (view, ruler) = (self.view, areas.ruler);
+        self.markers.ui(ui.ctx(), editor, |t| egui::pos2(view.x(t), ruler.max.y));
         let now = (self.view.left, self.view.zoom, self.scroll_y);
         self.thumbs.end_frame(ui.ctx(), now != self.last_view);
         self.last_view = now;
@@ -314,7 +325,10 @@ impl Timeline {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             match self.hit(editor.project(), rows, areas, pos) {
                 Hit::Ruler { marker: Some(id) } => {
-                    if let Some(t) = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.time) { editor.seek(t); }
+                    if let Some(t) = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.time) {
+                        editor.seek(t);
+                        self.markers.open(editor, id);
+                    }
                 }
                 Hit::Ruler { marker: None } => editor.seek(rate.snap(self.view.time(pos.x)).max(Time::ZERO)),
                 Hit::Clip { id, .. } if self.tool == Tool::Razor => {
