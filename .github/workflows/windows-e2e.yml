@@ -7,8 +7,7 @@
 name: Windows E2E
 on:
   push:
-    # claude/win-e2e: the branch this test is developed on (manual runs only work once the workflow is on main).
-    branches: [main, claude/win-e2e]
+    branches: [main]
     paths: ['Windows/**', 'Core/**', '.github/workflows/windows-e2e.yml']
   workflow_dispatch:
 # Builds are never cancelled: a newer push waits for the one that is still going.
