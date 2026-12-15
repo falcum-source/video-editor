@@ -1,0 +1,62 @@
+import EditorCore
+import SwiftUI
+import UIKit
+
+// What the screens asked for (pull requests #1 and #3): playback, the preview, thumbnails and how the app starts,
+// without the screens touching AVFoundation or the files themselves.
+extension EditorModel {
+    /// The editor the app opens with. With `demo` (the launch argument `-demo`): a sample project in a store of its
+    /// own in a new temporary folder, so nothing the user made is read or changed. Otherwise the project saved most
+    /// recently, or a new one when there is none. If the sample can't be made, an empty project, with `message`
+    /// saying why.
+    @MainActor
+    static func initialEditor(demo: Bool) async -> EditorModel {
+        if demo {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Demo-" + UUID().uuidString, isDirectory: true)
+            let store = ProjectStore(root: root)
+            do {
+                let project = try await SampleMedia.makeDemoProject(in: store)
+                store.reload()
+                return EditorModel(project: project, store: store)
+            } catch {
+                let model = EditorModel(project: Project(name: "Demo"), store: store)
+                model.message = "Couldn't make the sample project: \(error.localizedDescription)"
+                return model
+            }
+        }
+        let store = ProjectStore.shared
+        store.reload()
+        if let latest = store.projects.first { return EditorModel(project: latest, store: store) }
+        if let made = try? store.create(name: "Untitled") { return EditorModel(project: made, store: store) }
+        // Couldn't even write a new project (the disk is full…): edit it anyway; saving says what is wrong.
+        return EditorModel(project: Project(name: "Untitled"), store: store)
+    }
+
+    /// The preview picture, with no controls. Size and place it like any view.
+    @MainActor
+    var editorPreview: some View { PreviewSurface(player: player.player) }
+
+    /// Whether the timeline is playing. Observe `model.player` (an ObservableObject) to be told when it changes,
+    /// together with `model.player.time`, the playhead.
+    var editorIsPlaying: Bool { player.isPlaying }
+
+    func editorPlay() { player.play() }
+
+    /// Moves the playhead to a time without starting or stopping playback. Fast calls while scrubbing are fine:
+    /// frames that can't be shown in time are skipped and the last one always lands.
+    func editorSeek(_ time: Time) { player.seek(to: time) }
+
+    /// A small picture of a media file at a time in that file (the clip's source time, not the timeline's), for
+    /// the timeline's clips. Calls `completion` on the main queue: at once when it is ready, else when it is made
+    /// (nil for a sound, or when it can't be made). Pictures come at whole multiples of `ThumbnailCache.step`.
+    func timelineThumbnail(for item: MediaItem, at time: Time, completion: @escaping (UIImage?) -> Void) {
+        let ready = thumbnails.image(for: item, at: time) { image in
+            completion(image.map { UIImage(cgImage: $0) })
+        }
+        if let ready {
+            let image = UIImage(cgImage: ready)
+            if Thread.isMainThread { completion(image) } else { DispatchQueue.main.async { completion(image) } }
+        }
+    }
+}

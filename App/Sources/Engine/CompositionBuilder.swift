@@ -48,6 +48,10 @@ enum CompositionBuilder {
                     }
                 }
             }
+            // A track nothing could be put on is taken out again: an empty track can stop the whole timeline
+            // from playing or exporting.
+            if let made = video, made.segments.isEmpty { composition.removeTrack(made); video = nil }
+            if let made = audio, made.segments.isEmpty { composition.removeTrack(made); audio = nil; mix = nil }
             if let video { videoTrackIDs[track.id] = video.trackID }
             if let mix { mixes.append(mix) }
         }
@@ -89,6 +93,11 @@ enum CompositionBuilder {
         videoComposition.customVideoCompositorClass = Compositor.self
         videoComposition.renderSize = CGSize(width: project.settings.width, height: project.settings.height)
         videoComposition.frameDuration = project.settings.frameRate.frameCM
+        // The compositor draws in Rec. 709. Said here too, so AVFoundation hands it every file's frames in that
+        // colour space (iPhone HDR video included) and tags the finished frames with it.
+        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         videoComposition.instructions = instructions
 
         let audioMix = AVMutableAudioMix()

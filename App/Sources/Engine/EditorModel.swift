@@ -11,6 +11,8 @@ final class EditorModel: ObservableObject {
     let player: PlayerEngine
     let exporter: Exporter
     let thumbnails: ThumbnailCache
+    /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
+    let waveforms: WaveformCache
 
     @Published private(set) var history: History
     /// The selected clip, if any.
@@ -42,20 +44,32 @@ final class EditorModel: ObservableObject {
 
     /// The black video the timeline builder puts under everything; made in `open()`.
     private var filler: MediaLibrary.Loaded?
+    /// True once the media is open: from then on the player follows the project. `isOpen` says so to the screens
+    /// right after, when the player has its first timeline.
+    private var mediaIsOpen = false
     /// The opening that is going on or done: a second `open()` waits for it instead of starting over.
     private var opening: Task<Void, Never>?
     /// The project as it was when the drag that is going on began; nil outside a drag.
     private var dragStart: Project?
-    /// The project the player's timeline was last built from, and the project as it is on disk. After a change,
-    /// only what is out of date is done again.
+    /// The project the player's timeline was last built from: after a change, the player only gets a new one if
+    /// the project differs from it.
     private var shown: Project?
-    private var saved: Project?
+    /// The project as the store has it, which is how it is on disk: only a project that differs from it is
+    /// written. Asked of the store each time, so a file that something else wrote meanwhile is noticed.
+    private var saved: Project? { store.projects.first { $0.id == project.id } }
+    /// True once the store has had this project. If it then has it no more, it was deleted.
+    private var wasSaved: Bool
+    /// Deleted while this model was still at work (an import can go on long after its screen is gone): nothing
+    /// may bring the project back.
+    private var isGone: Bool { wasSaved && saved == nil }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
     /// How many imports are going on (one from the photo picker and one from the Files app can overlap).
     private var imports = 0 {
         didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
     }
+    /// Media whose import finished during a drag: it goes on the timeline when the drag is over.
+    private var waitingMedia: [[MediaItem]] = []
 
     init(project: Project, store: ProjectStore = .shared) {
         self.store = store
@@ -64,9 +78,11 @@ final class EditorModel: ObservableObject {
         player = PlayerEngine()
         exporter = Exporter()
         thumbnails = ThumbnailCache(library: library)
+        let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
+        waveforms = WaveformCache(library: library, folder: waveformFolder)
         history = History(project)
-        // A project the store doesn't have yet counts as not saved: the first save writes it.
-        saved = store.projects.first { $0.id == project.id }
+        // A project the store doesn't have yet is written by the first save.
+        wasSaved = store.projects.contains { $0.id == project.id }
     }
 
     /// Opens the project's media and gives the player its timeline. Safe to call twice: a later call waits for the
@@ -240,8 +256,9 @@ final class EditorModel: ObservableObject {
     private func openMedia() async {
         await library.open(project.media)
         filler = await SampleMedia.filler()
-        isOpen = true
+        mediaIsOpen = true
         projectChanged()
+        isOpen = true
     }
 
     @MainActor
@@ -250,6 +267,8 @@ final class EditorModel: ObservableObject {
         defer { imports -= 1 }
         var added: [MediaItem] = []
         for item in items {
+            // Deleted meanwhile: the rest needn't be fetched.
+            if isGone { break }
             // The picker's file is gone the moment this returns: PickedFile is a copy of it.
             guard let file = try? await item.loadTransferable(type: PickedFile.self) else {
                 message = "Couldn't open one of the chosen items."
@@ -267,6 +286,7 @@ final class EditorModel: ObservableObject {
         defer { imports -= 1 }
         var added: [MediaItem] = []
         for url in urls {
+            if isGone { break }
             // A file from outside the app (the Files app, another app's folder) can only be read between these two
             // calls. False: it needs no such permission (a file of the app's own).
             let scoped = url.startAccessingSecurityScopedResource()
@@ -289,12 +309,38 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Puts newly imported media in the project and on the timeline, as one undo step.
+    /// Opens newly imported media and puts it in the project.
     @MainActor
     private func add(_ items: [MediaItem]) async {
-        guard !items.isEmpty else { return }
         // Opened before the step is made: the player gets its new timeline the moment the project changes.
         await library.open(items)
+        guard !isGone else {
+            discard(items)
+            return
+        }
+        guard !items.isEmpty else { return }
+        if dragStart == nil {
+            addToTimeline(items)
+        } else {
+            // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
+            waitingMedia.append(items)
+        }
+    }
+
+    /// Removes what an import copied in for a project that was deleted meanwhile.
+    private func discard(_ items: [MediaItem]) {
+        let files = FileManager.default
+        for item in items { try? files.removeItem(at: library.url(item)) }
+        // Copying made the project's folders anew. They go only if nothing else is in them.
+        let folder = store.folder(project.id), media = store.mediaFolder(project.id)
+        if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
+           (try? files.contentsOfDirectory(atPath: media.path))?.isEmpty == true {
+            try? files.removeItem(at: folder)
+        }
+    }
+
+    /// Puts media in the project and on the timeline, as one undo step.
+    private func addToTimeline(_ items: [MediaItem]) {
         let playhead = player.time
         var locked: MediaKind?
         edit("Add media") { project in
@@ -328,8 +374,14 @@ final class EditorModel: ObservableObject {
     /// does nothing during a drag, whose end calls it again.
     private func projectChanged() {
         guard dragStart == nil else { return }
+        if !waitingMedia.isEmpty {
+            // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
+            let waiting = waitingMedia
+            waitingMedia = []
+            for items in waiting { addToTimeline(items) }
+        }
         if let id = selection, project.clip(id) == nil { selection = nil }
-        if isOpen, shown != project {
+        if mediaIsOpen, shown != project {
             shown = project
             player.load(CompositionBuilder.build(project, library: library, filler: filler))
         }
@@ -356,8 +408,10 @@ final class EditorModel: ObservableObject {
         // Never the half-moved state of a drag: the end of the drag saves.
         guard dragStart == nil, saved != project else { return }
         do {
+            // Writing a project that was deleted would bring it back.
+            if isGone { throw ProjectStore.Failure.noSuchProject }
             try store.save(project)
-            saved = project
+            wasSaved = true
         } catch {
             message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
                 : "Couldn't save the project."
