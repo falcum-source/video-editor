@@ -43,10 +43,12 @@ struct ClipEditMenu: View {
         .disabled(!available)
         .accessibilityLabel("Edit clips")
         .accessibilityIdentifier("timeline.edit")
-        .sheet(item: $options, onDismiss: runPending) { menu in
+        .popover(item: $options) { menu in
             commands(menu)
-                .presentationDetents([.height(330), .large])
-                .presentationDragIndicator(.visible)
+                .frame(idealWidth: 370, idealHeight: typeSize.isAccessibilitySize ? 530 : 345)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(345), .large])
+                .onDisappear(perform: runPending)
                 .preferredColorScheme(.dark)
         }
     }
