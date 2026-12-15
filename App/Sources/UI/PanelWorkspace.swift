@@ -14,9 +14,10 @@ struct PanelWorkspace<Content: View>: View {
         let frames = layout.frames(arrangement)
         ZStack(alignment: .topLeading) {
             Color(red: 0.058, green: 0.065, blue: 0.086)
-            ForEach(PanelDock.allCases, id: \.self) { dock in
-                if let rect = frames[dock] {
-                    panel(dock)
+            // Track panels by identity so the player and timeline glide between slots.
+            ForEach(EditorPane.allCases, id: \.self) { pane in
+                if let dock = arrangement.dock(of: pane), arrangement.active(dock) == pane, let rect = frames[dock] {
+                    panel(dock, pane: pane)
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
@@ -29,27 +30,24 @@ struct PanelWorkspace<Content: View>: View {
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: frames)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: arrangement.groups)
     }
 
-    @ViewBuilder
-    private func panel(_ dock: PanelDock) -> some View {
-        if let pane = arrangement.active(dock) {
-            let existing = arrangement.usesOriginalHeader(pane)
-            VStack(spacing: 0) {
-                if !existing {
-                    toolbar(dock, pane: pane)
-                    Divider()
-                }
-                content(pane)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func panel(_ dock: PanelDock, pane: EditorPane) -> some View {
+        let existing = arrangement.usesOriginalHeader(pane)
+        return VStack(spacing: 0) {
+            if !existing {
+                toolbar(dock, pane: pane)
+                Divider()
             }
-            .background(slate)
-            .overlay(alignment: .topTrailing) {
-                if existing { menu(pane, dock: dock) }
-            }
-            .clipped()
+            content(pane)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(slate)
+        .overlay(alignment: .topTrailing) {
+            if existing { menu(pane, dock: dock) }
+        }
+        .clipped()
     }
 
     private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
