@@ -34,7 +34,10 @@ struct EditorView: View {
     @State private var showMixer = false
     @State private var cut: TransitionCut?
     @State private var duckingTrack: Track?
+    // Older versions saved the compact split separately. A pre-existing phone or portrait
+    // setting must never opt an iPad into a third column on upgrade.
     @AppStorage("workspace.splitEffects") private var splitEffects = false
+    @AppStorage("workspace.explicitLandscapeSplit") private var landscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
@@ -62,7 +65,7 @@ struct EditorView: View {
             let height = size.height * CGFloat(monitorPercent) / 100
             // The browser and Program keep their columns when a different tab is selected.
             // Only a deliberate split or dock change adds a column.
-            let separate = docked && splitEffects
+            let separate = docked && landscapeSplit
             let browserWidth = size.width * CGFloat(browserPercent) / 100
             let sideWidth = min(max(208, browserWidth * 0.595), (size.width - 286) / 2)
 
@@ -249,7 +252,7 @@ struct EditorView: View {
 
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, layout: canvas, restore: restorePanels) { pane in
+        return PanelWorkspace(arrangement: binding, layout: canvas, restore: restoreLayout) { pane in
             switch pane {
             case .project:
                 mediaList
@@ -272,9 +275,23 @@ struct EditorView: View {
         }
     }
 
+    private func setSplit(_ enabled: Bool) {
+        splitEffects = enabled
+        landscapeSplit = enabled
+    }
+
     private func restorePanels() {
         dockData = Data()
         tab = .project
+    }
+
+    private func restoreLayout() {
+        restorePanels()
+        setSplit(false)
+        timelineFirst = false
+        browserRight = false
+        monitorPercent = 50
+        browserPercent = 42
     }
 
     private var resolution: String {
@@ -374,7 +391,7 @@ struct EditorView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button {
-                    splitEffects = false
+                    setSplit(false)
                 } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
@@ -574,9 +591,9 @@ struct EditorView: View {
             }
             .disabled(cannotLeaveProject)
             Toggle("Show both effects panels", isOn: Binding(
-                get: { splitEffects },
+                get: { docked ? landscapeSplit : splitEffects },
                 set: { enabled in
-                    splitEffects = enabled
+                    setSplit(enabled)
                     if enabled { tab = .effects }
                 }
             ))
@@ -604,7 +621,7 @@ struct EditorView: View {
             .disabled(cannotLeaveProject)
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                let separate = splitEffects || !dockData.isEmpty
+                let separate = landscapeSplit || !dockData.isEmpty
                 Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
                     ForEach([36, 42, 48], id: \.self) { value in
                         let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
@@ -613,14 +630,7 @@ struct EditorView: View {
                 }
             }
             if !docked && (tab == .timeline || tab == .project) { zoomMenu }
-            Button("Restore layout") {
-                splitEffects = false
-                timelineFirst = false
-                browserRight = false
-                monitorPercent = 50
-                browserPercent = 42
-                dockData = Data()
-            }
+            Button("Restore layout", action: restoreLayout)
             Divider()
             Button("Command palette", systemImage: "command") {
                 activeMask = nil

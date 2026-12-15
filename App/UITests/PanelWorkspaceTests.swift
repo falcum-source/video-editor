@@ -38,7 +38,21 @@ final class PanelWorkspaceTests: XCTestCase {
         app.buttons["Move to Left"].tap()
         XCTAssertTrue(controls.isSelected)
         XCTAssertEqual(effects.frame.midY, controls.frame.midY, accuracy: 3)
-        app.buttons["Effect Controls panel menu"].tap()
+        let menu = app.buttons["Effect Controls panel menu"]
+        let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            controls.isHittable && menu.exists && controls.frame.maxX <= menu.frame.minX + 1
+        }, object: controls)
+        XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 4), .completed)
+        // Selecting a fully visible neighbour must leave the scrolled strip in place.
+        if effects.frame.minX >= app.windows.firstMatch.frame.minX && effects.isHittable {
+            let origin = effects.frame.minX
+            effects.tap()
+            XCTAssertTrue(effects.isSelected)
+            XCTAssertEqual(effects.frame.minX, origin, accuracy: 1)
+            controls.tap()
+            XCTAssertTrue(controls.isSelected)
+        }
+        menu.tap()
         app.buttons["Float Effect Controls"].tap()
         let dock = app.buttons["Dock Effect Controls"]
         XCTAssertTrue(dock.waitForExistence(timeout: 3))

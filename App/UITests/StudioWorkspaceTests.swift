@@ -84,6 +84,31 @@ final class StudioWorkspaceTests: XCTestCase {
         app.buttons["Combine effects tabs"].tap()
         XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
         app.buttons["Layout"].tap()
+        app.descendants(matching: .any)["Show both effects panels"].firstMatch.tap()
+        app.buttons["Layout"].tap()
+        app.buttons["Arrange panels"].tap()
+        app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Restore layout"].tap()
+        XCTAssertTrue(controls.waitForExistence(timeout: 4))
+        XCTAssertFalse(combine.exists)
+        XCTAssertEqual(quality.frame.maxX, rightEdge, accuracy: 1)
+    }
+
+    @MainActor
+    func testLegacyPortraitSplitDoesNotAddALandscapeColumn() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        defer { device.orientation = previous }
+        device.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-workspace.splitEffects", "YES", "-workspace.dockEffects", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Layout"].waitForExistence(timeout: 30))
+        app.buttons["Layout"].tap()
+        app.buttons["Restore layout"].tap()
+        app.buttons["Effects"].tap()
+        XCTAssertTrue(app.buttons["Effect Controls"].isHittable)
+        XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
     }
 }
