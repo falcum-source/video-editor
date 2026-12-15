@@ -8,9 +8,10 @@
 use super::{icons, theme, widgets};
 use crate::editor::{Editor, Waker};
 use crate::export::{
-    available_encoders, AacBitrate, AudioExportSettings, AudioFormat, Codec, Container, EncodeOptions, EncoderInfo,
-    ExportJob, ExportSettings, Quality, VideoBitrate, VideoSound,
+    available_encoders, AacBitrate, AudioExportSettings, AudioFormat, Codec, ColourTags, Container, EncodeOptions,
+    EncoderInfo, ExportJob, ExportSettings, Quality, VideoBitrate, VideoSound,
 };
+use editor_core::hdr::ProjectDynamicRange;
 use crate::media::audio_fx::LoudnessTarget;
 use crossbeam_channel::Receiver;
 use editor_core::{FrameRate, Project, TimeRange};
@@ -387,10 +388,25 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
     ui.label("Colour");
     ui.horizontal(|ui| {
         let can = choice.codec.can_be_ten_bit();
-        if !can { choice.options.ten_bit = false; }
-        ui.add_enabled(can, egui::Checkbox::new(&mut choice.options.ten_bit, "10-bit"))
+        if !can { choice.options.ten_bit = false; choice.options.colour = ColourTags::REC709; }
+        // HDR is drawn in 10 bits: the box stays ticked while it is chosen.
+        let hdr = choice.options.colour.is_hdr();
+        if hdr { choice.options.ten_bit = true; }
+        ui.add_enabled(can && !hdr, egui::Checkbox::new(&mut choice.options.ten_bit, "10-bit"))
             .on_hover_text("Smoother skies and gradients; HEVC Main 10 or AV1 10-bit")
-            .on_disabled_hover_text("H.264 is always 8-bit: choose HEVC or AV1 for 10-bit");
+            .on_disabled_hover_text(if hdr { "HDR is always 10-bit" } else { "H.264 is always 8-bit: choose HEVC or AV1 for 10-bit" });
+        let mut range = choice.options.colour.range();
+        ui.add_enabled_ui(can, |ui| {
+            egui::ComboBox::from_id_salt("export-range").selected_text(range_title(range)).show_ui(ui, |ui| {
+                for r in [ProjectDynamicRange::Sdr, ProjectDynamicRange::Pq, ProjectDynamicRange::Hlg] {
+                    ui.selectable_value(&mut range, r, range_title(r));
+                }
+            }).response.on_hover_text("HDR keeps the highlights of HDR clips (iPhone and camera HDR video) for HDR screens")
+        });
+        if range != choice.options.colour.range() {
+            choice.options.colour = ColourTags::for_range(range);
+            if range.is_hdr() { choice.options.ten_bit = true; }
+        }
     });
     ui.end_row();
     ui.label("Encoder");
@@ -458,6 +474,11 @@ fn no_encoder_text(codec: Codec) -> &'static str {
         Codec::Hevc => "This PC has no HEVC encoder: a recent graphics card has one, or Windows' HEVC Video Extensions add it",
         Codec::H264 => "This PC has no H.264 encoder",
     }
+}
+
+/// How a dynamic range is offered for export.
+fn range_title(r: ProjectDynamicRange) -> &'static str {
+    match r { ProjectDynamicRange::Sdr => "SDR", ProjectDynamicRange::Pq => "HDR10 (PQ)", ProjectDynamicRange::Hlg => "HDR (HLG)" }
 }
 
 fn encoder_list_text(encoders: &[EncoderInfo]) -> String {

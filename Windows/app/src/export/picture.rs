@@ -190,6 +190,29 @@ pub fn p010_to_nv12(p010: &[u16], out: &mut Vec<u8>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hdr_frames_are_bt2020_pq_or_hlg() {
+        // Reference white (1) is 203 nits: PQ ≈ 0.58, HLG 0.75; brighter light goes higher; no colour in grey.
+        let level = |v: f32, range| {
+            let img = Image { width: 2, height: 2, px: vec![[v, v, v, 1.0]; 4] };
+            let mut out = vec![];
+            to_p010_hdr(&img, &mut out, range);
+            assert_eq!(out.len(), 6);
+            assert!(out[4..].iter().all(|&c| (c >> 6) == 512), "{:?}", &out[4..]);
+            (out[0] >> 6) as f32
+        };
+        let white_pq = level(1.0, ProjectDynamicRange::Pq);
+        assert!((white_pq - (64.0 + 876.0 * 0.5807)).abs() < 2.0, "{white_pq}");
+        assert!(level(4.0, ProjectDynamicRange::Pq) > white_pq + 100.0);
+        assert!((level(1.0, ProjectDynamicRange::Hlg) - (64.0 + 876.0 * 0.75)).abs() < 8.0);
+        assert_eq!(level(0.0, ProjectDynamicRange::Pq), 64.0);
+        // Pure red sits further from grey in BT.2020's terms than its Rec. 709 self would: it is less saturated.
+        let img = Image { width: 2, height: 2, px: vec![[1.0, 0.0, 0.0, 1.0]; 4] };
+        let mut out = vec![];
+        to_p010_hdr(&img, &mut out, ProjectDynamicRange::Pq);
+        assert!((out[5] >> 6) > 512 && (out[4] >> 6) < 512);
+    }
+
     fn solid(w: u32, h: u32, bgra: [u8; 4]) -> Picture {
         let mut p = Picture::new(w, h);
         p.fill(bgra);

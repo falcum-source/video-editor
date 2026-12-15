@@ -379,6 +379,16 @@ mod tests {
     }
 
     #[test]
+    fn tags_for_each_range() {
+        assert_eq!(ColourTags::for_range(ProjectDynamicRange::Sdr), ColourTags::REC709);
+        for r in [ProjectDynamicRange::Sdr, ProjectDynamicRange::Pq, ProjectDynamicRange::Hlg] {
+            assert_eq!(ColourTags::for_range(r).range(), r);
+            assert_eq!(ColourTags::for_range(r).is_hdr(), r.is_hdr());
+        }
+        assert_eq!(ColourTags::for_range(ProjectDynamicRange::Hlg).primaries, Primaries::Bt2020);
+    }
+
+    #[test]
     fn hdr_needs_ten_bit_and_keeps_it() {
         let hdr = ColourTags { primaries: Primaries::Bt2020, transfer: Transfer::Pq, matrix: Matrix::Bt2020, full_range: false };
         let o = EncodeOptions { ten_bit: true, colour: hdr, ..Default::default() };
