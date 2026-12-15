@@ -14,6 +14,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let scroll = TimelineScroll()
     private let headers = UIView()
     private let ruler = TimelineRuler()
+    private let addMarker = UIButton(type: .system)
+    private let markers = MarkerRibbon()
     private let playhead = UIView()
     private let rowHeight: CGFloat = 66
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
@@ -57,6 +59,17 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         headers.clipsToBounds = true
         ruler.backgroundColor = .tertiarySystemBackground
         ruler.contentMode = .redraw
+        ruler.addSubview(markers)
+        addMarker.setImage(UIImage(systemName: "bookmark.fill"), for: .normal)
+        addMarker.accessibilityLabel = "Add marker"
+        addMarker.accessibilityHint = "Marks the current frame. Tap the marker to name or recolour it."
+        addMarker.addAction(UIAction { [weak self] _ in
+            guard let self, let marker = self.model?.addMarker() else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            let code = self.scale.rate.timecode(marker.time)
+            UIAccessibility.post(notification: .announcement, argument: "Marker added at \(code)")
+        }, for: .touchUpInside)
+        addSubview(addMarker)
         playhead.backgroundColor = .systemBlue
         playhead.isUserInteractionEnabled = false
         [scroll, headers, ruler, playhead, startHandle, endHandle].forEach { addSubview($0) }
@@ -77,6 +90,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if changed || project != model.project || opened != model.isOpen {
             project = model.project
             opened = model.isOpen
+            addMarker.isEnabled = model.isOpen
+            markers.model = model
             rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
             media = Dictionary(model.project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             scale.rate = model.project.settings.frameRate
@@ -135,10 +150,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         super.layoutSubviews()
         updating = true
         let gutter: CGFloat = bounds.width < 460 ? 64 : 94
-        let height = max(0, bounds.height - 30)
-        headers.frame = CGRect(x: 0, y: 30, width: gutter, height: height)
-        scroll.frame = CGRect(x: gutter, y: 30, width: max(0, bounds.width - gutter), height: height)
-        ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 30)
+        let height = max(0, bounds.height - 44)
+        addMarker.frame = CGRect(x: 0, y: 0, width: gutter, height: 44)
+        headers.frame = CGRect(x: 0, y: 44, width: gutter, height: height)
+        scroll.frame = CGRect(x: gutter, y: 44, width: max(0, bounds.width - gutter), height: height)
+        ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 44)
+        markers.frame = ruler.bounds
         playhead.frame = CGRect(x: scroll.frame.midX - 1, y: 0, width: 2, height: bounds.height)
         for (i, header) in headers.subviews.enumerated() {
             header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter - 2, height: rowHeight - 2)
@@ -221,6 +238,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let padding = scroll.bounds.width / 2
         let left = scroll.contentOffset.x - padding
         ruler.update(scale, left: left)
+        markers.update(model.project.markers, scale: scale, left: left)
         // Render long clips in bounded sections. Advancing one pixel doesn't start new media requests.
         let lower = floor(left / 256) * 256
         let upper = ceil((left + scroll.bounds.width) / 256) * 256
@@ -410,7 +428,7 @@ private final class TimelineRuler: UIView {
                 .foregroundColor: UIColor.secondaryLabel
             ])
             UIColor.secondaryLabel.setFill()
-            UIRectFill(CGRect(x: x, y: 20, width: 1, height: 10))
+            UIRectFill(CGRect(x: x, y: 19, width: 1, height: 6))
         }
     }
 }
