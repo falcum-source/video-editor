@@ -746,3 +746,74 @@ model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Doubl
   HEVC at full size (Main 10 for 10-bit files, the source's colour tags), constant rate
   (`FrameTimingReport.suggestedRate`, repeating or skipping frames by `FrameTiming.constantRateMap`), the same
   length, the sound copied unchanged; it becomes the item's file (and `frameRate`).
+## Stabilisation, tracking and auto reframe (Core: Stabilize.swift, Tracking.swift, Reframe.swift; engine: Analysis/, EditorModel+Tracking.swift)
+
+Each analysis reads the clip's frames in the background with Apple's Vision, one at a time per project. Observe
+`model.analysis` (`AnalysisProgress`: `kind: AnalysisKind?` (`.stabilize`, `.track`, `.faces`, `.reframe`, with
+`title`), `fraction` 0…1, `clipID`, `isRunning`) for a progress bar, and `model.cancelAnalysis()` to stop: nothing
+changes then. Every model call below is `@MainActor async -> Bool` (discardable) unless shown otherwise; the result
+goes on as ONE undo step; false means nothing changed (`model.message` says why; no message when cancelled).
+Everything is in the clip's media time, so split, trim and speed keep working.
+
+### Stabilisation (video clips only)
+```swift
+public enum StabilizationMode: String, Codable, CaseIterable, Sendable { case smooth, noMotion; public var title: String }
+public struct Stabilization: Hashable, Codable, Sendable {   // Clip.stabilization: Stabilization? (nil = off)
+    public var analysisID: UUID          // the <id>.motion file in the project's Analysis folder
+    public var clipID: UUID              // the clip it was made for (split halves share it)
+    public var sourceRange: TimeRange    // media time the analysis covers (the clip ±1 s)
+    public var mode: StabilizationMode   // .smooth (default) or .noMotion (tripod)
+    public var smoothness: Double        // 0…100, default 50 (Stabilization.smoothnessRange)
+    public var autoScale: Bool           // default true: crop follows the analysis
+    public var crop: Double              // zoom 1…4 that hides the edges (Stabilization.cropRange)
+    public var maxZoom: Double           // 1…3, default 1.5: auto-scale's limit; past it the correction eases off
+}
+model.stabilize(_ clipID: UUID, smoothness: Double = 50, mode: StabilizationMode = .smooth) async -> Bool   // "Stabilise"
+model.adjustStabilization(_ clipID: UUID, _ change: (inout Stabilization) -> Void)   // sync, "Stabilisation"; no new analysis
+model.removeStabilization(_ clipID: UUID)                                             // sync, "Remove stabilisation"
+model.stabilizationInfo(_ clipID: UUID) -> EditorModel.StabilizationInfo?
+//   .stabilization, .neededZoom, .edgesShow, .needsAnalysis (trimmed past the analysis), .isAnalysed (file found)
+// Core: Project.setStabilization(_:of:), Project.stabilizationNeedsAnalysis(_:); `adjust` never changes it.
+```
+Drawn before everything else of the clip (effects, colour, masks, its transform), so masks and tracking see the
+steadied picture. **Stabilise first, then track**: re-stabilising a tracked clip needs tracking again.
+
+### Tracking and blurring
+```swift
+public struct PictureBox { centerX, centerY, width, height }   // like a mask: picture widths/heights from the centre, y down
+public enum MaskMode: String, Codable, CaseIterable, Sendable { case cut, blur, pixelate; public var title: String }
+// Mask gains (decodeIfPresent): mode: MaskMode (.cut), amount: Double (Mask.amountRange 1…200, default 40, px at 1080)
+// .blur / .pixelate masks cut nothing: they blur or pixelate the picture inside them (outside when inverted);
+// their feather, opacity and keyframes work as for any mask. Mask.cutting(_:) lists the ones that cut.
+model.trackMask(clipID: UUID, maskID: UUID, from time: Time? = nil, backwards: Bool = true, followSize: Bool = true)  // "Track mask"
+model.attach(clipID: UUID, toTrackOf targetID: UUID, maskID: UUID? = nil, region: PictureBox? = nil, from time: Time? = nil)  // "Attach to track"
+model.blurFaces(clipID: UUID, mode: MaskMode = .blur, amount: Double = Mask.defaultAmount)   // "Blur faces"
+```
+- `trackMask` follows what the mask covers from the playhead (or `time`) to the clip's end and back to its start;
+  keyframes on the mask's position and size, fewest that stay within about a pixel.
+- `attach`: the follower (a title, sticker or video on a track above) gets x/y keyframes in its own media time
+  wherever both clips play, keeping the offset it has at the playhead. With a mask that was tracked, its keyframes
+  are reused (no new tracking); otherwise the mask or `region` is tracked now.
+- `blurFaces`: one blurred ellipse mask per face, shown only while that face is there.
+
+### Auto reframe
+```swift
+model.autoReframe(clipID: UUID, smoothness: Double = 50)   // "Auto reframe"
+// Core: Project.autoReframe(_:subject:smoothness:), Project.centringPosition(of:pictureX:pictureY:)
+```
+Sets the clip's fit to `.fill` and keyframes its x/y so the subject (largest face, else what draws the eye) stays in
+the middle without showing an edge. Change the project's shape first (e.g. 1080 × 1920); scale and turn stay.
+
+### Suggested interface
+- Inspector of a video clip, section "Stabilise": a Stabilise button (shows `model.analysis` progress with Cancel
+  while `analysis.clipID == clip.id`), then a Smoothness slider (0…100, `beginDrag`/`adjustStabilization`/`endDrag`),
+  a Smooth motion / No motion picker, an Auto-scale switch with the zoom shown ("Zoom 112%") and a Crop slider when
+  it is off, a note "Some edges show" when `edgesShow`, "Analyse again" when `needsAnalysis` or `!isAnalysed`, and
+  Remove.
+- Masks section: per mask a Mode picker (Mask / Blur / Pixelate) with an Amount slider for Blur and Pixelate, and a
+  "Track" button (forwards and backwards from the playhead) with a progress bar and Cancel.
+- A "Blur faces" one-tap button in the clip's toolbar or Effects browser.
+- On a title or overlay clip: "Follow…", then pick a tracked mask of a clip under it (or draw a box on the
+  preview), calling `attach`.
+- "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
+  after it ran (running it again replaces the keyframes).

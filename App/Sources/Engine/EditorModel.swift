@@ -44,6 +44,8 @@ final class EditorModel: ObservableObject {
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
     let reverseProgress = ReverseProgress()
+    /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
+    let analysis = AnalysisProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -110,6 +112,9 @@ final class EditorModel: ObservableObject {
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
         history = History(project)
+        // So the compositor finds the project's stabilisation analyses.
+        StabilizationLibrary.shared.register(folder: store.folder(project.id)
+            .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
         // A project the store doesn't have yet is written by the first save.
         wasSaved = store.contains(project.id)
         voiceOver.onChange = { [weak self] recording, level in

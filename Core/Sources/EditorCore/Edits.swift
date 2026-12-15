@@ -598,6 +598,7 @@ extension Project {
         // Time remapping goes through its own edits (TimeRemap.swift).
         clip.speedRamp = old.speedRamp; clip.reversed = old.reversed; clip.freeze = old.freeze
         clip.slowMotionQuality = old.slowMotionQuality
+        clip.stabilization = old.stabilization   // through setStabilization
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -672,6 +673,7 @@ extension Project {
                 out += maskProblems(clip, on: track, seen: &masksSeen)
                 out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
                 out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio ? item.duration : nil)
+                out += analysisProblems(clip, on: track)
                 cursor = clip.end
             }
         }
