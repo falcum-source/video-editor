@@ -51,13 +51,22 @@ jobs:
                   build = payload.get('build', payload)
               if build['appId'] != '6b215c4d350e9eb0fab9906d':
                   sys.exit('This build belongs to another app.')
+              status = build.get('status', '')
+              if re.fullmatch('[a-zA-Z_-]+', status):
+                  print('Codemagic build status', status)
+              commit = build.get('commit') or {}
+              if isinstance(commit, dict):
+                  sha = commit.get('hash') or commit.get('sha') or ''
+                  if re.fullmatch('[0-9a-f]{7,40}', sha):
+                      print('Revision', sha)
+              if status not in ('failed', 'failure'):
+                  sys.exit(0)
+
               import gzip, io, tarfile, zipfile
               def lines():
                   for item in build.get('artefacts', []):
                       url = item.get('url', '')
                       name = item.get('name', '')
-                      print('Artifact fields', sorted(item))
-                      print('Extension', re.sub('[^a-z0-9.]', '', name.lower().split('.', 1)[-1])[:16])
                       if not url.startswith('https://api.codemagic.io/artifacts/'):
                           print('No authenticated artifact URL')
                           continue
@@ -65,7 +74,6 @@ jobs:
                           continue
                       with read(url) as response:
                           raw = response.read(128 << 20)
-                      print('Artifact bytes', len(raw))
                       stream = io.BytesIO(raw)
                       if zipfile.is_zipfile(stream):
                           with zipfile.ZipFile(stream) as archive:
@@ -85,9 +93,15 @@ jobs:
                               yield from io.BytesIO(raw)
 
               seen = set()
+              markers = set()
               for line in lines():
                   match = re.search(rb'([\w.+-]+\.(?:swift|metal):\d+(?::\d+)?: (?:fatal )?error: .+)', line)
                   if not match:
+                      for phrase in (b'linker command failed', b'Undefined symbols', b'Command CodeSign failed',
+                                     b'requires a provisioning profile', b'ARCHIVE FAILED', b'SwiftCompile failed',
+                                     b'failed with a nonzero exit code', b'failed with exit code', b'No space left on device'):
+                          if phrase in line:
+                              markers.add(phrase.decode())
                       continue
                   error = match[1].decode('utf-8', 'replace').strip()
                   if error not in seen:
@@ -96,6 +110,7 @@ jobs:
                   if len(seen) == 100:
                       break
               if not seen:
+                  print('Build failure markers', sorted(markers))
                   sys.exit('No source diagnostics in the available build records.')
               print('Distinct source errors shown', len(seen))
           except urllib.error.HTTPError as error:
