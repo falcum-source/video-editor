@@ -15,6 +15,7 @@ mod markers;
 mod layout;
 mod look_worker;
 mod media_bin;
+mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
 mod project_import;

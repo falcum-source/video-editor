@@ -104,7 +104,7 @@ impl ExportDialog {
 
     pub fn open(&mut self, editor: &mut Editor) {
         if self.stage.is_some() { return; }
-        if editor.project().is_empty() {
+        if editor.root_project().is_empty() {
             editor.show_message("Put something on the timeline to export it.");
             return;
         }
@@ -290,7 +290,7 @@ fn heading(ui: &mut egui::Ui, name: &str) {
 fn start(editor: &mut Editor, settings: ExportSettings, output: PathBuf) -> Stage {
     editor.pause();
     let media = crate::store::media_folder(&editor.folder);
-    let job = ExportJob::start(editor.project().clone(), media, output.clone(), settings);
+    let job = ExportJob::start(editor.root_project().clone(), media, output.clone(), settings);
     Stage::Running { job, output, started: Instant::now(), cancelling: false }
 }
 
