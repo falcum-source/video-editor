@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Destinova Studio's mark: a play triangle over a timeline strip, in the app's navy and light blue.
+       icon.ico is made from the same shapes by make_icon.py. -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#171B24" stroke="#2A3040" stroke-width="6"/>
+  <path d="M92 58 L190 116 Q202 123 190 130 L92 188 Q80 195 80 181 L80 65 Q80 51 92 58 Z" fill="#8CC8FF"/>
+  <rect x="56" y="206" width="144" height="14" rx="7" fill="#3B6EA5"/>
+  <rect x="122" y="198" width="10" height="30" rx="5" fill="#A8D4FF"/>
+</svg>

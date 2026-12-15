@@ -91,6 +91,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")
+            // The app's mark in the title bar and taskbar (assets/icon.svg; the exe's own icon is assets/icon.ico).
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default())
             .with_app_id("DestinovaStudio")
             .with_inner_size([args.size.0, args.size.1])
             .with_min_inner_size([960.0, 600.0])
