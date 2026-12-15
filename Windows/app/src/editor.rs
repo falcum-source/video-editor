@@ -64,8 +64,6 @@ pub struct Editor {
     /// Inside a nested sequence, the timeline being edited: a view of the project whose `tracks` are that
     /// sequence's (`Project::focused`), made again after every change.
     view: Option<Project>,
-    /// The audio track armed for recording (its header's R button): voice-overs go there when it is free.
-    pub record_track: Option<Id>,
     /// When the next backup copy is due (crate::autosave, Preferences → General).
     backups: crate::autosave::BackupClock,
 }
@@ -78,7 +76,7 @@ impl Editor {
         crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
-            sound_given: vec![], message: None, record_track: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
+            sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
         }
@@ -323,9 +321,8 @@ impl Editor {
     /// A finished voice-over onto the timeline where recording began, as the iPad's: a new sound item named
     /// "Voice-over N", on the first unlocked audio track that is free there (a new one when none is), one undo
     /// step. If it can't be placed its file is deleted. Gives whether it was placed.
-    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
+    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> bool {
         let open = self.open_sequence();
-        let armed = self.record_track;
         let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start, armed));
         match placed {
             Ok(_) => { self.changed(); true }
@@ -767,6 +764,7 @@ pub mod looks {
 }
 
 /// The voice-over's media item and clip, in one change of the project (see `Editor::place_voice_over`). Gives the clip.
+/// `armed`: the track armed on its header, used when it is free there.
 fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> Result<Id, EditError> {
     let prefix = "Voice-over ";
     let highest = project.media.iter().filter_map(|m| m.name.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
@@ -778,10 +776,9 @@ fn place_voice_over(project: &mut Project, recording: &media::recording::Recordi
     let rate = project.settings.frame_rate;
     let start = start.max(Time::ZERO);
     let range = editor_core::TimeRange::new(start, rate.frame().max(rate.floor(recording.duration)));
-    let fits = |t: &editor_core::Track| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range));
-    // The armed track first, then the first free one.
-    let free = armed.and_then(|id| project.track(id)).filter(|t| fits(t)).map(|t| t.id)
-        .or_else(|| project.tracks.iter().find(|t| fits(t)).map(|t| t.id));
+    let is_free = |t: &editor_core::Track| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range));
+    let free = armed.and_then(|a| project.track(a)).filter(|t| is_free(t)).or_else(|| project.tracks.iter().find(|t| is_free(t)))
+        .map(|t| t.id);
     let track = match free { Some(t) => t, None => project.add_track(TrackKind::Audio) };
     // The track is free there, so nothing is cut: it lands exactly where it was recorded.
     Ok(project.insert(recording.id, track, start, PlaceMode::Overwrite, false)?.id)
@@ -966,7 +963,7 @@ mod tests {
 
         // A1 has music there: a new audio track, the clip exactly where recording began, a frame-floored length.
         let first = recording(2.51);
-        assert!(e.place_voice_over(&first, Time::seconds(1.0)));
+        assert!(e.place_voice_over(&first, Time::seconds(1.0), None));
         assert_eq!(tracks(&e), before + 1);
         let clip = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == first.id).unwrap().clone();
         assert_eq!(clip.start, Time::seconds(1.0));
@@ -976,12 +973,19 @@ mod tests {
 
         // After the music ends A1 is free: the next one goes there, named one more than the highest.
         let second = recording(1.0);
-        assert!(e.place_voice_over(&second, Time::seconds(12.0)));
+        assert!(e.place_voice_over(&second, Time::seconds(12.0), None));
         assert_eq!(tracks(&e), before + 1);
         let on_a1 = e.project().track(a1).unwrap().clips.iter().any(|c| c.media_id == second.id);
         assert!(on_a1);
         assert_eq!(e.project().media_item(second.id).unwrap().name, "Voice-over 2");
         assert!(e.project().problems().is_empty());
+
+        // A track armed on its header takes it when it is free there.
+        let armed = e.project().tracks.iter().rfind(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let third = recording(1.0);
+        assert!(e.place_voice_over(&third, Time::seconds(20.0), Some(armed)));
+        assert!(e.project().track(armed).unwrap().clips.iter().any(|c| c.media_id == third.id));
+        e.undo();
 
         // One undo step takes away both the clip and its media item.
         e.undo();

@@ -42,6 +42,7 @@ pub mod silence;
 pub mod still;
 pub mod still_export;
 pub mod subtitles;
+pub mod templates;
 pub mod time;
 pub mod title;
 pub mod transcript;

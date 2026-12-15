@@ -162,6 +162,10 @@ public final class EditorSession {
         var linkedSound: Bool?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
+        /// For `addTemplate`.
+        var template: GraphicTemplate?
+        var options: TemplateOptions?
+        var nest: Bool?
         /// A clip's look: an effect or a mask on it, an effect kind's name, a setting's key and value, a place in
         /// the effect stack, on or off, a keyframe's curve, a clip setting (`ClipProperty`) or a mask's number
         /// (`MaskParameter`) by name, and the rest whole.
@@ -776,6 +780,11 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        case "addTemplate":
+            let template = try need(r.template), time = try need(r.time)
+            out.clipIDs = try perform("Add \(template.title.lowercased())") {
+                try $0.addTemplate(template, options: r.options, at: time, duration: r.duration, nest: r.nest ?? false)
+            }
         case "insertGraphic":
             let track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
             let content = try r.graphic ?? GraphicContent.shape(need(r.shapeKind))

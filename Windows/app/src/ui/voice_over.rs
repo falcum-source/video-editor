@@ -21,6 +21,8 @@ pub struct VoiceOver {
     waiting: Option<(Recording, Time)>,
     /// The microphone's level, eased so the meter doesn't flicker.
     level: f32,
+    /// The sound track armed on its header (its record button): where the recording goes when it is free there.
+    pub armed: Option<editor_core::Id>,
 }
 
 impl VoiceOver {
@@ -102,7 +104,7 @@ impl VoiceOver {
         }
         if editor.is_dragging() { return; }
         if let Some((recording, start)) = self.waiting.take() {
-            if editor.place_voice_over(&recording, start) {
+            if editor.place_voice_over(&recording, start, self.armed) {
                 // Made now, so the timeline can draw it straight away.
                 waveforms.forget(&recording.path);
                 waveforms.waveform(&recording.path);

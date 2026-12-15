@@ -35,8 +35,11 @@ mod windows_media;
 mod windows_writer;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
-pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, VideoSource};
+pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
 pub(crate) use picture::Picture;
+/// The processor's 10-bit conversions, which the GPU renderer's tests compare with.
+#[cfg(test)]
+pub(crate) use picture::{to_p010, to_p010_hdr};
 pub(crate) use title::TitleLook;
 
 /// Windows' own reading and text drawing, for the preview's titles. Elsewhere: Err.

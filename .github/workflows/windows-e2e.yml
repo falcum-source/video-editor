@@ -77,6 +77,37 @@ jobs:
           }
           Get-ChildItem $dir -Recurse | Format-Table FullName, Length
           if ($failed) { exit 1 }
+      # Start-up time and memory: the app opened on the 500-clip demo (and the small one), timed from start to its
+      # picture being saved and quit, with the most memory it held. The numbers go to the run's summary; the limits
+      # are generous (a software-drawn window on a shared machine) and only catch big regressions.
+      - name: Start-up time and memory
+        if: always()
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/release/DestinovaStudio.exe').Path
+          $shots = (New-Item -ItemType Directory -Force -Path perf).FullName
+          $rows = @(); $bad = $false
+          foreach ($run in @(@{ Name = 'projects page'; Args = @() }, @{ Name = 'demo (small)'; Args = @('--demo') }, @{ Name = 'demo-large (500 clips)'; Args = @('--demo-large') })) {
+            foreach ($try in 1..2) {
+              $png = Join-Path $shots 'perf.png'; Remove-Item $png -ErrorAction SilentlyContinue
+              $sw = [Diagnostics.Stopwatch]::StartNew()
+              $p = Start-Process -FilePath $exe -ArgumentList (@($run.Args) + @('--screenshot', $png)) -PassThru -NoNewWindow -WorkingDirectory $shots `
+                -RedirectStandardOutput (Join-Path $shots 'out.log') -RedirectStandardError (Join-Path $shots 'err.log')
+              $null = $p.Handle
+              if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Host "::error::$($run.Name) didn't finish in 180 s."; $bad = $true; continue }
+              $p.WaitForExit(); $sw.Stop()
+              $mb = [math]::Round($p.PeakWorkingSet64 / 1MB); $pb = [math]::Round($p.PeakPagedMemorySize64 / 1MB)
+              $line = "{0} (run {1}): {2:N1} s to picture and quit, peak working set {3} MB, peak private {4} MB, exit {5}" -f $run.Name, $try, $sw.Elapsed.TotalSeconds, $mb, $pb, $p.ExitCode
+              Write-Host $line; $rows += "| $($run.Name) | $try | $([math]::Round($sw.Elapsed.TotalSeconds,1)) | $mb | $pb |"
+              if ($p.ExitCode -ne 0) { Write-Host "::error::$($run.Name) ended with exit code $($p.ExitCode)."; $bad = $true }
+              if ($sw.Elapsed.TotalSeconds -gt 90) { Write-Host "::error::$($run.Name) took more than 90 s."; $bad = $true }
+              if ($mb -gt 2500) { Write-Host "::error::$($run.Name) used more than 2.5 GB."; $bad = $true }
+            }
+          }
+          "### Start-up time and memory`n`n| Start | Run | Seconds | Peak working set MB | Peak private MB |`n|---|---|---|---|---|`n" + ($rows -join "`n") | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($bad) { exit 1 }
       # The installer (Windows/installer/DestinovaStudio.iss, built here from the same exe as the Windows workflow
       # does): installed silently for the current user, the installed exe started (it takes a picture of itself and
       # quits), then uninstalled. Runs even when the self-test failed, so both results show.
@@ -114,10 +145,34 @@ jobs:
           else { $a.WaitForExit(); Write-Host "Installed app exit code: $($a.ExitCode)"; if ($a.ExitCode -ne 0) { $bad = $true } }
           if (-not (Test-Path $png) -or (Get-Item $png).Length -eq 0) { Write-Host "::error::The installed app didn't save its picture."; $bad = $true }
           foreach ($l in @('output.log', 'errors.log')) { $f = Join-Path $shots $l; if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) { Write-Host "-- $l"; Get-Content $f } }
+          # The file association the installer registers: double-clicking a .destinova archive runs the registered command.
+          $ext = (Get-ItemProperty 'HKCU:\Software\Classes\.destinova' -ErrorAction SilentlyContinue).'(default)'
+          $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\DestinovaStudio.Project\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+          Write-Host "Association: .destinova -> $ext; open command: $cmd"
+          if ($ext -ne 'DestinovaStudio.Project') { Write-Host "::error::The .destinova association wasn't registered."; $bad = $true }
+          if (-not $cmd -or $cmd -notlike "*DestinovaStudio.exe*%1*") { Write-Host "::error::The open command wasn't registered ($cmd)."; $bad = $true }
+          $archive = Join-Path (Resolve-Path 'Windows/e2e').Path 'archive-test/test.destinova'
+          if ($cmd -and (Test-Path $archive)) {
+            $projects = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Destinova Studio\Projects'
+            $before = @(Get-ChildItem $projects -Directory -ErrorAction SilentlyContinue).Count
+            $png2 = Join-Path $shots 'from-archive.png'
+            $line = ($cmd -replace '%1', $archive) + " --screenshot `"$png2`""
+            Write-Host "Running: $line"
+            # cmd.exe reads the registered line the way Explorer does.
+            $o = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', "`"$line`"") -PassThru -Wait -NoNewWindow `
+              -RedirectStandardOutput (Join-Path $shots 'assoc-output.log') -RedirectStandardError (Join-Path $shots 'assoc-errors.log')
+            Write-Host "Association run exit code: $($o.ExitCode)"
+            $after = @(Get-ChildItem $projects -Directory -ErrorAction SilentlyContinue).Count
+            if ($o.ExitCode -ne 0) { Write-Host "::error::Opening the archive through the association ended with exit code $($o.ExitCode)."; $bad = $true }
+            if ($after -le $before) { Write-Host "::error::Opening the archive made no project ($before before, $after after)."; $bad = $true }
+            if (-not (Test-Path $png2) -or (Get-Item $png2).Length -eq 0) { Write-Host "::error::No picture of the opened archive."; $bad = $true }
+            foreach ($l in @('assoc-output.log', 'assoc-errors.log')) { $f = Join-Path $shots $l; if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) { Write-Host "-- $l"; Get-Content $f } }
+          } else { Write-Host "::error::No archive from the self-test to open ($archive)."; $bad = $true }
           $u = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait
           Write-Host "Uninstaller exit code: $($u.ExitCode)"
           Start-Sleep -Seconds 3
           if (Test-Path $exe) { Write-Host "::error::The uninstaller left the app behind."; $bad = $true }
+          if (Test-Path 'HKCU:\Software\Classes\DestinovaStudio.Project') { Write-Host "::error::The uninstaller left the file association behind."; $bad = $true }
           if ($bad) { exit 1 }
       - name: Keep the report and the export
         if: always()
