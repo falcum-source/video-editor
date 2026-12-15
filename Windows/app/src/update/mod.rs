@@ -518,6 +518,108 @@ fn open_in_browser(url: &str, ctx: Option<&egui::Context>) {
     }
 }
 
+
+/// For the self-test (self_test_extra.rs): the whole update path against the real release feed on GitHub. The
+/// second-newest build is installed into `work\\install` from its zip, then an updater that believes it is that
+/// build checks for, downloads, verifies and swaps in the newest one; both programs are started. Each line is
+/// (check, passed, what was seen).
+#[cfg(windows)]
+pub fn feed_self_test(work: &Path) -> Vec<(String, bool, String)> {
+    let mut out: Vec<(String, bool, String)> = vec![];
+    let mut add = |name: &str, ok: bool, detail: String| out.push((name.to_string(), ok, detail));
+    macro_rules! need { ($e:expr, $name:expr) => { match $e { Ok(v) => v, Err(e) => { add($name, false, format!("{e}")); return out; } } } }
+
+    let list = need!(net::get_text(net::RELEASES_URL), "the release feed is reachable");
+    add("the release feed is reachable", true, format!("{} bytes", list.len()));
+    let newest = need!(release::pick_newest(&list).and_then(|r| r.ok_or("no Windows build in the feed".to_string())), "the feed has a newest build");
+    add("the feed has a newest build", true, format!("{} ({})", newest.tag, newest.zip_url));
+    // The second-newest build, from the same feed, is "the older one".
+    let all: Vec<serde_json::Value> = need!(serde_json::from_str(&list), "the feed is JSON");
+    let mut builds: Vec<(u64, String, String)> = all.iter().filter_map(|r| {
+        let build = release::build_of_tag(r["tag_name"].as_str()?)?;
+        let url = r["assets"].as_array()?.iter().find(|a| a["name"] == release::ZIP_NAME)?["browser_download_url"].as_str()?.to_string();
+        Some((build, r["tag_name"].as_str()?.to_string(), url))
+    }).collect();
+    builds.sort_by(|a, b| b.0.cmp(&a.0));
+    let Some(old) = builds.get(1).cloned() else {
+        add("an older build to update from", false, "the feed has only one Windows build".into());
+        return out;
+    };
+    add("an older build to update from", true, old.1.clone());
+    add("the older build counts as older", Build::Number(old.0).is_older_than(newest.build) && !Build::Number(newest.build).is_older_than(newest.build) && !Build::Dev.is_older_than(newest.build), String::new());
+
+    let install_dir = work.join("install");
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let zip = work.join("old-build.zip");
+    let unpacked = work.join("old-build");
+    let _ = std::fs::remove_dir_all(&unpacked);
+    need!(net::download(&old.2, &zip, u64::MAX / 2, |_, _| {}), "the older build downloads");
+    need!(install::unpack(&zip, &unpacked), "the older build unpacks");
+    let root = need!(install::find_app_root(&unpacked).ok_or("no DestinovaStudio.exe in the zip"), "the older build has its exe");
+    need!(std::fs::create_dir_all(&install_dir).map_err(|e| e.to_string()), "the install folder");
+    // As if installed by hand: its files moved into the folder.
+    for rel in need!(std::fs::read_dir(&root).map_err(|e| e.to_string()), "the older build's files").flatten() {
+        let _ = std::fs::rename(rel.path(), install_dir.join(rel.file_name()));
+    }
+    let old_exe = install_dir.join(install::EXE_NAME);
+    let old_hash = need!(install::sha256_file(&old_exe), "the older build's exe is readable");
+    add("the older build is installed", true, format!("{} bytes", std::fs::metadata(&old_exe).map(|m| m.len()).unwrap_or(0)));
+    let started = |name: &str, exe: &Path, add: &mut dyn FnMut(&str, bool, String)| {
+        let shot = work.join(format!("{name}.png"));
+        let _ = std::fs::remove_file(&shot);
+        let child = std::process::Command::new(exe).args(["--demo", "--screenshot"]).arg(&shot).current_dir(work).spawn();
+        let Ok(mut child) = child else { add(&format!("{name} starts"), false, "couldn't be started".into()); return };
+        let t = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if t.elapsed() > std::time::Duration::from_secs(120) => { let _ = child.kill(); break None; }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(_) => break None,
+            }
+        };
+        let saved = std::fs::metadata(&shot).map(|m| m.len() > 0).unwrap_or(false);
+        add(&format!("{name} starts"), status.is_some_and(|s| s.success()) && saved, format!("{status:?}, picture saved: {saved}"));
+    };
+    started("the older build", &old_exe, &mut add);
+
+    let paths = Paths { install_dir: install_dir.clone(), exe_name: install::EXE_NAME.into(), staging: install_dir.join(install::STAGING_DIR), remembered: None };
+    let updater = Updater::with(Build::Number(old.0), Some(paths), false);
+    let wait = |until: &dyn Fn(&UpdateState) -> bool, secs: u64| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(secs) {
+            let st = updater.state();
+            if until(&st) || matches!(st, UpdateState::Failed(_)) { return st; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        updater.state()
+    };
+    updater.check_now();
+    let st = wait(&|s| matches!(s, UpdateState::Available { .. }), 60);
+    add("the older build finds the newer one", matches!(st, UpdateState::Available { build, .. } if build == newest.build), format!("{st:?}").chars().take(160).collect());
+    updater.download();
+    let st = wait(&|s| *s == UpdateState::Ready, 600);
+    add("the newer build downloads, checks out and unpacks", st == UpdateState::Ready, format!("{st:?}"));
+    if st != UpdateState::Ready { return out; }
+    updater.restart_to_update();
+    let swap = PENDING.lock().ok().and_then(|mut p| p.take());
+    let Some(swap) = swap else { add("the swap is made", false, format!("{:?}", updater.state())); return out };
+    let new_hash = install::sha256_file(&install_dir.join(install::EXE_NAME)).unwrap_or_default();
+    add("the swap puts the newer exe in place", !new_hash.is_empty() && new_hash != old_hash, format!("{} → {}", &old_hash[..12.min(old_hash.len())], &new_hash[..12.min(new_hash.len())]));
+    add("the old exe is kept aside until the new one runs", install_dir.join("DestinovaStudio.exe.old").is_file(), String::new());
+    started("the updated build", &install_dir.join(install::EXE_NAME), &mut add);
+    swap.finish();
+    let left = install::remove_leftovers(&install_dir);
+    add("leftovers removed once the new exe has run", !install_dir.join("DestinovaStudio.exe.old").exists() && left == 0, format!("{left} left"));
+    // Now up to date: asking again says so.
+    let again = Updater::with(Build::Number(newest.build), Some(Paths { install_dir: install_dir.clone(), exe_name: install::EXE_NAME.into(), staging: install_dir.join(install::STAGING_DIR), remembered: None }), false);
+    again.check_now();
+    let t = std::time::Instant::now();
+    while again.state() == UpdateState::Checking && t.elapsed() < std::time::Duration::from_secs(60) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+    add("the newest build finds nothing newer", again.state() == UpdateState::UpToDate, format!("{:?}", again.state()));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
