@@ -9,6 +9,7 @@ final class TimelineClip: UIControl {
     private var title = ""
     private var audioOnly = false
     private var hasSound = false
+    private var words: String?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.insetBy(dx: -max(0, 44 - bounds.width) / 2, dy: 0).contains(point)
@@ -29,17 +30,20 @@ final class TimelineClip: UIControl {
         title = item.name
         audioOnly = track.kind == .audio
         hasSound = item.hasAudio
+        words = item.kind == .title ? clip.title?.text : nil
+        if words != nil { title = "Title" }
         accessibilityIdentifier = "editor.clip.\(clip.id)"
-        accessibilityLabel = "\(title), \(track.name)"
+        accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
         isEnabled = !track.locked
         backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
+        if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
         alpha = track.hidden || track.locked ? 0.55 : 1
         layer.cornerRadius = 4
         layer.borderColor = UIColor.white.cgColor
         clipsToBounds = true
         setNeedsDisplay()
-        guard model.isOpen else { return }
+        guard model.isOpen, words == nil else { return }
 
         if !audioOnly {
             let count = max(1, Int(ceil(bounds.width / 72)))
@@ -86,6 +90,12 @@ final class TimelineClip: UIControl {
                 let bottom = mid - half * CGFloat(peaks.low[column])
                 context.fill(CGRect(x: CGFloat(column), y: top, width: 1, height: max(1, bottom - top)))
             }
+        }
+        if let words {
+            let frame = CGRect(x: 8, y: 22, width: max(0, bounds.width - 16), height: max(0, bounds.height - 26))
+            (words as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                     attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+                                                  .foregroundColor: UIColor.white], context: nil)
         }
         (title as NSString).draw(in: CGRect(x: 5, y: 1, width: max(0, bounds.width - 10), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
