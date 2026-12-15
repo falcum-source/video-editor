@@ -99,7 +99,6 @@ struct ProjectsView: View {
                 problem = "This project changed since launch. Reopen the app to check it again."
                 return
             }
-            // NEEDS ENGINE: recover(_:) must also reject files repaired after this scan.
             do { open(try session.recover(item)) }
             catch { problem = error.localizedDescription }
         }

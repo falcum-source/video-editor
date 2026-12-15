@@ -1,0 +1,70 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class ProjectRecoveryTests: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let project = Project(name: "Saved version")
+    private var folder: URL { root.appendingPathComponent(project.id.uuidString) }
+    private var file: URL { folder.appendingPathComponent("project.json") }
+    private var versions: URL { folder.appendingPathComponent(VersionIndex.folderName) }
+    private let damaged = Data("{".utf8)
+
+    override func setUpWithError() throws {
+        try FileManager.default.createDirectory(at: versions, withIntermediateDirectories: true)
+        let data = try ProjectFile.encode(project)
+        let version = ProjectVersion(name: "Auto-save", kind: .automatic, created: Date(), project: project,
+                                     byteCount: data.count, fingerprint: VersionIndex.fingerprint(data))
+        try data.write(to: versions.appendingPathComponent(version.fileName))
+        try VersionIndex(versions: [version]).encoded().write(to: versions.appendingPathComponent(VersionIndex.indexFileName))
+    }
+
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    func testStaleNoticeLeavesRepairedAndNewerProjectsUntouched() throws {
+        try damaged.write(to: file)
+        let notice = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        var repaired = project
+        repaired.name = "New edits"
+        let future = Data("{\"format\":\(Project.currentFormat + 1)}".utf8)
+        for data in [try ProjectFile.encode(repaired), future] {
+            try data.write(to: file, options: .atomic)
+            XCTAssertThrowsError(try notice.recover(in: root))
+            XCTAssertEqual(try Data(contentsOf: file), data)
+            XCTAssertTrue(ProjectRecovery.scan(root).isEmpty)
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertFalse(names.contains { $0.hasPrefix("project.damaged-") })
+    }
+
+    func testReadFailureDoesNotMeanMissing() throws {
+        let notice = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        XCTAssertEqual(notice.health, .missing)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        XCTAssertTrue(ProjectRecovery.scan(root).isEmpty)
+        XCTAssertThrowsError(try notice.recover(in: root))
+        XCTAssertTrue(try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+    }
+
+    func testChangedVersionCannotReplaceTheOriginal() throws {
+        try damaged.write(to: file)
+        let notice = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        let version = try XCTUnwrap(notice.version)
+        try ProjectFile.encode(Project(name: "Different")).write(to: versions.appendingPathComponent(version.fileName))
+        XCTAssertThrowsError(try notice.recover(in: root))
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+    }
+
+    func testRestoresMissingAndDamagedFilesAndKeepsDamagedBytes() throws {
+        let missing = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        try missing.recover(in: root)
+        XCTAssertEqual(try ProjectFile.decode(Data(contentsOf: file)), project)
+        try damaged.write(to: file)
+        let notice = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        try notice.recover(in: root)
+        XCTAssertEqual(try ProjectFile.decode(Data(contentsOf: file)), project)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let backup = try XCTUnwrap(names.first { $0.hasPrefix("project.damaged-") })
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(backup)), damaged)
+    }
+}
