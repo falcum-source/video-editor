@@ -154,22 +154,27 @@ extension EditorModel {
     private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, transcript: Transcript,
                                      indices: [Int], report: (Double) -> Void) async throws -> [Int: SpeakerReading] {
         let voice = item.likelyVoiceStreams
-        let tracks = voice.isEmpty ? entry.streams : voice.compactMap { entry.audio(stream: $0) }
+        let streams = voice.isEmpty ? Array(entry.streams.indices) : voice
+        let separate = streams.count > 1 && streams.allSatisfy { index in
+            guard let stream = item.audioStream(index) else { return false }
+            return SpeakerCapture.individualMic(channels: stream.channels, name: stream.name)
+        }
         var result: [Int: SpeakerReading] = [:]
         let words = transcript.words
         let windows = SpeakerReadWindow.plan(words: words, indices: indices, length: entry.length)
         guard !windows.isEmpty else { report(1); return [:] }
-        var sources: [(AVAssetTrack, TimeRange)] = []
-        for track in tracks {
+        var sources: [(Int, AVAssetTrack, TimeRange)] = []
+        for stream in streams {
             try Task.checkCancellation()
+            guard let track = entry.audio(stream: stream) else { report(1); return [:] }
             let source = try await track.load(.timeRange)
-            guard source.start.isNumeric, source.duration.isNumeric else { continue }
-            sources.append((track, TimeRange(start: Time(source.start), duration: Time(source.duration))))
+            guard source.start.isNumeric, source.duration.isNumeric else { report(1); return [:] }
+            sources.append((stream, track, TimeRange(start: Time(source.start), duration: Time(source.duration))))
         }
         for (number, window) in windows.enumerated() {
             try Task.checkCancellation()
-            var readings: [Int: [SpeakerReading]] = [:]
-            for (track, source) in sources {
+            var captures: [Int: SpeakerCapture] = [:]
+            for (stream, track, source) in sources {
                 try Task.checkCancellation()
                 let offset = max(window.range.start, source.start)
                 let limit = min(window.range.end, source.end)
@@ -179,15 +184,23 @@ extension EditorModel {
                 for index in window.indices {
                     try Task.checkCancellation()
                     let word = words[index]
-                    guard word.start >= offset, word.end <= limit else { continue }
-                    let a = Int((word.start - offset).seconds * LoudnessAnalyzer.sampleRate)
-                    let b = Int((word.end - offset).seconds * LoudnessAnalyzer.sampleRate)
-                    if a < b, b <= pcm.count, let reading = SpeakerReading.measure(pcm[a..<b]) {
-                        readings[index, default: []].append(reading)
+                    // Late starts and early ends can veto a word, never identify it.
+                    let start = max(word.start, offset), end = min(word.end, limit)
+                    guard start < end else { continue }
+                    let a = Int(((start - offset).seconds * LoudnessAnalyzer.sampleRate).rounded())
+                    let b = Int(((end - offset).seconds * LoudnessAnalyzer.sampleRate).rounded())
+                    guard a < b, b <= pcm.count else { continue }
+                    let complete = start == word.start && end == word.end
+                    if sources.count == 1 {
+                        if complete { result[index] = SpeakerReading.measure(pcm[a..<b]) }
+                    } else {
+                        captures[index, default: SpeakerCapture()].add(pcm[a..<b], stream: stream, complete: complete)
                     }
                 }
             }
-            for (index, options) in readings { result[index] = SpeakerReading.dominant(options) }
+            for (index, capture) in captures {
+                result[index] = capture.resolve(mediaID: item.id, microphoneCount: separate ? streams.count : nil)
+            }
             report(Double(number + 1) / Double(windows.count))
         }
         return result

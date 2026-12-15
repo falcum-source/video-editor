@@ -1,0 +1,82 @@
+import XCTest
+@testable import Editor
+
+final class SpeakerCaptureTests: XCTestCase {
+    private func tone(_ hz: Double, gain: Double = 1) -> [Float] {
+        (0..<12000).map { i in
+            let angle = Double(i) * hz * 2 * Double.pi / 48000
+            return Float(gain * (0.2 * sin(angle) + 0.1 * sin(2 * angle)))
+        }
+    }
+
+    private func captured(_ first: [Float], _ second: [Float]) -> SpeakerCapture {
+        var capture = SpeakerCapture()
+        capture.add(first[...], stream: 2, complete: true)
+        capture.add(second[...], stream: 5, complete: true)
+        return capture
+    }
+
+    func testStrongUnpitchedInterferenceVetoesCleanMicInEitherOrder() {
+        let voice = tone(120)
+        var seed: UInt32 = 42
+        let interference = (0..<voice.count).map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Float(seed) / Float(UInt32.max) * 0.4 - 0.2
+        }
+        XCTAssertNil(SpeakerReading.measure(interference[...]))
+        for capture in [captured(voice, interference), captured(interference, voice)] {
+            XCTAssertNil(capture.resolve(mediaID: UUID(), microphoneCount: 2))
+        }
+    }
+
+    func testBriefInterjectionAndLateStartingTrackCanOnlyVeto() {
+        let voice = tone(120)
+        var burst = [Float](repeating: 0, count: voice.count)
+        burst.replaceSubrange(6000..<6960, with: tone(210, gain: 0.4).prefix(960))
+        XCTAssertNil(captured(voice, burst).resolve(mediaID: UUID(), microphoneCount: 2))
+        var late = SpeakerCapture()
+        late.add(voice[...], stream: 0, complete: true)
+        late.add(burst[6000...], stream: 1, complete: false)
+        XCTAssertNil(late.resolve(mediaID: UUID(), microphoneCount: 2))
+        var partial = SpeakerCapture()
+        partial.add(voice[1000...], stream: 0, complete: false)
+        XCTAssertNil(partial.resolve(mediaID: UUID(), microphoneCount: nil))
+    }
+
+    func testQuietBleedIsDifferentFromASecondClearVoice() {
+        let voice = tone(120)
+        let bleed = captured(voice, tone(120, gain: 0.06))
+        XCTAssertNotNil(bleed.resolve(mediaID: UUID(), microphoneCount: 2))
+        XCTAssertNil(captured(voice, tone(210, gain: 0.06)).resolve(mediaID: UUID(), microphoneCount: 2))
+        XCTAssertNil(captured(voice, voice).resolve(mediaID: UUID(), microphoneCount: nil))
+    }
+
+    func testSeparateMicrophoneEvidenceIsScopedToTheFileAndNeedsAllInputs() throws {
+        let voice = tone(120)
+        let silent = [Float](repeating: 0, count: voice.count)
+        let source = UUID()
+        let first = captured(voice, silent), second = captured(silent, voice)
+        let a = try XCTUnwrap(first.resolve(mediaID: source, microphoneCount: 2))
+        let b = try XCTUnwrap(second.resolve(mediaID: source, microphoneCount: 2))
+        XCTAssertEqual(a.microphone, SpeakerMicrophone(mediaID: source, stream: 2))
+        XCTAssertEqual(b.microphone, SpeakerMicrophone(mediaID: source, stream: 5))
+        XCTAssertNotEqual(a.microphone, first.resolve(mediaID: UUID(), microphoneCount: 2)?.microphone)
+        XCTAssertNil(first.resolve(mediaID: source, microphoneCount: 3)?.microphone)
+        XCTAssertNil(first.resolve(mediaID: source, microphoneCount: nil)?.microphone)
+    }
+
+    func testCorruptedSecondTrackIsNotSilence() {
+        var other = [Float](repeating: 0, count: 12000)
+        other[4800] = .nan
+        XCTAssertNil(captured(tone(120), other).resolve(mediaID: UUID(), microphoneCount: 2))
+    }
+
+    func testGameAndMixedTracksAreNotIndividualMicrophones() {
+        XCTAssertTrue(SpeakerCapture.individualMic(channels: 1, name: nil))
+        XCTAssertTrue(SpeakerCapture.individualMic(channels: 2, name: "Mic B"))
+        XCTAssertFalse(SpeakerCapture.individualMic(channels: 2, name: nil))
+        for name in ["Game", "Voice mix", "Desktop", "Party Chat", "Discord", "Master"] {
+            XCTAssertFalse(SpeakerCapture.individualMic(channels: 1, name: name))
+        }
+    }
+}
