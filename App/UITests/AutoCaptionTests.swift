@@ -44,9 +44,15 @@ final class AutoCaptionTests: XCTestCase {
         source.tap()
         let detect = app.buttons["Detect speakers"]
         XCTAssertTrue(detect.waitForExistence(timeout: 5))
-        XCTAssertFalse(detect.isEnabled)
+        XCTAssertTrue(detect.isEnabled)
         capture("Caption sources and speaker detection availability", in: app)
 
+        detect.tap()
+        XCTAssertEqual(source.value as? String, "Detect speakers")
+        XCTAssertFalse(listen.exists)
+        XCTAssertTrue(language.exists)
+        capture("On-device voice grouping", in: app)
+        source.tap()
         app.buttons["Labelled transcript"].tap()
         XCTAssertTrue(language.waitForNonExistence(timeout: 5))
         XCTAssertFalse(listen.exists)

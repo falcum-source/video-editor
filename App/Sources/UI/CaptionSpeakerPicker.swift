@@ -1,15 +1,6 @@
 import EditorCore
 import SwiftUI
 
-// NEEDS ENGINE: replace this UI placeholder with on-device speaker detection on EditorModel.
-// The recogniser currently returns timing only. Never infer speakers from gaps in speech.
-extension EditorModel {
-    var supportsSpeakerDetection: Bool { false }
-
-    @MainActor
-    func detectTimelineSpeakers(locale: Locale) async -> Bool { false }
-}
-
 struct CaptionSpeakerPicker: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
