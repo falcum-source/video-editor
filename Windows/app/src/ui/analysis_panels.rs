@@ -150,7 +150,7 @@ mod tests {
     fn the_actions_are_in_the_menus_lists_once() {
         for a in ACTIONS {
             assert_eq!(Action::ALL.iter().filter(|x| **x == a).count(), 1, "{a:?}");
-            assert!(["File", "Clip", "View"].contains(&a.group()), "{a:?}");
+            assert!(["File", "Clip", "Window"].contains(&a.group()), "{a:?}");
             assert!(!a.title().is_empty());
         }
         let panels = AnalysisPanels::default();
