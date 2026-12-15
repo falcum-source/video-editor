@@ -67,7 +67,8 @@ jobs:
           xcodebuild -version
       - name: Install xcodegen
         if: steps.claim.outputs.won == 'true'
-        run: brew install xcodegen
+        # Xcode 26 ships without the Metal compiler; the effects' kernels need it.
+        run: brew install xcodegen && xcodebuild -downloadComponent MetalToolchain
       - name: Make the Xcode project
         if: steps.claim.outputs.won == 'true'
         # A branch from before the tests existed still makes a project.

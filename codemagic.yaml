@@ -16,6 +16,8 @@ workflows:
         script: |
           set -euo pipefail
           brew install xcodegen
+          # Xcode 26 ships without the Metal compiler; the effects' kernels need it.
+          xcodebuild -downloadComponent MetalToolchain
           # A branch from before the tests existed still makes a project.
           mkdir -p App/Tests App/UITests
           cd App && xcodegen generate
@@ -132,6 +134,8 @@ workflows:
         script: |
           set -euo pipefail
           brew install xcodegen
+          # Xcode 26 ships without the Metal compiler; the effects' kernels need it.
+          xcodebuild -downloadComponent MetalToolchain
           # A branch from before the tests existed still makes a project.
           mkdir -p App/Tests App/UITests
           cd App
