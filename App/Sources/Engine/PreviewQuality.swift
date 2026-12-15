@@ -163,3 +163,41 @@ final class RenderStats: @unchecked Sendable {
         return out
     }
 }
+
+/// Main-thread sampler. Looking up the AVPlayerItem compositor and locking its counters
+/// on each display refresh is unnecessary when readings span a whole second.
+final class PlaybackMeter {
+    private weak var active: RenderStats?
+    private var nextSample = -TimeInterval.infinity
+    private var needsLookup = true
+
+    /// A composition change can replace the counter asynchronously.
+    func invalidate() { needsLookup = true }
+
+    func stop() {
+        active?.setPlaying(false)
+        active = nil
+        invalidate()
+    }
+
+    func sample(at now: TimeInterval, from source: @autoclosure () -> RenderStats?) -> PlaybackStats? {
+        guard needsLookup || now >= nextSample else { return nil }
+        needsLookup = false
+        guard let counter = source() else {
+            stop()
+            needsLookup = false
+            nextSample = now + 0.1
+            return nil
+        }
+        guard counter === active else {
+            nextSample = now + 1
+            active?.setPlaying(false)
+            active = counter
+            counter.setPlaying(true, now: now)
+            return nil
+        }
+        guard now >= nextSample else { return nil }
+        nextSample = now + 1
+        return counter.take(now: now)
+    }
+}

@@ -1,0 +1,342 @@
+import Combine
+import EditorCore
+import SwiftUI
+
+struct TrackMixerPanel: View {
+    @ObservedObject var model: EditorModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var playing = false
+    @State private var removing: Submix?
+
+    var body: some View {
+        let project = model.project
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                Text("Audio mixer").font(.headline)
+                Spacer(minLength: 0)
+                Button { model.player.togglePlay() } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(playing ? "Pause" : "Play")
+                .onReceive(model.player.$isPlaying.removeDuplicates()) { playing = $0 }
+                Button { model.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Undo")
+                .disabled(!model.canUndo || model.isDragging)
+                Button { model.addSubmix() } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Add submix")
+                .disabled(model.isDragging)
+                Button("Done") { dismiss() }.frame(minWidth: 44, minHeight: 44)
+            }
+            .padding(.horizontal, 12).padding(.top, 12)
+            Divider()
+            ScrollView {
+                VStack(spacing: 8) {
+                    MixerChannel(model: model, strip: .master, title: "Master", gain: project.masterVolume)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 294), spacing: 8, alignment: .top)], spacing: 8) {
+                        ForEach(project.mix.submixes) { bus in
+                            MixerChannel(model: model, strip: .submix(bus.id), title: bus.name, gain: bus.volume,
+                                         pan: bus.pan, muted: bus.muted, solo: bus.solo, output: bus.output,
+                                         remove: { removing = bus })
+                        }
+                        ForEach(project.audioTracks + project.videoTracks) { track in
+                            MixerChannel(model: model, strip: .track(track.id), title: track.name, gain: track.volume,
+                                         pan: track.pan, muted: track.muted, solo: track.solo,
+                                         output: project.trackMix(track.id).output)
+                        }
+                    }
+                }
+                .padding(10)
+            }
+        }
+        .background(Studio.canvas)
+        .tint(Studio.sky)
+        .preferredColorScheme(.dark)
+        .confirmationDialog("Remove \(removing?.name ?? "submix") and its sends?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), titleVisibility: .visible, presenting: removing) { bus in
+            Button("Remove submix", role: .destructive) { model.removeSubmix(bus.id) }
+        }
+    }
+}
+
+private struct MixerChannel: View {
+    let model: EditorModel
+    let strip: MixStrip
+    let title: String
+    let gain: Double
+    var pan = 0.0
+    var muted = false
+    var solo = false
+    var output: UUID?
+    var remove: (() -> Void)?
+    @State private var showDetails = false
+    @State private var name = ""
+    @State private var renaming = false
+
+    private var accent: Color {
+        switch strip {
+        case .master: return Studio.mint
+        case .submix: return Studio.lilac
+        case .track: return Studio.sky
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text(title).lineLimit(1).font(.subheadline.bold()).foregroundStyle(accent)
+                Spacer(minLength: 0)
+                if strip != .master {
+                    toggle("M", "Mute", muted, .red) {
+                        switch strip {
+                        case .track(let id): model.setTrackMuted(id, !muted)
+                        case .submix(let id): model.setSubmixMuted(id, !muted)
+                        case .master: break
+                        }
+                    }
+                    toggle("S", "Solo", solo, Studio.gold) {
+                        switch strip {
+                        case .track(let id): model.setTrackSolo(id, !solo)
+                        case .submix(let id): model.setSubmixSolo(id, !solo)
+                        case .master: break
+                        }
+                    }
+                    route
+                }
+                Button { showDetails.toggle() } label: {
+                    Image(systemName: showDetails ? "chevron.up" : "slider.horizontal.3")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("\(title) effects and sends")
+            }
+            StereoMeter(meters: model.audioMeters, strip: strip)
+            volume("Volume", gain) { value in
+                switch strip {
+                case .master: model.setMasterVolume(value)
+                case .track(let id): model.setTrackVolume(id, value)
+                case .submix(let id): model.setSubmixVolume(id, value)
+                }
+            }
+            if strip != .master {
+                let position = abs(pan) < 0.005 ? "Centre" : "\(pan < 0 ? "L" : "R") \(Int((abs(pan) * 100).rounded()))"
+                MixerSlider(model: model, name: "Pan", channel: title, value: pan, range: Mixer.panRange,
+                            readout: position, reset: 0) { value in
+                    switch strip {
+                    case .track(let id): model.setTrackPan(id, value)
+                    case .submix(let id): model.setSubmixPan(id, value)
+                    case .master: break
+                    }
+                }
+            }
+            if showDetails {
+                Divider()
+                effects
+                if case .track(let id) = strip { sends(id) }
+                if case .submix(let id) = strip {
+                    HStack {
+                        Button("Rename") { name = title; renaming = true }.frame(minHeight: 44)
+                        Spacer()
+                        Button("Remove", role: .destructive) { remove?() }.frame(minHeight: 44)
+                    }
+                    .alert("Rename submix", isPresented: $renaming) {
+                        TextField("Name", text: $name)
+                        Button("Save") { model.renameSubmix(id, to: name) }
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Cancel", role: .cancel) {}
+                    }
+                }
+            }
+        }
+        .font(.caption)
+        .tint(accent)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(Studio.panel, in: .rect(cornerRadius: 10))
+    }
+
+    private func toggle(_ symbol: String, _ label: String, _ on: Bool, _ color: Color,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(symbol).bold().foregroundStyle(on ? Color.black : Color.primary)
+                .frame(width: 44, height: 34)
+                .background(on ? color : Studio.card, in: .rect(cornerRadius: 6))
+                .frame(height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(label) \(title)")
+        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityIdentifier("mixer.\(label)")
+    }
+
+    private var route: some View {
+        let project = model.project
+        let destination = output.flatMap { project.submix($0)?.name } ?? "Master"
+        return Menu {
+            Picker("Output", selection: Binding(get: { output }, set: { newOutput in
+                switch strip {
+                case .track(let id): model.setTrackOutput(id, to: newOutput)
+                case .submix(let id): model.setSubmixOutput(id, to: newOutput)
+                case .master: break
+                }
+            })) {
+                Text("Master").tag(nil as UUID?)
+                ForEach(project.mix.submixes) { bus in
+                    if !project.submixChain(from: bus.id).contains(where: { MixStrip.submix($0.id) == strip }) {
+                        Text(bus.name).tag(Optional(bus.id))
+                    }
+                }
+            }
+        } label: {
+            Label(destination, systemImage: "arrow.turn.down.right").lineLimit(1)
+                .frame(minWidth: 44, maxWidth: 94, minHeight: 44)
+        }
+        .accessibilityLabel("\(title) output")
+        .accessibilityValue(destination)
+    }
+
+    private func volume(_ label: String, _ value: Double, change: @escaping (Double) -> Void) -> some View {
+        let db = Mixer.decibels(value)
+        let text = value == 0 ? "−∞ dB" : String(format: "%.1f dB", db)
+        return MixerSlider(model: model, name: label, channel: title, value: max(-60, db),
+                           range: -60...Mixer.decibels(Mixer.volumeRange.upperBound), readout: text, reset: 0) {
+            change($0 <= -60 ? 0 : Mixer.gain(decibels: $0))
+        }
+    }
+
+    @ViewBuilder private func sends(_ id: UUID) -> some View {
+        let project = model.project
+        let sends = project.trackMix(id).sends
+        Menu {
+            ForEach(project.mix.submixes) { bus in
+                Button(bus.name) { model.addSend(from: id, to: bus.id) }
+                    .disabled(sends.contains { $0.submix == bus.id })
+            }
+        } label: {
+            Label("Add send", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .disabled(project.mix.submixes.isEmpty)
+        ForEach(sends) { send in
+            let bus = project.submix(send.submix)?.name ?? "Submix"
+            HStack {
+                Text(bus)
+                Spacer()
+                Button(send.preFader ? "Pre-fader" : "Post-fader") {
+                    model.setSendPreFader(send.id, of: id, !send.preFader)
+                }.frame(minHeight: 44)
+                Button(role: .destructive) { model.removeSend(send.id, from: id) } label: {
+                    Image(systemName: "minus.circle").frame(width: 44, height: 44)
+                }.accessibilityLabel("Remove send to \(bus)")
+            }
+            volume("Send", send.level) { model.setSendLevel(send.id, of: id, $0) }
+        }
+    }
+
+    @ViewBuilder private var effects: some View {
+        Menu {
+            ForEach(AudioEffectKind.allCases.filter { $0 != .mood }, id: \.self) { kind in
+                Button(kind.title) { model.addMixEffect(kind, to: strip) }
+            }
+        } label: {
+            Label("Add effect", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        ForEach(model.project.mixEffects(strip)) { effect in
+            HStack {
+                Toggle(effect.title, isOn: Binding(get: { effect.enabled }, set: {
+                    model.setMixEffectEnabled(effect.id, in: strip, $0)
+                })).frame(minHeight: 44)
+                Button(role: .destructive) { model.removeMixEffect(effect.id, from: strip) } label: {
+                    Image(systemName: "minus.circle").frame(width: 44, height: 44)
+                }.accessibilityLabel("Remove \(effect.title)")
+            }
+            if effect.enabled {
+                ForEach(effect.kind.parameters, id: \.key) { parameter in
+                    let value = effect.value(parameter.key, at: model.player.time)
+                    MixerSlider(model: model, name: parameter.title, channel: title, value: value,
+                                range: parameter.range, readout: String(format: "%.2f", value) + parameter.unit,
+                                reset: parameter.defaultValue) {
+                        model.setMixEffectParameter(parameter.key, of: effect.id, in: strip, to: $0)
+                    }
+                        .disabled(effect.parameters[parameter.key]?.isAnimated == true)
+                }
+            }
+        }
+    }
+}
+
+private struct MixerSlider: View {
+    let model: EditorModel
+    let name: String
+    let channel: String
+    let value: Double
+    let range: ClosedRange<Double>
+    let readout: String
+    let reset: Double
+    let change: (Double) -> Void
+    @State private var dragging = false
+
+    var body: some View {
+        HStack {
+            Text(name).frame(minWidth: 52, alignment: .leading)
+            Slider(value: Binding(get: { value }, set: { next in
+                if dragging || !model.isDragging { change(next) }
+            }), in: range, onEditingChanged: edit)
+            .frame(minHeight: 44)
+            .accessibilityLabel("\(channel) \(name)")
+            .accessibilityValue(readout)
+            .accessibilityIdentifier("mixer.\(name)")
+            Button { change(reset) } label: {
+                Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
+            }.accessibilityLabel("Reset \(channel) \(name)")
+        }
+        .onDisappear { edit(false) }
+    }
+
+    private func edit(_ active: Bool) {
+        if active && !model.isDragging {
+            dragging = true
+            model.beginDrag()
+        } else if !active && dragging {
+            dragging = false
+            model.endDrag("Mix \(channel) \(name)")
+        }
+    }
+}
+
+// Only this view subscribes to the 20 Hz readings. Each channel shows RMS with a peak tick.
+private struct StereoMeter: View {
+    @ObservedObject var meters: AudioMeters
+    let strip: MixStrip
+
+    var body: some View {
+        let levels = meters.level(of: strip)
+        let peak = levels.channels.map(\.peak).max() ?? AudioLevels.floor
+        let display = peak <= AudioLevels.floor ? "−∞" : String(format: "%.1f", peak)
+        HStack {
+            VStack(spacing: 2) {
+                ForEach(levels.channels.indices, id: \.self) { index in
+                    let level = levels.channels[index]
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Studio.header)
+                            Rectangle().fill(Studio.mint).frame(width: width(level.rms, geo.size.width))
+                            Rectangle().fill(level.clipped ? Color.red : Studio.gold).frame(width: 2)
+                                .offset(x: width(level.peak, max(0, geo.size.width - 2)))
+                                .opacity(level.peak > -60 ? 1 : 0)
+                        }
+                    }.frame(height: 5)
+                }
+            }
+            Text(display).monospacedDigit().foregroundStyle(peak >= 0 ? Color.red : Studio.muted)
+                .frame(width: 46, alignment: .trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stereo peak")
+        .accessibilityValue("\(display) dBFS")
+    }
+
+    private func width(_ db: Double, _ full: CGFloat) -> CGFloat {
+        full * CGFloat(min(1, max(0, (db + 60) / 60)))
+    }
+}

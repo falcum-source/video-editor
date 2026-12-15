@@ -66,7 +66,14 @@ struct ClipEditMenu: View {
             }
             Button {
                 model.player.pause()
-                options = Options(model: model, ids: expanded ? selection : quick + selection)
+                var ids = expanded ? selection : quick + selection
+                if let clip = model.selectedClip {
+                    ids.append("sequence.nest")
+                    if model.isCompoundClip(clip.id) {
+                        ids.append(contentsOf: ["sequence.open", "sequence.unnest"])
+                    }
+                }
+                options = Options(model: model, ids: ids)
             } label: {
                 let layout = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 3))
                 layout {
@@ -87,7 +94,7 @@ struct ClipEditMenu: View {
             .accessibilityIdentifier("timeline.edit")
             .popover(item: $options) { menu in
                 let height: CGFloat = menu.commands.count <= 3 ? 226 : typeSize.isAccessibilitySize ? 530 : 345
-                let hasTools = model.highlightMedia(nil) != nil
+                let hasTools = model.highlightMedia(nil) != nil || menu.commands.count > 7
                 let panelHeight = hasTools ? max(height, 404) : height
                 NavigationStack {
                     commands(menu).toolbar(.hidden, for: .navigationBar)

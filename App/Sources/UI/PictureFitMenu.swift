@@ -28,3 +28,27 @@ struct PictureFitMenu: View {
         .accessibilityValue(fit.title)
     }
 }
+
+struct PictureLayoutButton: View {
+    let model: EditorModel
+    let clip: Clip
+    @State private var showing = false
+
+    var body: some View {
+        Button {
+            model.player.pause()
+            showing = true
+        } label: {
+            Label("Picture layouts", systemImage: "rectangle.split.2x1")
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(StudioButton())
+        .disabled(model.isDragging)
+        .popover(isPresented: $showing) {
+            PictureLayoutPanel(model: model, clip: clip, analysis: model.analysis)
+                .frame(idealWidth: 350, idealHeight: 470)
+                .presentationDetents([.height(470), .large])
+                .presentationCompactAdaptation(.sheet)
+        }
+    }
+}

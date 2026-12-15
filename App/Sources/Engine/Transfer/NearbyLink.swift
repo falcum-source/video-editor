@@ -8,6 +8,7 @@ final class NearbyLink {
     private let crypto = CryptoKitTransferCrypto()
     private var reader = EditorCore.FrameReader()
     private var channel: SecureChannel?
+    private(set) var supportsBatch = false
     private let invalid = TransferPlan.Failure.invalid
 
     init(_ connection: NWConnection) { self.connection = connection }
@@ -65,7 +66,7 @@ final class NearbyLink {
         let key = crypto.randomPrivateKey()
         let id = TransferEncoding.hex(Array(crypto.sha256(try crypto.publicKey(of: key)).prefix(16)))
         let hello = TransferHello(name: "Destinova", id: id, platform: "ios", app: "1",
-                                  role: sending ? .control : nil)
+                                  role: sending ? .control : nil, features: [TransferBatch.feature])
         let payload = try TransferMessage.hello(hello).encoded()
         let header = TransferWire.preamble()
         var handshake = try NoiseHandshake(role: sending ? .initiator : .responder, crypto: crypto,
@@ -85,6 +86,7 @@ final class NearbyLink {
               info.id == TransferEncoding.hex(Array(crypto.sha256(remote).prefix(16))) else { throw invalid }
         if sending { try await write(TransferWire.frame(try handshake.writeMessage(payload: payload))) }
         let keys = try handshake.split()
+        supportsBatch = info.features.contains(TransferBatch.feature)
         channel = SecureChannel(crypto: crypto, keys: keys)
         // Commit first so neither party can search for a matching code after seeing the other's nonce.
         let local = crypto.randomBytes(32)

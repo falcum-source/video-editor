@@ -17,7 +17,7 @@ struct AudioLaneProgram: Sendable {
         /// its track's fader and the master (`CompositionBuilder`). 1 for none.
         var boost: Float = 1
         var envelope: [LoudnessPoint] = []
-        var censors: [(range: TimeRange, edit: WordCensor)] = []
+        var censors: [(range: TimeRange, edit: WordCensor, samples: [Float])] = []
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
@@ -57,9 +57,9 @@ struct AudioLaneProgram: Sendable {
                       rise: TimeRange? = nil, fall: TimeRange? = nil) {
         let effects = clip.audioEffects.filter(\.enabled)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
-        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor)? in
+        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor, [Float])? in
             guard edit.stream == stream, let span = edit.interval(in: clip) else { return nil }
-            return (span, edit)
+            return (span, edit, edit.decoded())
         }.sorted { $0.0.start < $1.0.start }
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
@@ -159,7 +159,7 @@ final class AudioLaneRenderer {
             let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
-            for (range, edit) in pieces[p].censors {
+            for (range, edit, replacement) in pieces[p].censors {
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
                 let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
@@ -170,7 +170,7 @@ final class AudioLaneRenderer {
                 var point = 0
                 for j in lo..<hi {
                     let elapsed = (t - range.start).seconds + Double(j) * step
-                    let gains = edit.gains(elapsed: elapsed, duration: range.duration.seconds)
+                    let gains = edit.gains(elapsed: elapsed, duration: range.duration.seconds, samples: replacement)
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step

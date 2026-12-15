@@ -4,6 +4,7 @@ import SwiftUI
 struct ProjectBinBrowser<Grid: View>: View {
     @ObservedObject var model: EditorModel
     @ViewBuilder let grid: () -> Grid
+    @State private var multicam = false
     @State private var browsing = false
     @State private var folder: UUID?
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
@@ -34,28 +35,42 @@ struct ProjectBinBrowser<Grid: View>: View {
             } else {
                 let shots = model.panel.subclips.count
                 let summary = shots == 1 ? "1 subclip" : "\(shots) subclips"
-                Button { browsing = true } label: {
-                    HStack(spacing: 6) {
-                        Label("Bins", systemImage: "folder")
-                        Spacer(minLength: 0)
-                        if shots > 0 {
-                            ViewThatFits(in: .horizontal) {
-                                Text(summary).fixedSize()
-                                Text("\(shots)")
+                HStack(spacing: 0) {
+                    Button { browsing = true } label: {
+                        HStack(spacing: 6) {
+                            Label("Bins", systemImage: "folder")
+                            Spacer(minLength: 0)
+                            if shots > 0 {
+                                ViewThatFits(in: .horizontal) {
+                                    Text(summary).fixedSize()
+                                    Text("\(shots)")
+                                }
+                                .foregroundStyle(.secondary)
                             }
-                            .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption2.bold())
                         }
-                        Image(systemName: "chevron.right").font(.caption2.bold())
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .foregroundStyle(sky)
+                    .accessibilityLabel("Bins")
+                    .accessibilityValue(summary)
+                    Button {
+                        model.player.pause()
+                        multicam = true
+                    } label: {
+                        Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Create multicam")
+                    .disabled(!model.isOpen || model.isDragging)
+                    .sheet(isPresented: $multicam) {
+                        MulticamSetup(model: model, progress: model.audioAnalysis)
+                            .presentationDetents([.height(430), .large])
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(sky)
-                .accessibilityLabel("Bins")
-                .accessibilityValue(summary)
                 grid()
             }
         }

@@ -30,7 +30,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LeftTab { Project, Effects }
+enum LeftTab { Project, Effects, Markers }
 
 /// What a file dialog running on its own thread gives back.
 enum Picked {
@@ -51,6 +51,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     left_tab: LeftTab,
+    markers_panel: super::markers_panel::MarkersPanel,
     layout: Layout,
     /// The layout as last written to disk.
     saved_layout: Layout,
@@ -77,6 +78,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Edit → Preferences.
+    preferences: super::preferences::PreferencesWindow,
     /// Rendered stretches of the timeline: the bar, the files the preview plays, the Render commands.
     render_cache: super::render_cache_ui::CacheUi,
 }
@@ -89,10 +92,11 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project, markers_panel: Default::default(),
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
+            preferences: Default::default(),
             render_cache: Default::default(),
         }
     }
@@ -116,6 +120,7 @@ impl EditorScreen {
         // DESTINOVA_DEMO_SCENE sets up a screen for a screenshot (demo_scene.rs).
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
+        if scene.name == "markers" { self.left_tab = LeftTab::Markers; self.layout.left_open = true; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         if self.analysis.tab.is_some() { self.layout.right_open = true; }
@@ -157,7 +162,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
+        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -306,6 +311,15 @@ impl EditorScreen {
 
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
+        match self.preferences.ui(ctx) {
+            // Snapping, lengths and the renderer are read where they are used; proxies' mode is the panel's.
+            Some(super::preferences::Outcome::Applied { proxy_mode, .. }) => self.analysis.proxies.set_mode(proxy_mode),
+            Some(super::preferences::Outcome::CleanCache) => {
+                let message = self.render_cache.delete_all();
+                self.editor.show_message(message);
+            }
+            None => {}
+        }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
@@ -347,20 +361,28 @@ impl EditorScreen {
         });
     }
 
+    /// Keeps the picture on the preview as the project's thumbnail for the start page.
+    pub fn save_thumbnail(&self) {
+        let Some(frame) = self.preview.shown_frame() else { return };
+        if !frame.rgba.is_empty() { super::recent::save_thumbnail(&self.editor.folder, frame.width, frame.height, &frame.rgba); }
+    }
+
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1 };
-        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects")], active, |ui| {
+        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1, LeftTab::Markers => 2 };
+        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects"), ("", "Markers")], active, |ui| {
             widgets::icon_button(ui, icons::CLOSE, "Close this panel (View menu brings it back)", true).clicked()
         });
         match clicked {
             Some(0) => self.left_tab = LeftTab::Project,
-            Some(_) => self.left_tab = LeftTab::Effects,
+            Some(1) => self.left_tab = LeftTab::Effects,
+            Some(_) => self.left_tab = LeftTab::Markers,
             None => {}
         }
         if close { self.layout.left_open = false; }
         match self.left_tab {
             LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); },
             LeftTab::Effects => if effects::ui(ui, &mut self.editor) { self.layout.right_open = true; },
+            LeftTab::Markers => self.markers_panel.ui(ui, &mut self.editor),
         }
     }
 
@@ -545,6 +567,7 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMixer, self.layout.right_open && self.mixer_tab);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         for tool in Tool::ALL { s.checked.insert(tool.action(), self.timeline.tool == tool); }
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
@@ -562,6 +585,9 @@ impl EditorScreen {
             OpenProject => self.ask_for_project(ctx),
             Save => {
                 let wrote = e.save_now();
+                if let Some(f) = self.preview.shown_frame().filter(|f| !f.rgba.is_empty()) {
+                    super::recent::save_thumbnail(&e.folder, f.width, f.height, &f.rgba);
+                }
                 e.show_message(if wrote { "Saved." } else { "Everything is saved: Destinova Studio saves each change as you make it." });
             }
             Import => self.ask_for_media(ctx),
@@ -618,8 +644,9 @@ impl EditorScreen {
                 let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
                 if let Some(id) = self.nearest_cut(kind) {
                     let e = &mut self.editor;
-                    // Premiere's default: one second, cross dissolve for pictures and a crossfade for sound.
-                    let length = e.project().settings.frame_rate.snap(Time::seconds(1.0)).max(e.project().frame());
+                    // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
+                    // as Premiere).
+                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
                     e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
                     e.selection = Some(id);
                 }
@@ -677,6 +704,12 @@ impl EditorScreen {
                 if !showing { self.color.active = false; }
             }
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            Preferences => self.preferences.open(),
+            ToggleSnap => {
+                let mut p = crate::prefs::get();
+                p.snap = !p.snap;
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
             ResetLayout => {
                 let screen = ctx.content_rect();
                 self.layout = Layout { preview_quality: self.layout.preview_quality, ..Layout::for_window(screen.width(), screen.height()) };

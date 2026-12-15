@@ -55,7 +55,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Layout { left_width: 280.0, right_width: 320.0, timeline_height: 330.0, left_open: true, right_open: true,
-            preview_quality: PreviewQuality::Automatic, playback_stats: false }
+            preview_quality: crate::prefs::get().preview_quality, playback_stats: false }
     }
 }
 

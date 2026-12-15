@@ -37,8 +37,12 @@ final class ExportTextTests: XCTestCase {
         let format = app.descendants(matching: .any)["subtitle.format"].firstMatch
         XCTAssertTrue(format.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Share or save .srt"].exists)
+        let speakers = app.switches["subtitle.speakers"].firstMatch
+        XCTAssertFalse(speakers.exists)
         format.tap()
         app.buttons["WebVTT"].tap()
+        XCTAssertTrue(speakers.waitForExistence(timeout: 3))
+        XCTAssertFalse(speakers.isEnabled) // A typed title has no assigned speaker.
         app.switches["Keep styling"].tap()
         XCTAssertTrue(app.buttons["Share or save .vtt"].exists)
         let preview = app.staticTexts["subtitle.preview"]
@@ -48,6 +52,7 @@ final class ExportTextTests: XCTestCase {
         format.tap()
         app.buttons["Plain text transcript"].tap()
         XCTAssertFalse(app.switches["Keep styling"].exists)
+        XCTAssertFalse(speakers.exists)
         XCTAssertTrue(app.buttons["Share or save .txt"].exists)
         app.buttons["Copy subtitles"].tap()
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 1))

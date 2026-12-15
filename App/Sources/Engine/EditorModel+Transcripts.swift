@@ -127,7 +127,10 @@ extension EditorModel {
             guard speaker >= 0, speaker < 64 else { return }
             while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
         }
-        for i in indices { t.words[i].speaker = speaker }
+        for i in indices {
+            t.words[i].speaker = speaker
+            t.words[i].speakerCleared = speaker == nil ? true : nil
+        }
         try? transcripts.save(t)
     }
 

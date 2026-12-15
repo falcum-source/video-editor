@@ -6,10 +6,6 @@ import Foundation
 extension EditorModel {
     // MARK: The queue
 
-    /// The app's export queue (observe it for the list, the running export and the overall progress).
-    @MainActor
-    var exportQueue: ExportQueueRunner { ExportQueueRunner.shared }
-
     /// Queues an export of the whole project as it is now (also while a nested sequence is open), with `settings`
     /// (their range: `.whole`, `.range(markedRange)` for in to out, `.clip(id)`). Later edits don't change it. Throws
     /// `ExportSettingsError` (readable) when it can't be exported, and refuses codecs this device can't write.

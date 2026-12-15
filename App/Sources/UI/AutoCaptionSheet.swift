@@ -117,7 +117,7 @@ struct AutoCaptionSheet: View {
         ScrollView {
             VStack(spacing: 16) {
                 if detection != nil {
-                    ProgressView("Detecting speakers…")
+                    SpeakerProgress(progress: model.transcriptProgress)
                 } else {
                     ProgressView(value: progress.fraction) {
                         Text(cancelling ? "Cancelling…" : "Transcribing timeline audio…")
@@ -276,6 +276,9 @@ struct AutoCaptionSheet: View {
         let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
         if source == .transcript {
             return "Assign speakers in Layout → Transcript. Only transcribed words are included. Each speaker gets a colour." + availability
+        }
+        if source == .detect {
+            return "Groups similar voices on device. Uncertain words stay unlabelled. Review estimates in Transcript."
         }
         let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
         if source == .audio, case .tracks = listen {
@@ -456,6 +459,18 @@ struct AutoCaptionSheet: View {
             let message = model.message
             model.message = nil
             if !cancelling { error = message ?? "Couldn’t create captions. Check the timeline and try again." }
+        }
+    }
+}
+
+private struct SpeakerProgress: View {
+    @ObservedObject var progress: CaptionProgress
+
+    var body: some View {
+        ProgressView(value: progress.fraction) {
+            Text("Detecting speakers…")
+        } currentValueLabel: {
+            Text(progress.fraction.formatted(.percent))
         }
     }
 }

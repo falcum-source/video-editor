@@ -54,6 +54,17 @@ final class AppSession: ObservableObject {
             let project = try await SampleMedia.makeDemoProject(in: store)
             store.reload()
             try session.openProject(project.id)
+            #if DEBUG
+            // Synthetic words on the demo's nine-second tone require no speech or microphone access.
+            if ProcessInfo.processInfo.arguments.contains("-demoSpeakers"), let model = session.current,
+               let mediaID = project.audioTracks.first?.clips.first?.mediaID {
+                let words = ["Can", "you", "hear", "me?", "Loud", "and", "clear."].enumerated().map { index, text in
+                    TranscriptWord(text: text, start: Time(seconds: Double(index) * 0.5),
+                                   duration: Time(seconds: 0.4), speaker: index < 4 ? 0 : 1)
+                }
+                try model.transcripts.save(Transcript(mediaID: mediaID, locale: "en-US", words: words))
+            }
+            #endif
         } catch {
             let model = EditorModel(project: Project(name: "Demo"), store: store)
             model.message = "Couldn't make the sample project: \(error.localizedDescription)"
