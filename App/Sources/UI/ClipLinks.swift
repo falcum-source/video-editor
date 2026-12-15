@@ -29,7 +29,7 @@ struct ClipLinkAction: View {
         }
         .accessibilityLabel(linked ? "Unlink clips" : "Link clips")
         .accessibilityIdentifier(compact ? "timeline.link" : "inspector.link")
-        .sheet(isPresented: $choosing) {
+        .popover(isPresented: $choosing) {
             LinkPicker(model: model, anchor: clip)
         }
     }
@@ -41,53 +41,48 @@ private struct LinkPicker: View {
     @State private var chosen = Set<UUID>()
     @Environment(\.dismiss) private var dismiss
 
-    // There can be at most one matching clip per track.
-    private var candidates: [Clip] {
+    private struct Partner: Identifiable {
+        let clip: Clip
+        let track: Track
+        var id: UUID { clip.id }
+    }
+
+    // One possible match per track. Keep the track alongside it to avoid searching the
+    // timeline again for every visible row.
+    private var candidates: [Partner] {
         model.project.tracks.compactMap { track in
             guard !track.locked, let clip = track.clip(at: anchor.start),
                   clip.id != anchor.id, clip.start == anchor.start, clip.duration == anchor.duration,
                   clip.mediaID != anchor.mediaID || (clip.sourceStart == anchor.sourceStart && clip.speed == anchor.speed)
             else { return nil }
-            return clip
+            return Partner(clip: clip, track: track)
         }
     }
 
     var body: some View {
         let choices = candidates
-        NavigationStack {
-            List {
-                Section {
-                    Text("Choose clips to edit together with \(name(anchor)). Their timing stays the same.")
+        let ids = choices.map(\.id).filter { chosen.contains($0) }
+        let enabled = !ids.isEmpty && ids.count == chosen.count && model.selection == anchor.id
+        ClipToolPanel(title: "Link clips", action: "Link", enabled: enabled,
+                      height: min(418, 150 + 50 * CGFloat(max(1, choices.count))), anchored: true, apply: {
+            model.linkSelection([anchor.id] + ids)
+            dismiss()
+        }) {
+            Text(name(anchor)).font(.subheadline.bold()).lineLimit(2)
+            if choices.isEmpty {
+                Text("Match the start and end of another clip on an unlocked track, then try again.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Choose clips to edit together. Timing stays the same.")
+                    .foregroundStyle(.secondary)
+                if chosen.count != ids.count {
+                    Text("Check the timing and locks on all linked tracks.").foregroundStyle(.orange)
                 }
-                if choices.isEmpty {
-                    Text("Match the start and end of another clip on an unlocked track, then try again.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Section("Matching clips") {
-                        ForEach(choices) { clip in
-                            if let location = model.project.locate(clip.id) {
-                                row(clip, track: model.project.tracks[location.track])
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Link clips")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Link") {
-                        model.linkSelection([anchor.id] + choices.filter { chosen.contains($0.id) }.map(\.id))
-                        dismiss()
-                    }
-                    .disabled(chosen.isEmpty || model.selection != anchor.id)
+                ForEach(choices) { partner in
+                    row(partner.clip, track: partner.track)
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private func name(_ clip: Clip) -> String {
@@ -101,15 +96,19 @@ private struct LinkPicker: View {
             if checked { chosen.subtract(group) } else { chosen.formUnion(group) }
         } label: {
             HStack {
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                Text(track.name).font(.caption.bold())
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(.tint)
+                Text(track.name).font(.caption.bold()).lineLimit(1)
+                    .foregroundStyle(track.kind == .audio ? Color.mint : Color.accentColor)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.white.opacity(0.06), in: .rect(cornerRadius: 4))
                 Text(name(clip)).lineLimit(1).foregroundStyle(.primary)
                 Spacer()
                 if clip.linkID != nil { Image(systemName: "link").accessibilityLabel("Linked group") }
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
+        .buttonStyle(ClipToolChoice(selected: checked))
+        .accessibilityLabel("\(track.name), \(name(clip))" + (clip.linkID == nil ? "" : ", linked group"))
         .accessibilityIdentifier("link.choice.\(clip.id)")
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
