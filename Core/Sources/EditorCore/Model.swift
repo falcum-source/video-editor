@@ -220,11 +220,32 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
     /// A hidden video track isn't drawn (its sound still plays unless muted).
     public var hidden: Bool
     public var locked: Bool
+    /// The track's fader, its pan (−1 left … 1 right) and solo (Mixer.swift).
+    public var volume: Double = 1
+    public var pan: Double = 0
+    public var solo: Bool = false
 
     public init(id: UUID = UUID(), kind: TrackKind, name: String, clips: [Clip] = [], muted: Bool = false,
                 hidden: Bool = false, locked: Bool = false) {
         self.id = id; self.kind = kind; self.name = name; self.clips = clips
         self.muted = muted; self.hidden = hidden; self.locked = locked
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, name, clips, muted, hidden, locked, volume, pan, solo }
+
+    // Tracks saved before the mixer open at full volume, centred, not soloed.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(TrackKind.self, forKey: .kind)
+        name = try c.decode(String.self, forKey: .name)
+        clips = try c.decode([Clip].self, forKey: .clips)
+        muted = try c.decode(Bool.self, forKey: .muted)
+        hidden = try c.decode(Bool.self, forKey: .hidden)
+        locked = try c.decode(Bool.self, forKey: .locked)
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+        pan = try c.decodeIfPresent(Double.self, forKey: .pan) ?? 0
+        solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
     }
 
     public var end: Time { clips.last?.end ?? .zero }
@@ -285,11 +306,14 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     /// Set (and never saved) on a project made by `focused(on:)`: `tracks` are then this nested sequence's tracks,
     /// being edited, and the main timeline waits in the project it came from.
     public internal(set) var focusedSequence: UUID? = nil
+    /// The mix's master fader, after every track (Mixer.swift).
+    public var masterVolume: Double = 1
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
         case inPoint, outPoint, sourceMarks
         case nested
+        case masterVolume
     }
 
     public init(from decoder: Decoder) throws {
@@ -305,6 +329,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         outPoint = try c.decodeIfPresent(Time.self, forKey: .outPoint)
         sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
         nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
+        masterVolume = try c.decodeIfPresent(Double.self, forKey: .masterVolume) ?? 1
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {

@@ -17,6 +17,8 @@ struct ExportRequest {
     /// The writer's sound settings and the PCM the reader hands it; nil for no sound.
     let audioSettings: [String: Any]?
     let readerAudioSettings: [String: Any]?
+    /// Gain and true-peak limit on the finished sound (a loudness target); nil: as mixed.
+    var audioFinish: AudioFinish? = nil
 }
 
 /// Renders a request with AVAssetReader (the compositor draws each frame through the video composition, the audio
@@ -93,6 +95,8 @@ final class ExportRenderer: @unchecked Sendable {
         writer.shouldOptimizeForNetworkUse = request.fileType == .mp4
 
         var pairs: [(output: AVAssetReaderOutput, input: AVAssetWriterInput, isVideo: Bool)] = []
+        /// The sound's loudness finish, when asked for (ExportAudioFinish.swift).
+        let finisher = request.audioFinish.map(ExportAudioFinisher.init)
 
         if let composition = request.videoComposition, let settings = request.videoSettings {
             let tracks = request.asset.tracks(withMediaType: .video)
@@ -161,8 +165,13 @@ final class ExportRenderer: @unchecked Sendable {
             pair.input.requestMediaDataWhenReady(on: queue) { [self] in
                 while pair.input.isReadyForMoreMediaData {
                     while isPaused && !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
-                    guard !isCancelled, reader.status == .reading,
-                          let sample = pair.output.copyNextSampleBuffer() else {
+                    let next: CMSampleBuffer?
+                    if !pair.isVideo, let finisher {
+                        next = finisher.next(from: pair.output, reader: reader)
+                    } else {
+                        next = reader.status == .reading ? pair.output.copyNextSampleBuffer() : nil
+                    }
+                    guard !isCancelled, let sample = next else {
                         // Marked finished only here, on its own queue: never while an append may be going on.
                         end.run(markFinished: writer.status == .writing && !isCancelled); return
                     }

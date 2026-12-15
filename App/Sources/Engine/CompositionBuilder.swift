@@ -13,8 +13,11 @@ enum CompositionBuilder {
     /// Turns a project into a composition. Fast (no file is read: the media is already open in the library), so it
     /// runs after every edit. `media`: which file to read for each item (`MediaResolver`); nil, the originals, as
     /// export always reads.
+    /// `meters`: where the lanes' levels go while it plays (the player's timeline only).
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
-                      media resolver: MediaResolver? = nil) -> BuiltTimeline? {
+                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil) -> BuiltTimeline? {
+        // No resolver: export (and thumbnails), which read the originals and want the best picture.
+        let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
         let duration = project.duration
         guard duration > .zero else { return nil }
@@ -24,6 +27,8 @@ enum CompositionBuilder {
         var laneOf: [UUID: CMPersistentTrackID] = [:]
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
+        /// Clips whose motion blur measures movement in the picture: the track that plays it a frame behind.
+        var previousOf: [UUID: ShiftedLane] = [:]
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
@@ -34,10 +39,14 @@ enum CompositionBuilder {
             var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
             /// Each lane's clips one media frame ahead, for smooth slow motion; made when first needed.
             var blendLanes: [AVMutableCompositionTrack?] = [nil, nil]
+            /// Each lane's motion-blurred clips one media frame behind, for optical flow; made when first needed.
+            var previousLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
             /// The clips with audio effects on each audio lane, for its effects tap.
             var programs = [AudioLaneProgram(), AudioLaneProgram()]
+            // The mixer: fader times master, 0 when muted or soloed out (Mixer.swift).
+            let trackGain = flat.mixGain(of: track)
             var lane = 0
             let played = flat.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -62,11 +71,14 @@ enum CompositionBuilder {
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
                             for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
                             reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
+                        previousOf[clip.id] = TimeRemapRenderer.previousFrameTrack(
+                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
+                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame)
                     }
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
-                if !track.muted, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                if trackGain > 0, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
                    flat.playsOwnSound(clip), let from = media.audio {
                     if audioLanes[lane] == nil {
                         audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -76,8 +88,8 @@ enum CompositionBuilder {
                     }
                     if let to = audioLanes[lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
                        let mix = mixes2[lane] {
-                        Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window)
-                        programs[lane].add(clip, before: before, after: after)
+                        let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: trackGain)
+                        programs[lane].add(clip, before: before, after: after, boost: boost)
                     }
                 }
             }
@@ -86,12 +98,19 @@ enum CompositionBuilder {
             for l in 0..<2 {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
+                if let made = previousLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = audioLanes[l] {
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
                     } else if let mix = mixes2[l] {
-                        // Only lanes with audio effects get a tap: the others cost nothing extra.
-                        if !programs[l].isEmpty { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
+                        // Only lanes with audio effects, gain over 1, pan or meters get a tap: the others cost
+                        // nothing extra.
+                        programs[l].pan = track.pan
+                        if let meters {
+                            programs[l].meters = meters
+                            programs[l].meterSlot = meters.slot()
+                        }
+                        if programs[l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
                         mixes.append(mix)
                     }
                 }
@@ -138,13 +157,13 @@ enum CompositionBuilder {
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id])
+                              blend: blendOf[clip.id], previous: previousOf[clip.id])
         }
 
         let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
-                                    filler: fillerID)
+                                    filler: fillerID, finalQuality: finalQuality)
         }
 
         let videoComposition = AVMutableVideoComposition()
@@ -221,16 +240,22 @@ private struct Handles {
     }
 }
 
-/// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades) as the
-/// mix's volume ramps.
+/// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades), times
+/// its track's mixer gain, as the mix's volume ramps. Volumes over 1 are taken as 1 by the mix, so the curve is
+/// scaled down under 1 and the rest given back: the returned boost, which the lane's tap applies.
 private enum Volume {
-    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
+    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?,
+                      gain: Double = 1) -> Double {
         let points = clip.loudness(rise: into, fall: outOf)
-        guard let first = points.first else { return }
-        mix.setVolume(Float(first.gain), at: first.time.cm)
+        guard let first = points.first else { return 1 }
+        let loudest = (points.map(\.gain).max() ?? 1) * gain
+        let headroom = max(1, loudest.isFinite ? loudest : 1)
+        let scale = gain / headroom
+        mix.setVolume(Float(first.gain * scale), at: first.time.cm)
         for (a, b) in zip(points, points.dropFirst()) where b.time > a.time {
-            mix.setVolumeRamp(fromStartVolume: Float(a.gain), toEndVolume: Float(b.gain),
+            mix.setVolumeRamp(fromStartVolume: Float(a.gain * scale), toEndVolume: Float(b.gain * scale),
                               timeRange: TimeRange(start: a.time, end: b.time).cm)
         }
+        return headroom
     }
 }

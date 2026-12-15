@@ -354,8 +354,9 @@ extension Project {
             }
             var kept = track.kind == .video ? picture : sound
             if let multicam { kept = kept && multicam.plays(track, angle: compound.multicamAngle ?? 0) }
-            let copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
+            var copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
                              muted: track.muted, hidden: track.hidden)
+            copy.volume = track.volume; copy.pan = track.pan
             out.append((copy, kept))
         }
         return out
@@ -384,6 +385,10 @@ extension Project {
             if compound.volume != 1 {
                 for i in t.clips.indices { t.clips[i].volume *= compound.volume }
             }
+            // The mixer (Mixer.swift): heard through the compound clip's track, its fader, pan and solo.
+            t.volume = min(t.volume * track.volume, Mixer.volumeRange.upperBound)
+            if t.pan == 0 { t.pan = track.pan }
+            t.solo = track.solo
             return t
         }
     }

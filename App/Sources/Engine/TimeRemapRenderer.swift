@@ -12,13 +12,17 @@ import Vision
 // A reversed clip plays from a reversed copy of its file (ReverseProxy.swift); until that copy is made its picture
 // steps backwards through held frames of the original, and it is silent.
 
-/// What the compositor needs to mix a slowed clip's frame with the next one (`Clip.slowMotionQuality`).
-struct SlowMotionBlend {
-    /// The composition track that plays the clip one media frame ahead.
+/// A composition track that plays a clip shifted by one frame of its media: one frame ahead for smooth slow motion
+/// (`SlowMotionBlend`), one frame behind for motion blur's optical flow (`FrameLayer.previous`).
+struct ShiftedLane {
+    /// The composition track that plays the shifted clip.
     let track: CMPersistentTrackID
     let mediaFrame: Time
     let mediaLength: Time
 }
+
+/// What the compositor needs to mix a slowed clip's frame with the next one (`Clip.slowMotionQuality`).
+typealias SlowMotionBlend = ShiftedLane
 
 enum TimeRemapRenderer {
     /// Longest piece where a ramp's speed changes, in project frames.
@@ -86,16 +90,41 @@ enum TimeRemapRenderer {
                            from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
                            composition: AVMutableComposition, frame: Time) -> SlowMotionBlend? {
         guard clip.slowMotionQuality != .frameSampling, !clip.freeze, clip.speedBounds.lowerBound < 1 else { return nil }
+        return shiftedTrack(for: clip, item: item, byMediaFrames: 1, before: before, after: after, mediaLength: mediaLength,
+                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame)
+    }
+
+    /// For a clip whose motion blur measures the movement in its picture (`EffectRenderer.measuresFlow`): the same
+    /// pieces one media frame earlier, on a track of their own, so every frame the compositor draws comes with the
+    /// frame before it (paused, scrubbing and exporting alike). Before the media's first frame that track holds the
+    /// first frame, so the clip's very first frame has no movement to blur. nil when not needed or not possible.
+    static func previousFrameTrack(for clip: Clip, item: MediaItem, before: Time, after: Time, mediaLength: Time,
+                                   from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
+                                   composition: AVMutableComposition, frame: Time) -> ShiftedLane? {
+        guard !clip.freeze, EffectRenderer.measuresFlow(clip.effects) else { return nil }
+        return shiftedTrack(for: clip, item: item, byMediaFrames: -1, before: before, after: after, mediaLength: mediaLength,
+                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame)
+    }
+
+    /// The clip's pieces shifted by whole frames of its media in the order they play (1: the next frame, −1: the one
+    /// before), put on `lane` (made when first needed). Where the shifted clip runs past the file, its edge frame is
+    /// held (`Clip.remapPieces`).
+    private static func shiftedTrack(for clip: Clip, item: MediaItem, byMediaFrames frames: Int64, before: Time,
+                                     after: Time, mediaLength: Time, from: AVAssetTrack, reversedFrom: AVAssetTrack?,
+                                     lane: inout AVMutableCompositionTrack?, composition: AVMutableComposition,
+                                     frame: Time) -> ShiftedLane? {
         if clip.reversed, reversedFrom == nil { return nil }
         let mediaFrame = item.frameRate?.frame ?? frame
-        // One media frame on in the file played: later in the original, earlier in it when reversed.
-        var ahead = clip
-        ahead.sourceStart = clip.reversed ? clip.sourceStart - mediaFrame : clip.sourceStart + mediaFrame
-        let pieces = ahead.remapPieces(before: before, after: after, mediaLength: mediaLength,
-                                       step: Time(flicks: frame.flicks * stepFrames), holdFrame: holdFrame)
+        guard mediaFrame > .zero else { return nil }
+        let by = Time(flicks: mediaFrame.flicks * frames)
+        // Later in the file played: later in the original, earlier in it when reversed.
+        var shifted = clip
+        shifted.sourceStart = clip.reversed ? clip.sourceStart - by : clip.sourceStart + by
+        let pieces = shifted.remapPieces(before: before, after: after, mediaLength: mediaLength,
+                                         step: Time(flicks: frame.flicks * stepFrames), holdFrame: holdFrame)
         if lane == nil { lane = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) }
         guard let track = lane, insert(pieces, from: from, reversedFrom: reversedFrom, into: track, video: true) else { return nil }
-        return SlowMotionBlend(track: track.trackID, mediaFrame: mediaFrame, mediaLength: mediaLength)
+        return ShiftedLane(track: track.trackID, mediaFrame: mediaFrame, mediaLength: mediaLength)
     }
 }
 
@@ -121,8 +150,8 @@ enum SlowMotion {
         return faded.composited(over: a).cropped(to: a.extent)
     }
 
-    private static let flowKernel: CIKernel? = EffectRenderer.library.flatMap {
-        try? CIKernel(functionName: "flowInterpolate", fromMetalLibraryData: $0)
+    private static let flowKernel: CIKernel? = EffectRenderer.kernel("flowInterpolate") {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
     }
 
     /// The moment `mix` of the way from a to b, made by optical flow at a quarter of the size. nil if it can't be

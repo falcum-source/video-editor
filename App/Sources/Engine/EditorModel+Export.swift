@@ -48,8 +48,10 @@ extension EditorModel {
             // The preview doesn't keep playing (and decoding the same files) under the export.
             self.player.pause()
             let url = try EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
-            return ExportJob.Prepared(request: ExportFormats.request(built, resolved, to: url),
-                                      estimatedBytes: resolved.estimatedFileSize)
+            var request = ExportFormats.request(built, resolved, to: url)
+            // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
+            if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, range: resolved.range) }
+            return ExportJob.Prepared(request: request, estimatedBytes: resolved.estimatedFileSize)
         }
         return job
     }
@@ -73,8 +75,9 @@ extension EditorModel {
             }
             self.player.pause()
             let url = try EditorModel.exportFileURL(for: project.name, fileExtension: settings.format.fileExtension)
-            return ExportJob.Prepared(request: ExportFormats.audioRequest(built, settings.format, range: range, to: url),
-                                      estimatedBytes: settings.estimatedFileSize(duration: range.duration))
+            var request = ExportFormats.audioRequest(built, settings.format, range: range, to: url)
+            request.audioFinish = try await self.exportFinish(settings.loudnessTarget, range: range)
+            return ExportJob.Prepared(request: request, estimatedBytes: settings.estimatedFileSize(duration: range.duration))
         }
         return job
     }
