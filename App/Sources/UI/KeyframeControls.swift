@@ -136,7 +136,11 @@ struct KeyframeControls: View {
     let player: PlayerEngine
     let clip: Clip
     let track: KeyframeTrack
-    @State private var showingGraph = false
+    private enum Panel: String, Identifiable {
+        case graph, times
+        var id: String { rawValue }
+    }
+    @State private var panel: Panel?
     let name: String
 
     var body: some View {
@@ -159,8 +163,13 @@ struct KeyframeControls: View {
                 if !keys.isEmpty { options(now, current: current) }
             }
         }
-        .sheet(isPresented: $showingGraph) {
-            KeyframeGraphSheet(model: model, clipID: clip.id, property: track.graphProperty, name: name)
+        .sheet(item: $panel) { panel in
+            switch panel {
+            case .graph:
+                KeyframeGraphSheet(model: model, clipID: clip.id, property: track.graphProperty, name: name)
+            case .times:
+                KeyframeTimePicker(model: model, clip: clip, track: track, name: name)
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(Studio.sky)
@@ -197,13 +206,20 @@ struct KeyframeControls: View {
         Menu {
             Button {
                 model.player.pause()
-                showingGraph = true
+                panel = .graph
             } label: {
                 Label("Open keyframe graph", systemImage: "chart.xyaxis.line")
             }
             .accessibilityIdentifier("keyframe.graph")
+            Button {
+                model.player.pause()
+                panel = .times
+            } label: {
+                Label("Go to keyframe", systemImage: "list.bullet")
+            }
+            .accessibilityIdentifier("keyframe.times")
             if let current {
-                let easing = Binding<Easing>(get: { current.easing }, set: { setEasing($0, at: time, value: current.value) })
+                let easing = Binding<Easing>(get: { current.easing }, set: { setEasing($0, at: time) })
                 Picker("Easing", selection: easing) {
                     if current.easing.isCustom { Text("Custom").tag(current.easing) }
                     ForEach(Easing.presets, id: \.self) { style in
@@ -283,16 +299,16 @@ struct KeyframeControls: View {
         }
     }
 
-    private func setEasing(_ easing: Easing, at time: Time, value: Double) {
+    private func setEasing(_ easing: Easing, at time: Time) {
         model.player.pause()
         model.edit("Keyframe easing") {
             switch track {
             case .lookIntensity:
                 try $0.setLUTIntensityKeyframeEasing(easing, of: clip.id, at: time)
             case let .property(property):
-                try $0.setKeyframe(property, of: clip.id, at: time, value: value, easing: easing)
+                try $0.setKeyframeEasing(easing, property, of: clip.id, at: time)
             case let .mask(mask, parameter):
-                try $0.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value, easing: easing)
+                try $0.setMaskKeyframeEasing(easing, parameter, of: mask.id, in: clip.id, at: time)
             case let .audio(effect, parameter):
                 try $0.setAudioEffectKeyframeEasing(easing, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
             case let .parameter(effect, parameter):

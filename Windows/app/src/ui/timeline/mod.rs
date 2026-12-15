@@ -833,23 +833,24 @@ impl Timeline {
             let audio = draw::audio_index(editor.project(), row.track);
             // The buttons sit in the header's top part on tall tracks, centred on short ones.
             let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(band.shrink2(egui::vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
-            child.spacing_mut().item_spacing.x = 4.0;
-            // Source patching: the lit track is where the Source monitor's picture (or sound) goes.
-            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
-            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
-            if widgets::toggle(&mut child, icon, &label, patched, 18.0).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            child.spacing_mut().item_spacing.x = 6.0;
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = draw::badge_colour(track.kind, audio);
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
             let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
+            // Source patching: the lit track is where the Source monitor's picture (or sound) goes.
+            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
+            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
+            let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
+            if widgets::toggle(&mut child, icon, &label, patched, 18.0).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let size = 18.0;
+                let size = 20.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
                 if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
@@ -886,13 +887,13 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
 
 /// A track's name on a small coloured badge, in monospace ("V1", "A2").
 fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response {
-    let font = egui::FontId::monospace(11.0);
+    let font = theme::bold(11.0);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
     job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
-    let size = egui::vec2(galley.size().x + 10.0, 17.0);
+    let size = egui::vec2((galley.size().x + 12.0).max(28.0), 19.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    ui.painter().rect_filled(rect, 2, colour);
+    widgets::gradient_rect(ui.painter(), rect, 4.0, colour.lerp_to_gamma(egui::Color32::WHITE, 0.12), colour.lerp_to_gamma(egui::Color32::BLACK, 0.12));
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     r

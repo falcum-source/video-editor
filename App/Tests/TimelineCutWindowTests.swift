@@ -1,0 +1,65 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class TimelineCutWindowTests: XCTestCase {
+    func testOffscreenNeighbourGapAndLockedTrack() {
+        let media = UUID()
+        let clips = [0.0, 1, 2, 4].map {
+            Clip(mediaID: media, start: Time(seconds: $0), duration: Time(seconds: 1))
+        }
+        var track = Track(kind: .video, name: "V1", clips: clips)
+        let scale = TimelineScale(rate: .fps30, duration: Time(seconds: 5))
+        let visible = scale.visible(track.clips, in: 145..<360)
+        XCTAssertEqual(visible.startIndex, 2)
+        XCTAssertTrue(track.acceptsIncomingTransition(at: visible.startIndex))
+        XCTAssertFalse(track.acceptsIncomingTransition(at: 0))
+        XCTAssertFalse(track.acceptsIncomingTransition(at: 3))
+        track.locked = true
+        XCTAssertFalse(track.acceptsIncomingTransition(at: visible.startIndex))
+    }
+
+    func testReplayAndSeeksPreserveEveryVisibleCut() {
+        let buttons = (0..<64).map { i in
+            CGRect(x: CGFloat(i) * 72 - 22, y: CGFloat(i % 3) * 70, width: 44, height: 44)
+        }
+        var clipWindow: TimelineClipWindow?
+        var window: TimelineCutWindow?
+        var shown: [Bool] = []
+        var passes = 0
+        // Ten seconds at 120 Hz, then jump back to the beginning and replay the same span.
+        for tick in 0..<2400 {
+            let x = CGFloat(tick % 1200) * 72 / 120
+            let viewport = CGRect(x: x, y: 0, width: 960, height: 195)
+            let clips = TimelineClipWindow(bounds: viewport, rowHeight: 70, rowCount: 3, pointsPerSecond: 72)
+            if clipWindow != clips {
+                clipWindow = clips
+                window = nil
+            }
+            let expected = buttons.map { viewport.intersects($0) }
+            if window?.covers(viewport, fadeIn: nil, fadeOut: nil, enabled: true) != true {
+                var layout = TimelineCutWindow(bounds: viewport, fadeIn: nil, fadeOut: nil, enabled: true)
+                for rect in buttons { layout.include(rect) }
+                window = layout
+                shown = expected
+                passes += 1
+            }
+            XCTAssertEqual(shown, expected, "Tick \(tick)")
+        }
+        XCTAssertLessThan(passes, 100, "Avoid rechecking 64 buttons on every display tick")
+    }
+
+    func testVisibleGripsToolChangesAndScrollingRowsInvalidateLayout() {
+        let bounds = CGRect(x: 100, y: 10, width: 360, height: 180)
+        let grip = CGRect(x: 110, y: 40, width: 44, height: 44)
+        var window = TimelineCutWindow(bounds: bounds, fadeIn: grip, fadeOut: nil, enabled: true)
+        window.include(CGRect(x: 66, y: 40, width: 44, height: 44))
+        XCTAssertTrue(window.covers(bounds.offsetBy(dx: 9, dy: 0), fadeIn: grip, fadeOut: nil, enabled: true))
+        XCTAssertFalse(window.covers(bounds.offsetBy(dx: 10, dy: 0), fadeIn: grip, fadeOut: nil, enabled: true))
+        XCTAssertFalse(window.covers(bounds.offsetBy(dx: 0, dy: 1), fadeIn: grip, fadeOut: nil, enabled: true))
+        XCTAssertFalse(window.covers(bounds, fadeIn: nil, fadeOut: nil, enabled: true))
+        XCTAssertFalse(window.covers(bounds, fadeIn: grip, fadeOut: grip, enabled: true))
+        XCTAssertFalse(window.covers(bounds, fadeIn: grip, fadeOut: nil, enabled: false))
+        XCTAssertFalse(window.covers(bounds.insetBy(dx: 1, dy: 0), fadeIn: grip, fadeOut: nil, enabled: true))
+    }
+}

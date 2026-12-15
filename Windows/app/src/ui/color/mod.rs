@@ -31,8 +31,8 @@ const MEASURE_WIDTH: u32 = 480;
 
 #[derive(Default)]
 pub struct ColorPanel {
-    /// Shown instead of Effect Controls (the right panel's second tab).
-    pub active: bool,
+    /// A Scopes panel shows them, so this panel leaves them out.
+    pub scopes_elsewhere: bool,
     scopes: scopes_view::ScopesView,
     grader: scopes_view::Grader,
     curves: curves::CurvesState,
@@ -54,13 +54,19 @@ impl ColorPanel {
     /// The demo has no real files: the scopes measure colour bars (with the clip's colour) instead.
     pub fn set_up_demo(&mut self) { self.scopes.use_test_pattern(); }
 
+    /// The scopes alone, for the Scopes panel.
+    pub fn scopes_ui(&mut self, ui: &mut egui::Ui, editor: &Editor, shown: Option<Arc<Frame>>) {
+        ui.add_space(6.0);
+        self.scopes.ui(ui, editor, &mut self.grader, shown);
+    }
+
     /// `shown`: the picture on screen in the program monitor (for the scopes).
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, shown: Option<Arc<Frame>>) {
         self.luts.window(ui.ctx(), editor);
         self.keep_measuring(ui.ctx(), editor, frames);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(6.0);
-            fold(ui, "Scopes", true, |ui| self.scopes.ui(ui, editor, &mut self.grader, shown));
+            if !self.scopes_elsewhere { fold(ui, "Scopes", true, |ui| self.scopes.ui(ui, editor, &mut self.grader, shown)); }
             let Some(clip) = editor.selected_clip().cloned() else {
                 hint(ui, "Select a video, picture or title clip to grade it.");
                 return;

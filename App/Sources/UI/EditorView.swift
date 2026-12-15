@@ -61,13 +61,15 @@ struct EditorView: View {
             let sideBySide = horizontal && size.width >= 565 && UIDevice.current.userInterfaceIdiom == .phone
             let docked = horizontal && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 720
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
-            let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
-            let height = size.height * CGFloat(monitorPercent) / 100
+            let canvas = PanelLayout(size: size, rowFraction: CGFloat(monitorPercent) / 100,
+                                     sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
+            let width = PanelSplit.phoneWidth(size, fraction: canvas.rowFraction)
+            let height = size.height * canvas.rowFraction
             // The browser and Program keep their columns when a different tab is selected.
             // Only a deliberate split or dock change adds a column.
             let separate = docked && landscapeSplit
             let browserWidth = size.width * CGFloat(browserPercent) / 100
-            let sideWidth = min(max(208, browserWidth * 0.595), (size.width - 286) / 2)
+            let sideWidth = PanelSplit.sideWidth(size, fraction: canvas.sideFraction)
 
             let standard = layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
@@ -116,32 +118,40 @@ struct EditorView: View {
                 }
             }
             .background(Studio.canvas)
-            .allowsHitTesting(!showVoiceOver)
-            .accessibilityHidden(showVoiceOver)
+            .overlay {
+                if !model.isDragging && !showVoiceOver {
+                    PanelDividers(layout: canvas, panels: nil, phoneColumns: sideBySide,
+                                  left: docked && (separate || !browserRight), right: docked && (separate || browserRight),
+                                  monitorPercent: $monitorPercent, browserPercent: $browserPercent)
+                }
+            }
 
-            let canvas = PanelLayout(size: size, rowFraction: CGFloat(monitorPercent) / 100,
-                                     sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
+            let arranged = docked && !dockData.isEmpty
             Group {
-                if docked && !dockData.isEmpty && !showVoiceOver {
+                if arranged {
                     workspace(canvas)
                 } else {
                     standard
                 }
             }
-            .modifier(PanelDragSurface(enabled: docked && !showVoiceOver, layout: canvas,
+            .frame(width: size.width, height: size.height)
+            .allowsHitTesting(!showVoiceOver)
+            .accessibilityHidden(showVoiceOver)
+            .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !model.isDragging, layout: canvas,
                                        initial: startingPanels(separate: separate),
                                        standardWidth: dockData.isEmpty ? (separate ? sideWidth : browserWidth) : nil,
                                        commit: { arrangement = $0 }))
             .overlay {
                 // Leave the preview playing and keep the timeline's scroll and zoom underneath.
                 if showVoiceOver {
-                    let edge: Alignment = sideBySide ? (timelineFirst ? .leading : .trailing) : (timelineFirst ? .top : .bottom)
+                    let frame = arranged ? canvas.recordingFrame(in: arrangement)
+                                         : canvas.sequenceFrame(sideBySide: sideBySide)
                     VoiceOverPanel(model: model) { showVoiceOver = false }
-                        .frame(width: sideBySide ? max(0, size.width - width - 3) : nil,
-                               height: sideBySide ? nil : max(0, size.height - height - 3))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
                 }
             }
+            .clipped()
             .padding(.top, 44)
             .overlay(alignment: .top) {
                 projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
@@ -157,7 +167,6 @@ struct EditorView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     .padding(8)
                     .padding(.top, 44)
-                    .allowsHitTesting(false)
             }
         }
         .onChange(of: browserRight) { _, right in
@@ -252,7 +261,9 @@ struct EditorView: View {
 
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, layout: canvas, restore: restoreLayout) { pane in
+        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
+                              browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
+                              restore: restoreLayout) { pane in
             switch pane {
             case .project:
                 mediaList
@@ -612,6 +623,9 @@ struct EditorView: View {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
             }
             Picker("Preview size", selection: $monitorPercent) {
+                if ![40, 50, 60].contains(monitorPercent) {
+                    Text("\(monitorPercent)%").tag(monitorPercent)
+                }
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
             Button("Transcript", systemImage: "text.quote") {
@@ -623,6 +637,9 @@ struct EditorView: View {
                 Toggle("Browser on right", isOn: $browserRight)
                 let separate = landscapeSplit || !dockData.isEmpty
                 Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                    if ![36, 42, 48].contains(browserPercent) {
+                        Text(separate ? "Custom" : "\(browserPercent)%").tag(browserPercent)
+                    }
                     ForEach([36, 42, 48], id: \.self) { value in
                         let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
                         Text(separate ? label : "\(value)%").tag(value)

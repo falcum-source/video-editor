@@ -1,0 +1,75 @@
+import XCTest
+@testable import Editor
+
+final class PanelSplitTests: XCTestCase {
+    func testRowsFollowActualFrameAcrossClampedDockSizesAndOrder() throws {
+        for first in [false, true] {
+            for height: CGFloat in [300, 410, 540, 800] {
+                for middle in [false, true] {
+                    var panels = PanelArrangement()
+                    if middle { panels.move(.effects, to: .middle) }
+                    let size = CGSize(width: 1100, height: height)
+                    let layout = PanelLayout(size: size, rowFraction: 0.5, sideFraction: 0.25, timelineFirst: first)
+                    let split = PanelSplit(direction: .rows, layout: layout, panels: panels)
+                    guard let point = split.origin else {
+                        let lo = try XCTUnwrap(split.grip(40))
+                        let hi = try XCTUnwrap(split.grip(60))
+                        XCTAssertEqual(lo.y, hi.y, accuracy: 1)
+                        continue
+                    }
+                    let drag = PanelSplit.Drag(split, from: point)
+                    XCTAssertEqual(drag.destination(.zero).percent, 50)
+                    for dy: CGFloat in [-190, -20, 0, 40, 180] {
+                        let next = drag.destination(CGSize(width: -900, height: dy))
+                        XCTAssertTrue(split.limits.contains(next.percent))
+                        let changed = PanelLayout(size: size, rowFraction: CGFloat(next.percent) / 100,
+                                                  sideFraction: 0.25, timelineFirst: first)
+                        let row = try XCTUnwrap(changed.frames(panels)[.centre])
+                        XCTAssertEqual(next.point.y, first ? row.minY - 1.5 : row.maxY + 1.5, accuracy: 0.01)
+                        XCTAssertGreaterThanOrEqual((next.point.y - point.y) * dy, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPhoneAndTabletSidesMirrorWhenReordered() throws {
+        for reverse in [false, true] {
+            let layout = PanelLayout(size: CGSize(width: 840, height: 330), rowFraction: 0.5, sideFraction: 0.25,
+                                     timelineFirst: reverse)
+            let phone = PanelSplit(direction: .phoneColumns, layout: layout, panels: nil)
+            let point = try XCTUnwrap(phone.origin)
+            let sequence = layout.sequenceFrame(sideBySide: true)
+            XCTAssertEqual(point.x, reverse ? sequence.maxX + 1.5 : sequence.minX - 1.5)
+            let motion = CGSize(width: 42, height: -300)
+            XCTAssertEqual(PanelSplit.Drag(phone, from: point).destination(motion).percent, reverse ? 45 : 55)
+            for panels in [nil, PanelArrangement()] {
+                let side = PanelSplit(direction: reverse ? .right : .left, layout: layout, panels: panels)
+                let drag = PanelSplit.Drag(side, from: try XCTUnwrap(side.origin))
+                let result = drag.destination(motion)
+                XCTAssertGreaterThan(result.point.x, drag.origin.x)
+                XCTAssertEqual(result.percent < side.value, reverse)
+            }
+        }
+    }
+
+    func testFloatingAndNarrowSequenceKeepRecordingControlsInsideWorkspace() throws {
+        let size = CGSize(width: 980, height: 630)
+        let bounds = CGRect(origin: .zero, size: size)
+        let layout = PanelLayout(size: size, rowFraction: 0.5, sideFraction: 0.25, timelineFirst: false)
+        var panels = PanelArrangement()
+        XCTAssertEqual(layout.recordingFrame(in: panels), layout.frames(panels)[.bottom])
+        panels.move(.sequence, to: .left)
+        XCTAssertNil(PanelSplit(direction: .rows, layout: layout, panels: panels).origin)
+        let compact = layout.recordingFrame(in: panels)
+        XCTAssertTrue(bounds.contains(compact))
+        XCTAssertGreaterThanOrEqual(compact.width, 300)
+        panels.float(.sequence)
+        panels.place(.sequence, frame: CGRect(x: -72, y: -21, width: 1100, height: 430))
+        let floating = layout.recordingFrame(in: panels)
+        XCTAssertEqual(floating, panels.frame(for: .sequence, in: size))
+        XCTAssertTrue(bounds.contains(floating))
+        panels.float(.controls)
+        XCTAssertNil(PanelSplit(direction: .right, layout: layout, panels: panels).origin)
+    }
+}

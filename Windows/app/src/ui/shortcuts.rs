@@ -14,6 +14,7 @@ use std::sync::{OnceLock, RwLock};
 pub enum Action {
     // File
     NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+    ArchiveProject, Versions, OpenArchive,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
@@ -31,7 +32,9 @@ pub enum Action {
     // View
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Window
-    ToggleMixer, ToggleMulticamView,
+    ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
+    ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects,
+    SaveWorkspace,
     // Help
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
@@ -44,9 +47,10 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 99] = {
+    pub const ALL: [Action; 114] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+         ArchiveProject, Versions, OpenArchive,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
@@ -57,7 +61,8 @@ impl Action {
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
-         ToggleMixer, ToggleMulticamView,
+         ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
+         ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects, SaveWorkspace,
          Shortcuts, CheckUpdates, About,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
          InsertSource, OverwriteSource, Lift, Extract,
@@ -70,6 +75,7 @@ impl Action {
         match self {
             NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
+            ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
             RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
@@ -80,6 +86,10 @@ impl Action {
             CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
             RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
+            ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
+            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", MaximizePanel => "Maximise panel under the mouse",
+            WorkspaceEditing => "Editing", WorkspaceColor => "Color", WorkspaceAudio => "Audio", WorkspaceEffects => "Effects",
+            SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
             PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", ClearInOut => "Clear in and out",
@@ -90,12 +100,12 @@ impl Action {
             FiveFramesForward => "Step forward five frames", GoToStart => "Go to start", GoToEnd => "Go to end",
             ToolSelect => "Selection tool", ToolRazor => "Razor tool", ToolRipple => "Ripple edit tool",
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
-            ToggleProjectPanel => "Project and Effects panel", ToggleControlsPanel => "Effect Controls panel",
-            TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset layout", FullScreen => "Full screen",
+            ToggleProjectPanel => "Project", ToggleControlsPanel => "Effect Controls",
+            TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset to saved layout", FullScreen => "Full screen",
             Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
-            ShowCaptions => "Captions panel", ShowProxies => "Proxies panel",
+            ShowCaptions => "Captions", ShowProxies => "Proxies",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
             PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
             RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…",
@@ -106,7 +116,8 @@ impl Action {
     pub fn group(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit => "File",
+            NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
+            | Versions | OpenArchive => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
@@ -117,12 +128,14 @@ impl Action {
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
-            ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
-            ToggleMixer | ToggleMulticamView => "Window",
+            TogglePlaybackStats | FullScreen => "View",
+            ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
+            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | MaximizePanel
+            | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
             Shortcuts | CheckUpdates | About => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
-            ShowCaptions | ShowProxies => "View",
+            ShowCaptions | ShowProxies => "Window",
             InsertSource | OverwriteSource => "Clip",
             Lift | Extract => "Sequence",
             PipLayout | Group | Ungroup | ReplaceClip => "Clip",
@@ -150,6 +163,7 @@ const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
 const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false };
 const CTRL_ALT: Mods = Mods { ctrl: true, shift: false, alt: true };
+const ALT_SHIFT: Mods = Mods { ctrl: false, shift: true, alt: true };
 
 impl Mods {
     pub fn of(m: &egui::Modifiers) -> Mods { Mods { ctrl: m.ctrl || m.command, shift: m.shift, alt: m.alt } }
@@ -275,7 +289,19 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToolSlip, NONE, Key::Y),
     k(Action::ToolSlide, NONE, Key::U),
     k(Action::FullScreen, NONE, Key::F11),
+    // Premiere's panel keys (Shift+2, the source monitor, and Shift+8/9 have no panel here), its workspace keys and
+    // ` to maximise the panel under the mouse.
+    k(Action::ToggleProjectPanel, SHIFT, Key::Num1),
+    k(Action::ToggleTimelinePanel, SHIFT, Key::Num3),
+    k(Action::ToggleProgramPanel, SHIFT, Key::Num4),
+    k(Action::ToggleControlsPanel, SHIFT, Key::Num5),
     k(Action::ToggleMixer, SHIFT, Key::Num6),
+    k(Action::ToggleEffectsPanel, SHIFT, Key::Num7),
+    k(Action::MaximizePanel, NONE, Key::Backtick),
+    k(Action::WorkspaceEditing, ALT_SHIFT, Key::Num1),
+    k(Action::WorkspaceColor, ALT_SHIFT, Key::Num2),
+    k(Action::WorkspaceAudio, ALT_SHIFT, Key::Num3),
+    k(Action::WorkspaceEffects, ALT_SHIFT, Key::Num4),
     k(Action::Shortcuts, CTRL_ALT, Key::K),
 ];
 
@@ -388,8 +414,8 @@ pub fn pressed(map: &[Binding], events: &[Event], typing: bool) -> Vec<Binding> 
     if typing { return vec![]; }
     let mut out = vec![];
     for e in events {
-        let Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
-        let keys = Keys { mods: Mods::of(modifiers), key: *key };
+        let Event::Key { key, physical_key, pressed: true, repeat, modifiers } = e else { continue };
+        let keys = Keys { mods: Mods::of(modifiers), key: digit_key(*key, *physical_key) };
         if let Some(b) = map.iter().find(|b| b.keys == keys) {
             if !*repeat || b.action.repeats() { out.push(*b); }
         }
@@ -408,8 +434,21 @@ pub fn consume(ctx: &egui::Context, used: &[Binding]) {
             if s.shift { m |= egui::Modifiers::SHIFT; }
             if s.alt { m |= egui::Modifiers::ALT; }
             while i.consume_key(m, b.keys.key) {}
+            // Shift+1 arrives as "!" (see digit_key): take that press away too.
+            i.events.retain(|e| !matches!(e, Event::Key { key, physical_key, modifiers, .. }
+                if digit_key(*key, *physical_key) == b.keys.key && *key != b.keys.key && Mods::of(modifiers) == s));
         }
     });
+}
+
+/// With Shift held, the number keys arrive as the sign on them ("!" for Shift+1 on an English keyboard, other signs
+/// on others); Premiere's Shift+number keys mean the key itself, so a number key counts as its number.
+fn digit_key(key: Key, physical: Option<Key>) -> Key {
+    use Key::*;
+    match physical {
+        Some(p @ (Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9)) => p,
+        _ => key,
+    }
 }
 
 /// The mouse's part, for the Keyboard Shortcuts window.
@@ -458,6 +497,15 @@ mod tests {
         // Shift+M is "next marker", not "add marker"; Shift+Right moves five frames.
         assert_eq!(actions(PREMIERE, &[press(Key::M, egui::Modifiers::SHIFT), press(Key::ArrowRight, egui::Modifiers::SHIFT)]),
             vec![Action::NextMarker, Action::FiveFramesForward]);
+    }
+
+    #[test]
+    fn shift_and_a_number_opens_its_panel_whatever_sign_the_key_types() {
+        let shift = egui::Modifiers::SHIFT;
+        let bang = Event::Key { key: Key::Exclamationmark, physical_key: Some(Key::Num1), pressed: true, repeat: false, modifiers: shift };
+        assert_eq!(actions(PREMIERE, &[bang, press(Key::Num6, shift), press(Key::Backtick, egui::Modifiers::NONE)]),
+            vec![Action::ToggleProjectPanel, Action::ToggleMixer, Action::MaximizePanel]);
+        assert_eq!(actions(PREMIERE, &[press(Key::Num2, shift | egui::Modifiers::ALT)]), vec![Action::WorkspaceColor]);
     }
 
     #[test]
