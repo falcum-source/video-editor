@@ -48,11 +48,11 @@ workflows:
     max_build_duration: 90
     environment:
       xcode: latest
-      # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "apple":
+      # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "app_store":
       # APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY (the same values
       # as GitHub's APPSTORE_* secrets).
       groups:
-        - apple
+        - app_store
       vars:
         BUNDLE_ID: com.destinovacall.editor
     scripts:
@@ -68,7 +68,7 @@ workflows:
           def clean(name):
               v = os.environ.get(name, "")
               v = v.strip().strip('"').strip("'").strip()
-              if not v: bad.append(f"{name} is missing (group apple not added to this app, or empty)")
+              if not v: bad.append(f"{name} is missing (group app_store not added to this app, or empty)")
               return v
           issuer = clean("APP_STORE_CONNECT_ISSUER_ID")
           key_id = clean("APP_STORE_CONNECT_KEY_IDENTIFIER")

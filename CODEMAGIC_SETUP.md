@@ -12,7 +12,7 @@ this repository and only builds when you start it. About 5 minutes to set up, on
 ## Step 2: The Apple key
 If you put the Apple key in **Teams → Global variables** for Destinova, it is already there: skip this step.
 Otherwise, in the new app on Codemagic: **Environment variables**, and add these three, each in the group
-**`apple`**, with **Secret** ticked (the same values as the GitHub secrets):
+**`app_store`**, with **Secret** ticked (the same values as the GitHub secrets):
 
 | Name | Value |
 |---|---|
