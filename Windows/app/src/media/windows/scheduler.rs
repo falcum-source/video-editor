@@ -45,6 +45,22 @@ pub const RETRY: Duration = Duration::from_secs(5);
 /// When scrubbing lands more than this many frames after a key frame, the key frame is shown meanwhile.
 const STAND_IN_AFTER: u32 = 12;
 
+/// A preview picture this close to the asked time is shown as it is while scrubbing; one further away gives way
+/// to a nearer timeline thumbnail until the decoder gets there.
+pub const SCRUB_CLOSE: Time = Time(Time::PER_SECOND / 2);
+
+/// While scrubbing (paused): what to show for `t` until its own picture is decoded. The preview's nearest picture
+/// when it is close; otherwise whichever of it and the file's nearest timeline thumbnail is nearer in time (a small
+/// picture of the right moment at once beats a sharp one of the wrong moment).
+pub fn scrub_stand_in(found: Option<Arc<Frame>>, thumbnail: Option<Arc<Frame>>, t: Time) -> Option<Arc<Frame>> {
+    let gap = |f: &Frame| (f.time - t).0.abs();
+    if found.as_deref().is_some_and(|f| gap(f) <= SCRUB_CLOSE.0) { return found; }
+    match (found, thumbnail) {
+        (Some(f), Some(th)) => Some(if gap(&th) < gap(&f) { th } else { f }),
+        (f, th) => f.or(th),
+    }
+}
+
 /// What the screen asked of a file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
@@ -931,6 +947,20 @@ mod tests {
         assert_eq!(pick_lane(&full, &play(2500), now), Pick::Lane(0));
         // Playing on goes to the lane that's there.
         assert_eq!(pick_lane(&full, &play(905), now), Pick::Lane(1));
+    }
+
+    #[test]
+    fn scrubbing_shows_a_nearer_thumbnail_until_the_picture_comes() {
+        let s = Time::seconds;
+        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, time: s(t) });
+        // The preview's picture is close: it stays.
+        assert_eq!(scrub_stand_in(Some(pic(9.8, 1920)), Some(pic(10.0, 160)), s(10.0)).unwrap().width, 1920);
+        // Far from the asked time: a thumbnail of the right moment instead.
+        assert_eq!(scrub_stand_in(Some(pic(2.0, 1920)), Some(pic(9.9, 160)), s(10.0)).unwrap().width, 160);
+        // Unless the thumbnail is further still.
+        assert_eq!(scrub_stand_in(Some(pic(8.0, 1920)), Some(pic(1.0, 160)), s(10.0)).unwrap().width, 1920);
+        assert_eq!(scrub_stand_in(None, Some(pic(1.0, 160)), s(10.0)).unwrap().width, 160);
+        assert!(scrub_stand_in(None, None, s(10.0)).is_none());
     }
 
     #[test]

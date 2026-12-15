@@ -62,7 +62,11 @@ impl FrameServer {
     }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
-        self.previews.frame(path, t, playing, max_width)
+        let found = self.previews.frame(path, t, playing, max_width);
+        if playing || found.as_ref().is_some_and(|f| (f.time - t).0.abs() <= scheduler::SCRUB_CLOSE.0) { return found; }
+        // Scrubbing far from anything decoded: a timeline thumbnail of the moment shows at once.
+        let thumbnail = self.thumbs.cache.lock().nearest(path, t, 0);
+        scheduler::scrub_stand_in(found, thumbnail, t)
     }
 
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) { self.previews.prefetch(path, t, max_width) }
