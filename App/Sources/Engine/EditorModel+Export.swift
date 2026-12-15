@@ -109,13 +109,22 @@ extension EditorModel {
                 let source = library.entry(item.id)
                 let streams = source?.streams.count ?? 0
                 let hasSound = clip.playsAllAudioStreams ? streams >= max(1, item.audioStreamCount) : clip.audioStreamIndex < streams
-                let readable = checked.contains(item.id) || FileManager.default.isReadableFile(atPath: library.url(item).path)
-                guard !item.fileName.isEmpty, readable,
-                      !needsPicture || item.kind == .image || source?.video != nil,
+                // Relink and undo preserve the media ID while its backing file changes. A previously
+                // opened track is not proof that the original requested by this snapshot is ready.
+                if !checked.contains(item.id) {
+                    let url = library.url(item)
+                    guard item.kind == .image || source?.asset.url.standardizedFileURL == url.standardizedFileURL else {
+                        throw ExportError.failed("“\(item.name)” is not open for this edit. Reopen the project and export again.")
+                    }
+                    guard !item.fileName.isEmpty, FileManager.default.isReadableFile(atPath: url.path) else {
+                        throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
+                    }
+                    checked.insert(item.id)
+                }
+                guard !needsPicture || item.kind == .image || source?.video != nil,
                       !needsSound || hasSound else {
                     throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
                 }
-                checked.insert(item.id)
             }
         }
     }
