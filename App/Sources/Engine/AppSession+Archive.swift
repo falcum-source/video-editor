@@ -96,7 +96,8 @@ extension AppSession {
     @MainActor
     @discardableResult
     func recover(_ recovery: ProjectRecovery) throws -> UUID {
-        if let current, current.project.id == recovery.id { closeProject() }
+        // Closing would save the open project before the recovery check.
+        guard current?.project.id != recovery.id else { throw ProjectRecovery.Failure.changed }
         try recovery.recover(in: store.root)
         recoveries.removeAll { $0.id == recovery.id }
         store.reload()
