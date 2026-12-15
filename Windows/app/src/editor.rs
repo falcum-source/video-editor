@@ -221,9 +221,22 @@ impl Editor {
         }
     }
 
+    /// Deletes the selected clip with the clips linked and grouped with it.
     pub fn delete_selection(&mut self, ripple: bool) {
         let Some(id) = self.selection else { return };
-        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove(id, ripple));
+        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove_clips(&[id], ripple));
+    }
+
+    /// Makes the selected clips one group: they move, trim at the outer edges, copy and delete together.
+    pub fn group_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Group", |p| p.group(&ids));
+    }
+
+    /// Takes apart the groups the selected clips are in.
+    pub fn ungroup_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Ungroup", |p| p.ungroup(&ids));
     }
 
     pub fn duplicate_selection(&mut self) {
