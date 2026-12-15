@@ -218,7 +218,7 @@ extension Project {
     /// filled keyframe button.
     public func hasKeyframe(_ keyframes: [Keyframe], of clip: Clip, at time: Time) -> Bool {
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
-        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.speed)
+        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed)
         return keyframes.contains { abs(($0.time - t).flicks) < tolerance.flicks }
     }
 
@@ -236,7 +236,7 @@ extension Project {
         let t = try keyframeTime(clip, time)
         let v = min(max(value, property.range.lowerBound), property.range.upperBound)
         tracks[at.track].clips[at.clip].keyframes[property]
-            .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Removes a clip setting's keyframe at a timeline time, if there is one.
@@ -246,7 +246,7 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         tracks[at.track].clips[at.clip].keyframes[property]
-            .remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Stops animating a clip setting: it goes back to its plain value.

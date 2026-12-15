@@ -117,6 +117,14 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// trim, cut, remove, copy or change the speed of one do the same to all of them, so they always share their
     /// place and length. nil: not linked.
     public var linkID: UUID? = nil
+    /// Speed that changes over the clip (see TimeRemap.swift); nil: it plays at `speed` throughout.
+    public var speedRamp: [SpeedKey]? = nil
+    /// Plays its piece of the media backwards (`sourceStart` is still the piece's earliest moment).
+    public var reversed: Bool = false
+    /// A still of one frame of its media (at `sourceStart`) for its whole length, with no sound.
+    public var freeze: Bool = false
+    /// How it is drawn where it plays slower than its media's frames.
+    public var slowMotionQuality: SlowMotionQuality = .frameSampling
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -140,6 +148,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case blendMode, masks
         case audioEffects
         case linkID
+        case speedRamp, reversed, freeze, slowMotionQuality
     }
 
     public init(from decoder: Decoder) throws {
@@ -165,16 +174,23 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         masks = try c.decodeIfPresent([Mask].self, forKey: .masks) ?? []
         audioEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .audioEffects) ?? []
         linkID = try c.decodeIfPresent(UUID.self, forKey: .linkID)
+        speedRamp = try c.decodeIfPresent([SpeedKey].self, forKey: .speedRamp)
+        reversed = try c.decodeIfPresent(Bool.self, forKey: .reversed) ?? false
+        freeze = try c.decodeIfPresent(Bool.self, forKey: .freeze) ?? false
+        slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
     }
 
     public var end: Time { start + duration }
     public var range: TimeRange { TimeRange(start: start, duration: duration) }
-    /// How much of the media file it plays.
-    public var sourceDuration: Time { duration.scaled(by: speed) }
+    /// How much of the media file it plays (with its speed ramp; none for a freeze frame).
+    public var sourceDuration: Time { isRemapped ? sourceOffset(atClipTime: duration) : duration.scaled(by: speed) }
     public var sourceRange: TimeRange { TimeRange(start: sourceStart, duration: sourceDuration) }
 
-    /// The moment in the media file shown at a timeline time inside the clip.
-    public func sourceTime(at time: Time) -> Time { sourceStart + (time - start).scaled(by: speed) }
+    /// The moment in the media file shown at a timeline time inside the clip (ramps, reverse and freeze frames
+    /// included, see TimeRemap.swift).
+    public func sourceTime(at time: Time) -> Time {
+        isRemapped ? remappedSourceTime(at: time) : sourceStart + (time - start).scaled(by: speed)
+    }
 }
 
 public enum TrackKind: String, Codable, Sendable { case video, audio }
