@@ -94,6 +94,39 @@ final class AudioStreamEngineTests: XCTestCase {
 
     // MARK: Tests
 
+    @MainActor
+    func testDelayedStreamScanUsesOriginalFileWhenRelinkIsUndone() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Delayed scan")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let original = root.appendingPathComponent("Voice.m4a")
+        let replacement = root.appendingPathComponent("Other.m4a")
+        try SampleMedia.makeTone(at: original, seconds: 1)
+        try SampleMedia.makeTone(at: replacement, seconds: 3)
+        var item = try await library.importFile(at: original)
+        let expected = try XCTUnwrap(item.audioStreams)
+        item.audioStreams = nil // legacy project
+        project.media.append(item)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.library.open([item])
+        let pending = model.rootProject.media
+        let result = await model.relink(mediaID: item.id, to: replacement)
+        XCTAssertNotNil(result)
+        let changed = try XCTUnwrap(model.rootProject.mediaItem(item.id))
+        XCTAssertNotEqual(changed.audioStreams, expected)
+        XCTAssertEqual(model.library.entry(item.id)?.asset.url.lastPathComponent, changed.fileName)
+
+        // Resume an earlier scan after the replacement is already open under the same media ID.
+        await model.fillAudioStreams(for: pending)
+        XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
+        model.undo()
+        XCTAssertEqual(model.rootProject.mediaItem(item.id)?.audioStreams, expected)
+        model.redo()
+        XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
+    }
+
     func testImportNotesEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         XCTAssertEqual(item.kind, .video)
@@ -142,6 +175,81 @@ final class AudioStreamEngineTests: XCTestCase {
         let alone = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
         XCTAssertEqual(alone.composition.tracks(withMediaType: .audio).flatMap { $0.segments.map(\.sourceTrackID) },
                        [entry.streams[1].trackID])
+    }
+
+    @MainActor
+    func testChoosingAnOccupiedStreamSwapsLanesAndUndoRestoresPlayback() async throws {
+        var (project, library, item) = try await importGame()
+        let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let model = EditorModel(project: project, store: ProjectStore(root: root))
+        defer { model.close() }
+        let top = project.audioTracks[0].clips[0]
+        let mic = project.audioTracks[1].clips[0]
+        model.select(picture.id)
+        XCTAssertTrue(model.setAudioStream(1, clipID: top.id))
+        XCTAssertEqual(model.audioStream(of: picture.id), 1)
+        XCTAssertEqual(model.audioStream(of: mic.id), 0)
+        let entry = try XCTUnwrap(library.entry(item.id))
+        var isolated = model.project
+        try isolated.setTrackMuted(project.audioTracks[1].id, true)
+        let playback = try XCTUnwrap(CompositionBuilder.build(isolated, library: library, filler: nil))
+        let actual = playback.composition.tracks(withMediaType: .audio)
+            .flatMap { $0.segments.filter { !$0.isEmpty }.map(\.sourceTrackID) }
+        XCTAssertEqual(actual, [entry.streams[1].trackID])
+        XCTAssertFalse(model.setAudioStream(Clip.allAudioStreams, clipID: top.id))
+        model.undo()
+        XCTAssertEqual(model.project, project)
+        XCTAssertTrue(model.edit("Legacy stream assignments") { p in
+            try p.setAudioStream(top.id, to: 1)
+        })
+        XCTAssertTrue(model.separateAudioStreams(clipID: picture.id))
+        XCTAssertEqual(model.project.audioTracks.flatMap(\.clips).map(\.audioStreamIndex).sorted(), [0, 1])
+        model.undo()
+        model.undo()
+        XCTAssertTrue(model.edit("Lock sibling") { p in
+            let index = try XCTUnwrap(p.tracks.firstIndex { $0.id == project.audioTracks[1].id })
+            p.tracks[index].locked = true
+        })
+        let locked = model.project
+        XCTAssertFalse(model.setAudioStream(1, clipID: top.id))
+        XCTAssertEqual(model.project, locked)
+    }
+
+    @MainActor
+    func testBulkMergeKeepsSelectionAndSeparatesOncePerLinkedGroup() async throws {
+        var (project, _, item) = try await importGame()
+        let track = project.videoTracks[0].id
+        let first = try project.insert(media: item.id, inTrack: track, at: .zero)
+        let second = try project.insert(media: item.id, inTrack: track, at: first.end)
+        let model = EditorModel(project: project, store: ProjectStore(root: root))
+        defer { model.close() }
+        model.select([project.audioTracks[1].clips[0].id, second.id])
+        XCTAssertEqual(model.selectedMultistreamClips.count, 2)
+        XCTAssertTrue(model.changeStreamLayout(.merged, clips: model.selectedIDs))
+        XCTAssertEqual(model.selection, project.audioTracks[0].clips[0].id)
+        XCTAssertEqual(model.selectedMultistreamClips.count, 2)
+        let merged = model.project
+        XCTAssertEqual(merged.audioTracks.flatMap(\.clips).count, 2)
+        XCTAssertTrue(merged.audioTracks.flatMap(\.clips).allSatisfy(\.playsAllAudioStreams))
+        XCTAssertTrue(model.changeStreamLayout(.separate, clips: model.selectedMultistreamClips))
+        XCTAssertEqual(model.project.audioTracks.flatMap(\.clips).count, 4)
+        XCTAssertEqual(model.project.problems(), [])
+        model.undo()
+        XCTAssertEqual(model.project, merged)
+        model.undo()
+        XCTAssertEqual(model.project, project)
+    }
+
+    func testDifferentSampleRatesPreserveTheMicrophone() throws {
+        var music = WaveformBuilder(sampleRate: 44_100, channels: 1)
+        music.append([Float](repeating: 0, count: 44_100))
+        var mic = WaveformBuilder(sampleRate: 48_000, channels: 1)
+        mic.append([Float](repeating: 0, count: 24_000))
+        mic.append([Float](repeating: 0.9, count: 24_000))
+        let outline = try XCTUnwrap(WaveformCache.outline([music.finish(), mic.finish()]))
+        let samples = outline.peaks(in: TimeRange(start: .zero, duration: Time(seconds: 1)), count: 10)
+        XCTAssertEqual(samples.high[1], 0)
+        XCTAssertGreaterThan(samples.high[8], 0.85)
     }
 
     func testOptimisedCopyKeepsEverySoundTrack() async throws {
@@ -199,10 +307,20 @@ final class AudioStreamEngineTests: XCTestCase {
                 done.resume(returning: ready)
             }
         }
+        let incomplete: Waveform? = await withCheckedContinuation { done in
+            if let ready = cache.waveform(for: item, streams: [0, 7], completion: { done.resume(returning: $0) }) {
+                done.resume(returning: ready)
+            }
+        }
+        XCTAssertNil(incomplete)
         XCTAssertNotNil(both)
         XCTAssertEqual(both, Waveform.combined([first, second].compactMap { $0 }))
         XCTAssertEqual(cache.waveform(for: item, streams: [0]) { _ in XCTFail() }, first)
         XCTAssertEqual(cache.waveform(for: item, streams: [1]) { _ in XCTFail() }, second)
         XCTAssertEqual(cache.waveform(for: item, streams: [0, 1]) { _ in XCTFail() }, both)
+        XCTAssertEqual(cache.waveform(for: item, streams: [1, 0, 1]) { _ in XCTFail() }, both)
+        var stale = item
+        stale.fileName = "replacement.mov"
+        XCTAssertNil(cache.waveform(for: stale, stream: 0) { result in XCTAssertNil(result) })
     }
 }

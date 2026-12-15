@@ -43,6 +43,7 @@ struct EditorTools: View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                    .disabled(model.isImporting)
                 Button("Stickers from Files", systemImage: "square.on.square.dashed") {
                     stickersOnly = true
                     showFiles = true
@@ -148,6 +149,7 @@ struct EditorTools: View {
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
+            model.player.pause()
             Task { await model.importPicked(items) }
         }
         .onChange(of: showFiles) { _, visible in

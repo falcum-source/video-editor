@@ -74,7 +74,9 @@ final class NearbyTransfer: ObservableObject {
             Task { @MainActor in
                 guard let self, let search, self.browser === search else { return }
                 switch state {
-                case .failed, .waiting: self.stop("Check Local Network access in Settings and try again.")
+                case .failed: self.stop("Check Local Network access in Settings and try again.")
+                case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
+                case .ready: self.status = "Choose a receiver for \(title). Tap Receive on the other device."
                 default: break
                 }
             }
@@ -101,7 +103,9 @@ final class NearbyTransfer: ObservableObject {
                 Task { @MainActor in
                     guard let self, let server, self.listener === server else { return }
                     switch state {
-                    case .failed, .waiting: self.stop("Check Local Network access in Settings and try again.")
+                    case .failed: self.stop("Check Local Network access in Settings and try again.")
+                    case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
+                    case .ready: self.status = "On the sending device choose \(name)."
                     default: break
                     }
                 }
@@ -124,7 +128,7 @@ final class NearbyTransfer: ObservableObject {
         status = "Connecting…"
         link = connection
         connection.start(queue: queue)
-        let channel = NearbyLink(connection)
+        let channel = NearbyLink(NearbyTCP(connection))
         task = Task { [files] in
             do {
                 try await channel.pair(sending: files != nil) { code in
@@ -145,10 +149,16 @@ final class NearbyTransfer: ObservableObject {
                         try await self.review(batch)
                     }, progress: update)
                     try Task.checkCancellation()
-                    received = result
+                    received = result.files
+                    if !result.confirmed {
+                        stop("Saved in Files. The sender may not have received confirmation.")
+                        return
+                    }
                 }
                 try Task.checkCancellation()
                 stop(files == nil ? "Saved in Files under Destinova Studio." : "\(count) sent.")
+            } catch NearbyError.unconfirmed {
+                if !Task.isCancelled { stop("No final confirmation. Check the receiving device before retrying.") }
             } catch NearbyError.singleOnly {
                 if !Task.isCancelled { stop("This device only accepts one file per transfer.") }
             } catch {

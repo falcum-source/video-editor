@@ -15,7 +15,7 @@ extension EditorModel {
 
     /// Every transcribed word on the timeline being edited, in the order heard, with its clip and its time on the
     /// timeline: for a scrolling text view. Media not transcribed yet gives no words (`untranscribedMedia`).
-    var timelineTranscript: [TimelineWord] { project.timelineWords(transcripts.all) }
+    var timelineTranscript: [TimelineWord] { TimelineSpeech.words(project, files: transcripts.all) }
 
     /// The files on the timeline with sound that have no transcript yet.
     var untranscribedMedia: [UUID] { project.untranscribedMedia(transcripts.all) }
@@ -45,6 +45,7 @@ extension EditorModel {
     private func transcribeAll(_ ids: [UUID], locale: Locale) async -> Bool {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
+        let original = transcripts.all
         defer { progress.end() }
         guard await TimelineTranscriber.requestPermission() else {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
@@ -71,7 +72,11 @@ extension EditorModel {
             progress.attach(job)
             do {
                 let words = try await job.value
-                guard !progress.isCancelled else { return false }
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                guard transcripts.transcript(id) == original[id], rootProject.mediaItem(id)?.fileName == item.fileName else {
+                    message = "The recording or transcript changed. Nothing was replaced for this file."
+                    return false
+                }
                 try transcripts.save(Transcript(mediaID: id, locale: locale.identifier, heard: words))
                 made += 1
             } catch is CancellationError {
@@ -92,7 +97,8 @@ extension EditorModel {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         t.words[index].text = cleaned
-        try? transcripts.save(t)
+        do { try transcripts.save(t) }
+        catch { message = error.localizedDescription }
     }
 
     /// Names a speaker of a file's transcript (`TranscriptWord.speaker` is an index into its names).
@@ -100,7 +106,8 @@ extension EditorModel {
         guard var t = transcripts.transcript(mediaID), speaker >= 0, speaker < 64 else { return }
         while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
         t.speakers[speaker] = name
-        try? transcripts.save(t)
+        do { try transcripts.save(t) }
+        catch { message = error.localizedDescription }
     }
 
     /// Says who speaks a run of words in a file's transcript (indices into its `Transcript.words`; nil: not
@@ -131,7 +138,8 @@ extension EditorModel {
             t.words[i].speaker = speaker
             t.words[i].speakerCleared = speaker == nil ? true : nil
         }
-        try? transcripts.save(t)
+        do { try transcripts.save(t) }
+        catch { message = error.localizedDescription }
     }
 
     /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
@@ -170,6 +178,39 @@ extension EditorModel {
         let words = timelineTranscript
         let ranges = selections.compactMap { project.timelineRange(of: words, $0) }
         return cutTimeline(ranges, name: "Delete words", ripple: true, tracks: tracks)
+    }
+
+    /// The same snapshot must still be on screen. Never retarget old search indices after another edit.
+    func removeReviewedWords(_ preview: TranscriptRemoval, selected: Set<Int>, ripple: Bool) -> Bool {
+        guard isOpen, !isDragging, !transcriptProgress.isRunning, !selected.isEmpty,
+              preview.isCurrent(project: project, path: timelinePath, files: transcripts.all) else {
+            message = "The timeline or transcript changed. Review the matches again."
+            return false
+        }
+        let matches = preview.matches()
+        let chosen = matches.filter { selected.contains($0.id) }
+        let unlocked = Set(project.tracks.filter { !$0.locked }.map(\.id))
+        guard chosen.count == selected.count,
+              chosen.allSatisfy({ match in
+                  preview.words[match.run].allSatisfy { unlocked.contains($0.trackID) }
+              }) else {
+            message = "Check that the spoken clips are on unlocked tracks."
+            return false
+        }
+        do {
+            try transcripts.checkCurrent(Set(chosen.flatMap { preview.words[$0.run].map(\.mediaID) }))
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+        let cuts = preview.cuts(matches, selected: selected)
+        guard !matches.contains(where: { match in
+            !selected.contains(match.id) && cuts.contains(where: { $0.overlaps(match.span) })
+        }) else {
+            message = "A selected cut overlaps an unchecked match. Review both before cutting."
+            return false
+        }
+        return cutTimeline(cuts, name: ripple ? "Delete words" : "Lift words", ripple: ripple, tracks: nil)
     }
 
     /// Lifts a run of words: the timeline there is cleared and a gap is left (one undo step, "Lift words").

@@ -125,20 +125,61 @@ final class ColorCube: @unchecked Sendable {
     }
 }
 
-/// Cubes made from colour matches, kept while they are used (a slider drag makes many).
+/// Colour transfer is affine in strength. Keep its expensive Lab conversion in Double
+/// and interpolate the grid before the same Float conversion as the original cube.
+struct ColorMatchGrid {
+    static let side = 33
+    private let full: [SIMD3<Double>]
+
+    init(_ match: ColorMatch) {
+        var match = match
+        match.strength = 1
+        full = (0..<(Self.side * Self.side * Self.side)).map { match.apply(Self.input($0)) }
+    }
+
+    private static func input(_ i: Int) -> SIMD3<Double> {
+        let n = side
+        return SIMD3(Double(i % n), Double(i / n % n), Double(i / (n * n))) / Double(n - 1)
+    }
+
+    func data(strength: Double) -> Data {
+        let t = min(max(strength, 0), 1)
+        var data = Data(count: full.count * 4 * MemoryLayout<Float>.stride)
+        data.withUnsafeMutableBytes { raw in
+            let output = raw.bindMemory(to: Float.self)
+            for i in full.indices {
+                let rgb = Self.input(i)
+                let value = rgb + (full[i] - rgb) * t
+                output[4 * i] = Float(value.x)
+                output[4 * i + 1] = Float(value.y)
+                output[4 * i + 2] = Float(value.z)
+                output[4 * i + 3] = 1
+            }
+        }
+        return data
+    }
+}
+
 final class CubeCache: @unchecked Sendable {
     static let shared = CubeCache()
     private let lock = NSLock()
     private var cubes: [ColorMatch: ColorCube] = [:]
+    private var lastGrid: (key: ColorMatch, grid: ColorMatchGrid)?
 
     func cube(for match: ColorMatch) -> ColorCube? {
         if let found = lock.withLock({ cubes[match] }) { return found }
-        let cube = ColorCube(match.cube(size: 33))
-        lock.withLock {
+        var key = match
+        key.strength = 1
+        let cached = lock.withLock { lastGrid?.key == key ? lastGrid?.grid : nil }
+        let grid = cached ?? ColorMatchGrid(key)
+        let cube = ColorCube(side: ColorMatchGrid.side, data: grid.data(strength: match.strength))
+        return lock.withLock {
+            if let found = cubes[match] { return found }
+            lastGrid = (key, grid)
             if cubes.count >= 16 { cubes.removeAll() }
             cubes[match] = cube
+            return cube
         }
-        return cube
     }
 }
 

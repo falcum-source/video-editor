@@ -1,0 +1,361 @@
+//! The docking workspace, as in Premiere: every panel is a tab that can be dragged to any side of another, stacked
+//! with others, split off or floated in a window of its own (egui_dock does the dragging). A workspace is one
+//! arrangement; four come with the app (Editing, Color, Audio, Effects) and more can be saved. As in Premiere, each
+//! workspace remembers the changes made to it ("live") apart from how it was saved, so "Reset to saved layout"
+//! brings the saved one back. All of it is kept in `%APPDATA%\Destinova Studio\workspaces.json`; a missing or
+//! damaged file just means the usual workspaces.
+//!
+//! The panels' own drawing stays where it was (editor_screen.rs draws each tab); this file only arranges them.
+
+use super::theme;
+use egui_dock::{DockState, NodeIndex, Style};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Every panel the editor has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Panel {
+    Project,
+    Effects,
+    Markers,
+    Program,
+    Timeline,
+    EffectControls,
+    Color,
+    Mixer,
+    Scopes,
+    Captions,
+    Proxies,
+}
+
+impl Panel {
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Project => "Project",
+            Panel::Effects => "Effects",
+            Panel::Markers => "Markers",
+            Panel::Program => "Program",
+            Panel::Timeline => "Timeline",
+            Panel::EffectControls => "Effect Controls",
+            Panel::Color => "Color",
+            Panel::Mixer => "Audio Track Mixer",
+            Panel::Scopes => "Scopes",
+            Panel::Captions => "Captions",
+            Panel::Proxies => "Proxies",
+        }
+    }
+}
+
+/// The workspaces that come with the app, in the Window → Workspaces menu's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltIn { Editing, Color, Audio, Effects }
+
+impl BuiltIn {
+    pub const ALL: [BuiltIn; 4] = [BuiltIn::Editing, BuiltIn::Color, BuiltIn::Audio, BuiltIn::Effects];
+
+    pub fn name(self) -> &'static str {
+        match self { BuiltIn::Editing => "Editing", BuiltIn::Color => "Color", BuiltIn::Audio => "Audio", BuiltIn::Effects => "Effects" }
+    }
+
+    /// The arrangement it starts with. Fractions are the share the first (old) part of each split keeps.
+    pub fn layout(self) -> DockState<Panel> {
+        use Panel::*;
+        let mut d = DockState::new(vec![Program]);
+        let s = d.main_surface_mut();
+        match self {
+            // The editor as it always was: Project and Effects at the left, the program monitor in the middle, Effect
+            // Controls and its neighbours at the right, the timeline the whole width along the bottom.
+            BuiltIn::Editing => {
+                let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
+                let [program, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers]);
+                s.split_right(program, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies]);
+            }
+            // As Premiere's Color workspace: the scopes beside a big program monitor, the Color panel the whole
+            // height at the right.
+            BuiltIn::Color => {
+                let [main, _] = s.split_right(NodeIndex::root(), 0.76, vec![Color, EffectControls]);
+                let [top, _] = s.split_below(main, 0.64, vec![Timeline]);
+                s.split_left(top, 0.36, vec![Scopes, Project]);
+            }
+            // The mixer big, beside the program monitor, above the timeline.
+            BuiltIn::Audio => {
+                let [top, _] = s.split_below(NodeIndex::root(), 0.55, vec![Timeline]);
+                let [program, _] = s.split_left(top, 0.5, vec![Mixer, Project]);
+                s.split_right(program, 0.6, vec![EffectControls, Captions]);
+            }
+            // Effect Controls next to the monitor, the Effects browser at the right.
+            BuiltIn::Effects => {
+                let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
+                let [program, _] = s.split_left(top, 0.3, vec![EffectControls]);
+                s.split_right(program, 0.7, vec![Effects, Project]);
+            }
+        }
+        d
+    }
+}
+
+/// One workspace: how it was saved, and how it is now.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    pub name: String,
+    pub saved: DockState<Panel>,
+    pub live: DockState<Panel>,
+}
+
+impl Workspace {
+    fn new(name: &str, layout: DockState<Panel>) -> Workspace {
+        Workspace { name: name.to_string(), saved: layout.clone(), live: layout }
+    }
+}
+
+/// Every workspace and which is in use.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Workspaces {
+    pub list: Vec<Workspace>,
+    pub current: usize,
+}
+
+impl Default for Workspaces {
+    fn default() -> Self {
+        Workspaces { list: BuiltIn::ALL.iter().map(|b| Workspace::new(b.name(), b.layout())).collect(), current: 0 }
+    }
+}
+
+impl Workspaces {
+    pub fn live(&self) -> &DockState<Panel> { &self.list[self.current].live }
+    pub fn live_mut(&mut self) -> &mut DockState<Panel> { &mut self.list[self.current].live }
+    pub fn name(&self) -> &str { &self.list[self.current].name }
+    pub fn names(&self) -> Vec<String> { self.list.iter().map(|w| w.name.clone()).collect() }
+
+    /// Switches to a workspace by its place in the list (nothing for one that isn't there).
+    pub fn switch(&mut self, index: usize) {
+        if index < self.list.len() { self.current = index; }
+    }
+
+    pub fn switch_to(&mut self, b: BuiltIn) {
+        if let Some(i) = self.list.iter().position(|w| w.name == b.name()) { self.current = i; }
+    }
+
+    /// Window → Workspaces → Reset to saved layout.
+    pub fn reset(&mut self) {
+        let w = &mut self.list[self.current];
+        w.live = w.saved.clone();
+    }
+
+    /// Save as new workspace: the arrangement now, under a new name (an existing name is replaced). Gives false for
+    /// an empty name.
+    pub fn save_as(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() { return false; }
+        let layout = self.live().clone();
+        match self.list.iter().position(|w| w.name.eq_ignore_ascii_case(name)) {
+            Some(i) => { self.list[i] = Workspace::new(name, layout); self.current = i; }
+            None => { self.list.push(Workspace::new(name, layout)); self.current = self.list.len() - 1; }
+        }
+        true
+    }
+
+    /// Whether a panel shows (as a tab anywhere, floating windows included).
+    pub fn shows(&self, p: Panel) -> bool { self.live().find_tab(&p).is_some() }
+
+    /// Shows a panel and brings its tab to the front: where it already is, else beside the panels it shares a
+    /// place with in the saved arrangement (as Premiere puts a panel back where it belongs), else in a floating
+    /// window.
+    pub fn focus(&mut self, p: Panel) {
+        if !self.shows(p) {
+            let neighbours: Vec<Panel> = self.list[self.current].saved.iter_all_tabs()
+                .find(|(_, t)| **t == p)
+                .and_then(|((s, n), _)| self.list[self.current].saved[s][n].tabs().map(|t| t.to_vec()))
+                .unwrap_or_default();
+            let live = self.live_mut();
+            let home = neighbours.iter().find_map(|n| live.find_tab(n));
+            match home {
+                Some((s, n, _)) => {
+                    if let Some(leaf) = live[s][n].get_leaf_mut() { leaf.append_tab(p); }
+                }
+                None => { live.add_window(vec![p]); }
+            }
+        }
+        let live = self.live_mut();
+        if let Some((s, n, t)) = live.find_tab(&p) {
+            live.set_active_tab((s, n, t));
+            live.set_focused_node_and_surface((s, n));
+        }
+    }
+
+    /// Takes a panel away (Window menu, Shift+number).
+    pub fn hide(&mut self, p: Panel) {
+        let live = self.live_mut();
+        if let Some((s, n, t)) = live.find_tab(&p) { live.remove_tab((s, n, t)); }
+    }
+
+    /// Window menu and Shift+number: a panel that shows in front is taken away; one hidden or behind another tab
+    /// comes to the front.
+    pub fn toggle(&mut self, p: Panel) {
+        if self.in_front(p) { self.hide(p) } else { self.focus(p) }
+    }
+
+    /// Whether a panel shows and is the chosen tab of its place.
+    pub fn in_front(&self, p: Panel) -> bool {
+        let live = self.live();
+        live.find_tab(&p).is_some_and(|(s, n, t)| live[s][n].get_leaf().is_some_and(|l| l.active == t))
+    }
+
+    fn file() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("Destinova Studio").join("workspaces.json")) }
+
+    pub fn load() -> Option<Workspaces> {
+        let text = std::fs::read_to_string(Workspaces::file()?).ok()?;
+        Workspaces::from_json(&text)
+    }
+
+    fn from_json(text: &str) -> Option<Workspaces> {
+        let mut w: Workspaces = serde_json::from_str(text).ok()?;
+        if w.list.is_empty() { return None; }
+        w.current = w.current.min(w.list.len() - 1);
+        // Workspaces added to the app since the file was written.
+        for b in BuiltIn::ALL {
+            if !w.list.iter().any(|x| x.name == b.name()) { w.list.push(Workspace::new(b.name(), b.layout())); }
+        }
+        Some(w)
+    }
+
+    /// The file's text. The places the dock last drew each part are left out: they are worked out again from the
+    /// splits' fractions every frame, and before the first one they are "nothing" (infinite), which JSON can't hold.
+    pub fn to_json(&self) -> String {
+        let mut w = self.clone();
+        for d in w.list.iter_mut().flat_map(|w| [&mut w.saved, &mut w.live]) {
+            for (_, node) in d.iter_all_nodes_mut() {
+                node.set_rect(egui::Rect::ZERO);
+                if let Some(leaf) = node.get_leaf_mut() { leaf.viewport = egui::Rect::ZERO; }
+            }
+        }
+        serde_json::to_string(&w).unwrap_or_default()
+    }
+
+    /// Writes the file; a failure only means the workspaces aren't remembered, so it is not reported.
+    pub fn save(&self) {
+        let Some(file) = Workspaces::file() else { return };
+        if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+        let _ = std::fs::write(file, self.to_json());
+    }
+}
+
+/// egui_dock's look, from the theme's colours and sizes (so a restyle of theme.rs reaches the tabs and splitters).
+pub fn style(egui_style: &egui::Style) -> Style {
+    let mut s = Style::from_egui(egui_style);
+    s.dock_area_padding = None;
+    s.main_surface_border_stroke = egui::Stroke::NONE;
+    s.main_surface_border_rounding = egui::CornerRadius::ZERO;
+
+    s.separator.width = 1.0;
+    s.separator.extra_interact_width = 4.0;
+    s.separator.extra = 120.0;
+    s.separator.color_idle = theme::BG;
+    s.separator.color_hovered = theme::ACCENT;
+    s.separator.color_dragged = theme::ACCENT;
+
+    s.tab_bar.bg_fill = theme::BG;
+    s.tab_bar.height = theme::TAB_HEIGHT;
+    s.tab_bar.hline_color = theme::LINE;
+    s.tab_bar.corner_radius = egui::CornerRadius::ZERO;
+    s.tab_bar.fill_tab_bar = false;
+
+    let tab = |bg, text| egui_dock::TabInteractionStyle {
+        bg_fill: bg, text_color: text, outline_color: theme::LINE, corner_radius: egui::CornerRadius::ZERO,
+    };
+    s.tab.active = tab(theme::PANEL, egui::Color32::WHITE);
+    s.tab.inactive = tab(theme::BG, theme::TEXT_DIM);
+    s.tab.hovered = tab(theme::HOVER, theme::TEXT);
+    // The panel the person works in, as Premiere marks it: its tab's name in the accent colour.
+    s.tab.focused = tab(theme::PANEL, theme::ACCENT);
+    s.tab.active_with_kb_focus = s.tab.active.clone();
+    s.tab.inactive_with_kb_focus = s.tab.inactive.clone();
+    s.tab.focused_with_kb_focus = s.tab.focused.clone();
+    s.tab.hline_below_active_tab_name = false;
+    s.tab.spacing = 0.0;
+    s.tab.tab_body.bg_fill = theme::PANEL;
+    s.tab.tab_body.stroke = egui::Stroke::NONE;
+    s.tab.tab_body.corner_radius = egui::CornerRadius::ZERO;
+    // The panels' own drawing keeps PANEL_PAD at its sides (and reaches over it for strips that run edge to edge).
+    s.tab.tab_body.inner_margin = egui::Margin { left: theme::PANEL_PAD, right: theme::PANEL_PAD, top: 0, bottom: 2 };
+
+    s.buttons.close_tab_color = theme::TEXT_DIM;
+    s.buttons.close_tab_active_color = egui::Color32::WHITE;
+    s.buttons.close_tab_bg_fill = theme::HOVER;
+
+    s.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
+    s.overlay.button_color = theme::ACCENT_DIM;
+    s.overlay.button_border_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
+    s.overlay.hovered_leaf_highlight.color = theme::ACCENT.gamma_multiply(0.12);
+    s.overlay.hovered_leaf_highlight.stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_built_in_workspace_shows_the_monitor_and_timeline() {
+        for b in BuiltIn::ALL {
+            let d = b.layout();
+            assert!(d.find_tab(&Panel::Program).is_some(), "{}", b.name());
+            assert!(d.find_tab(&Panel::Timeline).is_some(), "{}", b.name());
+            let tabs: Vec<Panel> = d.iter_all_tabs().map(|(_, t)| *t).collect();
+            let unique: std::collections::HashSet<Panel> = tabs.iter().copied().collect();
+            assert_eq!(tabs.len(), unique.len(), "a panel shows twice in {}", b.name());
+        }
+        let editing = BuiltIn::Editing.layout();
+        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies] {
+            assert!(editing.find_tab(&p).is_some(), "{p:?}");
+        }
+        assert!(BuiltIn::Color.layout().find_tab(&Panel::Scopes).is_some());
+    }
+
+    #[test]
+    fn panels_hide_and_come_back_where_they_were() {
+        let mut w = Workspaces::default();
+        assert!(w.shows(Panel::Mixer) && !w.in_front(Panel::Mixer));
+        // Behind Effect Controls: Shift+6 brings it to the front, again takes it away.
+        w.toggle(Panel::Mixer);
+        assert!(w.in_front(Panel::Mixer));
+        w.toggle(Panel::Mixer);
+        assert!(!w.shows(Panel::Mixer));
+        // Back beside Effect Controls, its neighbours in the saved layout.
+        w.focus(Panel::Mixer);
+        let (s, n, _) = w.live().find_tab(&Panel::Mixer).unwrap();
+        assert_eq!(w.live().find_tab(&Panel::EffectControls).map(|x| (x.0, x.1)), Some((s, n)));
+        // Scopes isn't in Editing: it floats.
+        w.focus(Panel::Scopes);
+        assert!(w.in_front(Panel::Scopes));
+        assert_eq!(w.live().surfaces_count(), 2);
+    }
+
+    #[test]
+    fn workspaces_switch_reset_save_and_read_back() {
+        let mut w = Workspaces::default();
+        w.hide(Panel::Project);
+        w.switch_to(BuiltIn::Color);
+        assert_eq!(w.name(), "Color");
+        assert!(w.shows(Panel::Scopes));
+        // Editing kept its change; Reset brings the saved one back.
+        w.switch_to(BuiltIn::Editing);
+        assert!(!w.shows(Panel::Project));
+        w.reset();
+        assert!(w.shows(Panel::Project));
+        w.hide(Panel::Effects);
+        assert!(w.save_as("  My edit "));
+        assert!(!w.save_as("   "));
+        assert_eq!(w.name(), "My edit");
+        assert_eq!(w.list.len(), 5);
+        let back = Workspaces::from_json(&w.to_json()).unwrap();
+        assert_eq!(back.name(), "My edit");
+        assert!(!back.shows(Panel::Effects) && back.shows(Panel::Project));
+        assert_eq!(back.names(), w.names());
+        // A damaged file, or one without the built-ins, still gives every workspace.
+        assert!(Workspaces::from_json("{oops").is_none());
+        let only_mine = serde_json::to_string(&Workspaces { list: vec![back.list[4].clone()], current: 3 }).unwrap();
+        let w = Workspaces::from_json(&only_mine).unwrap();
+        assert_eq!((w.current, w.list.len()), (0, 5));
+    }
+}

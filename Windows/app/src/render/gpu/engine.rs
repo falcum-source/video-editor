@@ -88,6 +88,7 @@ const SHADERS: [&str; 2] = [include_str!("shaders/common.wgsl"), include_str!("s
 impl Engine {
     /// Compiles the shaders. An error when this card can't run them (no compute shaders, as on old OpenGL).
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Engine, String> {
+        trace(|| "compiling the shaders".into());
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render passes"),
@@ -165,10 +166,15 @@ impl Engine {
         let output = matches!(entry, "encode" | "nv12");
         let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
         let device = &self.device;
-        self.pipelines.entry(entry).or_insert_with(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry), layout: Some(layout), module, entry_point: Some(entry),
-            compilation_options: Default::default(), cache: None,
-        }))
+        self.pipelines.entry(entry).or_insert_with(|| {
+            trace(|| format!("pipeline {entry}"));
+            let p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry), layout: Some(layout), module, entry_point: Some(entry),
+                compilation_options: Default::default(), cache: None,
+            });
+            trace(|| format!("pipeline {entry} made"));
+            p
+        })
     }
 
     // MARK: Pictures
@@ -379,7 +385,10 @@ impl Engine {
                 }
             }
         }
+        trace(|| format!("submit {} passes: {}", ops.len(), ops.iter().map(|o| match o { Op::Pass { entry, .. } => *entry, Op::Copy { .. } => "copy" })
+            .collect::<Vec<_>>().join(" ")));
         self.queue.submit([encoder.finish()]);
+        trace(|| "submitted".into());
         self.params.clear();
         self.data.clear();
         for s in &mut self.slots {
@@ -428,6 +437,7 @@ impl Engine {
                 wgpu::BindGroupEntry { binding: 3, resource: words.unwrap_or(&self.dummy_words).as_entire_binding() },
             ],
         });
+        trace(|| format!("output pass {entry}"));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(entry) });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
@@ -472,7 +482,9 @@ impl Engine {
     fn map(&self, staging: &wgpu::Buffer) -> Vec<u8> {
         let slice = staging.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
+        trace(|| "waiting for the card".into());
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        trace(|| "read back".into());
         let data = slice.get_mapped_range().to_vec();
         staging.unmap();
         data
@@ -500,6 +512,21 @@ impl Engine {
         let mut out = Vec::with_capacity((row * h) as usize);
         for y in 0..h as usize { out.extend_from_slice(&data[y * padded as usize..][..row as usize]); }
         out
+    }
+}
+
+/// A line to the test log that survives a crash: the test harness holds back what tests print until they end,
+/// and a crashed process never ends. Only in Windows test builds, where the card tests run on GitHub's machines.
+#[inline]
+pub fn trace(_msg: impl FnOnce() -> String) {
+    #[cfg(all(test, windows))]
+    {
+        use std::io::Write;
+        let thread = std::thread::current();
+        let line = format!("[gpu {}] {}\n", thread.name().unwrap_or("?"), _msg());
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(line.as_bytes());
+        let _ = err.flush();
     }
 }
 

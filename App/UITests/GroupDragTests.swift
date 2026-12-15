@@ -28,6 +28,11 @@ final class GroupDragTests: XCTestCase {
         edit.tap()
         app.buttons["clips.edit.selectAll"].tap()
         let grip = red.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        // An invalid release on an audio lane must roll back even after crossing a valid gap.
+        grip.press(forDuration: 0.6, thenDragTo: grip.withOffset(CGVector(dx: 36, dy: tone.frame.midY - red.frame.midY)))
+        XCTAssertEqual(red.frame.minX, start, accuracy: 2)
+        XCTAssertEqual(tone.frame.minX, start, accuracy: 2)
+        XCTAssertFalse(undo.isEnabled)
         grip.press(forDuration: 0.6, thenDragTo: grip.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(red.frame.minX, start + 20)
         XCTAssertEqual(red.frame.minX, tone.frame.minX, accuracy: 2)

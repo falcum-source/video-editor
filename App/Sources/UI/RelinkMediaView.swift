@@ -10,17 +10,22 @@ struct RelinkMediaView: View {
 
     @State private var locating: UUID?
     @State private var choosing = false
-    @State private var busy = false
+    @State private var busy = true
+    @State private var missing: [MediaItem] = []
+    @State private var checked = false
+    @State private var pendingChanges: [String] = []
+    @State private var decision: CheckedContinuation<Bool, Never>?
+    @State private var reviewing = false
+    @State private var linking: Task<Void, Never>?
     @State private var notes: [String] = []
     @State private var problem: String?
 
     var body: some View {
-        let missing = model.unlinkedMedia
-        let paths = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) })
+        let paths = Dictionary(originals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         List {
             Section {
                 if busy {
-                    ProgressView("Linking footage…")
+                    ProgressView(missing.isEmpty ? "Checking project media…" : "Linking footage…")
                 } else if missing.isEmpty {
                     Label("All media linked", systemImage: "checkmark.circle.fill")
                 } else {
@@ -51,6 +56,12 @@ struct RelinkMediaView: View {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(name).font(.headline)
+                                if !file.fileName.isEmpty {
+                                    Label("Project copy missing", systemImage: "externaldrive.badge.exclamationmark")
+                                        .font(.caption).foregroundStyle(.orange)
+                                    Text(file.fileName).font(.caption).foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
                                 if let path = original?.originalPath, !path.isEmpty {
                                     Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
@@ -83,6 +94,22 @@ struct RelinkMediaView: View {
             }
         }
         .interactiveDismissDisabled()
+        .task {
+            guard !checked else { return }
+            missing = await model.missingMediaFiles()
+            checked = true
+            busy = false
+        }
+        .onDisappear {
+            linking?.cancel()
+            answer(false)
+        }
+        .alert("Change clips to fit this file?", isPresented: $reviewing) {
+            Button("Link and change clips", role: .destructive) { answer(true) }
+            Button("Cancel", role: .cancel) { answer(false) }
+        } message: {
+            Text(pendingChanges.joined(separator: "\n"))
+        }
         .fileImporter(isPresented: $choosing, allowedContentTypes: locating == nil ? [.folder] : [.movie, .audio, .image]) { result in
             switch result {
             case .success(let url):
@@ -94,6 +121,11 @@ struct RelinkMediaView: View {
         .alert("Relink media", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
+    }
+
+    private func answer(_ accepted: Bool) {
+        decision?.resume(returning: accepted)
+        decision = nil
     }
 
     private func finish(_ onSave: () -> Void) {
@@ -108,8 +140,9 @@ struct RelinkMediaView: View {
 
     private func relink(_ url: URL, id: UUID?, paths: [UUID: ImportedMedia]) {
         busy = true
-        Task { @MainActor in
+        linking = Task { @MainActor in
             defer {
+                linking = nil
                 busy = false
                 if let message = model.message {
                     problem = message
@@ -117,19 +150,27 @@ struct RelinkMediaView: View {
                 }
             }
             if let id {
-                if let changes = await model.relink(mediaID: id, to: url) {
+                let changes = await model.relink(mediaID: id, to: url, confirmChanges: { warnings in
+                    guard !Task.isCancelled else { return false }
+                    return await withCheckedContinuation { reply in
+                        pendingChanges = warnings
+                        decision = reply
+                        reviewing = true
+                    }
+                })
+                if let changes {
                     notes.append(contentsOf: changes)
-                } else if model.message == nil {
-                    problem = "This item could not be linked."
+                    missing.removeAll { $0.id == id }
                 }
                 return
             }
-            let names = Dictionary(uniqueKeysWithValues: model.unlinkedMedia.map {
+            let names = Dictionary(missing.map {
                 ($0.id, paths[$0.id]?.originalFileName ?? $0.name)
-            })
+            }, uniquingKeysWith: { first, _ in first })
             do {
                 let changes = try await model.relinkMatchingFiles(in: url, names: names)
-                let count = names.count - model.unlinkedMedia.count
+                missing = await model.missingMediaFiles()
+                let count = Set(names.keys).subtracting(missing.map(\.id)).count
                 notes.append("Linked \(count) of \(names.count) files.")
                 notes.append(contentsOf: changes)
             } catch { problem = error.localizedDescription }

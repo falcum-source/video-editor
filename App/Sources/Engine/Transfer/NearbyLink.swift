@@ -1,36 +1,26 @@
 import Foundation
-import Network
 import EditorCore
 
 /// Used serially by one transfer task. There is only one outstanding read or write.
 final class NearbyLink {
-    let connection: NWConnection
+    private let stream: NearbyStream
     private let crypto = CryptoKitTransferCrypto()
     private var reader = EditorCore.FrameReader()
     private var channel: SecureChannel?
     private(set) var supportsBatch = false
     private let invalid = TransferPlan.Failure.invalid
 
-    init(_ connection: NWConnection) { self.connection = connection }
+    init(_ stream: NearbyStream) { self.stream = stream }
 
     private func write(_ bytes: [UInt8]) async throws {
         try Task.checkCancellation()
-        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
-            connection.send(content: Data(bytes), completion: .contentProcessed { error in
-                if let error { reply.resume(throwing: error) } else { reply.resume() }
-            })
-        }
+        try await stream.write(Data(bytes))
     }
 
     private func fill() async throws {
         try Task.checkCancellation()
-        let data: Data = try await withCheckedThrowingContinuation { reply in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 131072) { data, _, _, error in
-                if let data, !data.isEmpty { reply.resume(returning: data) }
-                else if let error { reply.resume(throwing: error) }
-                else { reply.resume(throwing: TransferPlan.Failure.invalid) }
-            }
-        }
+        let data = try await stream.read()
+        guard !data.isEmpty else { throw invalid }
         reader.append(data)
     }
 
@@ -112,4 +102,10 @@ final class NearbyLink {
         try await send(.pairConfirm(.init(ok: true)))
         guard try await message() == .pairConfirm(.init(ok: true)) else { throw invalid }
     }
+}
+
+/// A single ordered byte stream. An empty read means the peer closed.
+protocol NearbyStream: AnyObject {
+    func write(_ bytes: Data) async throws
+    func read() async throws -> Data
 }
