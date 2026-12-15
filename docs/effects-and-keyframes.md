@@ -465,7 +465,10 @@ How it behaves:
   `Cache/Reversed` folder (picture as video, sound as plain samples). Until it is ready the preview steps
   backwards in held frames and is silent; an export waits for it.
 - Slow motion below 1×: frame sampling repeats frames; frame blending mixes each media frame with the next by
-  how near each is; optical flow moves both along their motion before mixing (slower to draw).
+  how near each is; optical flow moves both along their motion before mixing (slower to draw). A slowed clip
+  shows each pair of media frames for several frames, and the next pair starts with this one's second frame, so
+  optical flow keeps the last few small copies of source frames and motion fields (`SlowMotion.flowCache`, keyed
+  by media, frame of the file played, picture size and drawing context) and makes each once.
 
 Suggested screen (interface side): a speed graph under the selected clip, as Premiere's time remapping or
 LumaFusion's speed keyframes. Draw `clip.speed(atClipTime:)` across the clip (a log scale 0.05…20 reads well,
