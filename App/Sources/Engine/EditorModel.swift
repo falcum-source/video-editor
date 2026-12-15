@@ -2,7 +2,6 @@ import Combine
 import EditorCore
 import Foundation
 import os
-import PhotosUI
 import SwiftUI
 
 /// Why an import failed, for the device's log (Console app, or Xcode while debugging).
@@ -363,14 +362,6 @@ final class EditorModel: ObservableObject {
 
     // MARK: Ready-made edits, one undo step each
 
-    @MainActor
-    func importPicked(_ items: [PhotosPickerItem]) async {
-        guard !items.isEmpty else { return }
-        // A task of its own, so that an import always runs to its end: stopped half-way (the caller's task
-        // cancelled) it would report files as unreadable that are fine.
-        await Task { @MainActor in await self.runImport(picked: items) }.value
-    }
-
     /// From the Files app: security-scoped access handled here.
     @MainActor
     func importFiles(_ urls: [URL]) async {
@@ -483,37 +474,6 @@ final class EditorModel: ObservableObject {
             await self.fillMediaDetails()
             await self.fillAudioStreams()
         }
-    }
-
-    @MainActor
-    private func runImport(picked items: [PhotosPickerItem]) async {
-        imports += 1
-        defer { imports -= 1 }
-        var added: [MediaItem] = []
-        for item in items {
-            // Deleted meanwhile: the rest needn't be fetched.
-            if isGone { break }
-            // The picker's file is gone the moment this returns: PickedFile is a copy of it.
-            let file: PickedFile
-            do {
-                guard let loaded = try await item.loadTransferable(type: PickedFile.self) else {
-                    let types = item.supportedContentTypes.map(\.identifier).joined(separator: ", ")
-                    importLog.error("Picker item has no type we read: \(types, privacy: .public)")
-                    message = "Couldn't open one of the chosen items: its kind of file (\(types)) isn't supported."
-                    continue
-                }
-                file = loaded
-            } catch {
-                let types = item.supportedContentTypes.map(\.identifier).joined(separator: ", ")
-                importLog.error("Picker item failed (\(types, privacy: .public)): \(String(describing: error), privacy: .public)")
-                message = "Couldn't open one of the chosen items: \(error.localizedDescription)"
-                continue
-            }
-            // Our own temporary copy: moved in, not copied a second time.
-            if let media = await importOne(at: file.url, moving: true) { added.append(media) }
-            file.remove()
-        }
-        await add(added)
     }
 
     @MainActor
