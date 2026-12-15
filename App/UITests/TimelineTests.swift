@@ -19,11 +19,25 @@ final class TimelineTests: XCTestCase {
         if !clip.isSelected { clip.tap() }
         XCTAssertTrue(clip.isSelected)
 
+        let handle = app.descendants(matching: .any)["timeline.trimStart"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 3))
+        let original = handle.frame.midX
+        let edge = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 0)))
+        XCTAssertGreaterThan(handle.frame.midX, original + 20)
+        let trimmed = XCTAttachment(screenshot: app.screenshot())
+        trimmed.name = "Trimmed start"
+        trimmed.lifetime = .keepAlways
+        add(trimmed)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(handle.frame.midX, original, accuracy: 2)
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
+
         let clock = app.staticTexts["editor.timecode"]
         let initial = clock.value as? String
         XCTAssertNotNil(initial)
-        let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.4))
-        let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.4))
+        let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.1))
+        let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.1))
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)

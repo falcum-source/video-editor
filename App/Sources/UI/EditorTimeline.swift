@@ -29,6 +29,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var updating = false
     private var zoomStart: CGFloat?
     private var scrubbing = false
+    private var gesture: TimelineDrag?
+    private weak var activeRecognizer: UIGestureRecognizer?
+    private lazy var startHandle = makeHandle(true)
+    private lazy var endHandle = makeHandle(false)
+    private let ghost = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -41,17 +46,27 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scroll.accessibilityIdentifier = "editor.timeline"
         scroll.panGestureRecognizer.maximumNumberOfTouches = 1
         scroll.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))))
+        let move = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
+        move.minimumPressDuration = 0.35
+        scroll.addGestureRecognizer(move)
+        scroll.panGestureRecognizer.require(toFail: move)
+        ghost.isUserInteractionEnabled = false
+        ghost.isHidden = true
+        ghost.layer.cornerRadius = 4
+        scroll.addSubview(ghost)
         headers.clipsToBounds = true
         ruler.backgroundColor = .tertiarySystemBackground
         ruler.contentMode = .redraw
         playhead.backgroundColor = .systemBlue
         playhead.isUserInteractionEnabled = false
-        [scroll, headers, ruler, playhead].forEach { addSubview($0) }
+        [scroll, headers, ruler, playhead, startHandle, endHandle].forEach { addSubview($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func update(_ model: EditorModel) {
+        // The drag preview follows the finger without rebuilding media views at every frame.
+        guard gesture == nil else { return }
         let changed = self.model !== model
         if changed {
             self.model = model
@@ -73,6 +88,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             setNeedsLayout()
         }
         for (id, clip) in visible { clip.isSelected = model.selection == id }
+        positionHandles()
     }
 
     private func header(_ track: Track) -> UIButton {
@@ -124,7 +140,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func followPlayer() {
-        guard let model, !scrubbing, zoomStart == nil else { return }
+        guard let model, gesture == nil, !scrubbing, zoomStart == nil else { return }
         let next = model.player.time.clamped(.zero, scale.duration)
         guard next != position else { return }
         position = next
@@ -133,6 +149,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         scrubbing = true
+        positionHandles()
         model?.player.pause()
     }
 
@@ -156,6 +173,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func finishScrub() {
         scrubbing = false
+        positionHandles()
         scroll.contentOffset.x = scale.x(position)
     }
 
@@ -222,6 +240,119 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         recycle(stale)
+        positionHandles()
+    }
+
+    private func positionHandles() {
+        startHandle.isHidden = true
+        endHandle.isHidden = true
+        guard gesture == nil, !scrubbing, zoomStart == nil,
+              let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
+        let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
+        let right = scroll.frame.midX + scale.x(clip.end) - scroll.contentOffset.x
+        let y = scroll.convert(view.center, to: self).y
+        guard y >= scroll.frame.minY + 22, y <= scroll.frame.maxY - 22 else { return }
+        let spread = max(0, (44 - (right - left)) / 2)
+        for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
+            guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
+            handle.center = CGPoint(x: x, y: y)
+            handle.isHidden = false
+        }
+    }
+
+    private func makeHandle(_ start: Bool) -> UIView {
+        let handle = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        let bar = UIView(frame: CGRect(x: 16, y: 0, width: 12, height: 44))
+        bar.layer.cornerRadius = 4
+        bar.backgroundColor = .systemYellow
+        handle.addSubview(bar)
+        handle.accessibilityIdentifier = start ? "timeline.trimStart" : "timeline.trimEnd"
+        handle.accessibilityLabel = start ? "Trim start" : "Trim end"
+        handle.isAccessibilityElement = true
+        handle.accessibilityCustomActions = [-1, 1].map { frames in
+            UIAccessibilityCustomAction(name: frames < 0 ? "One frame earlier" : "One frame later") { [weak self] _ in
+                guard let model = self?.model, let clip = model.selectedClip else { return false }
+                let delta = model.project.settings.frameRate.time(ofFrame: Int64(frames))
+                return model.edit(start ? "Trim start" : "Trim end") {
+                    if start { try $0.trimStart(clip.id, to: clip.start + delta) }
+                    else { try $0.trimEnd(clip.id, to: clip.end + delta) }
+                }
+            }
+        }
+        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(editGesture(_:))))
+        return handle
+    }
+
+    @objc private func editGesture(_ sender: UIGestureRecognizer) {
+        guard let model else { return }
+        let point = sender.location(in: self)
+        switch sender.state {
+        case .began:
+            guard gesture == nil, model.isOpen, zoomStart == nil else { return }
+            let mode: TimelineDrag.Mode
+            let id: UUID?
+            if let pan = sender as? UIPanGestureRecognizer {
+                mode = pan.view === startHandle ? .start : .end
+                id = model.selection
+            } else {
+                mode = .move
+                let hit = scroll.hitTest(sender.location(in: scroll), with: nil)
+                id = visible.first(where: { $0.value === hit })?.key
+            }
+            guard let id else { return }
+            let offset = (sender as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero
+            let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
+            guard let drag = TimelineDrag(mode: mode, id: id, origin: origin, project: model.project,
+                                          scale: scale, playhead: model.player.time) else { return }
+            model.player.pause()
+            gesture = drag
+            activeRecognizer = sender
+            model.selection = id
+            model.beginDrag()
+            if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
+            fallthrough
+        case .changed, .ended:
+            guard activeRecognizer === sender, let drag = gesture else { return }
+            let row = Int(floor(sender.location(in: scroll).y / rowHeight))
+            let destination = rows.indices.contains(row) ? rows[row] : nil
+            let valid = drag.mode != .move || destination.map(drag.accepts) == true
+            let applied = valid && model.edit(drag.mode.rawValue) { project in
+                try drag.apply(to: &project, track: destination?.id ?? drag.originalTrack, x: point.x)
+            }
+            if sender.state == .ended {
+                finishEdit(cancel: !applied)
+            } else if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                let trackID = model.project.tracks[location.track].id
+                guard let current = rows.firstIndex(where: { $0.id == trackID }) else { return }
+                let x = scroll.bounds.width / 2 + scale.x(clip.start)
+                let span = CGRect(x: x, y: CGFloat(current) * rowHeight + 2,
+                                  width: max(1, scale.x(clip.duration)), height: rowHeight - 4)
+                let preview = span.intersection(scroll.bounds)
+                guard !preview.isNull else { ghost.isHidden = true; return }
+                ghost.frame = preview
+                ghost.backgroundColor = (applied ? UIColor.systemYellow : UIColor.systemRed).withAlphaComponent(0.55)
+                ghost.isHidden = false
+                visible[clip.id]?.alpha = 0.25
+            }
+        case .cancelled, .failed:
+            if activeRecognizer === sender { finishEdit(cancel: true) }
+        default: break
+        }
+    }
+
+    private func finishEdit(cancel: Bool) {
+        guard let drag = gesture else { return }
+        gesture = nil
+        activeRecognizer = nil
+        ghost.isHidden = true
+        if cancel { model?.cancelDrag() } else { model?.endDrag(drag.mode.rawValue) }
+        project = nil
+        if let model { update(model) }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil { finishEdit(cancel: true) }
+        super.willMove(toWindow: newWindow)
     }
 
     @objc private func selectClip(_ sender: TimelineClip) {
