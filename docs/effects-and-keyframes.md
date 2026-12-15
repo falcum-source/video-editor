@@ -590,6 +590,74 @@ with readable text), `savedToPhotos`. Only one export runs at a time; a second o
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
 
+## Stills, GIFs, subtitles and chapters (Core: StillExport.swift, SubtitleExport.swift, SoftSubtitles.swift, Chapters.swift; engine: Export/StillRenderer.swift, Export/ExportTextTracks.swift, EditorModel+ExportExtras.swift)
+Every picture is drawn by the same compositor as export (all effects, titles, captions), at exactly the asked
+frame (AVAssetImageGenerator with the video composition and zero tolerance).
+```swift
+// Stills
+StillExportSettings(format: StillImageFormat, resolution: ExportResolution, quality: Double)
+    // .png, .jpeg, .heic; .project = the project's full size; quality 0…1 for JPEG/HEIC
+model.stillFormats: [StillImageFormat]                 // HEIC only where ImageIO writes it
+model.exportStill(at: Time? = nil, settings:) async throws -> URL   // nil: the playhead, on the open timeline
+FrameSequenceSettings(still:, interval: seconds, range: ExportRange, contactSheetColumns: Int?)
+    .times(in: project) -> [Time]                      // start, then every interval, on frames; at most 1000
+model.exportFrames(_ settings, progress: ((Double) -> Void)?) async throws -> [URL]  // the sheet last
+model.saveImagesToPhotos(_ urls) async throws          // add-only permission, as photos
+
+// Animated pictures
+AnimatedExportSettings(format: .gif/.apng/.webP, width: 16…2048, fps: 1…50, loopCount: 0 = for ever,
+                       colorQuality: .low/.medium/.high, dithering: Bool, range: ExportRange)
+    .frames(in: project) -> [(time, delay)]            // delays on the format's steps (GIF 1/100 s), adding up
+    .estimatedFileSize(project:) -> Int64              // rough
+model.animatedFormats: [AnimatedImageFormat]           // WebP only where ImageIO can write it (see below)
+model.animatedExportEstimate(_ settings) -> Int64?
+model.exportAnimated(settings:) -> ExportJob           // kind .animated: progress, cancel, shareURL, saveToPhotos()
+
+// Subtitles
+SubtitleFormat: .srt, .webVTT, .plainText              // .title, .fileExtension
+model.subtitleTracks: [Track]                          // tracks with titles, top first (captions tracks included)
+model.subtitleText(format:, track: UUID? = nil, keepStyling: false, range: .whole) -> String
+model.exportSubtitles(format:, track:, keepStyling:, range:) throws -> URL   // UTF-8 file named after the project
+Project.captionTracks, subtitleCues(SubtitleOptions), subtitleText(format:options:), hidingCaptions()
+
+// Chapters
+model.youTubeChapters(range: .whole) -> (text: String, warnings: [ChapterWarning])   // warning.message
+Project.chapters(range:) -> [Chapter]                  // from the markers, timed from the range's start
+
+// New ExportSettings fields (older saved settings decode with these defaults)
+includeCaptions: Bool = true      // false: captions tracks are hidden in the export only
+embedSubtitles: Bool = false      // soft subtitle track (tx3g / mov_text), from subtitleTrackID (nil: top captions track)
+subtitleTrackID: UUID? = nil
+embedChapters: Bool = false       // the markers as a chapter track
+model.canEmbedSubtitles(_ fileType) / canEmbedChapters(_ fileType) -> Bool
+```
+- **Captions tracks** are the video tracks `addCaptions` makes: named "Captions…" with title clips. Without a
+  track id, subtitles come from the top one. Any track with titles can be chosen by id.
+- **SRT**: numbered cues, `00:01:02,345 --> 00:01:04,000`, times rounded to the millisecond. Blank lines in a
+  caption are removed (they would end the cue). Plain SRT keeps the text as typed; with styling, emphasised words
+  are `<b>`, a colour other than white is `<font color>`, and `<`, `>`, `&` are written as entities.
+- **WebVTT**: `WEBVTT`, cues with `.` before the milliseconds; `<`, `>`, `&` are always escaped. With styling: a
+  STYLE block with a class per colour, `<b>` for emphasis, capitals when the title shows them, and the caption's
+  place and alignment as `line:` and `align:` cue settings.
+- **Transcript**: the words only; a new paragraph after a pause of 2 s or more.
+- **Ranges**: cues are cut to the range and timed from its start (plus `SubtitleOptions.offset`), like the video.
+- **YouTube chapters**: one line per marker, `MM:SS Name` (`H:MM:SS` from an hour). The first line is always
+  00:00: an "Intro" is added when no marker is in the first second (warning `.addedStart`). Warnings for no
+  markers, fewer than 3 chapters and chapters shorter than 10 s. Unnamed markers are "Chapter 1", "Chapter 2"….
+- **Soft subtitles and chapter tracks**: 3GPP timed text samples (`TimedText`, tested in the core) over the whole
+  range, empty samples in the gaps. The chapter track is a disabled text track linked to the video with a
+  `chapterList` track association. Each is added only when `AVAssetWriter.canAdd` takes it on the device
+  (`canEmbedSubtitles` asks once per file type); otherwise the video is written without it. Players show the
+  subtitles as a plain white track (no styling); chapters show in QuickTime Player, Apple TV app and VLC.
+  YouTube reads chapters from the description, not the file: use `youTubeChapters`.
+- **Colour quality** (animated): low posterises to 4 levels per channel (64 colours), medium to 6 (216 colours,
+  one GIF palette), high leaves it to the encoder. Dithering adds Core Image dither noise first. GIF is always
+  cut to 256 colours per frame by ImageIO.
+- **Not checked on a device yet**: animated WebP writing (ImageIO reads WebP on iOS 14+; writing isn't
+  documented, so it is offered only when `CGImageDestinationCopyTypeIdentifiers` lists it), the tx3g sample
+  description through `CMTextFormatDescriptionCreateFromBigEndianTextDescriptionData`, `.subtitle` and `.text`
+  writer inputs in .mp4, and the chapter association. App/Tests/ExportExtrasTests.swift checks these on the Mac.
+
 ## Colour grading, LUTs and scopes (Core: ColorGrade.swift, CubeLUT.swift, BuiltInLooks.swift, ColorScopes.swift, ColorEdits.swift; engine: Color/, EditorModel+Color.swift)
 
 `clip.color` (`ColorAdjustment`) keeps the basic correction and gains two parts (both decode from older files; a
