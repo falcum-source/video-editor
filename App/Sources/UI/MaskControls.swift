@@ -37,6 +37,10 @@ struct MaskControls: View {
             }
             .accessibilityLabel("Blend mode")
             .accessibilityValue(clip.blendMode.title)
+            if let kind = model.project.mediaItem(clip.mediaID)?.kind, kind == .video || kind == .image {
+                RotoscopeInspector(model: model, clip: clip)
+                    .id(clip.id)
+            }
             Menu {
                 ForEach(MaskShape.allCases, id: \.self) { shape in
                     Button(shape.title, systemImage: shape == .ellipse ? "circle" : "rectangle") {
