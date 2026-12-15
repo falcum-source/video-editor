@@ -476,6 +476,11 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            Nest => super::nesting::can_nest(&self.editor),
+            Unnest => super::nesting::can_unnest(&self.editor),
+            OpenCompound => super::nesting::can_open_selection(&self.editor),
+            CloseCompound => self.editor.open_sequence().is_some(),
+            CreateMulticam => super::multicam::can_create_multicam(&self.editor),
             _ => true,
         }
     }
@@ -486,6 +491,8 @@ impl EditorScreen {
         s.checked.insert(Action::ToggleProjectPanel, self.layout.left_open);
         s.checked.insert(Action::ToggleControlsPanel, self.layout.right_open);
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
+        s.checked.insert(Action::ToggleMixer, self.layout.right_open && self.mixer_tab);
+        s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         for tool in Tool::ALL { s.checked.insert(tool.action(), self.timeline.tool == tool); }
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
@@ -598,6 +605,19 @@ impl EditorScreen {
             ToggleProjectPanel => self.layout.left_open = !self.layout.left_open,
             ToggleControlsPanel => self.layout.right_open = !self.layout.right_open,
             TogglePlaybackStats => self.layout.playback_stats = !self.layout.playback_stats,
+            Nest => { super::nesting::nest_selection(e, &[]); }
+            Unnest => { super::nesting::unnest_selection(e); }
+            OpenCompound => { super::nesting::open_selection(e); }
+            CloseCompound => { e.close_sequence(); }
+            AddAdjustmentLayer => { super::nesting::add_adjustment_layer(e); }
+            CreateMulticam => self.multicam_dialog.open(&[]),
+            ToggleMixer => {
+                let showing = self.layout.right_open && self.mixer_tab;
+                self.layout.right_open = !showing;
+                self.mixer_tab = !showing;
+                if !showing { self.color.active = false; }
+            }
+            ToggleMulticamView => self.multicam_view = !self.multicam_view,
             ResetLayout => {
                 let screen = ctx.content_rect();
                 self.layout = Layout { preview_quality: self.layout.preview_quality, ..Layout::for_window(screen.width(), screen.height()) };

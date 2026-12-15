@@ -18,10 +18,10 @@ pub enum Action {
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
-    AddAudioTransition, AddTitle,
+    AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
+    MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -29,24 +29,27 @@ pub enum Action {
     ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
     // View
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
+    // Window
+    ToggleMixer, ToggleMulticamView,
     // Help
     Shortcuts, CheckUpdates, About,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 64] = {
+    pub const ALL: [Action; 72] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
-         AddAudioTransition, AddTitle,
+         AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
+         MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
+         ToggleMixer, ToggleMulticamView,
          Shortcuts, CheckUpdates, About]
     };
 
@@ -61,7 +64,10 @@ impl Action {
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
             RippleTrimNext => "Ripple trim next edit to playhead", Speed => "Speed / duration…", DetachAudio => "Detach audio",
             Unlink => "Unlink", Duplicate => "Duplicate", AddTransition => "Apply video transition",
-            AddAudioTransition => "Apply audio transition", AddTitle => "Add title",
+            AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
+            Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
+            CreateMulticam => "Create multicam…", CloseCompound => "Back to the outer timeline",
+            ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
             PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", ClearInOut => "Clear in and out",
@@ -84,13 +90,15 @@ impl Action {
             NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | Deselect => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
-            | AddTransition | AddAudioTransition | AddTitle => "Clip",
+            | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
+            | CreateMulticam => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit => "Sequence",
+            | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound => "Sequence",
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
+            ToggleMixer | ToggleMulticamView => "Window",
             Shortcuts | CheckUpdates | About => "Help",
         }
     }
@@ -231,6 +239,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToolSlip, NONE, Key::Y),
     k(Action::ToolSlide, NONE, Key::U),
     k(Action::FullScreen, NONE, Key::F11),
+    k(Action::ToggleMixer, SHIFT, Key::Num6),
     k(Action::Shortcuts, CTRL_ALT, Key::K),
 ];
 

@@ -633,6 +633,10 @@ impl Timeline {
                 if item(ui, Action::DetachAudio, detach && plays_own_sound) { self.asks.push(Action::DetachAudio); }
                 if item(ui, Action::Unlink, clip.link_id.is_some() && !locked) { self.asks.push(Action::Unlink); }
                 ui.separator();
+                if super::nesting::nesting_menu(ui, editor) == Some(super::nesting::NestingCommand::CreateMulticam) {
+                    self.asks.push(Action::CreateMulticam);
+                }
+                ui.separator();
                 if item(ui, Action::Delete, !locked) { self.asks.push(Action::Delete); }
                 if item(ui, Action::RippleDelete, !locked) { self.asks.push(Action::RippleDelete); }
             }
