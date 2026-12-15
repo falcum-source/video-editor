@@ -331,6 +331,20 @@ fn outline(e: &mut Engine, t: Tex, width: f32, glow: f32, intensity: f32, colour
     out
 }
 
+// MARK: Titles (render/title_motion.rs)
+
+/// `title_motion::animate`: scaled around the words' middle, slid, faded; consumes `t`.
+pub fn title_motion(e: &mut Engine, t: Tex, m: &super::TitleMotion) -> Tex {
+    if m.opacity <= 0.001 || m.scale <= 0.001 { return e.then("scale", t, Params::new().f(0, 0.0)); }
+    if m.centre == (0.0, 0.0) { return t; }
+    let (mx, my) = m.centre;
+    let k = m.scale;
+    // Picture pixel p goes to k·(p − middle) + middle + (0, slide).
+    let warp_by = Affine2 { a: k, b: 0.0, c: 0.0, d: k, tx: mx - k * mx, ty: my - k * my + m.offset_y };
+    let moved = warp(e, t, &warp_by, true);
+    if m.opacity < 1.0 { e.then("scale", moved, Params::new().f(0, m.opacity)) } else { moved }
+}
+
 // MARK: HDR (render/hdr.rs)
 
 /// An HDR file's picture read as what it is (`HdrSource::apply`), before anything else; consumes `t`.

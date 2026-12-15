@@ -637,3 +637,49 @@ fn draw_title(wic: &IWICImagingFactory, d2d: &ID2D1Factory, dwrite: &IDWriteFact
         Ok(out)
     }
 }
+
+/// An RGBA picture saved as a JPEG with WIC (Windows' own encoder), `quality` 0…1.
+pub(super) fn write_jpeg(dest: &Path, width: u32, height: u32, rgba: &[u8], quality: f64) -> Result<(), String> {
+    use windows::Win32::Graphics::Imaging::{GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, WICBitmapEncoderNoCache};
+    use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2};
+    let _mf = MfThread::new()?;
+    let fail = |e: windows::core::Error| format!("Couldn't save the picture: {}", e.message());
+    // WIC's JPEG encoder takes BGR, rows padded to whole 4 bytes.
+    let stride = ((width * 3 + 3) & !3) as usize;
+    let mut bgr = vec![0u8; stride * height as usize];
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let s = (y * width as usize + x) * 4;
+            let d = y * stride + x * 3;
+            bgr[d] = rgba[s + 2];
+            bgr[d + 1] = rgba[s + 1];
+            bgr[d + 2] = rgba[s];
+        }
+    }
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(fail)?;
+        let stream = wic.CreateStream().map_err(fail)?;
+        stream.InitializeFromFilename(&HSTRING::from(dest), windows::Win32::Foundation::GENERIC_WRITE.0).map_err(fail)?;
+        let encoder = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).map_err(fail)?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache).map_err(fail)?;
+        let mut frame = None;
+        let mut props: Option<IPropertyBag2> = None;
+        encoder.CreateNewFrame(&mut frame, &mut props).map_err(fail)?;
+        let frame = frame.ok_or("Couldn't save the picture.")?;
+        if let Some(props) = &props {
+            // The quality, if the encoder takes it; its own default otherwise.
+            let name = HSTRING::from("ImageQuality");
+            let option = PROPBAG2 { pstrName: windows::core::PWSTR(name.as_ptr() as *mut u16), ..Default::default() };
+            let value = windows::Win32::System::Variant::VARIANT::from(quality.clamp(0.0, 1.0) as f32);
+            let _ = props.Write(1, &option, &value);
+        }
+        frame.Initialize(props.as_ref()).map_err(fail)?;
+        frame.SetSize(width, height).map_err(fail)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format).map_err(fail)?;
+        frame.WritePixels(height, stride as u32, &bgr).map_err(fail)?;
+        frame.Commit().map_err(fail)?;
+        encoder.Commit().map_err(fail)?;
+    }
+    Ok(())
+}

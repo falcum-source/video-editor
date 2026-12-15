@@ -35,25 +35,24 @@ To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..orig
 ## Next jobs (backlog), after the ones above
 The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
-Done: 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
-and win-design), 7 (win-docking).
-- win-parity: 15 export presets and an export queue.
-- win-screens: 17 captions (style presets, word highlight, SRT/VTT round trip); then keyframes on shape parameters.
-- win-analysis-ui: 16 proxies (background making with progress, Program toggle, relink to originals).
-- win-docking: 20 undo history panel, autosave status, crash-report window; 21 shortcut editor; keys in separate windows.
-- win-core-analysis: 6 (FCPXML/EDL/XMEML export, chapters); then 19 loudness, ducking, noise reduction.
-- win-design: 22 UI scale and high contrast; then a consistency pass over every window (no new features).
+Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
+(win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
+- win-parity: multicam polish and LUT browser done; timeline speed with 1000 clips (measure, cull, cache), then auto-reframe for 9:16 presets.
+- win-screens: 17 and shape keyframes done; a music and sound-effects Library panel, then saved effect presets.
+- win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
+- win-docking: 21 shortcut editor; keys in separate windows.
+- win-core-analysis: 19 loudness, ducking, noise reduction.
+- win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: scrub latency under 100 ms on the CI machine (warm decoders, smaller decode while scrubbing); then 23.
-- win-gpu-render: 10-bit and HDR exports on the card; then 18 Lumetri-like colour sections.
-- win-e2e: self-test checks for clip tools, relink, stills/GIF, templates, burn-in; then 24 installer.
+- win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
+- win-e2e: start-up and memory measuring checks; self-test checks for the export queue and transcript edits.
 - win-mixer-nesting-ui: audio effects UI, microphone picker, record-arm per track (voice-over target).
-- win-looks-core: keyframe graph port; win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
+- win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
 - Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
 - Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
   and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.
 
-Still unassigned (ask the lead first): 25 more ideas welcome — multicam polish, a titler with motion presets, LUT
-browser, a stock-music library folder, a render queue in the background while editing.
+Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

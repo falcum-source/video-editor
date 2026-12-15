@@ -12,6 +12,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod applog;
 mod archive;
 mod autosave;
 mod benchmark;
@@ -43,6 +44,8 @@ pub struct Args {
     pub screenshot: Option<PathBuf>,
     pub size: (f32, f32),
     pub clicks: Vec<DemoClick>,
+    /// A project file opened with the app (double-clicked in Explorer, or dropped on the exe): a `.destinova` archive.
+    pub open: Option<PathBuf>,
 }
 
 /// A press of the mouse made by `--click` or `--right-click`, at a point of the window, on a frame.
@@ -51,7 +54,7 @@ pub struct DemoClick { pub x: f32, pub y: f32, pub right: bool, pub frame: u32 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] };
+        let mut out = Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -70,7 +73,8 @@ impl Args {
                     let frame = 4 + 4 * out.clicks.len() as u32;
                     out.clicks.push(DemoClick { x, y, right: arg == "--right-click", frame });
                 }
-                // Windows passes a file opened with the app (a double-clicked project) here; not used yet.
+                // Windows passes a file opened with the app (a double-clicked project archive) as a plain argument.
+                other if !other.starts_with('-') && other.to_ascii_lowercase().ends_with(".destinova") => out.open = Some(PathBuf::from(other)),
                 _ => {}
             }
         }
@@ -109,6 +113,8 @@ fn main() {
     // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
     // and not when the preferences say not to).
     update::startup(!screenshot_mode && prefs::get().check_updates);
+    // This run's log (the last run's is kept for the crash report); not for the build's screenshots.
+    if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")
@@ -205,7 +211,7 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse("").unwrap();
-        assert_eq!(a, Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![] });
+        assert_eq!(a, Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None });
         let a = parse("--demo --click 10,20 --right-click 30.5,40").unwrap();
         assert_eq!(a.clicks, vec![DemoClick { x: 10.0, y: 20.0, right: false, frame: 4 }, DemoClick { x: 30.5, y: 40.0, right: true, frame: 8 }]);
         assert!(parse("--click 10").is_err());
@@ -215,6 +221,10 @@ mod tests {
         assert_eq!(a.screenshot, Some(PathBuf::from("shot.png")));
         assert_eq!(a.size, (1280.0, 720.0));
         assert!(parse("--screenshot").is_err());
+        // A double-clicked archive arrives as a plain argument; other loose words are ignored.
+        assert_eq!(parse("C:\\Users\\me\\Trip.destinova").unwrap().open, Some(PathBuf::from("C:\\Users\\me\\Trip.destinova")));
+        assert_eq!(parse("clip.mp4").unwrap().open, None);
+        assert_eq!(parse("--demo X.DESTINOVA").unwrap().open, Some(PathBuf::from("X.DESTINOVA")));
         assert!(parse("--size big").is_err());
         assert!(parse("--size 10x10").is_err());
         assert_eq!(parse("--size 1920X1080").unwrap().size, (1920.0, 1080.0));

@@ -259,6 +259,8 @@ struct State {
     traits: HashMap<Id, VideoTraits>,
     /// Ready proxies' files.
     ready: HashMap<Id, PathBuf>,
+    /// Items whose original file is missing but whose proxy was found: the preview plays the proxy, export can't.
+    offline: std::collections::HashSet<Id>,
     /// Waiting to be looked at: traits read, a finished proxy found, queued if the mode wants it.
     to_consider: Vec<Id>,
     queue: Vec<Id>,
@@ -344,6 +346,18 @@ impl ProxyManager {
     pub fn statuses(&self) -> HashMap<Id, ProxyStatus> { self.shared.state.lock().unwrap().statuses.clone() }
     /// What was read of an item's file (once looked at).
     pub fn traits(&self, id: Id) -> Option<VideoTraits> { self.shared.state.lock().unwrap().traits.get(&id).copied() }
+    /// Looks at items again (an offline original that came back): their proxies are found for the file as it is now.
+    pub fn recheck(&self, ids: &[Id]) {
+        let mut s = self.shared.state.lock().unwrap();
+        for id in ids {
+            if s.sources.contains_key(id) && !s.to_consider.contains(id) && !s.status(*id).is_busy() { s.to_consider.push(*id); }
+        }
+        drop(s);
+        self.shared.wake.notify_all();
+    }
+
+    /// Whether an item's original file is missing and its proxy stands in for it.
+    pub fn is_offline(&self, id: Id) -> bool { self.shared.state.lock().unwrap().offline.contains(&id) }
     /// Goes up whenever something the screen shows changed.
     pub fn changes(&self) -> u64 { self.shared.state.lock().unwrap().changes }
 
@@ -353,6 +367,9 @@ impl ProxyManager {
         if !s.mode.uses_proxies() { return None; }
         s.ready.get(&id).cloned()
     }
+
+    /// An item's finished proxy, whatever the mode (for an offline original, which only its proxy can show).
+    pub fn ready_file(&self, id: Id) -> Option<PathBuf> { self.shared.state.lock().unwrap().ready.get(&id).cloned() }
 
     /// Stops the one being made and everything waiting.
     pub fn cancel_all(&self) {
@@ -381,6 +398,7 @@ impl ProxyManager {
             }
         }
         s.ready.clear();
+        s.offline.clear();
         s.statuses.clear();
         s.changes += 1;
     }
@@ -424,6 +442,7 @@ fn forget(s: &mut State, id: Id) {
     s.statuses.remove(&id);
     s.traits.remove(&id);
     s.ready.remove(&id);
+    s.offline.remove(&id);
 }
 
 fn cache_files(folder: &Path) -> Vec<String> {
@@ -449,9 +468,16 @@ fn work(shared: &Shared) {
             let long_side = s.long_side;
             drop(s);
             let traits = shared.maker.traits(&src.path);
-            let finished = std::fs::metadata(&src.path).ok()
-                .map(|m| shared.cache.join(ProxyCacheKey::file_name(id, &src.file_name, m.len(), long_side)))
-                .filter(|p| p.is_file());
+            let original = std::fs::metadata(&src.path).ok();
+            let missing = original.is_none();
+            let finished = match original {
+                Some(m) => Some(shared.cache.join(ProxyCacheKey::file_name(id, &src.file_name, m.len(), long_side))).filter(|p| p.is_file()),
+                // The original is offline (moved, on a drive not plugged in): a finished proxy made of it stands in,
+                // so editing goes on; relinking the original finds this same proxy again (same name and size).
+                None => cache_files(&shared.cache).into_iter()
+                    .filter(|n| ProxyCacheKey::belongs(n, id) && !ProxyCacheKey::is_partial(n) && n.ends_with(&format!("-v{}-{long_side}.mov", ProxyPolicy::VERSION)))
+                    .map(|n| shared.cache.join(n)).next(),
+            };
             let mut s = shared.state.lock().unwrap();
             s.to_consider.retain(|q| *q != id);
             // Still the same file?
@@ -460,6 +486,7 @@ fn work(shared: &Shared) {
             if let Some(path) = finished {
                 s.ready.insert(id, path);
                 s.statuses.insert(id, ProxyStatus::Ready);
+                if missing { s.offline.insert(id); } else { s.offline.remove(&id); }
             } else if traits.is_ok_and(|t| ProxyPolicy::wants_proxy(&t, s.mode)) {
                 enqueue(&mut s, id);
             }

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 /// A tab of the right panel that isn't Effect Controls or Color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tab { Captions, Proxies }
+pub enum Tab { Captions, Proxies, Transcript }
 
 #[derive(Default)]
 pub struct AnalysisPanels {
@@ -22,6 +22,7 @@ pub struct AnalysisPanels {
     pub tracking: tracking::TrackingPanel,
     pub reverse: reverse::ReversePanel,
     pub detect: super::detect::DetectPanels,
+    pub transcript: super::transcript_panel::TranscriptPanel,
     /// The right panel's tab when it is one of these (None: Effect Controls or Color).
     pub tab: Option<Tab>,
 }
@@ -34,6 +35,7 @@ impl AnalysisPanels {
     /// Every frame, before the panels are drawn: proxies follow the project, finished jobs are put in.
     pub fn tick(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         self.proxies.sync(ctx, editor);
+        self.transcript.tick(editor);
         self.captions.poll(editor);
         self.stabilize.poll(editor);
         self.tracking.poll();
@@ -48,6 +50,7 @@ impl AnalysisPanels {
         if self.tracking.is_busy() { parts.push("tracking".to_string()); }
         if self.reverse.is_busy() { parts.push("reversing".to_string()); }
         parts.extend(self.detect.busy());
+        if let Some(p) = self.transcript.progress() { parts.push(format!("listening for words {:.0}%", p * 100.0)); }
         let n = self.proxies.busy();
         if n > 0 { parts.push(format!("{n} prox{}", if n == 1 { "y" } else { "ies" })); }
         (!parts.is_empty()).then(|| format!("Working: {}", parts.join(", ")))
@@ -67,6 +70,7 @@ impl AnalysisPanels {
                     .show(ui, |ui| captions::ui(ui, editor, &mut self.captions));
             }
             Some(Tab::Proxies) => proxies::ui(ui, editor, &mut self.proxies),
+            Some(Tab::Transcript) => self.transcript.ui(ui, editor),
             None => return false,
         }
         true
@@ -135,6 +139,7 @@ impl AnalysisPanels {
         match scene {
             "captions" => { self.captions.set_up_demo(editor); self.tab = Some(Tab::Captions); }
             "proxies" => self.tab = Some(Tab::Proxies),
+            "transcript" => { self.tab = Some(Tab::Transcript); self.transcript.set_up_demo(editor); }
             "detect-beats" | "detect-scenes" | "detect-silences" => self.detect.set_up_demo(editor, scene),
             "analysis" => { self.stabilize.set_up_demo(editor); self.tracking.set_up_demo(editor); }
             _ => {}
