@@ -7,9 +7,10 @@ struct EffectBrowser: View {
     let revealControls: () -> Void
 
     var body: some View {
+        let kinds = EffectKind.allCases.sorted { $0 == .motionBlur && $1 != .motionBlur }
         Text("Video effects").font(.headline)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 6)], spacing: 6) {
-            ForEach(EffectKind.allCases, id: \.self) { kind in
+            ForEach(kinds, id: \.self) { kind in
                 Button {
                     model.player.pause()
                     let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
@@ -122,7 +123,9 @@ private struct EffectParameterSlider: View {
         let playhead = model.project.settings.frameRate.snap(player.time)
         let outside = animated && !(clip.start...clip.end).contains(playhead)
         let source = clip.sourceTime(at: player.time)
-        let value = effect.value(parameter.key, at: source)
+        let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
+        let current = effect.value(parameter.key, at: source)
+        let value = isQuality ? current.rounded() : current
         let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let binding = Binding<Double>(get: { value }, set: setValue)
         VStack(spacing: 0) {
@@ -136,7 +139,10 @@ private struct EffectParameterSlider: View {
                 .accessibilityLabel("Reset \(parameter.title)")
                 .disabled(outside || value == parameter.defaultValue)
             }
-            Slider(value: binding, in: parameter.range, onEditingChanged: edit)
+            if isQuality {
+                Text(qualityHint(value)).font(.caption).foregroundStyle(.secondary)
+            }
+            slider(binding, stepped: isQuality)
                 .frame(minHeight: 44)
                 .disabled(outside)
                 .accessibilityLabel(parameter.title)
@@ -147,6 +153,23 @@ private struct EffectParameterSlider: View {
     }
 
     private var animated: Bool { effect.parameters[parameter.key]?.keyframes.isEmpty == false }
+
+    @ViewBuilder
+    private func slider(_ binding: Binding<Double>, stepped: Bool) -> some View {
+        if stepped {
+            Slider(value: binding, in: parameter.range, step: 1, onEditingChanged: edit)
+        } else {
+            Slider(value: binding, in: parameter.range, onEditingChanged: edit)
+        }
+    }
+
+    private func qualityHint(_ value: Double) -> String {
+        switch value {
+        case 1: return "Clip transforms only"
+        case 2: return "Optical flow at quarter resolution"
+        default: return "Optical flow at half resolution"
+        }
+    }
 
     private func setValue(_ value: Double) {
         guard model.selection == clip.id else { return }
