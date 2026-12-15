@@ -25,7 +25,11 @@ enum KeyframeTrack {
 
     // Called at playback rate. Inspect only the neighbours of the playhead in the sorted source keys.
     func neighbours(in clip: Clip, at time: Time, project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
-        let keys = keys(in: clip)
+        Self.neighbours(keys(in: clip), in: clip, at: time, project: project)
+    }
+
+    static func neighbours(_ keys: [Keyframe], in clip: Clip, at time: Time,
+                           project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
         let rate = project.settings.frameRate
         let source = clip.sourceTime(at: time)
         var low = 0, high = keys.count
@@ -46,14 +50,16 @@ enum KeyframeTrack {
             }
             return nil
         }
-        return (adjacent(from: low - 1, by: -1), current.map { keys[$0] }, adjacent(from: low, by: 1))
+        let before = adjacent(from: low - 1, by: -1)
+        let after = adjacent(from: low, by: 1)
+        return (clip.reversed ? after : before, current.map { keys[$0] }, clip.reversed ? before : after)
     }
 
     // A trim can leave keys beyond the visible source interval. Keep them for interpolation,
     // but never send the playhead to a different clip when stepping between visible keys.
     static func position(_ key: Keyframe, in clip: Clip) -> Time? {
         guard clip.speed > 0, key.time >= clip.sourceStart, key.time <= clip.sourceRange.end else { return nil }
-        return clip.start + (key.time - clip.sourceStart).scaled(by: 1 / clip.speed)
+        return clip.timelineTime(atSource: key.time)
     }
 
     static func positions(in clip: Clip) -> Set<Time> {
@@ -65,6 +71,13 @@ enum KeyframeTrack {
         }
         for effect in clip.effects {
             for parameter in effect.parameters.values {
+                for key in parameter.keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
+        }
+        for shape in clip.graphic?.shapes ?? [] {
+            for parameter in shape.parameters.values {
                 for key in parameter.keyframes {
                     if let time = position(key, in: clip) { times.insert(time) }
                 }

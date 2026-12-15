@@ -97,7 +97,10 @@ final class TimelineClip: UIControl {
         title = item.name
         audioOnly = track.kind == .audio
         words = item.kind == .title ? clip.title?.text : nil
-        if words != nil { title = "Title" }
+        if let graphic = clip.graphic {
+            title = words?.isEmpty == true ? "Graphic" : graphic.name
+            if words?.isEmpty == true { words = graphic.name }
+        } else if words != nil { title = "Title" }
         hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(words ?? title), \(track.name)"

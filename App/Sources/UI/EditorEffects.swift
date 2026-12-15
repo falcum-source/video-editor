@@ -45,6 +45,10 @@ struct EditorEffects: View {
                         }
                         if controls {
                             if let title = clip.title {
+                                if let graphic = clip.graphic, !graphic.shapes.isEmpty {
+                                    GraphicControls(model: model, clip: clip, graphic: graphic)
+                                        .id(clip.id)
+                                }
                                 TitleStyleButton(model: model, clipID: clip.id, title: title)
                             }
                             clipControls(clip, item: item, track: track)
