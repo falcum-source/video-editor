@@ -210,7 +210,7 @@ struct EditorView: View {
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
             case .sequence:
-                sequence(docked: true, compact: false, arranged: true)
+                sequence(docked: true, compact: false)
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
@@ -273,7 +273,8 @@ struct EditorView: View {
 
     private func panelHeader(_ title: String, note: String, panel: Panel, arranged: Bool = false) -> some View {
         let pane: EditorPane = panel == .monitor ? .program : .sequence
-        let movable = !arranged || arrangement.usesOriginalHeader(pane)
+        // Sequence only uses this header in the docked layout. Program also appears on phones.
+        let movable = dockData.isEmpty || (panel == .monitor && !arranged) || arrangement.usesOriginalHeader(pane)
         return HStack(spacing: 4) {
             if movable {
                 WorkspaceTab(title: title, selected: true)
@@ -373,11 +374,11 @@ struct EditorView: View {
         .background(Studio.canvas)
     }
 
-    private func sequence(docked: Bool, compact: Bool, arranged: Bool = false) -> some View {
+    private func sequence(docked: Bool, compact: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if docked {
-                    panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence, arranged: arranged)
+                    panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
                 } else {
                     tabs(first: .timeline)
                 }
@@ -439,7 +440,7 @@ struct EditorView: View {
                 }
             }
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(cannotLeaveProject)
+                .disabled(cannotLeaveProject || model.isDragging)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
                 get: { docked ? dockEffects : splitEffects },
