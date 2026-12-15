@@ -29,7 +29,7 @@ struct EditorEffects: View {
                     }
                     if controls, model.selectedClipIsHDR {
                         Picker("HDR to SDR", selection: Binding(
-                            get: { clip.toneMapping },
+                            get: { clip.toneMapping ?? .automatic },
                             set: { model.setToneMapping($0, for: clip.id) }
                         )) {
                             ForEach(HDRToneMapping.allCases) { Text($0.title).tag($0) }
