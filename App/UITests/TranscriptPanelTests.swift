@@ -3,6 +3,36 @@ import XCTest
 
 final class TranscriptPanelTests: XCTestCase {
     @MainActor
+    func testSpeechPrivacyFollowsSourceAndAutoCaptionsWithoutListening() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo"])
+        let privacy = app.switches["transcript.onDeviceOnly"]
+        let guidance = app.staticTexts["transcript.privacy"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        let original = privacy.value as? String
+        if original == "0" { privacy.tap() }
+        let local = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'stays on this device'"),
+                                               object: guidance)
+        XCTAssertEqual(XCTWaiter.wait(for: [local], timeout: 5), .completed)
+        app.buttons["Transcript source"].tap()
+        app.buttons["Tone"].tap()
+        XCTAssertTrue(app.staticTexts["Choose a passage to insert"].waitForExistence(timeout: 5))
+        XCTAssertEqual(privacy.value as? String, "1")
+        XCTAssertTrue(app.buttons["Speech language"].exists)
+        capture(app, "On-device transcription choices")
+        privacy.tap()
+        let server = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'on its servers'"),
+                                                object: guidance)
+        XCTAssertEqual(XCTWaiter.wait(for: [server], timeout: 5), .completed)
+        app.buttons["Close"].firstMatch.tap()
+        app.buttons["Auto captions"].tap()
+        let shared = app.switches["captions.onDeviceOnly"]
+        XCTAssertTrue(shared.waitForExistence(timeout: 5))
+        XCTAssertEqual(shared.value as? String, "0")
+        if original == "1" { shared.tap() }
+    }
+
+    @MainActor
     func testTranscriptAndPauseSettingsBeforeSpeechAccess() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

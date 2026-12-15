@@ -49,8 +49,10 @@ extension NearbyLink {
             let hash = try await sendFile(urls[i], plan: plan, start: starts[i], progress: progress)
             results.append(.init(i: i, sha256: hash))
         }
-        try await send(.done(.init(transfer: id, files: results)))
+        try await beginFinalization()
         do {
+            // A write error cannot tell us whether the receiver already installed the batch.
+            try await send(.done(.init(transfer: id, files: results)))
             guard try await message() == .complete(.init(transfer: id)) else { throw TransferPlan.Failure.invalid }
         } catch {
             throw NearbyError.unconfirmed
@@ -147,6 +149,7 @@ extension NearbyLink {
         let documents = try folders?.documents ?? manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let folder = documents.appendingPathComponent("Received-" + UUID().uuidString)
         try Task.checkCancellation()
+        try await beginFinalization()
         try manager.moveItem(at: root, to: folder)
         // The entire verified batch is now visible in Files. A lost reply must not prompt a second copy.
         let files = offer.files.map { folder.appendingPathComponent($0.name) }

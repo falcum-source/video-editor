@@ -3,10 +3,10 @@ import XCTest
 
 final class AutoCaptionTests: XCTestCase {
     @MainActor
-    private func openDemoCaptions() -> XCUIApplication {
+    private func openDemoCaptions(_ arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
+        app.launchArguments = ["-demo"] + arguments
         app.launch()
         let captions = app.buttons["Auto captions"]
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
@@ -108,6 +108,45 @@ final class AutoCaptionTests: XCTestCase {
     }
 
     #if DEBUG
+    @MainActor
+    func testMicrophonesBeforeSpeechAccessAndSavedTranscriptLock() {
+        let app = openDemoCaptions(["-demoMicrophones"])
+        let microphones = app.buttons["captions.microphones"]
+        XCTAssertFalse(microphones.exists)
+        app.buttons["captions.source"].tap()
+        app.buttons["Detect speakers"].tap()
+        XCTAssertTrue(microphones.waitForExistence(timeout: 5))
+        XCTAssertEqual(microphones.value as? String, "Automatic")
+        XCTAssertGreaterThanOrEqual(microphones.frame.height, 44)
+        microphones.tap()
+        let guest = app.buttons["2 · Guest mic"]
+        XCTAssertTrue(guest.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "1 · Host mic")).count, 1)
+        capture("Speaker microphone selection", in: app)
+        guest.tap()
+        XCTAssertTrue(guest.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(microphones.value as? String, "1 selected")
+        microphones.tap()
+        let host = app.buttons["1 · Host mic"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        XCTAssertFalse(host.isEnabled)
+        app.buttons["Automatic"].tap()
+        XCTAssertTrue(host.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(microphones.value as? String, "Automatic")
+
+        app.terminate()
+        let saved = openDemoCaptions(["-demoMicrophones", "-demoSpeakers"])
+        saved.buttons["captions.source"].tap()
+        saved.buttons["Detect speakers"].tap()
+        let locked = saved.buttons["captions.microphones"]
+        XCTAssertTrue(locked.waitForExistence(timeout: 5))
+        XCTAssertEqual(locked.value as? String, "Saved")
+        XCTAssertFalse(saved.buttons["Spoken language"].exists)
+        locked.tap()
+        XCTAssertTrue(saved.descendants(matching: .any)["Saved · Automatic"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(saved.buttons["1 · Host mic"].exists)
+    }
+
     @MainActor
     func testGeneratingTheSameTranscriptTwiceKeepsTheOriginal() {
         continueAfterFailure = false
