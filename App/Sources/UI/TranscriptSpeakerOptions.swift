@@ -25,7 +25,7 @@ struct TranscriptSpeakerOptions {
             var names = Set<String>()
             var missing = ids
             for file in files.values where file.speakers.indices.contains(index) {
-                let name = file.speakers[index]
+                let name = file.speakers[index].trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty, name != placeholder else { continue }
                 names.insert(name)
                 missing.remove(file.mediaID)

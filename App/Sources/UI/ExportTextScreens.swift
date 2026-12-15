@@ -8,12 +8,14 @@ struct SubtitleExportScreen: View {
     @State private var trackID: UUID?
     @State private var format = SubtitleFormat.srt
     @State private var styled = false
+    @State private var speakerVoices = false
     @State private var file: SubtitleFile?
     @State private var failure: String?
 
     var body: some View {
         let tracks = model.subtitleTracks
         let track = tracks.first { $0.id == trackID } ?? tracks.first(where: \.isCaptions) ?? tracks.first
+        let canName = format == .webVTT && (track.map { model.hasSubtitleSpeakers(on: $0, range: range) } ?? false)
         Form {
             Section {
                 ExportTextRange(range: range)
@@ -29,16 +31,26 @@ struct SubtitleExportScreen: View {
                     if format != .plainText {
                         Toggle("Keep styling", isOn: $styled)
                     }
+                    if format == .webVTT {
+                        Toggle("Include speaker names", isOn: $speakerVoices)
+                            .disabled(!canName)
+                            .accessibilityHint(canName ? "Uses numbered labels for unnamed or conflicting speakers."
+                                               : "Assign a speaker to a caption in this range first.")
+                            .accessibilityIdentifier("subtitle.speakers")
+                    }
                 } else {
                     Text("Add captions or a title to the timeline to export subtitles.")
                         .foregroundStyle(.secondary)
                 }
             }
             if let track {
-                output(track: track.id, keepStyling: format != .plainText && styled)
+                output(track: track.id, keepStyling: format != .plainText && styled,
+                       includeNames: canName && speakerVoices)
             }
         }
         .environment(\.defaultMinListRowHeight, 44)
+        .onChange(of: track?.id) { _, _ in speakerVoices = false }
+        .onChange(of: format) { _, _ in speakerVoices = false }
         .navigationTitle("Subtitles")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $file) { item in SubtitleShareSheet(url: item.url) }
@@ -50,8 +62,9 @@ struct SubtitleExportScreen: View {
     }
 
     @ViewBuilder
-    private func output(track: UUID, keepStyling: Bool) -> some View {
-        let text = model.subtitleText(format: format, track: track, keepStyling: keepStyling, range: range)
+    private func output(track: UUID, keepStyling: Bool, includeNames: Bool) -> some View {
+        let text = model.subtitleText(format: format, track: track, keepStyling: keepStyling,
+                                      range: range, speakerVoices: includeNames)
         // WebVTT has a header even when there are no cues in the chosen range.
         if text.isEmpty || (format == .webVTT && !text.contains("-->")) {
             Text("No words on this track in the export range. Choose another track or change Include on the Export screen.")
@@ -61,7 +74,8 @@ struct SubtitleExportScreen: View {
                 Button {
                     do {
                         let url = try model.exportSubtitles(format: format, track: track,
-                                                            keepStyling: keepStyling, range: range)
+                                                            keepStyling: keepStyling, range: range,
+                                                            speakerVoices: includeNames)
                         file = SubtitleFile(url: url)
                     } catch { failure = error.localizedDescription }
                 } label: {
