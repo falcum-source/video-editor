@@ -1,0 +1,82 @@
+import EditorCore
+import Foundation
+
+enum KeyframeTrack {
+    case property(ClipProperty)
+    case parameter(Effect, EffectParameter)
+    case mask(Mask, MaskParameter)
+
+    func keys(in clip: Clip) -> [Keyframe] {
+        switch self {
+        case let .property(property): return clip.keyframes[property]
+        case let .mask(mask, parameter): return mask[parameter].keyframes
+        case let .parameter(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
+        }
+    }
+
+    func value(in clip: Clip, at time: Time) -> Double {
+        switch self {
+        case let .property(property): return clip.value(of: property, at: time)
+        case let .mask(mask, parameter): return mask.value(parameter, at: clip.sourceTime(at: time))
+        case let .parameter(effect, parameter):
+            return effect.value(parameter.key, at: clip.sourceTime(at: time))
+        }
+    }
+
+    // Called at playback rate. Inspect only the neighbours of the playhead in the sorted source keys.
+    func neighbours(in clip: Clip, at time: Time, project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
+        let keys = keys(in: clip)
+        let rate = project.settings.frameRate
+        let source = clip.sourceTime(at: time)
+        var low = 0, high = keys.count
+        while low < high {
+            let middle = (low + high) / 2
+            if keys[middle].time < source { low = middle + 1 } else { high = middle }
+        }
+        let current = [low - 1, low].first {
+            keys.indices.contains($0) && project.hasKeyframe([keys[$0]], of: clip, at: time)
+        }
+        func adjacent(from index: Int, by step: Int) -> Time? {
+            var i = index
+            while keys.indices.contains(i) {
+                guard let position = Self.position(keys[i], in: clip) else { i += step; continue }
+                let frame = rate.snap(position)
+                if frame != time { return frame }
+                i += step
+            }
+            return nil
+        }
+        return (adjacent(from: low - 1, by: -1), current.map { keys[$0] }, adjacent(from: low, by: 1))
+    }
+
+    // A trim can leave keys beyond the visible source interval. Keep them for interpolation,
+    // but never send the playhead to a different clip when stepping between visible keys.
+    static func position(_ key: Keyframe, in clip: Clip) -> Time? {
+        guard clip.speed > 0, key.time >= clip.sourceStart, key.time <= clip.sourceRange.end else { return nil }
+        return clip.start + (key.time - clip.sourceStart).scaled(by: 1 / clip.speed)
+    }
+
+    static func positions(in clip: Clip) -> Set<Time> {
+        var times = Set<Time>()
+        for property in ClipProperty.allCases {
+            for key in clip.keyframes[property] {
+                if let time = position(key, in: clip) { times.insert(time) }
+            }
+        }
+        for effect in clip.effects {
+            for parameter in effect.parameters.values {
+                for key in parameter.keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
+        }
+        for mask in clip.masks {
+            for parameter in MaskParameter.allCases {
+                for key in mask[parameter].keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
+        }
+        return times
+    }
+}

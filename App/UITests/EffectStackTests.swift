@@ -1,0 +1,44 @@
+import XCTest
+
+final class EffectStackTests: XCTestCase {
+    @MainActor
+    func testBrowseAndEditEffects() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                              object: app.buttons["editor.play"])
+        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
+            XCTFail("No playable demo project")
+            return
+        }
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        if !red.isSelected { red.tap() }
+        app.buttons["Effects"].tap()
+        let addBlur = app.buttons["effect.add.gaussianBlur"]
+        XCTAssertTrue(addBlur.waitForExistence(timeout: 3))
+        capture("Effects browser", in: app)
+        addBlur.tap()
+        let radius = app.sliders["effect.parameter.gaussianBlur.radius"]
+        XCTAssertTrue(radius.waitForExistence(timeout: 3))
+        let initialValue = radius.value as? String
+        radius.adjust(toNormalizedSliderPosition: 0.6)
+        XCTAssertNotEqual(radius.value as? String, initialValue)
+        capture("Applied effect and parameter", in: app)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(radius.value as? String, initialValue)
+        app.buttons["effect.remove.gaussianBlur"].tap()
+        XCTAssertFalse(radius.exists)
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(radius.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    private func capture(_ name: String, in app: XCUIApplication) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

@@ -6,22 +6,47 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
+    let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
     @State private var showExport = false
+    @State private var showTitle = false
 
     var body: some View {
+        GeometryReader { area in
+            ScrollView(.horizontal, showsIndicators: false) {
+                // Reserve a full touch target for each tool, including voice-over.
+                tools.frame(width: max(area.size.width, 8 * 44))
+            }
+        }
+        .sheet(isPresented: $showTitle) {
+            TitleInspector(model: model)
+        }
+    }
+
+    private var tools: some View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
                 Button("Files", systemImage: "folder") { showFiles = true }
+                Divider()
+                PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
+                               select: model.setDefaultFit)
             } label: {
                 tool("Media", "plus.rectangle.on.rectangle")
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
+
+            Button {
+                model.player.pause()
+                showTitle = true
+            } label: {
+                tool("Title", "textformat")
+            }
+            .accessibilityLabel("Add title")
 
             Button(action: model.splitAtPlayhead) { tool("Split", "scissors") }
                 .accessibilityLabel("Split at playhead")
@@ -48,6 +73,16 @@ struct EditorTools: View {
 
             Button {
                 model.player.pause()
+                openVoiceOver()
+            } label: {
+                tool("Voice", "mic.fill")
+            }
+            .accessibilityLabel("Voice-over")
+            .accessibilityHint("Opens recording controls at the playhead.")
+            .disabled(model.isImporting)
+
+            Button {
+                model.player.pause()
                 showExport = true
             } label: {
                 tool("Export", "square.and.arrow.up")
@@ -59,7 +94,7 @@ struct EditorTools: View {
         .tint(.primary)
         .disabled(!model.isOpen)
         .photosPicker(isPresented: $showPhotos, selection: $picked, selectionBehavior: .ordered,
-                      matching: .any(of: [.videos, .images]))
+                      matching: .any(of: [.videos, .images]), preferredItemEncoding: .current)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []

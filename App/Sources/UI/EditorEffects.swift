@@ -4,25 +4,67 @@ import SwiftUI
 struct EditorEffects: View {
     @ObservedObject var model: EditorModel
     let controls: Bool
+    let paired: Bool
     let revealControls: () -> Void
+    @State private var showColour = false
+    @State private var cut: TransitionCut?
     @State private var activeAdjustment: String?
+    @State private var editTitle = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                    effectPanels(clip, on: model.project.tracks[location.track])
                     let track = model.project.tracks[location.track]
-                    Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                    Text(clip.title?.text ?? model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
                         .font(.headline).lineLimit(1)
+                    if controls, clip.title != nil, !track.locked {
+                        Button {
+                            finishAdjustment()
+                            model.player.pause()
+                            editTitle = true
+                        } label: {
+                            Label("Edit title", systemImage: "textformat")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     if track.locked {
                         Text("Unlock the track to change this clip.")
                     } else if let item = model.project.mediaItem(clip.mediaID) {
+                        if !(paired && controls) && model.canHaveTransition(clip.id) {
+                            Button {
+                                model.player.pause()
+                                cut = TransitionCut(id: clip.id)
+                            } label: {
+                                Label("Incoming transition", systemImage: "arrow.left.arrow.right")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         if controls {
+                            if let title = clip.title {
+                                TitleStyleButton(model: model, clipID: clip.id, title: title)
+                            }
                             clipControls(clip, item: item, track: track)
                         } else if track.kind == .video {
-                            preset("Zoom in") { $0.transform.scale = 1.25 }
-                            preset("Turn right") { $0.transform.rotation = 90 }
-                            preset("Half opacity") { $0.opacity = 0.5 }
+                            Text("Colour presets").font(.headline)
+                            preset("Monochrome") { $0.color = ColorAdjustment(contrast: 1.12, saturation: 0) }
+                            preset("Vivid") { $0.color = ColorAdjustment(contrast: 1.12, saturation: 1.3) }
+                            preset("Golden hour") {
+                                $0.color = ColorAdjustment(exposure: 0.15, saturation: 1.1, temperature: 0.45)
+                            }
+                            preset("Cool dusk") {
+                                $0.color = ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4)
+                            }
+                            Divider()
+                            Button(action: revealControls) {
+                                Label("Motion", systemImage: "move.3d")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Open motion controls")
                         } else {
                             preset("Half volume") { $0.volume = 0.5 }
                             preset("Full volume") { $0.volume = 1 }
@@ -43,13 +85,45 @@ struct EditorEffects: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
         }
+        .sheet(item: $cut) { cut in
+            CutPicker(model: model, clipID: cut.id)
+        }
+        .onAppear { showColour = model.selectedClip?.color.isIdentity == false }
+        .onChange(of: model.selectedClip?.color) { _, value in
+            if value?.isIdentity == false { showColour = true }
+        }
         .onDisappear { finishAdjustment() }
         .onChange(of: controls) { _, _ in finishAdjustment() }
+        .sheet(isPresented: $editTitle) {
+            if let clip = model.selectedClip, let title = clip.title {
+                TitleInspector(model: model, clipID: clip.id, content: title)
+            }
+        }
     }
 
     @ViewBuilder
     private func clipControls(_ clip: Clip, item: MediaItem, track: Track) -> some View {
-        if item.kind != .image {
+        if track.kind == .video {
+            DisclosureGroup(isExpanded: $showColour) {
+                colourSlider("Exposure", \.exposure, -3...3)
+                colourSlider("Contrast", \.contrast, 0...2)
+                colourSlider("Saturation", \.saturation, 0...2)
+                colourSlider("Temperature", \.temperature, -1...1)
+                colourSlider("Tint", \.tint, -1...1)
+                Button {
+                    model.adjustSelection("Colour") { $0.color = .identity }
+                } label: {
+                    Text("Reset all colour").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(clip.color.isIdentity)
+            } label: {
+                Label("Colour", systemImage: "slider.horizontal.3")
+                    .font(.headline).frame(minHeight: 44)
+            }
+        }
+
+        if item.kind != .image && item.kind != .title {
             Menu {
                 ForEach([0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 12, 16, 20], id: \.self) { speed in
                     Button("\(speed.formatted())×") { model.setSpeed(speed) }
@@ -59,37 +133,133 @@ struct EditorEffects: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(item.kind == .title)
             .accessibilityLabel("Clip speed")
             .accessibilityValue("\(clip.speed.formatted()) times")
         }
 
         if track.kind == .video {
-            adjustment("Scale", \.transform.scale, 0.1...4, percent: true)
-            adjustment("Horizontal position", \.transform.x, -1...1, percent: true)
-            adjustment("Vertical position", \.transform.y, -1...1, percent: true)
-            adjustment("Rotation", \.transform.rotation, -180...180)
-            adjustment("Opacity", \.opacity, 0...1, percent: true)
-            preset("Reset picture settings") {
-                $0.transform = .identity
-                $0.opacity = 1
+            Text("Motion").font(.headline)
+            if item.kind == .video || item.kind == .image {
+                PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
             }
+            MotionPreviewLink(model: model, player: model.player, clip: clip)
+            adjustment("Scale", .scale, 0.01...4, percent: true)
+            adjustment("Horizontal position", .x, -1...1, percent: true)
+            adjustment("Vertical position", .y, -1...1, percent: true)
+            adjustment("Rotation", .rotation, -180...180)
+            adjustment("Opacity", .opacity, 0...1, percent: true)
+            Button {
+                model.player.pause()
+                if !clip.range.contains(model.player.time) { model.editorSeek(clip.start) }
+                ClipValues.apply([.scale: 1, .x: 0, .y: 0, .rotation: 0, .opacity: 1],
+                                 to: clip.id, at: model.player.time, name: "Reset motion", model: model)
+            } label: {
+                Text("Reset motion").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
         }
 
-        if item.hasAudio {
+        Divider()
+        fadeSlider(clip, incoming: true)
+        fadeSlider(clip, incoming: false)
+
+        if let sound = model.soundClip(of: clip.id), let location = model.project.locate(sound.id) {
+            let soundTrack = model.project.tracks[location.track]
             Divider()
+            if sound.id != clip.id {
+                Label("Audio · \(soundTrack.name)", systemImage: "link").font(.headline)
+                fadeSlider(sound, incoming: true).disabled(soundTrack.locked)
+                fadeSlider(sound, incoming: false).disabled(soundTrack.locked)
+            }
             Toggle("Mute clip", isOn: Binding(
-                get: { clip.muted },
-                set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
+                get: { sound.muted },
+                set: { muted in
+                    model.edit("Mute clip") { try $0.adjust(sound.id) { $0.muted = muted } }
+                }
             ))
             .frame(minHeight: 44)
-            adjustment("Volume", \.volume, 0...4, percent: true)
-                .disabled(clip.muted)
+            .disabled(soundTrack.locked)
+            adjustment("Volume", .volume, 0...4, percent: true)
+                .disabled(sound.muted || soundTrack.locked)
             if track.kind == .video {
                 action("Detach audio", id: clip.id, detach: true)
-                    .disabled(clip.muted)
+                    .disabled(soundTrack.locked || (clip.muted && sound.id == clip.id))
             }
         }
+        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
         action("Duplicate clip", id: clip.id, detach: false)
+    }
+
+    private func colourSlider(_ name: String, _ path: WritableKeyPath<ColorAdjustment, Double>,
+                              _ limits: ClosedRange<Double>) -> some View {
+        let normal = ColorAdjustment.identity[keyPath: path]
+        let value = Binding<Double>(
+            get: { model.selectedClip?.color[keyPath: path] ?? normal },
+            set: { value in model.adjustSelection("Colour") { $0.color[keyPath: path] = value } }
+        )
+        let reading = value.wrappedValue.formatted(.number.precision(.fractionLength(2)))
+        return VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text(name)
+                Spacer(minLength: 0)
+                Text(reading).foregroundStyle(Color.accentColor)
+                Button {
+                    value.wrappedValue = normal
+                } label: {
+                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Reset \(name)")
+                .disabled(value.wrappedValue == normal)
+            }
+            Slider(value: value, in: limits, step: 0.01) { editing in
+                if editing {
+                    activeAdjustment = "Colour"
+                    model.beginDrag()
+                } else {
+                    finishAdjustment()
+                }
+            }
+            .frame(minHeight: 44)
+            .accessibilityLabel(name)
+            .accessibilityValue(reading)
+        }
+    }
+
+    private func fadeSlider(_ clip: Clip, incoming: Bool) -> some View {
+        let rate = model.project.settings.frameRate
+        let name = model.selection == clip.id ? (incoming ? "Fade in" : "Fade out")
+                                              : (incoming ? "Audio fade in" : "Audio fade out")
+        let duration = incoming ? clip.fadeIn : clip.fadeOut
+        let available = clip.duration - (incoming ? clip.fadeOut : clip.fadeIn)
+        let frames = rate.frameIndex(at: available)
+        let value = Binding<Double>(
+            get: { Double(rate.frameIndex(at: duration)) },
+            set: { frame in
+                guard let id = model.selection, id == clip.id || model.soundClip(of: id)?.id == clip.id else { return }
+                let length = rate.time(ofFrame: Int64(frame))
+                model.edit("Fade") { project in
+                    try project.adjust(clip.id) {
+                        if incoming { $0.fadeIn = length } else { $0.fadeOut = length }
+                    }
+                }
+            }
+        )
+        return VStack(spacing: 0) {
+            LabeledContent(name, value: rate.timecode(duration))
+            Slider(value: value, in: 0...Double(max(1, frames)), step: 1) { editing in
+                if editing {
+                    activeAdjustment = "Fade"
+                    model.beginDrag()
+                } else {
+                    finishAdjustment()
+                }
+            }
+            .disabled(frames == 0)
+            .frame(minHeight: 44)
+            .accessibilityLabel(name)
+            .accessibilityValue(rate.timecode(duration))
+        }
     }
 
     private func action(_ name: String, id: UUID, detach: Bool) -> some View {
@@ -126,25 +296,33 @@ struct EditorEffects: View {
         .buttonStyle(.bordered)
     }
 
-    private func adjustment(_ name: String, _ path: WritableKeyPath<Clip, Double>,
+    @ViewBuilder
+    private func adjustment(_ name: String, _ property: ClipProperty,
                             _ limits: ClosedRange<Double>, percent: Bool = false) -> some View {
-        let binding = Binding<Double>(
-            get: { model.selectedClip?[keyPath: path] ?? limits.lowerBound },
-            set: { value in model.adjustSelection(name) { $0[keyPath: path] = value } }
-        )
-        let value = (binding.wrappedValue * (percent ? 100 : 1)).formatted(.number.precision(.fractionLength(0)))
-        return VStack(spacing: 0) {
-            LabeledContent(name, value: "\(value)\(percent ? "%" : "°")")
-            Slider(value: binding, in: limits, step: percent ? 0.01 : 1) { editing in
+        if let selection = model.selectedClip,
+           let clip = property == .volume ? model.soundClip(of: selection.id) : selection {
+            ClipAdjustment(model: model, player: model.player, clip: clip, property: property,
+                           name: name, limits: limits, percent: percent) { editing in
                 if editing {
+                    model.player.pause()
                     activeAdjustment = name
                     model.beginDrag()
                 } else {
                     finishAdjustment()
                 }
             }
-            .frame(minHeight: 44)
-            .accessibilityLabel(name)
+        }
+    }
+
+    @ViewBuilder
+    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+        if !track.locked, track.kind == .video {
+            if controls {
+                EffectStack(model: model, clip: clip)
+                MaskControls(model: model, clip: clip)
+            } else {
+                EffectBrowser(model: model, clip: clip, revealControls: revealControls)
+            }
         }
     }
 }
