@@ -7,10 +7,11 @@ extension EditorModel {
     /// Attaches a file to an imported project's media item: copies it in, then points every clip that uses the item
     /// at it, as one undo step. Returns notes for the user (clips shortened or removed because the file is shorter
     /// or of another kind); nil, with `message` set, if the file couldn't be used. A security-scoped URL (Files app)
-    /// is handled here.
+    /// is handled here. Without a reviewer, files that would shorten or remove clips are skipped.
     @MainActor
-    func relink(mediaID: UUID, to url: URL) async -> [String]? {
-        guard let wanted = project.mediaItem(mediaID) else { return nil }
+    func relink(mediaID: UUID, to url: URL,
+                confirmChanges: (@MainActor ([String]) async -> Bool)? = nil) async -> [String]? {
+        guard let wanted = rootProject.mediaItem(mediaID), wanted.hasFile, !isGone else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let copied: MediaItem
@@ -20,25 +21,108 @@ extension EditorModel {
             message = "Couldn't use \(url.lastPathComponent): \(error.localizedDescription)"
             return nil
         }
+        var kept = false
+        defer { if !kept { try? FileManager.default.removeItem(at: library.url(copied)) } }
+        guard wanted.fileName.isEmpty || copied.kind == wanted.kind else {
+            message = "Choose the same type of media as \(wanted.name)."
+            return nil
+        }
         // EDL times are the source's own timecode: the file's start timecode says where its first frame is.
         var start: Time?
-        if wanted.fileName.isEmpty, EditorModel.usesTimecode(mediaID, in: project) {
+        if wanted.fileName.isEmpty, EditorModel.usesTimecode(mediaID, in: rootProject) {
             start = await EditorModel.startTimecode(of: library.url(copied)) ?? .zero
         }
-        // Opened under the imported item's id before the edit, so the timeline built after it already has the file.
-        var opened = copied
-        opened.id = mediaID
-        await library.open([opened])
-        var notes: [String] = []
-        let done = edit("Relink \(wanted.name)") { project in
-            notes = try project.relink(mediaID, to: copied, timecodeStart: start)
-        }
-        guard done else {
-            try? FileManager.default.removeItem(at: library.url(copied))
+        let before = rootProject
+        guard before.mediaItem(mediaID) == wanted else { return nil }
+        let proposal: Project
+        var notes: [String]
+        do {
+            (proposal, notes) = try await Self.relinkProposal(before, mediaID: mediaID, file: copied, start: start)
+        } catch {
             message = "\(url.lastPathComponent) can't be used for \(wanted.name)."
             return nil
         }
+        let transcript = transcripts.transcript(mediaID)
+        if transcript != nil {
+            notes.append("The previous transcript will be saved in the project’s Previous Transcripts folder. Transcribe the new file to use its words.")
+        }
+        if !notes.isEmpty {
+            guard let confirmChanges else {
+                message = "Locate \(wanted.name) manually to review changes to its clips."
+                return nil
+            }
+            guard await confirmChanges(notes) else { return nil }
+            snapshotBefore("Relink media")
+        }
+        var opened = copied
+        opened.id = mediaID
+        await library.open([opened])
+        guard !isGone, !Task.isCancelled, rootProject == before, transcripts.transcript(mediaID) == transcript else {
+            message = "The project changed. Choose the file again."
+            return nil
+        }
+        do {
+            try invalidateRelinkAnalysis(mediaID)
+        } catch {
+            message = "Couldn’t update the saved analysis for \(wanted.name). Reopen the project and try again."
+            return nil
+        }
+        kept = editProject("Relink \(wanted.name)") { $0 = proposal }
         return notes
+    }
+
+    /// Waveforms and proxies include the copied filename in their keys. The following caches
+    /// retain a media ID across replacements and need explicit invalidation.
+    @MainActor
+    private func invalidateRelinkAnalysis(_ id: UUID) throws {
+        let folder = analysisFolder
+        for name in [HighlightLibrary.fileName(id), SceneLibrary.fileName(id)] {
+            do {
+                let file = folder.appendingPathComponent(name)
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                try FileManager.default.removeItem(at: file)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { }
+        }
+        HighlightLibrary.shared.forget(id)
+        SceneLibrary.shared.forget(id)
+        analysisAudio.forget(id)
+        thumbnails.removeAll()
+        try transcripts.archiveForRelink(id)
+    }
+
+    /// The Core edit updates one timeline at a time. Review every use before committing any of them.
+    static func relinkProposal(_ before: Project, mediaID: UUID, file: MediaItem,
+                               start: Time?) async throws -> (Project, [String]) {
+        var proposal = before
+        var notes = try proposal.relink(mediaID, to: file, timecodeStart: start)
+        for sequence in before.nested where sequence.tracks.contains(where: { track in
+            track.clips.contains { $0.mediaID == mediaID }
+        }) {
+            guard var view = proposal.focused(on: sequence.id) else { throw NestError.noSuchSequence }
+            let changes = try view.relink(mediaID, to: file, timecodeStart: start)
+            notes += changes.map { sequence.name + " — " + $0 }
+            proposal.absorb(view)
+        }
+        guard proposal.problems().isEmpty else { throw EditError.outOfRange }
+        return (proposal, notes)
+    }
+
+    /// Check the project's copies only when the user requests relinking. Keep the saved filenames
+    /// until an actual replacement succeeds so returning the folder to its old location still works.
+    @MainActor
+    func missingMediaFiles() async -> [MediaItem] {
+        let media = rootProject.media
+        let folder = library.folder
+        return await Task.detached(priority: .userInitiated) {
+            media.filter { item in
+                guard item.hasFile else { return false }
+                if item.fileName.isEmpty { return true }
+                let url = folder.appendingPathComponent(item.fileName)
+                return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true
+            }
+        }.value
     }
 
     /// The imported project's media that has no file yet.

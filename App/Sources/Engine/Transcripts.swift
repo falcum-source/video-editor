@@ -102,6 +102,16 @@ final class TranscriptStore: ObservableObject {
         all.merge(changes) { _, detected in detected }
     }
 
+    /// Relinking keeps a corrected transcript outside the active set and outside future archives.
+    func archiveForRelink(_ id: UUID) throws {
+        guard try checkedOriginal(id) != nil else { return }
+        let backups = folder.deletingLastPathComponent().appendingPathComponent("Previous Transcripts")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let backup = backups.appendingPathComponent("\(id.uuidString)-\(UUID().uuidString).json")
+        try FileManager.default.moveItem(at: file(id), to: backup)
+        all[id] = nil
+    }
+
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         all[mediaID] = nil
