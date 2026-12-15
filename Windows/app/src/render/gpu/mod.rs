@@ -351,7 +351,8 @@ impl GpuRenderer {
     fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
-        if needs_cpu(&look.effects) {
+        // An HDR file's picture is read again on the processor (render/hdr.rs), with the rest of the look.
+        if needs_cpu(&look.effects) || look.hdr.is_some() {
             let mut img = match &l.source {
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>

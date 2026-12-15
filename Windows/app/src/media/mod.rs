@@ -55,6 +55,20 @@ pub struct Probe {
     pub height: i64,
     pub frame_rate: Option<FrameRate>,
     pub has_audio: bool,
+    /// A video's colour, as its file says (HDR: PQ or HLG); None when it says nothing or isn't a video.
+    pub color: Option<editor_core::hdr::MediaColorInfo>,
+}
+
+impl Probe {
+    /// The project's media item for the file, kept as `file_name`, shown as `name`.
+    pub fn media_item(&self, name: String, file_name: String) -> editor_core::MediaItem {
+        let mut item = editor_core::MediaItem {
+            id: editor_core::Id::new(), name, kind: self.kind, file_name, duration: self.duration, width: self.width,
+            height: self.height, frame_rate: self.frame_rate, has_audio: self.has_audio, extra: Default::default(),
+        };
+        if self.color.is_some_and(|c| c.is_hdr()) { editor_core::hdr::set_media_color(&mut item, self.color); }
+        item
+    }
 }
 
 /// Reads what a file is. Slow (it opens the file): call it on a background thread.

@@ -500,6 +500,8 @@ pub struct ClipLook {
     /// Whether the title has word timing (`words`) as many as its words; typewriter without it types over the
     /// in-time. Only the count is kept.
     pub title_word_count: usize,
+    /// For a clip of an HDR file: how its picture is read (render/hdr.rs). Set by `with_hdr`; `read` leaves it out.
+    pub hdr: Option<super::hdr::HdrSource>,
 }
 
 impl ClipLook {
@@ -512,7 +514,13 @@ impl ClipLook {
             masks: clip.masks.iter().filter_map(Mask::read).collect(),
             title_animation: TitleAnimation::read(clip.title.as_ref()),
             title_word_count: clip.title.as_ref().and_then(|t| t.get("words")).and_then(Value::as_array).map_or(0, Vec::len),
+            hdr: None,
         }
+    }
+
+    /// `read`, with the clip's HDR picture brought into a project or export drawn in `output`.
+    pub fn read_for(project: &editor_core::Project, clip: &Clip, output: editor_core::hdr::ProjectDynamicRange) -> ClipLook {
+        ClipLook { hdr: super::hdr::HdrSource::for_clip(project, clip, output), ..ClipLook::read(clip) }
     }
 
     /// The first switched-on motion blur's shutter angle (degrees) at a source time; 0 for none.
