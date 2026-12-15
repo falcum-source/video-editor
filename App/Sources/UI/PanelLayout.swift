@@ -2,7 +2,7 @@ import Foundation
 
 /// The preview uses the same rectangles as the workspace after a move. Hit testing
 /// stays on the original rectangles so the target doesn't jump under a finger.
-struct PanelLayout {
+struct PanelLayout: Equatable {
     let size: CGSize
     let rowFraction: CGFloat
     let sideFraction: CGFloat
@@ -87,42 +87,62 @@ struct PanelLayout {
         var divider: CGRect?
     }
 
-    func landing(_ pane: EditorPane, at point: CGPoint, in initial: PanelArrangement,
-                 standardWidth: CGFloat?) -> Landing? {
-        guard CGRect(origin: .zero, size: size).contains(point), initial.dock(of: pane) != nil else { return nil }
-        var next = initial
-        if floatTarget.contains(point) {
-            next.float(pane)
-            return Landing(label: "Float " + pane.rawValue, frame: next.frame(for: pane, in: size), result: next)
+    // A drag only changes the pointer position. Resolve all candidate layouts once,
+    // with the same priority order for the preview and the final drop.
+    struct DropMap {
+        let bounds: CGRect
+        let insertions: [Landing]
+        fileprivate var regions: [(area: CGRect, drop: Landing?)] = []
+
+        func landing(at point: CGPoint) -> Landing? {
+            guard bounds.contains(point) else { return nil }
+            return regions.first { $0.area.contains(point) }?.drop
         }
-        guard !initial.windows.contains(where: { initial.frame(for: $0, in: size).contains(point) }) else { return nil }
+    }
+
+    func dropMap(_ pane: EditorPane, in initial: PanelArrangement, standardWidth: CGFloat?) -> DropMap {
+        let bounds = CGRect(origin: .zero, size: size)
+        guard let source = initial.dock(of: pane) else { return DropMap(bounds: bounds, insertions: []) }
         let rects = frames(initial, standardWidth: standardWidth)
-        for candidate in insertions(pane, in: initial, standardWidth: standardWidth) {
+        var map = DropMap(bounds: bounds, insertions: insertions(pane, in: initial, standardWidth: standardWidth))
+        var floating = initial
+        floating.float(pane)
+        map.regions.append((floatTarget, Landing(label: "Float " + pane.rawValue,
+                                                frame: floating.frame(for: pane, in: size), result: floating)))
+        for window in initial.windows {
+            map.regions.append((initial.frame(for: window, in: size), nil))
+        }
+        for candidate in map.insertions {
             guard let line = candidate.divider else { continue }
-            let vertical = line.width == 4
-            if vertical {
-                if line.insetBy(dx: -22, dy: 0).contains(point) { return candidate }
+            if line.width == 4 {
+                map.regions.append((line.insetBy(dx: -22, dy: 0), candidate))
             } else {
                 // Reach into the preceding panel, leaving the full lower tab bar for grouping.
                 let nextHeader = rects.values.map(\.minY).filter { $0 >= line.minY }.min()
                 let end: CGFloat = line.minY == 0 ? 16 : (nextHeader ?? size.height)
-                if point.y >= end - 44 && point.y < end { return candidate }
+                map.regions.append((CGRect(x: 0, y: end - 44, width: size.width, height: 44), candidate))
             }
         }
-        for (dock, rect) in rects where rect.contains(point) {
-            guard initial.dock(of: pane) != dock, let other = initial.active(dock) else { return nil }
-            let swap = point.y >= rect.minY + 44
-            // A divider right beside a single-panel column would insert it back
-            // in the same place. Keep that drop neutral on both sides of the gap.
-            if swap, initial.columns.contains(dock), let source = initial.dock(of: pane),
-               initial.columns.contains(source), initial.groups[source] == [pane], let from = rects[source],
-               point.x > from.minX - 24, point.x < from.maxX + 27 { return nil }
-            next.move(pane, to: dock, swap: swap)
-            guard let frame = frames(next)[dock] else { return nil }
-            return Landing(label: (swap ? "Swap with " : "Group with ") + other.rawValue,
-                           frame: frame, result: next)
+        let columns = initial.columns
+        for (dock, rect) in rects where dock != source {
+            guard let other = initial.active(dock) else { continue }
+            let (header, body) = rect.divided(atDistance: 44, from: .minYEdge)
+            // Dropping near a single-panel column's original divider is a no-op.
+            if columns.contains(dock), columns.contains(source), initial.groups[source] == [pane],
+               let from = rects[source] {
+                let left = (from.minX - 24).nextUp
+                let neutral = CGRect(x: left, y: body.minY, width: from.maxX + 27 - left, height: body.height)
+                map.regions.append((neutral.intersection(body), nil))
+            }
+            for (area, swap) in [(header, false), (body, true)] where !area.isEmpty {
+                var next = initial
+                next.move(pane, to: dock, swap: swap)
+                guard let frame = frames(next)[dock] else { continue }
+                let label = (swap ? "Swap with " : "Group with ") + other.rawValue
+                map.regions.append((area, Landing(label: label, frame: frame, result: next)))
+            }
         }
-        return nil
+        return map
     }
 
     // The menu and the drag guides offer the same set of meaningful splits.

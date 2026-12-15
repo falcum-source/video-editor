@@ -3,7 +3,14 @@ import SwiftUI
 // Only the overlay observes pointer updates. The player, timeline and saved layout
 // stay untouched until a valid drop.
 private final class PanelPointer: ObservableObject {
-    @Published var drag: (pane: EditorPane, point: CGPoint)?
+    struct Drag {
+        let id: UUID
+        let pane: EditorPane
+        let map: PanelLayout.DropMap
+        var point: CGPoint
+    }
+
+    @Published var drag: Drag?
 }
 
 private struct PanelDragContext {
@@ -13,8 +20,9 @@ private struct PanelDragContext {
     let standardWidth: CGFloat?
     let commit: (PanelArrangement) -> Void
 
-    func landing(_ pane: EditorPane, at point: CGPoint) -> PanelLayout.Landing? {
-        layout.landing(pane, at: point, in: initial, standardWidth: standardWidth)
+    func begin(_ pane: EditorPane, at point: CGPoint, id: UUID) {
+        let map = layout.dropMap(pane, in: initial, standardWidth: standardWidth)
+        pointer.drag = PanelPointer.Drag(id: id, pane: pane, map: map, point: point)
     }
 }
 
@@ -50,7 +58,9 @@ struct PanelDragSurface: ViewModifier {
                 }
             }
             .coordinateSpace(name: "panelWorkspace")
-            .onChange(of: layout.size) { _, _ in pointer.drag = nil }
+            .onChange(of: layout) { _, _ in pointer.drag = nil }
+            .onChange(of: standardWidth) { _, _ in pointer.drag = nil }
+            .onChange(of: initial) { _, _ in pointer.drag = nil }
             .onChange(of: enabled) { _, _ in pointer.drag = nil }
     }
 }
@@ -61,6 +71,7 @@ struct PanelTabDrag: ViewModifier {
     @Environment(\.panelDrag) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var moving = false
+    @State private var tracking: UUID?
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -70,26 +81,40 @@ struct PanelTabDrag: ViewModifier {
                     .updating($moving) { _, active, _ in active = true }
                     .onChanged { value in
                         let pointer = context.pointer
-                        guard pointer.drag == nil || pointer.drag?.pane == pane else { return }
-                        pointer.drag = (pane, value.location)
+                        if let tracking {
+                            // A second grip or a cancelled drag cannot take over a new preview.
+                            if pointer.drag?.id == tracking { pointer.drag?.point = value.location }
+                        } else {
+                            let id = UUID()
+                            tracking = id
+                            guard pointer.drag == nil else { return }
+                            context.begin(pane, at: value.location, id: id)
+                        }
                     }
                     .onEnded { value in
-                        guard context.pointer.drag?.pane == pane else { return }
-                        context.pointer.drag = nil
-                        if let drop = context.landing(pane, at: value.location) {
+                        guard let drag = finish(context.pointer) else { return }
+                        if let drop = drag.map.landing(at: value.location) {
                             withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                                 context.commit(drop.result)
                             }
                         }
                     })
                 .onChange(of: moving) { _, active in
-                    if !active && context.pointer.drag?.pane == pane { context.pointer.drag = nil }
+                    if !active { _ = finish(context.pointer) }
                 }
+                .onDisappear { _ = finish(context.pointer) }
         } else if context == nil, let fallback {
             content.draggable(fallback)
         } else {
             content
         }
+    }
+
+    private func finish(_ pointer: PanelPointer) -> PanelPointer.Drag? {
+        defer { tracking = nil }
+        guard let drag = pointer.drag, drag.id == tracking else { return nil }
+        pointer.drag = nil
+        return drag
     }
 }
 
@@ -103,11 +128,10 @@ private struct PanelGuide: View {
             let layout = context.layout
             let target = layout.floatTarget
             let floating = target.contains(drag.point)
-            let landing = context.landing(drag.pane, at: drag.point)
-            let tint = floating ? Color.mint : Color.accentColor
+            let landing = drag.map.landing(at: drag.point)
+            let tint = floating ? Color.mint : Color(red: 0.49, green: 0.75, blue: 1)
             ZStack(alignment: .topLeading) {
-                let plans = layout.insertions(drag.pane, in: context.initial, standardWidth: context.standardWidth)
-                ForEach(plans, id: \.label) { plan in
+                ForEach(drag.map.insertions, id: \.label) { plan in
                     if let line = plan.divider {
                         Rectangle().fill(Color.accentColor.opacity(0.45))
                             .frame(width: line.width, height: line.height)
@@ -122,16 +146,16 @@ private struct PanelGuide: View {
                             .position(x: line.midX, y: line.midY)
                     }
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(tint.opacity(0.20))
+                        .fill(tint.opacity(0.16))
                         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(tint, lineWidth: 2) }
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: rect)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: rect)
                 }
                 Label("Float", systemImage: "rectangle.on.rectangle")
                     .frame(width: target.width, height: target.height)
-                    .background(floating ? Color.mint : Color(white: 0.14), in: Capsule())
-                    .overlay { Capsule().strokeBorder(Color.mint) }
+                    .background(floating ? Color.mint : Color(red: 0.12, green: 0.14, blue: 0.18), in: .rect(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.mint) }
                     .foregroundStyle(floating ? Color.black : Color.white)
                     .position(x: target.midX, y: target.midY)
                 VStack(spacing: 3) {
@@ -141,14 +165,15 @@ private struct PanelGuide: View {
                         .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
                 }
                 .frame(width: 200, height: 54)
-                .background(Color(white: 0.09), in: .rect(cornerRadius: 7))
+                .background(Color(red: 0.106, green: 0.118, blue: 0.149), in: .rect(cornerRadius: 7))
                 .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(tint) }
-                .position(x: min(max(drag.point.x, 106), layout.size.width - 106),
-                          y: drag.point.y < 90 ? drag.point.y + 62 : drag.point.y - 62)
+                .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
+                .offset(y: drag.point.y < 90 ? 62 : -62)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: drag.point.y < 90)
+                .position(x: min(max(drag.point.x, 106), layout.size.width - 106), y: drag.point.y)
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
             .frame(width: layout.size.width, height: layout.size.height)
         }
     }
