@@ -59,6 +59,7 @@ private struct MotionAnalysisPanel: View {
     @State private var job: Task<Void, Never>?
     @State private var jobID: UUID?
     @State private var failure: String?
+    @State private var review: MediaItem?
 
     init(model: EditorModel, clip: Clip, video: Bool) {
         self.model = model
@@ -93,6 +94,14 @@ private struct MotionAnalysisPanel: View {
     }
 
     var body: some View {
+        if let review {
+            ShotReview(model: model, item: review, progress: progress)
+        } else {
+            tools
+        }
+    }
+
+    private var tools: some View {
         ClipToolPanel(title: "Motion analysis", action: "Apply", enabled: canApply,
                       height: action == .attach ? 462 : 370, anchored: true, apply: run) {
             if job != nil {
@@ -114,6 +123,14 @@ private struct MotionAnalysisPanel: View {
                     Text("Fills the project frame and follows the subject. Replaces position keyframes and motion paths.")
                     slider("Smoothness", $reframe, 0...100, zoom: false)
                 case .attach: attachment
+                }
+                if video, let item = model.project.mediaItem(clip.mediaID) {
+                    Button { review = item } label: {
+                        Label("Review source shots", systemImage: "film.stack")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(StudioButton())
+                    .disabled(progress.isRunning)
                 }
                 if progress.isRunning { Text("Another analysis is running.").foregroundStyle(Studio.gold) }
                 if let failure { Text(failure).foregroundStyle(Studio.gold) }
