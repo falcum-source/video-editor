@@ -182,21 +182,53 @@ enum SlowMotion {
         return out?.cropped(to: extent)
     }
 
+    /// The small copies Vision reads, from pools by size: optical-flow slow motion makes two of them every frame,
+    /// and a new IOSurface-backed buffer each time is slow to make and to free.
+    private static let pools = PixelBufferPools()
+    private static let shrinkSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     private static func shrink(_ picture: CIImage, width: Int, height: Int, context: CIContext) -> CVPixelBuffer? {
-        let attributes: [String: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        var buffer: CVPixelBuffer?
-        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary,
-                                  &buffer) == kCVReturnSuccess, let buffer else { return nil }
+        guard let buffer = pools.buffer(width: width, height: height) else { return nil }
         let extent = picture.extent
         let fitted = picture.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
             .concatenating(CGAffineTransform(scaleX: CGFloat(width) / extent.width, y: CGFloat(height) / extent.height)),
                                          highQualityDownsample: true)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        context.render(fitted.cropped(to: bounds), to: buffer, bounds: bounds,
-                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
+        context.render(fitted.cropped(to: bounds), to: buffer, bounds: bounds, colorSpace: shrinkSpace)
+        return buffer
+    }
+}
+
+/// BGRA pixel buffers (Metal and IOSurface backed) from one pool per size, safe from several threads. Only a few
+/// sizes are kept: a new size beyond that starts again.
+final class PixelBufferPools: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pools: [Int: CVPixelBufferPool] = [:]
+    private let limit: Int
+
+    init(limit: Int = 4) { self.limit = limit }
+
+    func buffer(width: Int, height: Int) -> CVPixelBuffer? {
+        guard width > 0, height > 0 else { return nil }
+        let pool: CVPixelBufferPool? = lock.withLock {
+            let key = width << 32 | height
+            if let made = pools[key] { return made }
+            if pools.count >= limit { pools.removeAll() }
+            let attributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            var made: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &made)
+            pools[key] = made
+            return made
+        }
+        guard let pool else { return nil }
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess else { return nil }
         return buffer
     }
 }
