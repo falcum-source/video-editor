@@ -316,12 +316,16 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public internal(set) var focusedSequence: UUID? = nil
     /// The mix's master fader, after every track (Mixer.swift).
     public var masterVolume: Double = 1
+    /// The Project panel's bins, labels, ratings, notes, subclips and smart bins; read and change it as `panel`
+    /// (Bins.swift). nil, and not saved, while there is none: older files open with all media at the top.
+    var panelStore: ProjectPanel? = nil
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
         case inPoint, outPoint, sourceMarks
         case nested
         case masterVolume
+        case panelStore = "panel"
     }
 
     public init(from decoder: Decoder) throws {
@@ -338,6 +342,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
         nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
         masterVolume = try c.decodeIfPresent(Double.self, forKey: .masterVolume) ?? 1
+        panelStore = try c.decodeIfPresent(ProjectPanel.self, forKey: .panelStore)
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {
