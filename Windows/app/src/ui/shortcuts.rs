@@ -15,7 +15,7 @@ pub enum Action {
     // File
     NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
     // Edit
-    Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
+    Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect,
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
     AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
@@ -39,10 +39,10 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 83] = {
+    pub const ALL: [Action; 84] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
+         Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
@@ -63,7 +63,7 @@ impl Action {
             NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
-            RippleDelete => "Ripple delete", Deselect => "Deselect all",
+            RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
             RippleTrimNext => "Ripple trim next edit to playhead", Speed => "Speed / duration…", DetachAudio => "Detach audio",
             Unlink => "Unlink", Duplicate => "Duplicate", AddTransition => "Apply video transition",
@@ -95,7 +95,7 @@ impl Action {
         use Action::*;
         match self {
             NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit => "File",
-            Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | Deselect => "Edit",
+            Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
             | CreateMulticam => "Clip",
@@ -211,6 +211,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Delete, NONE, Key::Backspace),
     k(Action::RippleDelete, SHIFT, Key::Delete),
     k(Action::RippleDelete, SHIFT, Key::Backspace),
+    k(Action::SelectAll, CTRL, Key::A),
     k(Action::Deselect, CTRL_SHIFT, Key::A),
     k(Action::Split, CTRL, Key::K),
     k(Action::SplitAll, CTRL_SHIFT, Key::K),

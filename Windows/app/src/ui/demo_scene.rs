@@ -2,7 +2,7 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view) and "nested" (a compound clip opened). "value-graph" is
+//! "multicam" (a multicam clip in the multi-camera view), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
 
@@ -86,6 +86,11 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "title" => {
             editor.selection = title;
             if let Some(clip) = editor.project().clip(title.unwrap_or_default()).map(|c| c.start) { editor.seek(clip + secs(1.0)); }
+        }
+        "multi-select" => {
+            // The first video clip is the primary one; three more on other tracks are selected with it.
+            let ids: Vec<Id> = editor.project().tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+            super::multi_select::select(editor, ids.into_iter().step_by(2).collect());
         }
         "mixer" => scene.mixer = true,
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
