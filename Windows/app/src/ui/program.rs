@@ -137,7 +137,7 @@ fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
             out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
-                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![] }, card: Some(card.clone()) },
+                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![], deep: None }, card: Some(card.clone()) },
                 None => Pic { picture: to_picture(f), card: None },
             }));
         }
@@ -153,7 +153,7 @@ pub fn to_picture(f: &Frame) -> Picture {
         let m = |c: u8| if a == 255 { c } else { ((c as u32 * a + 127) / 255) as u8 };
         *d = [m(s[2]), m(s[1]), m(s[0]), s[3]];
     }
-    Picture { width: f.width, height: f.height, bgra }
+    Picture { width: f.width, height: f.height, bgra, deep: None }
 }
 
 /// The nearest picture there is of a file to a media time.

@@ -214,18 +214,38 @@ struct MfVideo {
     has_frame: bool,
     ended: bool,
     picture: Picture,
+    /// An HDR file read as P010, 10 bits (export/p010.rs); otherwise 8-bit BGRA.
+    p010: bool,
+}
+
+/// Whether a file's video is HDR (PQ or HLG), from its native type's transfer function.
+fn is_hdr_video(path: &Path) -> bool {
+    let Ok(reader) = open_native(path) else { return false };
+    unsafe {
+        reader.GetNativeMediaType(VIDEO_STREAM, 0).and_then(|t| t.GetUINT32(&MF_MT_TRANSFER_FUNCTION)).is_ok_and(|t| {
+            let t = MFVideoTransferFunction(t as i32);
+            t == MFVideoTransFunc_2084 || t == MFVideoTransFunc_HLG
+        })
+    }
+}
+
+fn open_native(path: &Path) -> windows::core::Result<IMFSourceReader> {
+    unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path), None) }
 }
 
 impl MfVideo {
     fn open(path: &Path, from: Time) -> windows::core::Result<MfVideo> {
-        let reader = open_reader(path, VIDEO_STREAM, &MFVideoFormat_RGB32, true)?;
+        // HDR files in 10 bits, so PQ's steps stay fine; if the reader can't give P010, as BGRA like the rest.
+        let deep = if is_hdr_video(path) { open_reader(path, VIDEO_STREAM, &MFVideoFormat_P010, true).ok() } else { None };
+        let p010 = deep.is_some();
+        let reader = match deep { Some(r) => r, None => open_reader(path, VIDEO_STREAM, &MFVideoFormat_RGB32, true)? };
         // Degrees the stored frames must be turned clockwise to stand upright.
         let degrees = unsafe { reader.GetNativeMediaType(VIDEO_STREAM, 0).and_then(|t| t.GetUINT32(&MF_MT_VIDEO_ROTATION)) }.unwrap_or(0);
         let format = video_format(&reader)?;
         seek(&reader, plan::to_100ns(from))?;
         Ok(MfVideo {
             reader, format, orientation: picture::quarter_turns(degrees / 90), next: None, pending: None,
-            has_frame: false, ended: false, picture: Picture::new(0, 0),
+            has_frame: false, ended: false, picture: Picture::new(0, 0), p010,
         })
     }
 
@@ -248,8 +268,54 @@ impl MfVideo {
         }
     }
 
+    /// Copies a decoded P010 frame out, upright and cropped, as 16-bit RGBA with its 8-bit copy. False if its
+    /// buffer can't be read.
+    fn copy_out_p010(&mut self, sample: &IMFSample) -> bool {
+        let f = self.format;
+        let (cx, cy, cw, ch) = f.crop;
+        if f.width == 0 || f.height < 2 || cw == 0 || ch == 0 { return false; }
+        unsafe {
+            let Ok(buffer) = sample.ConvertToContiguousBuffer() else { return false };
+            let row_bytes = f.width * 2;
+            // The brightness plane's first row and the distance between rows; the colour plane follows the
+            // brightness plane's `height` rows.
+            let (mut scan0, mut pitch, mut length) = (std::ptr::null_mut::<u8>(), 0i32, 0usize);
+            let two_d = buffer.cast::<IMF2DBuffer>().ok();
+            let locked = match &two_d {
+                Some(b2) => b2.Lock2D(&mut scan0, &mut pitch).is_ok().then(|| { length = usize::MAX; }),
+                None => {
+                    let mut len = 0u32;
+                    let ok = buffer.Lock(&mut scan0, None, Some(&mut len)).is_ok();
+                    pitch = f.stride.filter(|s| *s > 0).unwrap_or(row_bytes as i32);
+                    length = len as usize;
+                    ok.then_some(())
+                }
+            };
+            if locked.is_none() { return false; }
+            let pitch_bytes = pitch as usize;
+            let needed = pitch_bytes * (f.height + f.height / 2);
+            let ok = !scan0.is_null() && pitch > 0 && pitch_bytes >= row_bytes && (length == usize::MAX || length >= needed);
+            if ok {
+                let base = scan0 as *const u8;
+                let values = |at: usize| std::slice::from_raw_parts(base.add(at) as *const u16, cw);
+                let rows = crate::export::p010::P010Rows {
+                    width: cw,
+                    height: ch,
+                    y: |r: usize| values((r + cy) * pitch_bytes + cx * 2),
+                    uv: |r: usize| values((f.height + (r + cy / 2)) * pitch_bytes + (cx & !1) * 2),
+                };
+                let px = crate::export::p010::to_rgba16(&rows);
+                let (px, w, h) = crate::export::p010::reorient(px, cw, ch, self.orientation);
+                crate::export::p010::into_picture(px, w, h, &mut self.picture);
+            }
+            match &two_d { Some(b2) => { let _ = b2.Unlock2D(); } None => { let _ = buffer.Unlock(); } }
+            ok
+        }
+    }
+
     /// Copies a decoded frame out, upright and cropped. False if its buffer can't be read.
     fn copy_out(&mut self, sample: &IMFSample) -> bool {
+        if self.p010 { return self.copy_out_p010(sample); }
         let f = self.format;
         let (cx, cy, cw, ch) = f.crop;
         if f.width == 0 || f.height == 0 || cw == 0 || ch == 0 { return false; }
