@@ -1,4 +1,4 @@
-# The Windows app (all of Windows/). Two jobs:
+# The Windows app (all of Windows/). Three jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
 # - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
@@ -14,10 +14,11 @@ on:
   pull_request:
     paths: ['Windows/**', 'Core/**', '.github/workflows/windows.yml']
   workflow_dispatch:
-# A newer push to the same branch or pull request takes the place of a run that is still going.
+# Builds are never cancelled: a newer push waits for the one that is still going, so every started build finishes
+# and can be downloaded.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 env:
