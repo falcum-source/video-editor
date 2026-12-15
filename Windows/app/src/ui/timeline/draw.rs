@@ -5,9 +5,9 @@ use super::geometry::{self, Row, View};
 use super::thumbs::Thumbs;
 use super::Areas;
 use crate::editor::Editor;
-use crate::media::FrameServer;
-use crate::ui::{theme, widgets};
-use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, Track, TrackKind};
+use crate::media::{waveform::Waveforms, FrameServer};
+use crate::ui::{icons, theme, widgets};
+use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, TimeRange, Track, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind};
 
 pub struct Scene<'a> {
@@ -18,6 +18,7 @@ pub struct Scene<'a> {
     pub areas: Areas,
     pub snap_line: Option<Time>,
     pub frames: &'a FrameServer,
+    pub waveforms: &'a Waveforms,
 }
 
 pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
@@ -31,20 +32,42 @@ pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
     }
 }
 
-fn clip_colour(kind: MediaKind) -> Color32 {
+/// A clip's fill: blue for pictures, purple for titles, teal or green for sound (audio tracks take turns, so
+/// neighbouring tracks are told apart).
+fn clip_colour(kind: MediaKind, audio_index: usize) -> Color32 {
     match kind {
-        MediaKind::Video => Color32::from_rgb(48, 96, 160),
-        MediaKind::Image => Color32::from_rgb(110, 78, 160),
-        MediaKind::Title => Color32::from_rgb(170, 106, 44),
-        MediaKind::Audio => Color32::from_rgb(40, 124, 84),
+        MediaKind::Video => Color32::from_rgb(29, 74, 122),
+        MediaKind::Image => Color32::from_rgb(62, 58, 128),
+        MediaKind::Title => Color32::from_rgb(104, 58, 146),
+        MediaKind::Adjustment => Color32::from_rgb(122, 92, 40),
+        MediaKind::Sequence => Color32::from_rgb(40, 96, 132),
+        MediaKind::Audio => if audio_index.is_multiple_of(2) { Color32::from_rgb(24, 92, 82) } else { Color32::from_rgb(36, 92, 52) },
     }
+}
+
+/// The lighter colour a sound clip's waveform is drawn in.
+fn wave_colour(audio_index: usize) -> Color32 {
+    if audio_index.is_multiple_of(2) { Color32::from_rgb(96, 222, 186) } else { Color32::from_rgb(128, 226, 140) }
+}
+
+/// The small label at the start of a track's header: blue for video tracks, and blue or green for sound tracks.
+pub fn badge_colour(kind: TrackKind, audio_index: usize) -> Color32 {
+    match kind {
+        TrackKind::Video => Color32::from_rgb(40, 98, 158),
+        TrackKind::Audio => if audio_index.is_multiple_of(2) { Color32::from_rgb(40, 98, 158) } else { Color32::from_rgb(34, 112, 82) },
+    }
+}
+
+/// Which sound track (0 for the first) each track is, for the colours.
+pub fn audio_index(project: &Project, track: usize) -> usize {
+    project.tracks[..track].iter().filter(|t| t.kind == TrackKind::Audio).count()
 }
 
 pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
     let a = s.areas;
     let project = s.editor.project();
-    painter.rect_filled(a.whole, 0, theme::BG);
-    painter.rect_filled(a.headers, 0, theme::PANEL);
+    painter.rect_filled(a.whole, 0, theme::PANEL);
+    painter.rect_filled(a.lanes, 0, LANE);
 
     let selected = s.editor.selection;
     let linked: Vec<editor_core::Id> = selected.map(|id| project.linked_clips(id).iter().map(|c| c.id).collect()).unwrap_or_default();
@@ -55,20 +78,26 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         let lane = Rect::from_min_max(egui::pos2(a.lanes.min.x, top), egui::pos2(a.lanes.max.x, top + row.height));
         if !lane.intersects(a.tracks) { continue; }
         let track = &project.tracks[row.track];
-        let fill = if track.kind == TrackKind::Video { Color32::from_rgb(20, 20, 24) } else { Color32::from_rgb(18, 21, 20) };
-        lanes.rect_filled(lane.shrink2(egui::vec2(0.0, 1.0)), 0, fill);
+        lanes.hline(lane.x_range(), lane.max.y - 0.5, Stroke::new(1.0_f32, theme::LINE));
         let head = Rect::from_min_max(egui::pos2(a.headers.min.x, top), egui::pos2(a.headers.max.x, top + row.height));
-        headers.rect_filled(head.shrink2(egui::vec2(0.0, 1.0)), 0, theme::RAISED);
-        let stripe = Rect::from_min_size(head.min + egui::vec2(0.0, 1.0), egui::vec2(3.0, row.height - 2.0));
-        headers.rect_filled(stripe, 0, if track.kind == TrackKind::Video { clip_colour(MediaKind::Video) } else { clip_colour(MediaKind::Audio) });
+        headers.rect_filled(head.shrink2(egui::vec2(0.0, 1.0)), 0, Color32::from_rgb(27, 32, 42));
+        headers.hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0_f32, theme::LINE));
 
+        let audio = audio_index(project, row.track);
         let range = geometry::visible_clips(&track.clips, s.view.start(), s.view.end());
         for clip in &track.clips[range] {
             let x0 = s.view.x(clip.start);
             let x1 = s.view.x(clip.end()).max(x0 + 2.0);
             let rect = Rect::from_min_max(egui::pos2(x0, top + 3.0), egui::pos2(x1, top + row.height - 3.0));
             let state = if selected == Some(clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
-            draw_clip(&lanes, ctx, s, project, track, clip, rect, state, thumbs, files);
+            draw_clip(&lanes, ctx, s, project, track, audio, clip, rect, state, thumbs, files);
+        }
+        // Transitions and the selected clip's fade handles go over the clips beside them.
+        for clip in &track.clips[geometry::visible_clips(&track.clips, s.view.start(), s.view.end())] {
+            let rect = Rect::from_min_max(egui::pos2(s.view.x(clip.start), top + 3.0), egui::pos2(s.view.x(clip.end()), top + row.height - 3.0));
+            if let Some(t) = clip.transition_in { transition_mark(&lanes, s, rect, t.duration); }
+            if selected == Some(clip.id) && !track.locked { fade_handles(&lanes, s, clip, rect); }
+            if selected == Some(clip.id) { keyframe_marks(&lanes, s, clip, rect); }
         }
     }
     // The line between headers and lanes, and the ruler.
@@ -76,41 +105,41 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     ruler(painter, s, project);
     let corner = Rect::from_min_max(a.whole.min, egui::pos2(a.ruler.min.x, a.ruler.max.y));
     painter.rect_filled(corner, 0, theme::PANEL);
-    painter.text(corner.left_center() + egui::vec2(10.0, 0.0), Align2::LEFT_CENTER, project.settings.frame_rate.timecode(s.editor.playhead()),
-        FontId::monospace(12.0), theme::TEXT);
+    painter.hline(corner.x_range(), corner.max.y - 0.5, Stroke::new(1.0_f32, theme::LINE));
 
     if let Some(t) = s.snap_line {
         let x = s.view.x(t);
         painter.with_clip_rect(a.lanes.union(a.ruler)).line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)],
-            Stroke::new(1.0_f32, Color32::from_rgb(255, 214, 80)));
+            Stroke::new(1.0_f32, theme::AMBER));
     }
     playhead(painter, s);
 }
+
+const LANE: Color32 = Color32::from_rgb(17, 20, 27);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pick { None, Selected, Linked }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, clip: &Clip, rect: Rect, pick: Pick,
-    thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
+fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, audio: usize, clip: &Clip, rect: Rect,
+    pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
     let item = project.media_item(clip.media_id);
     let kind = item.map(|i| i.kind).unwrap_or(MediaKind::Video);
-    let mut base = clip_colour(kind);
-    if track.kind == TrackKind::Audio { base = clip_colour(MediaKind::Audio); }
+    let shown_kind = if track.kind == TrackKind::Audio { MediaKind::Audio } else { kind };
+    let mut base = clip_colour(shown_kind, audio);
     let dim = (track.hidden && track.kind == TrackKind::Video) || track.muted || (clip.muted && track.kind == TrackKind::Audio);
     if dim { base = base.gamma_multiply(0.45); }
-    if pick == Pick::Selected { base = base.lerp_to_gamma(Color32::WHITE, 0.12); }
-    let radius = CornerRadius::same(5);
+    let radius = CornerRadius::same(4);
     p.rect_filled(rect, radius, base);
     let inner = p.with_clip_rect(rect.intersect(p.clip_rect()));
 
-    // Thumbnails along pictures, under a strip for the name.
+    // Pictures: a film strip of thumbnails under a strip for the name.
     let strip = 16.0;
     let pictures = track.kind == TrackKind::Video && matches!(kind, MediaKind::Video | MediaKind::Image) && rect.height() > strip + 12.0;
     if let (true, Some(item)) = (pictures, item) {
         let path = s.editor.media_path(item);
+        let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + strip), rect.max);
         if files.exists(&path) {
-            let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + strip), rect.max);
             let aspect = if item.width > 0 && item.height > 0 { item.width as f32 / item.height as f32 } else { 16.0 / 9.0 };
             let w = (area.height() * aspect).max(12.0);
             let visible = area.intersect(p.clip_rect());
@@ -127,17 +156,29 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
                     inner.image(tex, slot, uv, if dim { Color32::from_gray(110) } else { Color32::WHITE });
                 }
             }
+        } else {
+            // Missing media: faint diagonal lines where the pictures would be.
+            let lines = inner.with_clip_rect(area.intersect(p.clip_rect()));
+            let mut x = area.min.x - area.height();
+            while x < area.max.x {
+                lines.line_segment([egui::pos2(x, area.max.y), egui::pos2(x + area.height(), area.min.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(18)));
+                x += 10.0;
+            }
         }
     }
-    if track.kind == TrackKind::Audio {
-        // A quiet line through the middle where a waveform will go.
-        let y = rect.center().y + 4.0;
-        inner.line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+    if track.kind == TrackKind::Audio { waveform(&inner, s, project, clip, rect.shrink2(egui::vec2(0.0, 2.0)), audio, dim); }
+    if kind == MediaKind::Title && track.kind == TrackKind::Video {
+        // A title: its words, spaced out, across the middle.
+        let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("").to_uppercase();
+        let job = widgets::spaced(&text, FontId::proportional(11.0), Color32::from_white_alpha(230), 3.0);
+        let galley = inner.layout_job(job);
+        let at = egui::pos2(rect.min.x.max(s.areas.lanes.min.x) + 10.0, rect.center().y + 4.0 - galley.size().y / 2.0);
+        inner.galley(at, galley, Color32::WHITE);
     }
 
     // Fades: a darker slope over each end.
-    let shade = Color32::from_black_alpha(120);
-    let edge = Stroke::new(1.0_f32, Color32::from_white_alpha(150));
+    let shade = Color32::from_black_alpha(110);
+    let edge = Stroke::new(1.0_f32, Color32::from_white_alpha(140));
     if clip.fade_in > Time::ZERO {
         let w = s.view.pixels(clip.fade_in).min(rect.width());
         let pts = vec![rect.left_top(), egui::pos2(rect.min.x + w, rect.min.y), rect.left_bottom()];
@@ -152,53 +193,115 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
 
     // The name, and the speed when it isn't normal.
-    if rect.width() > 24.0 {
-        let name = match (kind, clip.title_text()) {
-            (MediaKind::Title, Some(text)) => text.lines().next().unwrap_or("").to_string(),
-            _ => item.map(|i| i.name.clone()).unwrap_or_else(|| "Missing media".into()),
-        };
+    if rect.width() > 24.0 && kind != MediaKind::Title {
+        let name = item.map(|i| i.name.clone()).unwrap_or_else(|| "Missing media".into());
         let label_bg = Rect::from_min_size(rect.min, egui::vec2(rect.width(), strip));
-        if pictures { inner.rect_filled(label_bg, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, base.gamma_multiply(0.9)); }
+        if pictures { inner.rect_filled(label_bg, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, base); }
         // The name stays in sight when the clip starts left of the view.
         let mut x = rect.min.x.max(s.areas.lanes.min.x) + 6.0;
         if clip.link_id.is_some() {
-            link_mark(&inner, egui::pos2(x + 4.0, rect.min.y + strip / 2.0));
+            inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, icons::LINK, FontId::proportional(10.0), Color32::from_white_alpha(200));
             x += 14.0;
         }
         let text = if (clip.speed - 1.0).abs() > 1e-6 { format!("{name}  {}×", trim_number(clip.speed)) } else { name };
         inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, text, FontId::proportional(11.5), Color32::WHITE);
-        if kind == MediaKind::Title && rect.height() > strip + 12.0 {
-            inner.text(egui::pos2(rect.min.x + 8.0, rect.center().y + 6.0), Align2::LEFT_CENTER, "T", FontId::proportional(18.0), Color32::from_white_alpha(140));
-        }
-    }
-
-    // A transition into this clip: a mark across the cut, as long as the transition.
-    if let Some(t) = clip.transition_in {
-        let w = s.view.pixels(t.duration).max(10.0);
-        let mark = Rect::from_center_size(egui::pos2(rect.min.x, rect.center().y), egui::vec2(w, rect.height() * 0.55));
-        let tp = p.with_clip_rect(p.clip_rect());
-        tp.rect_filled(mark, 3, Color32::from_rgba_unmultiplied(255, 255, 255, 70));
-        tp.rect_stroke(mark, 3, Stroke::new(1.0_f32, Color32::from_white_alpha(200)), StrokeKind::Inside);
-        tp.line_segment([mark.left_top(), mark.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(200)));
-        tp.line_segment([mark.left_bottom(), mark.right_top()], Stroke::new(1.0_f32, Color32::from_white_alpha(200)));
     }
 
     let outline = match pick {
-        Pick::Selected => Stroke::new(2.0_f32, Color32::WHITE),
+        Pick::Selected => Stroke::new(2.0_f32, theme::AMBER),
         Pick::Linked => Stroke::new(1.5_f32, theme::ACCENT),
-        Pick::None => Stroke::new(1.0_f32, Color32::from_black_alpha(160)),
+        Pick::None => Stroke::new(1.0_f32, Color32::from_black_alpha(140)),
     };
     p.rect_stroke(rect, radius, outline, StrokeKind::Inside);
     if track.locked {
-        inner.text(rect.right_top() + egui::vec2(-8.0, 8.0), Align2::RIGHT_CENTER, "🔒", FontId::proportional(10.0), Color32::from_white_alpha(170));
+        inner.text(rect.right_top() + egui::vec2(-8.0, 9.0), Align2::RIGHT_CENTER, icons::LOCK, FontId::proportional(10.0), Color32::from_white_alpha(170));
     }
 }
 
-/// Two small rings: this clip is linked to others (a video's picture and its sound).
-fn link_mark(p: &Painter, c: Pos2) {
-    let stroke = Stroke::new(1.3_f32, Color32::WHITE);
-    p.circle_stroke(c + egui::vec2(-2.0, 0.0), 3.0, stroke);
-    p.circle_stroke(c + egui::vec2(2.5, 0.0), 3.0, stroke);
+/// A sound clip's waveform, read from its file in the background (`media::Waveforms`). Each column is the file's
+/// sound under that stretch of the clip, so trimming, speed and reversing line it up with what is heard. Until the
+/// waveform is ready (or when the file has no sound) a flat line is drawn.
+fn waveform(p: &Painter, s: &Scene, project: &Project, clip: &Clip, rect: Rect, audio: usize, dim: bool) {
+    let visible = rect.intersect(p.clip_rect());
+    if visible.width() < 2.0 { return; }
+    let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + 14.0), rect.max);
+    let colour = wave_colour(audio).gamma_multiply(if dim { 0.35 } else { 0.75 });
+    let mid = area.center().y;
+    let half = area.height() / 2.0 - 2.0;
+    let wave = project.media_item(clip.media_id)
+        .filter(|item| item.has_audio || item.kind == MediaKind::Audio)
+        .and_then(|item| s.waveforms.waveform(&s.editor.media_path(item)));
+    let Some(wave) = wave else {
+        p.line_segment([egui::pos2(visible.min.x, mid), egui::pos2(visible.max.x, mid)], Stroke::new(1.0_f32, colour.gamma_multiply(0.6)));
+        return;
+    };
+    let step_px = 2.0;
+    let count = (visible.width() / step_px).ceil() as usize;
+    let x0 = visible.min.x;
+    // The file's time at each column edge; a frozen moment shows no sound.
+    let at = |x: f32| clip.source_time(s.view.time(x).clamp(clip.start, clip.end()));
+    let (low, high) = if clip.freeze {
+        (vec![0.0; count], vec![0.0; count])
+    } else if clip.is_remapped() {
+        // A ramp or a reversed clip doesn't map columns to the file evenly: each column on its own.
+        (0..count).map(|i| {
+            let (a, b) = (at(x0 + i as f32 * step_px), at(x0 + (i + 1) as f32 * step_px));
+            let (l, h) = wave.peaks(TimeRange::new(a.min(b), Time((b - a).0.abs())), 1);
+            (l[0], h[0])
+        }).unzip()
+    } else {
+        let (a, b) = (at(x0), at(x0 + count as f32 * step_px));
+        wave.peaks(TimeRange::new(a, b - a), count)
+    };
+    let gain = clip.volume.min(1.5) as f32;
+    for (i, (l, h)) in low.into_iter().zip(high).enumerate() {
+        let x = x0 + (i as f32 + 0.5) * step_px;
+        let (top, bottom) = (mid - (h * gain * half).max(0.25), mid - (l * gain * half).min(-0.25));
+        p.line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], Stroke::new(1.4_f32, colour));
+    }
+}
+
+/// A transition: an amber box across the cut, as long as the transition, with a round ⇄ badge on top.
+fn transition_mark(p: &Painter, s: &Scene, rect: Rect, duration: Time) {
+    let w = s.view.pixels(duration).max(12.0);
+    let mark = Rect::from_center_size(egui::pos2(rect.min.x, rect.center().y), egui::vec2(w, rect.height()));
+    p.rect_filled(mark, 3, Color32::from_rgba_unmultiplied(245, 181, 68, 40));
+    p.rect_stroke(mark, 3, Stroke::new(1.5_f32, theme::AMBER), StrokeKind::Inside);
+    // The badge sits low, clear of the fade handles along the top.
+    let c = egui::pos2(rect.min.x, (rect.max.y - 10.0).max(rect.center().y));
+    p.circle_filled(c, 8.5, theme::AMBER);
+    p.text(c, Align2::CENTER_CENTER, icons::SWAP, FontId::proportional(10.0), theme::BG);
+}
+
+/// Where the selected clip's fade handles are: at the top, where each fade ends (just inside the clip when there
+/// is no fade). Used for drawing them and for grabbing them.
+pub fn fade_handle_centres(view: &View, clip: &Clip, rect: Rect) -> (Pos2, Pos2) {
+    let inset = 9.0;
+    let y = rect.min.y + 9.0;
+    let a = (rect.min.x + view.pixels(clip.fade_in)).clamp(rect.min.x + inset, rect.max.x - inset);
+    let b = (rect.max.x - view.pixels(clip.fade_out)).clamp(rect.min.x + inset, rect.max.x - inset);
+    (egui::pos2(a, y), egui::pos2(b, y))
+}
+
+fn fade_handles(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
+    if rect.width() < 40.0 { return; }
+    let (a, b) = fade_handle_centres(&s.view, clip, rect);
+    for (c, fade, icon) in [(a, clip.fade_in, icons::ARROW_UP), (b, clip.fade_out, icons::ARROW_DOWN)] {
+        p.circle(c, 8.0, theme::AMBER, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        let mark = if fade > Time::ZERO { icon } else { icons::PLUS };
+        p.text(c, Align2::CENTER_CENTER, mark, FontId::proportional(10.0), theme::BG);
+    }
+}
+
+/// The selected clip's keyframes (of its settings, effects and masks): small diamonds along its bottom edge.
+fn keyframe_marks(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
+    let y = rect.max.y - 7.0;
+    for t in crate::editor::looks::keyframe_times(clip) {
+        let x = s.view.x(t).clamp(rect.min.x + 4.0, rect.max.x - 4.0);
+        if x < p.clip_rect().min.x - 6.0 || x > p.clip_rect().max.x + 6.0 { continue; }
+        let points = crate::ui::keyframes::diamond_points(egui::pos2(x, y), 4.5);
+        p.add(egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190))));
+    }
 }
 
 fn trim_number(v: f64) -> String {
@@ -212,45 +315,50 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
     p.rect_filled(r, 0, theme::PANEL);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0_f32, theme::LINE));
     let rate = project.settings.frame_rate;
-    let (step, ticks) = geometry::ruler_step(s.view.zoom, rate, 90.0);
+    let (step, ticks) = geometry::ruler_step(s.view.zoom, rate, 80.0);
     let first = (s.view.start().0 / step.0).max(0);
     let mut i = first;
+    let label_y = r.min.y + 11.0;
     loop {
         let t = Time(i * step.0);
         if t > s.view.end() { break; }
         let x = s.view.x(t);
-        p.line_segment([egui::pos2(x, r.max.y - 12.0), egui::pos2(x, r.max.y)], Stroke::new(1.0_f32, theme::TEXT_DIM));
-        p.text(egui::pos2(x + 4.0, r.min.y + 9.0), Align2::LEFT_CENTER, geometry::ruler_label(t, step, rate), FontId::proportional(11.0), theme::TEXT_DIM);
+        p.line_segment([egui::pos2(x, r.min.y + 2.0), egui::pos2(x, r.min.y + 20.0)], Stroke::new(1.0_f32, theme::LINE));
+        p.text(egui::pos2(x + 4.0, label_y), Align2::LEFT_CENTER, geometry::ruler_label(t, step, rate), FontId::monospace(11.0), theme::TEXT_DIM);
         for k in 1..ticks {
             let xt = s.view.x(Time(t.0 + step.0 * k as i64 / ticks as i64));
-            p.line_segment([egui::pos2(xt, r.max.y - 5.0), egui::pos2(xt, r.max.y)], Stroke::new(1.0_f32, theme::LINE));
+            p.line_segment([egui::pos2(xt, r.min.y + 16.0), egui::pos2(xt, r.min.y + 20.0)], Stroke::new(1.0_f32, theme::LINE));
         }
         i += 1;
     }
     // The end of the project.
     let end = s.view.x(project.duration());
-    p.line_segment([egui::pos2(end, r.min.y + 4.0), egui::pos2(end, r.max.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(60)));
-    // Markers: a flag with the name, in its colour, and a faint line down through the tracks.
+    p.line_segment([egui::pos2(end, r.min.y + 4.0), egui::pos2(end, r.max.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(50)));
+    // Markers: a pin under the labels in its colour, its name beside it, and a faint line down through the tracks.
     let lanes = painter.with_clip_rect(s.areas.lanes);
     for m in project.markers.iter().filter(|m| m.time >= s.view.start() && m.time <= s.view.end()) {
         let (colour, _) = marker_colour(m.color);
         let x = s.view.x(m.time);
-        let flag = vec![egui::pos2(x - 5.0, r.max.y - 12.0), egui::pos2(x + 5.0, r.max.y - 12.0), egui::pos2(x + 5.0, r.max.y - 5.0),
-            egui::pos2(x, r.max.y), egui::pos2(x - 5.0, r.max.y - 5.0)];
-        p.add(egui::Shape::convex_polygon(flag, colour, Stroke::NONE));
+        let top = r.max.y - 16.0;
+        let pin = vec![egui::pos2(x - 5.5, top), egui::pos2(x + 5.5, top), egui::pos2(x + 5.5, top + 8.0),
+            egui::pos2(x, top + 13.0), egui::pos2(x - 5.5, top + 8.0)];
+        p.add(egui::Shape::convex_polygon(pin, colour, Stroke::NONE));
         if !m.name.is_empty() {
-            p.text(egui::pos2(x + 8.0, r.max.y - 9.0), Align2::LEFT_CENTER, &m.name, FontId::proportional(10.5), colour);
+            p.text(egui::pos2(x + 9.0, top + 6.0), Align2::LEFT_CENTER, &m.name, FontId::proportional(10.5), colour);
         }
-        lanes.line_segment([egui::pos2(x, s.areas.lanes.min.y), egui::pos2(x, s.areas.lanes.max.y)], Stroke::new(1.0_f32, colour.gamma_multiply(0.35)));
+        lanes.line_segment([egui::pos2(x, s.areas.lanes.min.y), egui::pos2(x, s.areas.lanes.max.y)], Stroke::new(1.0_f32, colour.gamma_multiply(0.3)));
     }
 }
 
+/// The playhead: a blue line with a rounded handle at the top of the ruler.
 fn playhead(painter: &Painter, s: &Scene) {
     let x = s.view.x(s.editor.playhead());
     if x < s.areas.lanes.min.x - 1.0 || x > s.areas.lanes.max.x + 1.0 { return; }
     let r = s.areas.ruler;
-    let p = painter.with_clip_rect(s.areas.lanes.union(r));
+    let p = painter.with_clip_rect(s.areas.lanes.union(r).expand2(egui::vec2(8.0, 0.0)));
     p.line_segment([egui::pos2(x, r.min.y), egui::pos2(x, s.areas.whole.max.y)], Stroke::new(1.5_f32, theme::PLAYHEAD));
-    let head = vec![egui::pos2(x - 6.0, r.min.y), egui::pos2(x + 6.0, r.min.y), egui::pos2(x + 6.0, r.min.y + 8.0), egui::pos2(x, r.min.y + 14.0), egui::pos2(x - 6.0, r.min.y + 8.0)];
-    p.add(egui::Shape::convex_polygon(head, theme::PLAYHEAD, Stroke::NONE));
+    let head = Rect::from_center_size(egui::pos2(x, r.min.y + 8.0), egui::vec2(14.0, 14.0));
+    p.rect_filled(head, 4, theme::PLAYHEAD);
+    p.add(egui::Shape::convex_polygon(vec![egui::pos2(x - 5.0, head.max.y - 1.0), egui::pos2(x + 5.0, head.max.y - 1.0), egui::pos2(x, head.max.y + 5.0)],
+        theme::PLAYHEAD, Stroke::NONE));
 }

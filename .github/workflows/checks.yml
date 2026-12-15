@@ -11,10 +11,10 @@ on:
     branches: [main]
     paths: ['App/**', 'Core/**', '.github/workflows/checks.yml']
   workflow_dispatch:
-# A newer push takes the place of a run that is still going.
+# Builds are never cancelled: a newer push waits for the one that is still going, so every started build finishes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   # Write: the claim tag (see the Claim step).
   contents: write

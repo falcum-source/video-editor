@@ -6,6 +6,8 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     /// Noise reduction (SpectralDenoise.swift), de-esser and hum removal (DeEssHum.swift).
     case denoise, deEss, deHum
+    /// A peak limiter with no delay (MixRouting.swift, `PeakLimiter`), mostly for the master and submixes.
+    case limiter
 
     public var title: String {
         switch self {
@@ -21,6 +23,7 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .denoise: return "Noise reduction"
         case .deEss: return "De-esser"
         case .deHum: return "Hum removal"
+        case .limiter: return "Limiter"
         }
     }
 
@@ -69,6 +72,10 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
             return [P(key: "frequency", title: "Frequency", range: 45...65, defaultValue: 50, unit: "Hz"),
                     P(key: "harmonics", title: "Harmonics", range: 1...8, defaultValue: 4),
                     P(key: "amount", title: "Amount", range: 0...1, defaultValue: 1)]
+        case .limiter:
+            return [P(key: "gain", title: "Input gain", range: 0...24, defaultValue: 0, unit: "dB"),
+                    P(key: "ceiling", title: "Ceiling", range: -24...0, defaultValue: -1, unit: "dB"),
+                    P(key: "release", title: "Release", range: 10...1000, defaultValue: 100, unit: "ms")]
         }
     }
 

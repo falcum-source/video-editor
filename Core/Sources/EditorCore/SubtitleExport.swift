@@ -34,9 +34,14 @@ public struct SubtitleCue: Hashable, Sendable {
     public var style: TitleContent?
     /// Where the caption sits: the clip's `transform.y` (frame heights down from the centre).
     public var verticalPosition: Double
+    /// Who says it, when the words have a speaker and `SubtitleOptions.speakerNames` names them: WebVTT writes it
+    /// as a voice (`<v Name>`).
+    public var speaker: String?
 
-    public init(text: String, range: TimeRange, style: TitleContent? = nil, verticalPosition: Double = 0.38) {
+    public init(text: String, range: TimeRange, style: TitleContent? = nil, verticalPosition: Double = 0.38,
+                speaker: String? = nil) {
         self.text = text; self.range = range; self.style = style; self.verticalPosition = verticalPosition
+        self.speaker = speaker
     }
 }
 
@@ -48,9 +53,13 @@ public struct SubtitleOptions: Hashable, Sendable {
     public var range: ExportRange
     /// Added to every cue after the range's start is taken off (e.g. a video that starts with a slate).
     public var offset: Time
+    /// Speakers' names (by the index on the captions' words), for WebVTT voices; empty for none.
+    public var speakerNames: [Int: String]
 
-    public init(trackID: UUID? = nil, keepStyling: Bool = false, range: ExportRange = .whole, offset: Time = .zero) {
+    public init(trackID: UUID? = nil, keepStyling: Bool = false, range: ExportRange = .whole, offset: Time = .zero,
+                speakerNames: [Int: String] = [:]) {
         self.trackID = trackID; self.keepStyling = keepStyling; self.range = range; self.offset = offset
+        self.speakerNames = speakerNames
     }
 }
 
@@ -84,11 +93,12 @@ extension Project {
     public func subtitleCues(_ options: SubtitleOptions = SubtitleOptions()) -> [SubtitleCue] {
         guard let window = options.range.resolve(in: self) else { return [] }
         return subtitleCues(trackID: options.trackID, keepStyling: options.keepStyling, window: window,
-                            shift: options.offset - window.start)
+                            shift: options.offset - window.start, speakerNames: options.speakerNames)
     }
 
     /// Cues in timeline time (not moved): for a soft subtitle track, whose samples sit on the timeline's clock.
-    public func subtitleCues(trackID: UUID?, keepStyling: Bool, window: TimeRange, shift: Time = .zero) -> [SubtitleCue] {
+    public func subtitleCues(trackID: UUID?, keepStyling: Bool, window: TimeRange, shift: Time = .zero,
+                             speakerNames: [Int: String] = [:]) -> [SubtitleCue] {
         let track: Track?
         if let trackID { track = tracks.first { $0.id == trackID } } else { track = captionTracks.first }
         guard let track else { return [] }
@@ -100,10 +110,24 @@ extension Project {
             let text = SubtitleWriter.cleanLines(keepStyling ? title.displayText : title.text)
             guard !text.isEmpty else { continue }
             let y = clip.transform.y.isFinite ? clip.transform.y : 0
+            let speaker = speakerNames.isEmpty ? nil : Project.mainSpeaker(title.words.map {
+                TranscribedWord(text: $0.text, start: $0.start, duration: $0.duration, speaker: $0.speaker)
+            }).flatMap { speakerNames[$0] }
             out.append(SubtitleCue(text: text, range: TimeRange(start: start + shift, end: end + shift),
-                                   style: keepStyling ? title : nil, verticalPosition: y))
+                                   style: keepStyling ? title : nil, verticalPosition: y, speaker: speaker))
         }
         return out.sorted { $0.range.start < $1.range.start }
+    }
+
+    /// Cues straight from heard words, cut by exactly the rules auto captions use (`timedCaptionLines`), so a
+    /// subtitle file made without a captions track matches the captions the same words would give.
+    public static func subtitleCues(words: [TranscribedWord], style: CaptionStyle = CaptionStyle(), frameRate: FrameRate,
+                                    speakerNames: [Int: String] = [:]) -> [SubtitleCue] {
+        timedCaptionLines(words, style: style, frameRate: frameRate).map { caption in
+            SubtitleCue(text: SubtitleWriter.cleanLines(caption.text), range: caption.range, style: nil,
+                        verticalPosition: style.verticalPosition,
+                        speaker: mainSpeaker(caption.words).flatMap { speakerNames[$0] })
+        }
     }
 
     /// The captions as the text of a subtitle file.
@@ -174,6 +198,9 @@ public enum SubtitleWriter {
                 out += " line:\(line)% align:\(align)"
             }
             out += "\n"
+            if let name = cue.speaker?.replacingOccurrences(of: "\n", with: " "), !name.isEmpty {
+                out += "<v \(escapeVTT(name))>"
+            }
             if let style = cue.style {
                 var body = emphasised(cue.text, style: style, escape: escapeVTT, bold: ("<b>", "</b>"))
                 if let hex = hexColor(style.color), hex != "#FFFFFF" { body = "<c.\(colorClass(hex))>\(body)</c>" }

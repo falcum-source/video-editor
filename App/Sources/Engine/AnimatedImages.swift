@@ -66,7 +66,7 @@ final class AnimatedFrameCache {
     private let sources = NSCache<NSURL, CGImageSource>()
 
     init() {
-        frames.totalCostLimit = Int(min(ProcessInfo.processInfo.physicalMemory / 10, 512 << 20))
+        frames.totalCostLimit = CacheBudget.device.animatedFrames
         sources.countLimit = 16
     }
 

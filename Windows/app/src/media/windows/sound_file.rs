@@ -24,13 +24,19 @@ pub struct Chunk {
 impl SoundFile {
     /// Opens the file's first sound stream. It asks for the sound card's rate and channels (newer Windows converts
     /// both); whatever comes back is read from the reader and converted by the mixer if needed.
-    pub fn open(path: &Path, rate: u32, channels: usize) -> Result<SoundFile> {
+    pub fn open(path: &Path, rate: u32, channels: usize) -> Result<SoundFile> { Self::open_as(path, Some((rate, channels))) }
+
+    /// Opens the file's first sound stream at its own rate and channels (for its waveform).
+    pub fn open_native(path: &Path) -> Result<SoundFile> { Self::open_as(path, None) }
+
+    fn open_as(path: &Path, wanted: Option<(u32, usize)>) -> Result<SoundFile> {
         let reader = com::open_reader(path, false, None)?;
         // SAFETY: plain calls on a reader we own; results checked.
         unsafe {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(AUDIO, true)?;
             let exact = (|| -> Result<()> {
+                let Some((rate, channels)) = wanted else { return Err(E_FAIL.into()) };
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
@@ -102,4 +108,67 @@ impl SoundFile {
         }
         Err(E_FAIL.into())
     }
+}
+
+/// A file's sound for the 48 kHz mix (`mix::OfflineMix`): stereo, numbered from the file's start.
+pub struct FileSound {
+    file: SoundFile,
+    ended: bool,
+}
+
+impl FileSound {
+    pub fn open(path: &Path, from: editor_core::Time) -> Result<FileSound> {
+        let mut file = SoundFile::open(path, crate::media::mix::SAMPLE_RATE, 2)?;
+        // A little early: a seek may land a little late, and the mixer skips what comes before.
+        let at = from.as_seconds() - 0.1;
+        if at > 0.0 { file.seek(at)?; }
+        Ok(FileSound { file, ended: false })
+    }
+}
+
+impl crate::media::mix::SoundSource for FileSound {
+    fn rate(&self) -> u32 { self.file.rate }
+
+    fn read(&mut self) -> Option<(i64, Vec<f32>)> {
+        if self.ended { return None; }
+        match self.file.read() {
+            Ok(Some(chunk)) => {
+                let first = (chunk.seconds * self.file.rate as f64).round() as i64;
+                Some((first, stereo(&chunk.samples, self.file.channels)))
+            }
+            Ok(None) | Err(_) => {
+                self.ended = true;
+                None
+            }
+        }
+    }
+}
+
+/// Mono doubled, stereo as it is, more channels: the first two (front left and right).
+fn stereo(samples: &[f32], channels: usize) -> Vec<f32> {
+    match channels {
+        0 => Vec::new(),
+        1 => samples.iter().flat_map(|&s| [s, s]).collect(),
+        2 => samples.to_vec(),
+        n => samples.chunks_exact(n).flat_map(|c| [c[0], c[1]]).collect(),
+    }
+}
+
+/// Reads a whole file's sound into its waveform, at the file's own rate.
+pub fn read_waveform(path: &Path) -> std::result::Result<crate::media::waveform::Waveform, String> {
+    let mut file = SoundFile::open_native(path).map_err(|e| e.message())?;
+    let mut builder = crate::media::waveform::WaveformBuilder::new(file.rate as f64, file.channels);
+    let channels = file.channels;
+    loop {
+        match file.read() {
+            Ok(Some(chunk)) => {
+                // The format can change mid-file (rarely): the waveform keeps the first.
+                if file.channels != channels { return Err("The sound's format changed partway.".into()); }
+                builder.append(&chunk.samples);
+            }
+            Ok(None) => break,
+            Err(e) => return Err(e.message()),
+        }
+    }
+    Ok(builder.finish())
 }
