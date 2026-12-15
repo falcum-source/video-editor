@@ -105,7 +105,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             });
             ui.separator();
             // The panels, as Premiere lists them; ticked when they show in front.
-            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
+            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleTranscriptPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
                 Some(ShowProxies), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
         });

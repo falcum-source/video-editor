@@ -33,7 +33,8 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 12] = [
+const PANEL_ACTIONS: [(Action, Panel); 13] = [
+    (Action::ToggleTranscriptPanel, Panel::Transcript),
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
     (Action::ToggleProgramPanel, Panel::Program), (Action::ToggleTimelinePanel, Panel::Timeline),
@@ -97,6 +98,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Editing by transcript (transcript_panel.rs).
+    transcript: super::transcript_panel::TranscriptPanel,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -118,7 +121,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(),
+            preferences: Default::default(), palette: Default::default(), transcript: Default::default(),
             render_cache: Default::default(),
         }
     }
@@ -175,6 +178,10 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
+            "transcript" => {
+                self.transcript.set_up_demo(&self.editor);
+                self.workspaces.focus(Panel::Transcript);
+            }
             // The mixer in a real window of its own.
             "panel-window" => {
                 self.mixer.set_up_demo(&mut self.editor);
@@ -195,6 +202,7 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        self.transcript.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().to_vec();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
@@ -546,6 +554,10 @@ impl EditorScreen {
                 ui.spinner();
                 ui.label(RichText::new(format!("Lining up by sound {:.0}%", p * 100.0)).size(theme::SMALL_SIZE));
             }
+            if let Some(work) = self.transcript.busy() {
+                ui.spinner();
+                ui.label(RichText::new(work).size(theme::SMALL_SIZE));
+            }
             if let Some(work) = self.analysis.busy() {
                 ui.spinner();
                 ui.label(RichText::new(work).size(theme::SMALL_SIZE));
@@ -802,7 +814,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ShowCaptions | ShowProxies => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleTranscriptPanel | ShowCaptions | ShowProxies => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -1105,6 +1117,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
             }
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
+            Panel::Transcript => s.transcript.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames),
             Panel::Source => {
                 if s.source.is_open() {

@@ -21,6 +21,7 @@ pub enum Panel {
     Project,
     Effects,
     Markers,
+    Transcript,
     Source,
     Program,
     Timeline,
@@ -38,6 +39,7 @@ impl Panel {
             Panel::Project => "Project",
             Panel::Effects => "Effects",
             Panel::Markers => "Markers",
+            Panel::Transcript => "Transcript",
             Panel::Source => "Source",
             Panel::Program => "Program",
             Panel::Timeline => "Timeline",
@@ -72,7 +74,7 @@ impl BuiltIn {
             // Controls and its neighbours at the right, the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers]);
+                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers, Transcript]);
                 let [program, _] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies]);
                 // As Premiere: the Source monitor left of the Program monitor.
                 s.split_left(program, 0.5, vec![Source]);
