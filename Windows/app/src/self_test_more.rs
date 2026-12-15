@@ -290,8 +290,7 @@ fn looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String>
     let top = p.insert(sid, v2, secs(2.0), PlaceMode::NearestFree, false).map_err(e("place the still"))?.id;
     p.trim_end(top, secs(3.0), false).map_err(e("trim the still"))?;
 
-    let vignette = looks::effect_kind("vignette").ok_or("no vignette effect")?;
-    looks::add_effect(&mut p, vignette, a).map_err(e("vignette"))?;
+    p.add_effect("vignette", a).map_err(e("vignette"))?;
     let set = |p: &mut Project, id, f: &dyn Fn(&mut editor_core::Clip)| {
         if let Some((t, c)) = p.locate(id) { f(&mut p.tracks[t].clips[c]); }
     };
