@@ -23,6 +23,7 @@ struct EditorView: View {
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
+    @AppStorage("workspace.dockEffects") private var dockEffects = true
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     @State private var browsePhotos = true
@@ -42,15 +43,16 @@ struct EditorView: View {
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
             let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
             let height = size.height * CGFloat(monitorPercent) / 100
-            let separate = docked && showingBoth
+            let separate = docked && dockEffects && (tab == .effects || tab == .controls)
             let browserWidth = size.width * CGFloat(browserPercent) / 100
-            let sideWidth = min(max(208, browserWidth * 0.63), (size.width - 286) / 2)
+            let sideWidth = min(max(208, browserWidth * 0.595), (size.width - 286) / 2)
 
             layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
                     if timeline {
                         sequence(docked: docked, compact: sideBySide, horizontal: horizontal)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Studio.panel)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
                     } else {
                         HStack(spacing: 3) {
@@ -60,11 +62,12 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         tabs(first: .project, separate: separate)
                                         if tab == .effects || tab == .controls {
-                                            effectsPanel(controls: !separate && tab == .controls)
+                                            effectsPanel(controls: !separate && tab == .controls, paired: separate)
                                         } else {
                                             mediaList
                                         }
                                     }
+                                    .background(Studio.panel)
                                     .frame(width: separate ? sideWidth : browserWidth)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
@@ -80,6 +83,7 @@ struct EditorView: View {
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
                                     }
+                                    .background(Studio.panel)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
                                 }
                             }
@@ -89,7 +93,7 @@ struct EditorView: View {
                     }
                 }
             }
-            .background(Color(uiColor: .secondarySystemBackground))
+            .background(Studio.canvas)
             .allowsHitTesting(!showVoiceOver)
             .accessibilityHidden(showVoiceOver)
             .overlay {
@@ -160,7 +164,7 @@ struct EditorView: View {
 
     private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: "line.3.horizontal")
+            Image(systemName: "circle.grid.2x2.fill")
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -175,10 +179,10 @@ struct EditorView: View {
                 .disabled(cannotLeaveProject)
             }
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .frame(minHeight: 36)
                 .overlay(alignment: .bottom) {
-                    Rectangle().fill(Color.accentColor).frame(height: 2)
+                    Rectangle().fill(Studio.sky).frame(height: 2)
                 }
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
@@ -193,25 +197,21 @@ struct EditorView: View {
         .padding(.trailing, 10)
     }
 
-    private var showingBoth: Bool {
-        splitEffects && (tab == .effects || tab == .controls)
-    }
-
-    private func effectsPanel(controls: Bool) -> some View {
-        EditorEffects(model: model, controls: controls, paired: showingBoth) {
-            if !showingBoth { tab = .controls }
+    private func effectsPanel(controls: Bool, paired: Bool = false) -> some View {
+        EditorEffects(model: model, controls: controls, paired: paired) {
+            if !paired { tab = .controls }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Studio.panel)
     }
 
     private func inspector(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Effect Controls").font(.footnote.bold()).accessibilityAddTraits(.isHeader)
+                Text("Effect Controls").font(.caption.bold()).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button {
-                    splitEffects = false
+                    dockEffects = false
                     tab = .effects
                 } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
@@ -219,24 +219,25 @@ struct EditorView: View {
                 .accessibilityLabel("Combine effects tabs")
             }
             .padding(.leading, 12)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
-            effectsPanel(controls: true)
+            .overlay(alignment: .bottom) { Rectangle().fill(Studio.sky).frame(height: 2) }
+            effectsPanel(controls: true, paired: true)
         }
+        .background(Studio.panel)
         .frame(width: width)
     }
 
     private var mobileEffects: some View {
         GeometryReader { area in
-            let stacked = area.size.width < 356 && area.size.height > area.size.width
+            let stacked = area.size.width < 402
             let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             layout {
                 ForEach([false, true], id: \.self) { controls in
                     if controls { Divider() }
                     VStack(spacing: 0) {
                         Text(controls ? "Effect Controls" : "Effects")
-                            .font(.caption.bold()).foregroundStyle(Color.accentColor)
+                            .font(.caption.bold()).foregroundStyle(Studio.sky)
                             .accessibilityAddTraits(.isHeader)
-                        effectsPanel(controls: controls)
+                        effectsPanel(controls: controls, paired: true)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -246,28 +247,43 @@ struct EditorView: View {
 
     private func tabs(first: Tab, separate: Bool = false) -> some View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
-        return ScrollView(.horizontal, showsIndicators: false) {
+        return GeometryReader { area in
+            let narrow = area.size.width < 225 && !separate
             HStack(spacing: 0) {
                 ForEach(items, id: \.self) { item in
-                    let active = item == first ? (tab == .project || tab == .timeline) : (tab == item || showingBoth)
+                    let paired = separate || (first == .timeline && splitEffects)
+                    let selectedEffect = tab == .effects || tab == .controls
+                    let active = item == first ? !selectedEffect : tab == item || (paired && selectedEffect)
                     Button {
                         tab = item
                     } label: {
-                        Text(item.rawValue)
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .overlay(alignment: .bottom) {
-                                if active { Rectangle().fill(Color.accentColor).frame(height: 2) }
+                        Group {
+                            if narrow && item != .effects {
+                                Image(systemName: item == .controls ? "slider.horizontal.3" : "rectangle.stack")
+                            } else {
+                                Text(item.rawValue)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
-                            .contentShape(Rectangle())
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(active ? Color.white : Studio.muted)
+                        .padding(.horizontal, narrow ? 3 : 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(active ? Studio.card : Color.clear)
+                        .overlay(alignment: .bottom) {
+                            if active { Rectangle().fill(Studio.sky).frame(height: 2) }
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(item.rawValue)
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
         }
         .frame(height: 44)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func sequence(docked: Bool, compact: Bool, horizontal: Bool) -> some View {
@@ -288,7 +304,7 @@ struct EditorView: View {
                     }
                     .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
                 }
-                AutoCaptionButton(model: model, showsLabel: docked)
+                if docked { AutoCaptionButton(model: model, showsLabel: true) }
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id),
                    !model.project.tracks[location.track].locked {
                     ClipLinkAction(model: model, clip: clip, compact: true)
@@ -296,13 +312,13 @@ struct EditorView: View {
                 layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
             }
             if !docked && (tab == .effects || tab == .controls) {
-                if showingBoth {
+                if splitEffects {
                     mobileEffects
                 } else {
                     effectsPanel(controls: tab == .controls)
                 }
             } else {
-                EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
+                EditorTools(model: model, showsTitles: !compact, docked: docked, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
@@ -320,9 +336,9 @@ struct EditorView: View {
                 .disabled(cannotLeaveProject)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
-                get: { splitEffects },
+                get: { docked ? dockEffects : splitEffects },
                 set: { enabled in
-                    splitEffects = enabled
+                    if docked { dockEffects = enabled } else { splitEffects = enabled }
                     if enabled { tab = .effects }
                 }
             ))
@@ -337,15 +353,17 @@ struct EditorView: View {
             }
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                Picker(showingBoth ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                let separate = dockEffects && (tab == .effects || tab == .controls)
+                Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
                     ForEach([36, 42, 48], id: \.self) { value in
                         let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
-                        Text(showingBoth ? label : "\(value)%").tag(value)
+                        Text(separate ? label : "\(value)%").tag(value)
                     }
                 }
             }
             Button("Restore layout") {
                 splitEffects = false
+                dockEffects = true
                 timelineFirst = false
                 browserRight = false
                 monitorPercent = 50
@@ -392,7 +410,7 @@ struct EditorView: View {
     private var mediaList: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Image(systemName: "line.3.horizontal")
+                Image(systemName: "circle.grid.2x2.fill")
                     .foregroundStyle(.secondary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -405,7 +423,7 @@ struct EditorView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                            .background(browsePhotos == photos ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .background(browsePhotos == photos ? Studio.sky.opacity(0.18) : Color.clear)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -419,7 +437,7 @@ struct EditorView: View {
                 projectGrid
             }
         }
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Studio.panel)
     }
 
     private var projectGrid: some View {

@@ -73,7 +73,7 @@ struct ClipAdjustment: View {
                 .multilineTextAlignment(.trailing)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 62, maxWidth: focused ? .infinity : 80, minHeight: 44)
-                .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+                .background(Studio.card, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("\(property.title) value")
                 .accessibilityHint(percent ? "Enter a percentage" : "Enter degrees")
                 .onChange(of: focused) { _, active in
@@ -116,14 +116,16 @@ struct KeyframeControls: View {
             }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(Studio.sky)
     }
 
     private func navigation(_ previous: Time?, _ next: Time?, now: Time, filled: Bool) -> some View {
         HStack(spacing: 0) {
             arrow(previous, forward: false)
             Button { toggle(now, filled: filled) } label: {
-                Image(systemName: filled ? "diamond.fill" : "diamond").frame(width: 44, height: 44)
+                Image(systemName: filled ? "diamond.fill" : "diamond")
+                    .foregroundStyle(filled ? Studio.gold : Studio.sky)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel("\(filled ? "Remove" : "Add") \(name) keyframe")
             .disabled(!(clip.start...clip.end).contains(now))
@@ -168,7 +170,12 @@ struct KeyframeControls: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            HStack(spacing: 4) {
+                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                Text("Curve").font(.caption2)
+            }
+            .foregroundStyle(current == nil ? Studio.muted : Studio.gold)
+            .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("\(name) keyframe options")
     }
