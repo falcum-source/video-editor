@@ -4,9 +4,14 @@ import Foundation
 extension EditorModel {
     @MainActor
     func autoCensor(_ choices: [String: WordCensor.Sound], cleanup: CaptionCleanup,
-                    pitch: Double, level: Double, blur: Bool, custom: [String: UUID]) async -> Bool {
+                    pitch: Double, level: Double, blur: Bool, custom: [String: UUID],
+                    removing: Set<PreviousCensor>, reviewed: Project, reviewedFiles: [UUID: Transcript]) async -> Bool {
         let files = transcripts.all
         let original = project
+        guard files == reviewedFiles, original == reviewed else {
+            message = "The transcript or timeline changed. Review these words again."
+            return false
+        }
         var pcm: [String: [Int: Data]] = [:]
         if choices.values.contains(.custom) || choices.values.contains(.reverse) {
             await open()
@@ -70,8 +75,15 @@ extension EditorModel {
             }
         }
         guard !Task.isCancelled, original == project, files == transcripts.all else { return false }
-        return proEdit("Auto censor") { p in
-            try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level, replacements: pcm)
+        var conflict = false
+        let done = proEdit("Auto censor") { p in
+            do {
+                try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level,
+                                 replacements: pcm, removing: removing)
+            } catch EditError.noRoom {
+                conflict = true
+                throw EditError.noRoom
+            }
             for (id, span, path) in masks {
                 let added = try p.addRedactionMasks(for: [path], to: id, padding: 0.6)
                 guard let at = p.locate(id), let mask = added.first,
@@ -84,5 +96,9 @@ extension EditorModel {
                 p.tracks[at.track].clips[at.clip].masks[i].opacity.keyframes = keys
             }
         }
+        if conflict {
+            message = "Some words overlap. Skip one or select the previous audio edit to remove."
+        }
+        return done
     }
 }

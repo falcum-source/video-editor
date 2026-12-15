@@ -57,7 +57,33 @@ public struct WordCensor: Hashable, Codable, Sendable {
     }
 }
 
+/// An existing audio edit without a matching word in the current review. Removal requires explicit consent.
+public struct PreviousCensor: Hashable, Sendable {
+    public let clipID: UUID
+    public let stream: Int
+    public let source: TimeRange
+    public let timeline: TimeRange
+    public let sound: WordCensor.Sound
+}
+
 extension Project {
+    public func previousCensors(_ transcripts: [UUID: Transcript], cleanup: CaptionCleanup,
+                                clipID: UUID? = nil) -> [PreviousCensor] {
+        var result: [PreviousCensor] = []
+        for (clip, _) in transcribedClips() {
+            guard clipID == nil || clip.id == clipID, let edits = clip.censors,
+                  let file = transcripts[clip.mediaID], !file.words.isEmpty else { continue }
+            let streams = censorStreams(clip)
+            let current = Set(file.words.compactMap { cleanup.isProfane($0.text) ? $0.range : nil })
+            for edit in edits where streams.contains(edit.stream) && !current.contains(edit.source) {
+                guard let interval = edit.interval(in: clip), !interval.isEmpty else { continue }
+                result.append(PreviousCensor(clipID: clip.id, stream: edit.stream, source: edit.source,
+                                             timeline: interval, sound: edit.sound))
+            }
+        }
+        return result.sorted { $0.timeline.start < $1.timeline.start }
+    }
+
     /// Unknown multi-stream layouts stay untouched. Let the user confirm the mic before touching these.
     public func censorStreams(_ clip: Clip) -> [Int] {
         guard let item = mediaItem(clip.mediaID) else { return [] }
@@ -78,32 +104,44 @@ extension Project {
     /// Validate every word against the current transcript and apply the reviewed choices atomically.
     public mutating func autoCensor(_ transcripts: [UUID: Transcript], choices: [String: WordCensor.Sound],
                                     cleanup: CaptionCleanup, pitch: Double, level: Double,
-                                    replacements: [String: [Int: Data]] = [:]) throws {
+                                    replacements: [String: [Int: Data]] = [:],
+                                    removing: Set<PreviousCensor> = []) throws {
         let hits = censorHits(transcripts, cleanup: cleanup).filter { choices[$0.id] != nil }
-        guard !hits.isEmpty, hits.count == choices.count, pitch.isFinite, level.isFinite else { throw EditError.outOfRange }
+        guard !hits.isEmpty || !removing.isEmpty, hits.count == choices.count, pitch.isFinite, level.isFinite,
+              removing.isEmpty || removing.isSubset(of: previousCensors(transcripts, cleanup: cleanup))
+        else { throw EditError.outOfRange }
+        let removals = Dictionary(grouping: removing, by: \.clipID)
         let groups = Dictionary(grouping: hits, by: \.clipID)
         var updated = self
         for t in tracks.indices {
             for c in tracks[t].clips.indices {
                 let clip = tracks[t].clips[c]
-                if let matches = groups[clip.id], let words = transcripts[clip.mediaID]?.words {
+                if groups[clip.id] != nil || removals[clip.id] != nil, let words = transcripts[clip.mediaID]?.words {
+                    let matches = groups[clip.id] ?? []
                     guard !tracks[t].locked else { throw EditError.trackLocked }
                     var edits = clip.censors ?? []
+                    for prior in removals[clip.id] ?? [] {
+                        edits.removeAll { $0.stream == prior.stream && $0.source == prior.source && $0.sound == prior.sound }
+                    }
+                    var added = Set<TimeRange>()
                     for hit in matches {
                         guard let sound = choices[hit.id] else { continue }
                         let source = words[hit.index].range
+                        guard added.insert(source).inserted else { throw EditError.noRoom }
                         for stream in censorStreams(clip) {
                             let pcm = replacements[hit.id]?[stream]
                             if sound == .reverse || sound == .custom {
                                 guard let pcm, !pcm.isEmpty, pcm.count.isMultiple(of: 2) else { throw EditError.noSound }
                             }
                             edits.removeAll { $0.source == source && $0.stream == stream }
+                            guard !edits.contains(where: { $0.stream == stream && $0.source.overlaps(source) })
+                            else { throw EditError.noRoom }
                             edits.append(WordCensor(source: source, stream: stream, sound: sound,
                                                     pitch: min(4000, max(100, pitch)), level: min(1, max(0, level)),
                                                     replacement: pcm))
                         }
                     }
-                    updated.tracks[t].clips[c].censors = edits
+                    updated.tracks[t].clips[c].censors = edits.isEmpty ? nil : edits
                 }
                 // Only timed captions. Ordinary titles may share the same spelling by coincidence.
                 guard cleanup.profanity != .off, var title = clip.title, !title.words.isEmpty else { continue }
