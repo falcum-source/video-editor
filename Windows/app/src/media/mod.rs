@@ -75,6 +75,7 @@ pub struct Frame {
 pub struct CardFrame {
     pub texture: wgpu::Texture,
     /// Held while the picture is in use; the decoder's pool watches it.
+    #[allow(dead_code)] // held, never read
     pub keep: Arc<()>,
 }
 

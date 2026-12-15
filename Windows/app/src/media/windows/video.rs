@@ -3,7 +3,9 @@
 //! into upright RGBA pictures. RGBA straight from the converter is asked for first, so copying a picture out is a
 //! plain copy of its rows; BGRA, swapped on the processor, is the fallback.
 
+use super::card::CardShare;
 use super::com;
+use std::sync::Arc;
 use crate::media::maths::{self, Crop};
 use crate::media::pixels;
 use crate::media::Frame;
@@ -58,12 +60,22 @@ pub struct VideoDecoder {
     pub at_end: bool,
     /// Opened with the graphics chip's decoder.
     pub hardware: bool,
+    /// Pictures stay on the graphics card, handed over as NV12 textures (card.rs).
+    card: Option<Arc<CardShare>>,
 }
 
 impl VideoDecoder {
     /// Opens `path` to decode pictures no wider than `max_width` once upright. With `gpu`, decoding and scaling run
     /// on the graphics chip.
-    pub fn open(path: &Path, max_width: u32, gpu: bool) -> Result<VideoDecoder> {
+    pub fn open(path: &Path, max_width: u32, gpu: bool) -> Result<VideoDecoder> { Self::open_with(path, max_width, gpu, None) }
+
+    /// Opens `path` decoding on the graphics chip into NV12 that stays there (`picture` gives `Frame::card`).
+    /// Fails for pictures that would still need turning, and where the chip can't hand out NV12.
+    pub fn open_for_card(path: &Path, max_width: u32, share: Arc<CardShare>) -> Result<VideoDecoder> {
+        Self::open_with(path, max_width, true, Some(share))
+    }
+
+    fn open_with(path: &Path, max_width: u32, gpu: bool, card: Option<Arc<CardShare>>) -> Result<VideoDecoder> {
         let manager = if gpu { com::gpu_manager() } else { None };
         if gpu && manager.is_none() { return Err(E_FAIL.into()); }
         let reader = com::open_reader(path, true, manager.as_ref())?;
@@ -83,8 +95,9 @@ impl VideoDecoder {
                 .map(|r| r.frame())
                 .unwrap_or(Time(Time::PER_SECOND / 30));
             let want = maths::decode_size(nw, nh, native_rotation, max_width);
-            configure(&reader, want)?;
+            if card.is_some() { configure_nv12(&reader, want)?; } else { configure(&reader, want)?; }
             let out = output(&reader, (nw, nh), native_rotation, max_width)?;
+            if card.is_some() && out.rotation != 0 { return Err(E_FAIL.into()); }
             Ok(VideoDecoder {
                 reader,
                 native: (nw, nh),
@@ -95,12 +108,16 @@ impl VideoDecoder {
                 position: Some(Time::ZERO),
                 at_end: false,
                 hardware: manager.is_some(),
+                card,
             })
         }
     }
 
     /// Bytes of one picture as handed out (for memory limits).
-    pub fn frame_bytes(&self) -> usize { self.out.target.0 as usize * self.out.target.1 as usize * 4 }
+    pub fn frame_bytes(&self) -> usize {
+        let per = if self.card.is_some() { 3 } else { 8 };
+        self.out.target.0 as usize * self.out.target.1 as usize * per / 2
+    }
 
     /// Goes to the key frame at or before `t`; the next `read` decodes from there.
     pub fn seek(&mut self, t: Time) -> Result<()> {
@@ -149,6 +166,10 @@ impl VideoDecoder {
     /// Copies a decoded sample out as an upright RGBA picture.
     pub fn picture(&self, d: &Decoded) -> Result<Frame> {
         let o = &self.out;
+        if let Some(share) = &self.card {
+            let card = share.share(&d.sample, o.crop).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+            return Ok(Frame { width: o.crop.w & !1, height: o.crop.h & !1, rgba: vec![], card: Some(card), time: d.time });
+        }
         // SAFETY: the buffer stays locked while `bytes` is used, and the slice is limited to the locked memory.
         let rgba = unsafe {
             let buffer = if d.sample.GetBufferCount()? == 1 {
@@ -188,6 +209,26 @@ unsafe fn configure(reader: &IMFSourceReader, want: (u32, u32)) -> Result<()> {
             t.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
             if sized { t.SetUINT64(&MF_MT_FRAME_SIZE, maths::pack_pair(want.0, want.1))?; }
             if progressive { t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?; }
+            reader.SetCurrentMediaType(VIDEO, None, &t)
+        })();
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Asks the reader for NV12 at size `want` (or at the file's size), for pictures that stay on the graphics card.
+unsafe fn configure_nv12(reader: &IMFSourceReader, want: (u32, u32)) -> Result<()> {
+    let mut last: windows::core::Error = E_FAIL.into();
+    for sized in [true, false] {
+        let attempt = (|| -> Result<()> {
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            if sized { t.SetUINT64(&MF_MT_FRAME_SIZE, maths::pack_pair(want.0 & !1, want.1 & !1))?; }
+            t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             reader.SetCurrentMediaType(VIDEO, None, &t)
         })();
         match attempt {

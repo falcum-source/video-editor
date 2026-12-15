@@ -2,7 +2,7 @@
 //! scheduler.rs: read-ahead while playing, getting the next clip ready, dropping stale requests while scrubbing), one
 //! low-priority thread for timeline thumbnails, and caches of recent pictures. Nothing here makes the caller wait.
 
-use super::{com, picture, video::VideoDecoder};
+use super::{card::CardShare, com, picture, video::VideoDecoder};
 use crate::media::maths::{self, FrameCache};
 use crate::media::scheduler::{self, Open, Previews, Shared, Stats, RETRY};
 use crate::media::Frame;
@@ -19,23 +19,35 @@ use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THR
 const THUMB_BYTES: usize = 64 << 20;
 
 /// Media Foundation for the preview's decoding threads (scheduler.rs decides what they do).
-struct MediaFoundation;
+struct MediaFoundation {
+    /// Set: decoders on the graphics chip leave their pictures there (`FrameServer::send_to_card`).
+    card: Arc<Mutex<Option<Arc<CardShare>>>>,
+}
 
 impl Open for MediaFoundation {
     type Decoder = VideoDecoder;
     fn thread_start(&self) { com::ensure(); }
-    fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<VideoDecoder> { VideoDecoder::open(path, max_width, gpu).ok() }
+    fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<VideoDecoder> {
+        let card = self.card.lock().clone();
+        if let (true, Some(share)) = (gpu, card) {
+            // Files the chip can't hand over as NV12 decode into memory as before.
+            if let Ok(d) = VideoDecoder::open_for_card(path, max_width, share) { return Some(d); }
+        }
+        VideoDecoder::open(path, max_width, gpu).ok()
+    }
     fn picture(&self, path: &Path, max_width: u32) -> Option<Frame> { picture::decode(path, max_width).ok() }
 }
 
 pub struct FrameServer {
     previews: Previews<MediaFoundation>,
     thumbs: Arc<Thumbs>,
+    card: Arc<Mutex<Option<Arc<CardShare>>>>,
 }
 
 impl FrameServer {
     pub fn new() -> FrameServer {
-        let previews = Previews::new(MediaFoundation, Stats::global());
+        let card: Arc<Mutex<Option<Arc<CardShare>>>> = Arc::default();
+        let previews = Previews::new(MediaFoundation { card: card.clone() }, Stats::global());
         let thumbs = Arc::new(Thumbs {
             queue: Mutex::new(ThumbQueue::default()),
             wake: Condvar::new(),
@@ -46,7 +58,7 @@ impl FrameServer {
         let t = thumbs.clone();
         // If the thread can't start there are simply no thumbnails.
         let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || t.run());
-        FrameServer { previews, thumbs }
+        FrameServer { previews, thumbs, card }
     }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
@@ -55,7 +67,13 @@ impl FrameServer {
 
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) { self.previews.prefetch(path, t, max_width) }
 
-    pub fn send_to_card(&self, _device: Option<&wgpu::Device>) -> bool { false }
+    pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool {
+        com::ensure();
+        let share = device.and_then(CardShare::new).map(Arc::new);
+        let on = share.is_some();
+        *self.card.lock() = share;
+        on || device.is_none()
+    }
 
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.thumbs.get(path, t, width) }
 
