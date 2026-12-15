@@ -399,10 +399,12 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
 }
 
 /// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
-/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor.
+/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor. `DESTINOVA_RENDERER=software-card` accepts a
+/// software card too: slow, but it lets the self-test run the card's shaders on a machine without a card.
 fn export_gpu() -> Option<GpuRenderer> {
-    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return None; }
-    crate::render::gpu::headless(false).ok()
+    let choice = std::env::var("DESTINOVA_RENDERER").unwrap_or_default();
+    if choice.eq_ignore_ascii_case("cpu") { return None; }
+    crate::render::gpu::headless(choice.eq_ignore_ascii_case("software-card")).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.

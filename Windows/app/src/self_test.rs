@@ -331,6 +331,9 @@ fn run_checks(folder: &Path, report: &mut Report) { win::run_checks(folder, repo
 #[cfg(windows)]
 #[path = "self_test_more.rs"]
 mod more;
+#[cfg(windows)]
+#[path = "self_test_extra.rs"]
+mod extra;
 
 #[cfg(windows)]
 mod win {
@@ -486,7 +489,11 @@ mod win {
     pub(super) fn pack(hi: u32, lo: u32) -> u64 { ((hi as u64) << 32) | lo as u64 }
 
     /// The pattern and the tone as an H.264/AAC .mp4, through Media Foundation's sink writer.
-    pub(super) unsafe fn write_pattern_mp4(path: &Path) -> windows::core::Result<()> {
+    pub(super) unsafe fn write_pattern_mp4(path: &Path) -> windows::core::Result<()> { write_pattern_with_silence(path, 0.0) }
+
+    /// The pattern picture with its tone silent until `silent_until` seconds: the tone's start is then a mark in
+    /// the sound to line up with the picture's frame counter.
+    pub(super) unsafe fn write_pattern_with_silence(path: &Path, silent_until: f64) -> windows::core::Result<()> {
         let _ = std::fs::remove_file(path);
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
@@ -539,7 +546,9 @@ mod win {
             let (t0, t1) = (hns(n as u64, SRC_FPS as u64), hns(n as u64 + 1, SRC_FPS as u64));
             write(&sink, video, &pattern_nv12(n), t0, t1 - t0)?;
             let (s0, s1) = (n as u64 * per_frame, (n as u64 + 1) * per_frame);
-            let pcm: Vec<u8> = tone_pcm16(s0, s1, TONE_HZ, TONE_LEVEL).iter().flat_map(|s| s.to_le_bytes()).collect();
+            let silent = (silent_until * SAMPLE_RATE as f64) as u64;
+            let pcm: Vec<u8> = tone_pcm16(s0, s1, TONE_HZ, TONE_LEVEL).iter().enumerate()
+                .flat_map(|(i, s)| (if s0 + (i as u64 / 2) < silent { 0i16 } else { *s }).to_le_bytes()).collect();
             let (a0, a1) = (hns(s0, SAMPLE_RATE as u64), hns(s1, SAMPLE_RATE as u64));
             write(&sink, audio, &pcm, a0, a1 - a0)?;
         }
