@@ -50,7 +50,7 @@ struct ClipAdjustment: View {
     }
 }
 
-private struct KeyframeControls: View {
+struct KeyframeControls: View {
     let model: EditorModel
     @ObservedObject var player: PlayerEngine
     let clip: Clip
@@ -117,6 +117,8 @@ private struct KeyframeControls: View {
                 model.edit("Clear keyframes") {
                     switch track {
                     case let .property(property): try $0.clearKeyframes(property, of: clip.id)
+                    case let .mask(mask, parameter):
+                        try $0.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
                     case let .parameter(effect, parameter):
                         try $0.setKeyframing(false, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
                     }
@@ -136,6 +138,12 @@ private struct KeyframeControls: View {
             case let .property(property):
                 if filled { try $0.removeKeyframe(property, of: clip.id, at: time) }
                 else { try $0.setKeyframe(property, of: clip.id, at: time, value: value) }
+            case let .mask(mask, parameter):
+                if filled {
+                    try $0.removeMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time)
+                } else {
+                    try $0.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value)
+                }
             case let .parameter(effect, parameter):
                 if filled {
                     try $0.removeEffectKeyframe(parameter: parameter.key, of: effect.id, in: clip.id, at: time)
@@ -154,6 +162,8 @@ private struct KeyframeControls: View {
             switch track {
             case let .property(property):
                 try $0.setKeyframe(property, of: clip.id, at: time, value: value, easing: easing)
+            case let .mask(mask, parameter):
+                try $0.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value, easing: easing)
             case let .parameter(effect, parameter):
                 try $0.setEffectKeyframeEasing(easing, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
             }

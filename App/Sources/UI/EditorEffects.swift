@@ -150,6 +150,7 @@ struct EditorEffects: View {
         if !track.locked, track.kind == .video {
             if controls {
                 EffectStack(model: model, clip: clip)
+                MaskControls(model: model, clip: clip)
             } else {
                 EffectBrowser(model: model, clip: clip, revealControls: revealControls)
             }

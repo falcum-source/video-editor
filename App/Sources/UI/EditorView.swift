@@ -14,6 +14,7 @@ struct EditorView: View {
         case browser, monitor, sequence
     }
 
+    @State private var activeMask: UUID?
     @State private var tab = Tab.project
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
@@ -71,6 +72,8 @@ struct EditorView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .environment(\.editingMask, $activeMask)
+        .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -218,6 +221,11 @@ struct EditorView: View {
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .accessibilityLabel("Video preview")
+                    .overlay {
+                        if let activeMask {
+                            MaskOverlay(model: model, player: model.player, maskID: activeMask)
+                        }
+                    }
             }
         }
         .clipped()
