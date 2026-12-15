@@ -58,7 +58,7 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 20. Undo history panel; autosave status in the status bar; crash-report window that shows the last log.
 21. Keyboard shortcut editor: search, conflicts warning, Premiere / Final Cut presets, import/export of a key map.
 22. Accessibility and scale: UI scale 90–150 % in Preferences, high-contrast option, every control keyboard-reachable.
-23. Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller [win-e2e].
+23. ~~Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller.~~ Measured by windows-e2e on every run (summary table): a GitHub Windows runner starts to a drawn, saved picture in 0.8 s (projects page), 1.0 s (demo) and 1.3 s (500 clips, 12 tracks), at 78, 93 and 117 MB working set (about 480–510 MB private). Nothing to shrink yet; the step fails above 90 s or 2.5 GB. Real hardware and long editing sessions are still the owner's to check (item 25).
 24. ~~Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up.~~ Done: the installer registers `.destinova` for the user (HKCU) and the app unpacks and opens a `.destinova` file it is started with; windows-e2e installs, opens an archive through the registered command and uninstalls, checking the keys come and go. (A project *folder* has no association, only archives.)
 25. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel,
     AMD), the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
