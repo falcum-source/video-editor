@@ -288,7 +288,9 @@ extension Project {
 
     /// The media items no clip uses, in the project's order.
     public var unusedMedia: [MediaItem] {
-        let used = Set(tracks.flatMap { $0.clips.map(\.mediaID) })
+        // Every timeline counts, nested sequences and multicam included, so "Remove unused media" never takes
+        // out what only a compound clip uses.
+        let used = mediaUsedAnywhere
         return media.filter { !used.contains($0.id) }
     }
 
