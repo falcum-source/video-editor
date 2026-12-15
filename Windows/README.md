@@ -44,8 +44,10 @@ the iPad's, so a project can move between the two (the video files it uses have 
 | Left / Right arrow | One frame back / forward |
 | Home / End | Go to the start / end |
 | S or Ctrl+K | Split the clip at the playhead |
-| Delete | Delete the selected clip (leaves a gap) |
-| Shift+Delete | Delete the selected clip and close the gap |
+| Delete | Delete the selected clips (leaves a gap) |
+| Shift+Delete | Delete the selected clips and close the gap |
+| Ctrl+click | Add a clip to the selection (or take it out); right-click it to group or ungroup |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste clips (pasted at the playhead, over what is there) |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |
 | M | Add a marker |

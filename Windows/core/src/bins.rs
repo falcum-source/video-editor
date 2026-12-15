@@ -87,6 +87,7 @@ named_enum!(
     /// A pick or a reject, beside the star rating.
     MediaFlag { None = "none", Favorite = "favorite", Reject = "reject" });
 
+#[allow(clippy::derivable_impls)]
 impl Default for MediaFlag { fn default() -> Self { MediaFlag::None } }
 impl MediaFlag {
     pub fn title(self) -> &'static str {
@@ -279,6 +280,7 @@ impl<'de> Deserialize<'de> for BinScope {
 }
 
 named_enum!(UsageFilter { Any = "any", Used = "used", Unused = "unused" });
+#[allow(clippy::derivable_impls)]
 impl Default for UsageFilter { fn default() -> Self { UsageFilter::Any } }
 named_enum!(PictureShape { Landscape = "landscape", Portrait = "portrait", Square = "square" });
 

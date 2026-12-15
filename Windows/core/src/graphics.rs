@@ -80,7 +80,7 @@ impl GraphicParameter {
     }
     pub fn clamp(self, v: f64) -> f64 {
         let (lo, hi) = self.range();
-        if v.is_finite() { v.max(lo).min(hi) } else { self.default_value() }
+        if v.is_finite() { v.clamp(lo, hi) } else { self.default_value() }
     }
 }
 
@@ -93,12 +93,12 @@ impl Rgba {
     pub const BLACK: Rgba = Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 };
     pub fn new(red: f64, green: f64, blue: f64, alpha: f64) -> Rgba { Rgba { red, green, blue, alpha } }
     pub fn clamped(self) -> Rgba {
-        let c = |v: f64| if v.is_finite() { v.max(0.0).min(1.0) } else { 0.0 };
+        let c = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         Rgba::new(c(self.red), c(self.green), c(self.blue), c(self.alpha))
     }
     /// Blended `amount` (0…1) of the way towards `other`.
     pub fn mixed(self, other: Rgba, amount: f64) -> Rgba {
-        let t = if amount.is_finite() { amount } else { 0.0 }.max(0.0).min(1.0);
+        let t = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
         if t == 0.0 { return self; }
         if t == 1.0 { return other; }
         let m = |a: f64, b: f64| a + (b - a) * t;
@@ -125,7 +125,7 @@ impl ShapeValue {
         if time >= last.time { return last.value; }
         let (mut low, mut high) = (0, self.keyframes.len() - 1);
         while low < high {
-            let mid = (low + high + 1) / 2;
+            let mid = (low + high).div_ceil(2);
             if self.keyframes[mid].time <= time { low = mid } else { high = mid - 1 }
         }
         let (a, b) = (self.keyframes[low], self.keyframes[low + 1]);
@@ -182,7 +182,7 @@ impl Default for GraphicShadow {
 
 impl GraphicShadow {
     fn clamped(&self) -> GraphicShadow {
-        let c = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.max(lo).min(hi) } else { 0.0 };
+        let c = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
         GraphicShadow { color: self.color.clamped(), radius: c(self.radius, 0.0, 0.2), offset_x: c(self.offset_x, -0.2, 0.2),
                         offset_y: c(self.offset_y, -0.2, 0.2) }
     }
@@ -296,8 +296,8 @@ impl GraphicShape {
         }
         out.parameters = p;
         out.sides = self.sides.clamp(3, 24);
-        out.inner_ratio = if self.inner_ratio.is_finite() { self.inner_ratio.max(0.1).min(0.95) } else { 0.45 };
-        out.arrow_head = if self.arrow_head.is_finite() { self.arrow_head.max(0.05).min(0.5) } else { 0.2 };
+        out.inner_ratio = if self.inner_ratio.is_finite() { self.inner_ratio.clamp(0.1, 0.95) } else { 0.45 };
+        out.arrow_head = if self.arrow_head.is_finite() { self.arrow_head.clamp(0.05, 0.5) } else { 0.2 };
         out.fill = if self.kind.is_open() { None } else { self.fill.map(|c| c.clamped()) };
         out.gradient = if self.kind.is_open() { None } else { self.gradient.as_ref().and_then(|g| g.clamped()) };
         out.stroke = self.stroke.map(|c| c.clamped());
@@ -310,7 +310,7 @@ impl GraphicShape {
     pub fn state(&self, source_time: Time, clip_progress: f64, frame_width: f64, frame_height: f64) -> ShapeState {
         let v = |p| self.value(p, source_time);
         let (w, h) = (v(GraphicParameter::Width) * frame_width, v(GraphicParameter::Height) * frame_height);
-        let reveal = if self.reveal_follows_clip { if clip_progress.is_finite() { clip_progress } else { 0.0 }.max(0.0).min(1.0) }
+        let reveal = if self.reveal_follows_clip { if clip_progress.is_finite() { clip_progress.clamp(0.0, 1.0) } else { 0.0 } }
                      else { v(GraphicParameter::Reveal) };
         let corner = if self.kind == ShapeKind::RoundedRectangle { v(GraphicParameter::CornerRadius).max(0.0) } else { 0.0 };
         ShapeState {
@@ -331,14 +331,15 @@ impl GraphicShape {
             ShapeKind::Line => vec![(-rx, 0.0), (rx, 0.0)],
             ShapeKind::Arrow => {
                 // The shaft, then the head's two barbs from the tip.
-                let head = (width * self.arrow_head.max(0.05).min(0.5)).min(width);
+                let share = if self.arrow_head.is_finite() { self.arrow_head.clamp(0.05, 0.5) } else { 0.2 };
+                let head = (width * share).min(width);
                 let spread = head * 0.6;
                 vec![(-rx, 0.0), (rx, 0.0), (rx - head, -spread), (rx, 0.0), (rx - head, spread)]
             }
             ShapeKind::Polygon | ShapeKind::Star => {
                 let n = self.sides.clamp(3, 24) as usize;
                 let count = if self.kind == ShapeKind::Star { n * 2 } else { n };
-                let inner = self.inner_ratio.max(0.1).min(0.95);
+                let inner = if self.inner_ratio.is_finite() { self.inner_ratio.clamp(0.1, 0.95) } else { 0.45 };
                 (0..count).map(|i| {
                     // The first point straight up.
                     let angle = -std::f64::consts::PI / 2.0 + i as f64 * 2.0 * std::f64::consts::PI / count as f64;
@@ -494,6 +495,7 @@ impl Project {
         clip.graphic.is_some() && self.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Title)
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Puts a graphic on a video track (as a title is put): a title clip with no words unless `title` gives some
     /// (a button's label), drawn over the shapes.
     pub fn insert_graphic(&mut self, content: &GraphicContent, title: Option<serde_json::Value>, name: Option<&str>,

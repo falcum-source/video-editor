@@ -101,6 +101,12 @@ struct Request {
     value: Option<f64>,
     on: Option<bool>,
     easing: Option<Easing>,
+    alignment: Option<String>,
+    linked_sound: Option<bool>,
+    attributes: Option<crate::ClipAttributes>,
+    template: Option<crate::templates::GraphicTemplate>,
+    options: Option<crate::templates::TemplateOptions>,
+    nest: Option<bool>,
 }
 
 pub struct Session {
@@ -491,6 +497,16 @@ impl Session {
                 out["clipIDs"] = json!(edit(perform(h, open, "Duplicate", |p| p.duplicate_clips(&ids, start, v, a, mode)))?);
             }
 
+            "pasteAttributes" => {
+                let board = self.clipboard.clone().ok_or(EditError::NothingToPaste.to_string())?;
+                let (ids, a) = (need(r.clip_ids)?, need(r.attributes)?);
+                edit(perform(h, open, "Paste attributes", |p| p.paste_attributes(a, &board, &ids)))?;
+            }
+            "removeAttributes" => {
+                let (ids, a) = (need(r.clip_ids)?, need(r.attributes)?);
+                edit(perform(h, open, "Remove attributes", |p| p.remove_attributes(a, &ids)))?;
+            }
+
             // The Project panel (bins.rs): the whole project's, so never inside the open nested sequence.
             "addBin" => {
                 let name = r.name.unwrap_or_default();
@@ -584,7 +600,33 @@ impl Session {
                 edit(perform(h, open, "Scene markers", |p| p.add_scene_markers(c, &cuts, color)))?;
             }
 
-            // Graphics (graphics.rs).
+            // Replace with clip (replace.rs).
+            "replaceClipMedia" => {
+                let (c, m) = (need(r.clip_id)?, need(r.media_id)?);
+                let alignment = match r.alignment.as_deref() {
+                    None | Some("sourceIn") => crate::ReplaceAlignment::SourceIn,
+                    Some("sameSourceTime") => crate::ReplaceAlignment::SameSourceTime,
+                    Some("match") => crate::ReplaceAlignment::Match { source_time: need(r.source_start)?, timeline_time: need(r.time)? },
+                    Some(other) => return Err(format!("Unknown request: alignment {other}")),
+                };
+                let linked = r.linked_sound.unwrap_or(true);
+                out["clipIDs"] = json!(edit(perform(h, open, "Replace with clip", |p| p.replace_clip_media(c, m, alignment, linked)))?);
+            }
+            "replaceMediaEverywhere" => {
+                let ids = need(r.media_ids)?;
+                if ids.len() != 2 { return Err(MISSING.into()); }
+                let report = edit(perform(h, open, "Replace media", |p| p.replace_media_everywhere(ids[0], ids[1])))?;
+                out["clipIDs"] = json!(report.replaced);
+                out["itemIDs"] = json!(report.skipped);
+            }
+
+            // Graphics (graphics.rs, templates.rs).
+            "addTemplate" => {
+                let (template, time) = (need(r.template)?, need(r.time)?);
+                let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));
+                let name = format!("Add {}", template.title().to_lowercase());
+                out["clipIDs"] = json!(edit(perform(h, open, &name, |p| p.add_template(template, options.as_ref(), time, duration, nest)))?);
+            }
             "insertGraphic" => {
                 let (t, time, mode) = (need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
                 let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape)?, Some(crate::graphics::Rgba::WHITE)) };
@@ -595,16 +637,15 @@ impl Session {
             }
             "setGraphic" => {
                 let c = need(r.clip_id)?;
-                let name = if r.graphic.is_none() { "Remove shapes" } else { "Graphic" };
-                perform_any(h, open, name, |p| p.set_graphic(c, r.graphic.as_ref()))?;
+                perform_any(h, open, "Edit graphic", |p| p.set_graphic(c, r.graphic.as_ref()))?;
             }
             "setShapeParameter" => {
                 let (c, s, k, v) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.value)?);
-                perform_any(h, open, k.title(), |p| p.set_shape_parameter(k, s, c, v, r.time))?;
+                perform_any(h, open, "Shape", |p| p.set_shape_parameter(k, s, c, v, r.time))?;
             }
             "setShapeKeyframing" => {
                 let (c, s, k, on, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.on)?, need(r.time)?);
-                perform_any(h, open, if on { "Animate" } else { "Stop animating" }, |p| p.set_shape_keyframing(on, k, s, c, time))?;
+                perform_any(h, open, "Keyframes", |p| p.set_shape_keyframing(on, k, s, c, time))?;
             }
             "setShapeKeyframeEasing" => {
                 let (c, s, k, e, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.easing)?, need(r.time)?);

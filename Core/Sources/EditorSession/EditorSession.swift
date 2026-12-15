@@ -159,6 +159,16 @@ public final class EditorSession {
         var value: Double?
         var on: Bool?
         var easing: Easing?
+        /// Replace with clip: "sourceIn", "sameSourceTime" or "match" (`sourceStart` shows at `time`), and whether
+        /// the linked sound follows.
+        var alignment: String?
+        var linkedSound: Bool?
+        /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
+        var attributes: ClipAttributes?
+        /// For `addTemplate`.
+        var template: GraphicTemplate?
+        var options: TemplateOptions?
+        var nest: Bool?
     }
 
     struct State: Encodable {
@@ -507,6 +517,14 @@ public final class EditorSession {
                 try $0.duplicate(clips: ids, to: start, videoTracks: r.videoTracks ?? 0, audioTracks: r.audioTracks ?? 0, mode: mode)
             }
 
+        case "pasteAttributes":
+            guard let board = clipboard else { throw EditError.nothingToPaste }
+            let ids = try need(r.clipIDs), attributes = try need(r.attributes)
+            try perform("Paste attributes") { try $0.pasteAttributes(attributes, from: board, to: ids) }
+        case "removeAttributes":
+            let ids = try need(r.clipIDs), attributes = try need(r.attributes)
+            try perform("Remove attributes") { try $0.removeAttributes(attributes, from: ids) }
+
         // MARK: The Project panel (Bins.swift): the whole project's, so never inside the open nested sequence.
         case "addBin":
             out.itemID = try history.perform("New bin") { try $0.addBin(name: r.name ?? "", in: r.parentID) }
@@ -593,7 +611,32 @@ public final class EditorSession {
             let id = try need(r.clipID), cuts = try need(r.times)
             try perform("Scene markers") { _ = try $0.addSceneMarkers(for: id, cuts: cuts, color: r.color ?? .orange) }
 
-        // MARK: Graphics (Graphics.swift)
+        // MARK: Replace with clip (ReplaceClip.swift)
+        case "replaceClipMedia":
+            let id = try need(r.clipID), media = try need(r.mediaID)
+            let alignment: ReplaceAlignment
+            switch r.alignment {
+            case nil, "sourceIn": alignment = .sourceIn
+            case "sameSourceTime": alignment = .sameSourceTime
+            case "match": alignment = .match(sourceTime: try need(r.sourceStart), timelineTime: try need(r.time))
+            default: throw Unknown.op("alignment \(r.alignment!)")
+            }
+            out.clipIDs = try perform("Replace with clip") {
+                try $0.replaceClipMedia(id, with: media, alignment: alignment, linkedSound: r.linkedSound ?? true)
+            }
+        case "replaceMediaEverywhere":
+            let ids = try need(r.mediaIDs)
+            guard ids.count == 2 else { throw Unknown.missing }
+            let report = try perform("Replace media") { try $0.replaceMediaEverywhere(ids[0], with: ids[1]) }
+            out.clipIDs = report.replaced
+            out.itemIDs = report.skipped
+
+        // MARK: Graphics (Graphics.swift, GraphicTemplates.swift)
+        case "addTemplate":
+            let template = try need(r.template), time = try need(r.time)
+            out.clipIDs = try perform("Add \(template.title.lowercased())") {
+                try $0.addTemplate(template, options: r.options, at: time, duration: r.duration, nest: r.nest ?? false)
+            }
         case "insertGraphic":
             let track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
             let content = try r.graphic ?? GraphicContent.shape(need(r.shape))
@@ -603,14 +646,14 @@ public final class EditorSession {
             }
         case "setGraphic":
             let id = try need(r.clipID)
-            try perform(r.graphic == nil ? "Remove shapes" : "Graphic") { try $0.setGraphic(id, r.graphic) }
+            try perform("Edit graphic") { try $0.setGraphic(id, r.graphic) }
         case "setShapeParameter":
             let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter), v = try need(r.value)
-            try perform(p.title) { try $0.setShapeParameter(p, of: shape, in: id, to: v, at: r.time) }
+            try perform("Shape") { try $0.setShapeParameter(p, of: shape, in: id, to: v, at: r.time) }
         case "setShapeKeyframing":
             let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
             let on = try need(r.on), time = try need(r.time)
-            try perform(on ? "Animate" : "Stop animating") { try $0.setShapeKeyframing(on, parameter: p, of: shape, in: id, at: time) }
+            try perform("Keyframes") { try $0.setShapeKeyframing(on, parameter: p, of: shape, in: id, at: time) }
         case "setShapeKeyframeEasing":
             let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
             let easing = try need(r.easing), time = try need(r.time)

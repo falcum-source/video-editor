@@ -458,6 +458,31 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(firstClip.graphic?.shapes[0].parameters["x"]?.keyframes.count, 2)
         try ok(["op": "setGraphic", "clipID": clip, "graphic": NSNull()])
         XCTAssertNil(firstClip.graphic)
-        XCTAssertEqual(try undoName(), "Remove shapes")
+        XCTAssertEqual(try undoName(), "Edit graphic")
+        let lower = try ok(["op": "addTemplate", "template": "lowerThird", "time": 0])
+        XCTAssertEqual((lower["clipIDs"] as? [String])?.count, 3)
+        XCTAssertEqual(try undoName(), "Add lower third")
+    }
+
+    func testReplaceClipAndAttributes() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4), video(seconds: 8)], "time": 0])
+        let first = firstClip.id.uuidString, second = session.project.videoTracks[0].clips[1].id.uuidString
+        let other = session.project.media[1].id.uuidString
+        let replaced = try ok(["op": "replaceClipMedia", "clipID": first, "mediaID": other])
+        XCTAssertEqual((replaced["clipIDs"] as? [String])?.count, 2, "its linked sound follows")
+        XCTAssertEqual(firstClip.mediaID.uuidString, other)
+        XCTAssertEqual(try undoName(), "Replace with clip")
+
+        try ok(["op": "setClip", "clip": try JSONSerialization.jsonObject(with: JSONEncoder().encode({ () -> Clip in
+            var c = firstClip; c.opacity = 0.5; c.fadeIn = Time(seconds: 1); return c }()))])
+        try ok(["op": "copy", "clipIDs": [first]])
+        try ok(["op": "pasteAttributes", "clipIDs": [second], "attributes": ClipAttributes([.opacity, .fades]).rawValue])
+        let pasted = try XCTUnwrap(session.project.clip(UUID(uuidString: second)!))
+        XCTAssertEqual(pasted.opacity, 0.5)
+        XCTAssertEqual(pasted.fadeIn, Time(seconds: 1))
+        try ok(["op": "removeAttributes", "clipIDs": [second], "attributes": ClipAttributes.all.rawValue])
+        XCTAssertEqual(session.project.clip(UUID(uuidString: second)!)?.opacity, 1)
+        XCTAssertEqual(try undoName(), "Remove attributes")
     }
 }

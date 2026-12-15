@@ -466,7 +466,36 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(30) {
+    match rng.below(35) {
+        // Replace with clip.
+        30 => {
+            let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
+            match rng.below(4) {
+                0 => {}
+                1 => request["alignment"] = json!("sourceIn"),
+                2 => request["alignment"] = json!("sameSourceTime"),
+                _ => { request["alignment"] = json!("match"); request["sourceStart"] = json!(rng.time(10)); request["time"] = json!(rng.time(30)); }
+            }
+            (request, vec![("clipID", clip), ("mediaID", Target::Media(rng.below(6)))])
+        }
+        31 => (json!({"op": "replaceMediaEverywhere"}), vec![("mediaIDs", Target::Medias(1 << rng.below(5) | 1 << rng.below(5)))]),
+        // Graphic templates.
+        34 => {
+            let mut request = json!({"op": "addTemplate", "time": rng.time(30), "nest": rng.chance(30),
+                "template": rng.pick(&["lowerThird", "subscribeButton", "progressBar", "countdown", "killFeed", "facecamFrame"])});
+            if rng.chance(40) { request["duration"] = json!(rng.time(8)); }
+            if rng.chance(40) {
+                request["options"] = json!({"text": rng.pick(&["", "Ann", "Two\nlines"]), "detail": rng.pick(&["", "Host"]),
+                                            "accent": colour(rng), "fontName": "Futura"});
+            }
+            (request, vec![])
+        }
+        // Paste and remove attributes.
+        32 | 33 => {
+            let attributes = if rng.chance(30) { 1023 } else { rng.below(1024) as i64 };
+            (json!({"op": if rng.chance(70) { "pasteAttributes" } else { "removeAttributes" }, "attributes": attributes}),
+             vec![("clipIDs", Target::Clips(bits(rng)))])
+        }
         // Groups and several clips at once.
         0 | 1 => (json!({"op": "group"}), vec![("clipIDs", Target::Clips(bits(rng)))]),
         2 => (json!({"op": "ungroup"}), vec![("clipIDs", Target::Clips(bits(rng)))]),
@@ -615,9 +644,8 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             for k in ["volume", "opacity", "fadeIn", "fadeOut"] { c[k] = template[k].clone(); }
             c["transform"]["x"] = template["x"].clone();
             request = json!({"op": "setClip", "name": "Adjust", "clip": c});
-        } else if key == "itemIDs" && !matches!(target, Target::Items(_)) {
-            request[key] = json!([resolve(project, target)]);
-        } else if key == "trackIDs" && !matches!(target, Target::Clips(_) | Target::Medias(_)) {
+        } else if (key == "itemIDs" && !matches!(target, Target::Items(_)))
+            || (key == "trackIDs" && !matches!(target, Target::Clips(_) | Target::Medias(_))) {
             request[key] = json!([resolve(project, target)]);
         } else {
             request[key] = resolve(project, target);

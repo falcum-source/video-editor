@@ -255,7 +255,7 @@ impl FillerSettings {
         let base = code.split(['-', '_']).next().unwrap_or("").to_string();
         let list = self.fillers.get(&code).or(self.fillers.get(&self.language)).or(self.fillers.get(&base)).cloned().unwrap_or_default();
         let mut out: Vec<Vec<String>> = list.iter().map(|p| search::tokens(p)).filter(|t| !t.is_empty()).collect();
-        out.sort_by(|a, b| b.len().cmp(&a.len()));
+        out.sort_by_key(|p| std::cmp::Reverse(p.len()));
         out
     }
 }
