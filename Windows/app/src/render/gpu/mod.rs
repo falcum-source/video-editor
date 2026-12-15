@@ -147,6 +147,7 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let adapter = engine::pollster_free_wait(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
     })).map_err(|e| format!("No graphics card: {e}"))?;
+    engine::trace(|| format!("adapter {:?}, features {:?}", adapter.get_info(), adapter.features()));
     if !allow_software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
         return Err("Only a software graphics card: drawing on the processor is quicker.".into());
     }
@@ -154,6 +155,7 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let required_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
     let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), required_features, ..Default::default() };
     let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+    engine::trace(|| "device made".into());
     let mut r = GpuRenderer::new(device, queue)?;
     r.adapter = Some(adapter.get_info());
     Ok(r)

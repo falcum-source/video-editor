@@ -46,6 +46,7 @@ fn difference(a: &[u8], b: &[u8]) -> (u8, f64) {
 /// Both ways, compared: no more than `share` of the values more than 2 apart.
 fn check(name: &str, layers: &[LayerInput], size: (u32, u32), share: f64) {
     let Some(r) = renderer() else { return };
+    engine::trace(|| format!("check {name}"));
     let cpu = cpu_frame(layers, size);
     let gpu = gpu_frame(&mut r.lock(), layers, size);
     let (worst, off) = difference(&cpu, &gpu);
