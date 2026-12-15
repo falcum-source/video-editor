@@ -45,14 +45,16 @@ final class TimelineClip: UIControl {
             let count = max(1, Int(ceil(bounds.width / 72)))
             for index in 0..<count {
                 let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
-                model.timelineThumbnail(for: item, at: source) { [weak self] image in
+                let step = ThumbnailCache.step.flicks
+                let sample = Time(flicks: source.flicks / step * step)
+                model.timelineThumbnail(for: item, at: sample) { [weak self] image in
                     guard let self, self.request == token else { return }
                     self.images[index] = image
                     self.setNeedsDisplay()
                 }
             }
         }
-        guard hasSound, let cache = model.waveforms else { return }
+        guard hasSound else { return }
         let columns = max(1, Int(ceil(bounds.width)))
         let receive: (Waveform?) -> Void = { [weak self] waveform in
             guard let waveform, self?.request == token else { return }
@@ -65,7 +67,7 @@ final class TimelineClip: UIControl {
                 self.setNeedsDisplay()
             }
         }
-        if let ready = cache.waveform(for: item, completion: receive) { receive(ready) }
+        if let ready = model.waveforms.waveform(for: item, completion: receive) { receive(ready) }
     }
 
     override func draw(_ rect: CGRect) {

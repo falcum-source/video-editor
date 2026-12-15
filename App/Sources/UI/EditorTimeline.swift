@@ -55,7 +55,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let changed = self.model !== model
         if changed {
             self.model = model
-            subscription = model.player.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.followPlayer()
             }
         }
@@ -142,7 +142,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let time = scale.time(scroll.contentOffset.x)
             if time != position {
                 position = time
-                model?.timelineSeek(to: time)
+                model?.editorSeek(time)
             }
         }
         paint()
@@ -203,6 +203,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 stale.remove(clip.id)
                 let start = max(lower, scale.x(clip.start)), end = min(upper, scale.x(clip.end))
                 let frame = CGRect(x: padding + start, y: y + 2, width: max(1, end - start), height: rowHeight - 4)
+                if zoomStart != nil && visible[clip.id] == nil { continue }
                 let view = visible[clip.id] ?? pool.popLast() ?? TimelineClip()
                 if view.superview != nil && view.frame == frame { continue }
                 if view.superview == nil {

@@ -7,14 +7,14 @@ final class TimelineTests: XCTestCase {
         app.launchArguments = ["-demo"]
         app.launch()
         let play = app.buttons["editor.play"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists AND enabled"), object: play)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: play)
         guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
             XCTFail("No playable demo project")
             return
         }
         let timeline = app.scrollViews["editor.timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
-        let clip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.'")).firstMatch
+        let clip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red'")).firstMatch
         XCTAssertTrue(clip.waitForExistence(timeout: 3))
         if !clip.isSelected { clip.tap() }
         XCTAssertTrue(clip.isSelected)
