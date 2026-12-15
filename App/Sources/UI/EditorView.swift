@@ -5,35 +5,64 @@ struct EditorView: View {
     @ObservedObject var model: EditorModel
     @Environment(\.scenePhase) private var phase
 
+    @State private var showDetails = false
+
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let compact = size.height < 500
             let sidebar = UIDevice.current.userInterfaceIdiom == .pad && size.width > size.height
-            let rowHeight: CGFloat = compact ? 88 : 108
-            let previewHeight = max(0, (size.height - rowHeight) * (compact ? 0.58 : 0.52))
+            let wide = sidebar && size.width >= 850 && !compact
+            let monitorHeight = max(0, (size.height - (compact ? 88 : 136)) * (compact ? 0.58 : 0.54))
 
             VStack(spacing: 0) {
-                HStack(spacing: 0) {
+                HStack(spacing: 3) {
                     if sidebar {
-                        mediaList.frame(width: min(320, size.width * 0.3))
-                        Divider()
+                        mediaList.frame(width: min(320, size.width * 0.24))
                     }
-                    preview
-                }
-                .frame(height: previewHeight)
-
-                EditorTransport(model: model, player: model.player)
-                    .frame(height: compact ? 44 : 52)
+                    VStack(spacing: 0) {
+                        if !compact {
+                            panelHeader("Program · \(model.project.name)", note: resolution)
+                        }
+                        preview
+                        EditorTransport(model: model, player: model.player)
+                            .frame(height: compact ? 44 : 48)
+                    }
                     .background(Color(uiColor: .secondarySystemBackground))
-                EditorTools(model: model, showsTitles: !compact)
-                    .frame(height: compact ? 44 : 56)
-                    .background(Color(uiColor: .tertiarySystemBackground))
+
+                    if wide {
+                        clipDetails.frame(width: min(300, size.width * 0.23))
+                    }
+                }
+                .frame(height: monitorHeight + (compact ? 44 : 48))
+
+                HStack(spacing: 0) {
+                    EditorTools(model: model, showsTitles: !compact)
+                    if compact && size.width >= 480 {
+                        detailsButton
+                    }
+                }
+                .frame(height: compact ? 44 : 56)
+                .background(Color(uiColor: .tertiarySystemBackground))
+                if !compact {
+                    HStack(spacing: 0) {
+                        panelHeader("Sequence", note: timecode(model.project.duration))
+                        if !wide {
+                            detailsButton
+                        }
+                    }
+                    .background(Color(uiColor: .secondarySystemBackground))
+                }
                 trackList
             }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showDetails) {
+            clipDetails
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -47,6 +76,82 @@ struct EditorView: View {
         } message: {
             Text(model.message ?? "")
         }
+    }
+
+    private var resolution: String {
+        let settings = model.project.settings
+        return "\(settings.width) × \(settings.height)"
+    }
+
+    private func timecode(_ time: EditorCore.Time) -> String {
+        model.project.settings.frameRate.timecode(time)
+    }
+
+    private func panelHeader(_ title: String, note: String? = nil) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 36)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Color.accentColor).frame(height: 2)
+                }
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            if let note {
+                Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+    }
+
+    private var detailsButton: some View {
+        Button {
+            showDetails = true
+        } label: {
+            Text("Details")
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .padding(.trailing, 12)
+        .accessibilityLabel("Clip details")
+        .disabled(model.selectedClip == nil)
+    }
+
+    private var clipDetails: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                panelHeader("Clip details")
+                if showDetails {
+                    Button { showDetails = false } label: {
+                        Text("Done").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .padding(.trailing, 12)
+                    .accessibilityLabel("Close details")
+                }
+            }
+            Divider()
+            ScrollView {
+                if let clip = model.selectedClip {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                            .font(.headline)
+                        LabeledContent("Start", value: timecode(clip.start))
+                        LabeledContent("End", value: timecode(clip.end))
+                        LabeledContent("Duration", value: timecode(clip.duration))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .padding(12)
+                } else {
+                    Text("Select a clip to see its timing.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                }
+            }
+        }
+        .background(Color(uiColor: .secondarySystemBackground))
     }
 
     private var preview: some View {
@@ -77,7 +182,7 @@ struct EditorView: View {
 
     private var mediaList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Project media").font(.headline).padding()
+            panelHeader("Project media", note: String(model.project.media.count))
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -137,8 +242,8 @@ struct EditorView: View {
                                         Text(name).font(.caption).lineLimit(1)
                                             .padding(.horizontal, 12)
                                             .frame(minWidth: 44, minHeight: 44)
-                                            .background(track.kind == .video ? Color.blue.opacity(0.35)
-                                                        : Color.teal.opacity(0.35), in: .rect(cornerRadius: 5))
+                                            .background(track.kind == .video ? Color.blue.opacity(0.58)
+                                                        : Color.teal.opacity(0.48), in: .rect(cornerRadius: 5))
                                             .overlay {
                                                 if model.selection == clip.id {
                                                     RoundedRectangle(cornerRadius: 5).strokeBorder(.white, lineWidth: 2)
@@ -147,6 +252,7 @@ struct EditorView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(name)
+                                    .accessibilityIdentifier("editor.clip.\(clip.id)")
                                     .accessibilityAddTraits(model.selection == clip.id ? .isSelected : [])
                                     .disabled(track.locked)
                                 }

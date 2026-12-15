@@ -39,10 +39,34 @@ final class EditorLayoutTests: XCTestCase {
             }
             XCTAssertEqual(app.staticTexts["Project media"].exists,
                            landscape && UIDevice.current.userInterfaceIdiom == .pad)
+            let size = app.windows.firstMatch.frame.size
+            if size.height >= 550 {
+                XCTAssertTrue(app.staticTexts["Sequence"].exists)
+                if landscape && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 900 {
+                    XCTAssertTrue(app.staticTexts["Clip details"].exists)
+                } else if !landscape {
+                    XCTAssertTrue(app.buttons["Clip details"].exists)
+                }
+            }
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = landscape ? "Editor landscape" : "Editor portrait"
             shot.lifetime = .keepAlways
             add(shot)
+
+            if !landscape {
+                let clips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.'"))
+                let first = clips.firstMatch
+                XCTAssertTrue(first.waitForExistence(timeout: 5))
+                let details = app.buttons["Clip details"]
+                if !details.isEnabled { first.tap() }
+                details.tap()
+                XCTAssertTrue(app.buttons["Close details"].waitForExistence(timeout: 3))
+                let timing = XCTAttachment(screenshot: app.screenshot())
+                timing.name = "Selected clip timing"
+                timing.lifetime = .keepAlways
+                add(timing)
+                app.buttons["Close details"].tap()
+            }
         }
     }
 }

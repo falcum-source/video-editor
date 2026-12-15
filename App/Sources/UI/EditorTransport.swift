@@ -9,6 +9,7 @@ struct EditorTransport: View {
         HStack(spacing: 0) {
             Text(model.project.settings.frameRate.timecode(player.time))
                 .font(.system(.callout, design: .monospaced).weight(.medium))
+                .foregroundStyle(Color.accentColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .accessibilityLabel("Playhead time")
