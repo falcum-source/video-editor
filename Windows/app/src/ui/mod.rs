@@ -22,7 +22,7 @@ mod titles;
 mod widgets;
 
 use crate::editor::{Editor, Waker};
-use crate::media::{AudioPlayer, FrameServer};
+use crate::media::{AudioPlayer, FrameServer, Waveforms};
 use crate::store::{self, Store};
 use crate::Args;
 use editor_screen::EditorScreen;
@@ -50,6 +50,8 @@ pub struct StudioApp {
     store: Store,
     screen: Screen,
     frames: FrameServer,
+    /// Sound files' waveforms for the timeline, made in the background and kept for all projects.
+    waveforms: Waveforms,
     /// The sound player, kept here while no project is open (opening the sound device can be slow).
     audio: Option<AudioPlayer>,
     waker: Waker,
@@ -83,6 +85,7 @@ impl StudioApp {
             screen: Screen::Projects(ProjectsScreen::new(&store)),
             store,
             frames: FrameServer::new(),
+            waveforms: Waveforms::new(),
             audio: Some(AudioPlayer::new()),
             waker,
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
@@ -93,6 +96,8 @@ impl StudioApp {
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
         let ctx = cc.egui_ctx.clone();
         app.frames.set_waker(Box::new(move || ctx.request_repaint()));
+        let ctx = cc.egui_ctx.clone();
+        app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
         if args.demo {
             match store::create_demo() {
                 Ok((folder, project)) => {
@@ -177,10 +182,10 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.screenshot_step(ctx);
-        if self.frames.take_news() { ctx.request_repaint(); }
+        if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         let go = match &mut self.screen {
             Screen::Projects(p) => p.ui(ctx, &self.store),
-            Screen::Editor(e) => e.ui(ctx, &self.frames),
+            Screen::Editor(e) => e.ui(ctx, &self.frames, &self.waveforms),
         };
         match go {
             Go::Stay => {}

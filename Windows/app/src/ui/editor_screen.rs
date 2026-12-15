@@ -16,7 +16,7 @@ use super::shortcuts::{self, Action};
 use super::timeline::{Timeline, Tool};
 use super::{effects, icons, theme, widgets, Go};
 use crate::editor::{Editor, Waker};
-use crate::media::{AudioPlayer, FrameServer};
+use crate::media::{AudioPlayer, FrameServer, Waveforms};
 use crossbeam_channel::Receiver;
 use editor_core::{EditDirection, Project, Time, TrackKind, Transition, TransitionKind};
 use egui::{Margin, RichText};
@@ -109,7 +109,7 @@ impl EditorScreen {
     /// Opens the Export window (also for the build's screenshot of it).
     pub fn open_export(&mut self) { self.export.open(&mut self.editor); }
 
-    pub fn ui(&mut self, ctx: &egui::Context, frames: &FrameServer) -> Go {
+    pub fn ui(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) -> Go {
         let wake = self.editor.tick();
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
@@ -176,7 +176,7 @@ impl EditorScreen {
             .default_height(self.layout.timeline_height)
             .height_range(ranges.timeline.clone())
             .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
-            .show(ctx, |ui| self.sequence(ui, ctx, frames));
+            .show(ctx, |ui| self.sequence(ui, ctx, frames, waveforms));
         self.layout.timeline_height = sequence.response.rect.height();
 
         if self.layout.left_open {
@@ -298,7 +298,7 @@ impl EditorScreen {
     }
 
     /// The sequence panel: its toolbar (tab, tools, edits, zoom, Export) and the timeline.
-    fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer) {
+    fn sequence(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let full = ui.max_rect();
         let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, full.min.y),
             egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, widgets::HEADER_HEIGHT));
@@ -357,7 +357,7 @@ impl EditorScreen {
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
         rect.max.x = full.max.x + theme::PANEL_PAD as f32;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        self.timeline.ui(&mut child, &mut self.editor, frames);
+        self.timeline.ui(&mut child, &mut self.editor, frames, waveforms);
         ui.advance_cursor_after_rect(rect);
     }
 

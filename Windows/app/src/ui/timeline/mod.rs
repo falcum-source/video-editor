@@ -184,7 +184,7 @@ impl Timeline {
         areas.lanes.contains(pos).then(|| project.settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO))
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, waveforms: &crate::media::Waveforms) {
         let whole = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(whole, Sense::click_and_drag());
         let areas = Areas::of(whole);
@@ -229,7 +229,7 @@ impl Timeline {
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
-            snap_line: self.snap_line, frames,
+            snap_line: self.snap_line, frames, waveforms,
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         self.hover(ui, &response, editor, &rows, areas);

@@ -5,9 +5,9 @@ use super::geometry::{self, Row, View};
 use super::thumbs::Thumbs;
 use super::Areas;
 use crate::editor::Editor;
-use crate::media::FrameServer;
+use crate::media::{FrameServer, Waveforms};
 use crate::ui::{icons, theme, widgets};
-use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, Track, TrackKind};
+use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, TimeRange, Track, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind};
 
 pub struct Scene<'a> {
@@ -18,6 +18,7 @@ pub struct Scene<'a> {
     pub areas: Areas,
     pub snap_line: Option<Time>,
     pub frames: &'a FrameServer,
+    pub waveforms: &'a Waveforms,
 }
 
 pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
@@ -165,7 +166,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             }
         }
     }
-    if track.kind == TrackKind::Audio { waveform(&inner, s, clip, rect.shrink2(egui::vec2(0.0, 2.0)), audio, dim); }
+    if track.kind == TrackKind::Audio { waveform(&inner, s, project, clip, rect.shrink2(egui::vec2(0.0, 2.0)), audio, dim); }
     if kind == MediaKind::Title && track.kind == TrackKind::Video {
         // A title: its words, spaced out, across the middle.
         let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("").to_uppercase();
@@ -217,42 +218,46 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
 }
 
-/// How loud a sound clip is at `count` points `step` seconds apart, from `from` seconds into its media, 0 to 1.
-///
-/// TODO: real peaks need the media engine to read them from the file. Until then this is a steady made-up pattern,
-/// the same for the same media every time (seeded by its id), drawn lighter and thinner than real peaks would be.
-fn waveform_peaks(clip: &Clip, from: f64, step: f64, count: usize) -> Vec<f32> {
-    let seed = clip.media_id.0.as_u128() as u64 ^ (clip.media_id.0.as_u128() >> 64) as u64;
-    (0..count).map(|i| {
-        let t = from + step * i as f64;
-        let bucket = (t * 24.0).floor() as i64;
-        let mut h = seed ^ (bucket as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= h >> 31;
-        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        h ^= h >> 29;
-        let noise = (h % 1000) as f32 / 1000.0;
-        let swell = 0.55 + 0.45 * ((t * 0.9).sin() as f32 * 0.5 + 0.5);
-        (0.25 + 0.75 * noise) * swell
-    }).collect()
-}
-
-fn waveform(p: &Painter, s: &Scene, clip: &Clip, rect: Rect, audio: usize, dim: bool) {
+/// A sound clip's waveform, read from its file in the background (`media::Waveforms`). Each column is the file's
+/// sound under that stretch of the clip, so trimming, speed and reversing line it up with what is heard. Until the
+/// waveform is ready (or when the file has no sound) a flat line is drawn.
+fn waveform(p: &Painter, s: &Scene, project: &Project, clip: &Clip, rect: Rect, audio: usize, dim: bool) {
     let visible = rect.intersect(p.clip_rect());
     if visible.width() < 2.0 { return; }
     let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + 14.0), rect.max);
-    let step_px = 3.0;
-    let count = (visible.width() / step_px).ceil() as usize + 1;
-    let x0 = visible.min.x;
-    let from = clip.source_time(s.view.time(x0)).as_seconds();
-    let step = s.view.span(step_px as f64).as_seconds() * clip.speed;
-    let peaks = waveform_peaks(clip, from, step, count);
     let colour = wave_colour(audio).gamma_multiply(if dim { 0.35 } else { 0.75 });
     let mid = area.center().y;
     let half = area.height() / 2.0 - 2.0;
-    for (i, peak) in peaks.into_iter().enumerate() {
-        let x = x0 + i as f32 * step_px;
-        let h = (peak * half * clip.volume.min(1.5) as f32).max(0.5);
-        p.line_segment([egui::pos2(x, mid - h), egui::pos2(x, mid + h)], Stroke::new(1.6_f32, colour));
+    let wave = project.media_item(clip.media_id)
+        .filter(|item| item.has_audio || item.kind == MediaKind::Audio)
+        .and_then(|item| s.waveforms.waveform(&s.editor.media_path(item)));
+    let Some(wave) = wave else {
+        p.line_segment([egui::pos2(visible.min.x, mid), egui::pos2(visible.max.x, mid)], Stroke::new(1.0_f32, colour.gamma_multiply(0.6)));
+        return;
+    };
+    let step_px = 2.0;
+    let count = (visible.width() / step_px).ceil() as usize;
+    let x0 = visible.min.x;
+    // The file's time at each column edge; a frozen moment shows no sound.
+    let at = |x: f32| clip.source_time(s.view.time(x).clamp(clip.start, clip.end()));
+    let (low, high) = if clip.freeze {
+        (vec![0.0; count], vec![0.0; count])
+    } else if clip.is_remapped() {
+        // A ramp or a reversed clip doesn't map columns to the file evenly: each column on its own.
+        (0..count).map(|i| {
+            let (a, b) = (at(x0 + i as f32 * step_px), at(x0 + (i + 1) as f32 * step_px));
+            let (l, h) = wave.peaks(TimeRange::new(a.min(b), Time((b - a).0.abs())), 1);
+            (l[0], h[0])
+        }).unzip()
+    } else {
+        let (a, b) = (at(x0), at(x0 + count as f32 * step_px));
+        wave.peaks(TimeRange::new(a, b - a), count)
+    };
+    let gain = clip.volume.min(1.5) as f32;
+    for (i, (l, h)) in low.into_iter().zip(high).enumerate() {
+        let x = x0 + (i as f32 + 0.5) * step_px;
+        let (top, bottom) = (mid - (h * gain * half).max(0.25), mid - (l * gain * half).min(-0.25));
+        p.line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], Stroke::new(1.4_f32, colour));
     }
 }
 
