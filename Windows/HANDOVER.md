@@ -47,7 +47,7 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 9. Bins, edit by transcript, graphics templates browser [win-screens].
 10. Every effect and transition on the card [win-gpu-render]; 4K playback, scrub latency, A/V sync [win-gpu-decode].
 11. Graphics templates, audio streams, censors, chapters, ActionList in Windows/core [win-core-edits].
-12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours.
+12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours [win-analysis-ui].
 13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display.
 14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters.
 15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports.
