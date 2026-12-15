@@ -16,12 +16,26 @@ enum EffectRenderer {
         var sourceTime: Time
         /// How the picture's content moves over one frame, when known (for motion blur).
         var motion: MotionField? = nil
+        /// Drawing for export (or another final picture) rather than the preview: Remove background uses Vision's
+        /// accurate level then.
+        var finalQuality: Bool = false
+        /// Tells pictures apart for kept work (`MaskCache`): the clip and what was drawn on it before the effect
+        /// being drawn (`apply` mixes in each effect it has drawn). 0: nothing is kept for this picture.
+        var cacheKey: Int = 0
     }
 
     static func apply(_ effects: [Effect], to image: CIImage, _ context: Context) -> CIImage {
         var out = image
+        var context = context
         for effect in effects where effect.enabled {
             out = apply(effect, to: out, context)
+            // Only worth the hashing when a later effect keeps work by picture.
+            if context.cacheKey != 0, effects.contains(where: { $0.kind == .removeBackground }) {
+                var hasher = Hasher()
+                hasher.combine(context.cacheKey)
+                hasher.combine(effect)
+                context.cacheKey = hasher.finalize()
+            }
         }
         return out
     }
@@ -120,6 +134,13 @@ enum EffectRenderer {
                 // Blocks start at the picture's corner rather than its centre.
                 kCIInputCenterKey: CIVector(x: extent.minX, y: extent.minY),
             ]).cropped(to: extent)
+
+        case .unsupported:
+            // Saved by a newer version: kept, but this one can't draw it.
+            return image
+
+        default:
+            return GamingEffectRenderer.apply(effect, to: image, c)
         }
     }
 

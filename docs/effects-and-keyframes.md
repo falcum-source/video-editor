@@ -37,6 +37,8 @@ public struct Animatable: Hashable, Codable, Sendable {
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
+    // + the gaming kinds and `unsupported`: see "Gaming effects, transitions and background removal"
+    public static let allCases: [EffectKind]      // every kind that can be added (not `unsupported`)
     public var title: String
     public var parameters: [EffectParameter]
 }
@@ -963,3 +965,137 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
+
+For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
+reordered, switched off and keyframed with the names above (`addEffect`, `setEffectParameter`, `setKeyframing`,
+`setTransition`…). Whatever moves by itself (a shake, a glitch, a pulse at a rate) is worked out from the clip's
+source time and the effect's seed only (`EffectMotion`), so the preview and the export draw the same frame.
+
+### Effects
+```swift
+extension EffectKind {
+    // new cases
+    case cameraShake, rgbSplit, glitch, zoomPunch, flash, vhs, radialBlur, mirror, kaleidoscope, outlineGlow
+    case lensDistortion, posterize, invert, letterbox, removeBackground
+    case unsupported                               // saved by a newer version: kept as saved, draws nothing
+    public static let gaming: [EffectKind]          // the new ones, in menu order
+    public func options(_ key: String) -> [String]? // settings that are a choice: show a picker, values 0, 1, 2…
+}
+public struct Effect { public private(set) var savedKind: String? }   // the name an `unsupported` effect was saved with
+public enum EffectMotion {                          // the numbers moving effects use (tested in Core)
+    public static func pulse(at: Time, rate: Double, decay: Double) -> Double
+    public static func shake(at: Time, amount: Double, frequency: Double, rotation: Double, seed: Double) -> (x: Double, y: Double, degrees: Double)
+    public static func glitchStep(at: Time, rate: Double, seed: Double) -> UInt64
+}
+```
+Parameters (key: range, default, unit). "px" are pixels at a 1080-high frame, as for the others.
+- cameraShake "Camera shake": amount 0...200, 24, "px"; frequency 0.5...30, 12 (moves a second); rotation 0...15, 1.5, "°"; seed 0...999, 1. Smooth noise, zoomed just enough that no edge shows.
+- rgbSplit "RGB split": amount 0...100, 8, "px"; angle 0...360, 0, "°" (red one way, blue the other)
+- glitch "Glitch": intensity 0...1, 0.5; blockSize 4...200, 48, "px"; blockShift 0...200, 40, "px" ("Block displacement"); sliceShift 0...400, 60, "px" ("Slice offset"); colorJitter 0...60, 10, "px"; rate 1...30, 12 (changes a second); seed 0...999, 1
+- zoomPunch "Zoom punch": amount 0...1, 0.2 (extra scale); rate 0...8, 2 (punches a second; 0 = no pulse of its own, keyframe `amount` instead); decay 1...30, 8; blur 0...1, 0.5 (zoom blur by how fast the scale changes: a velocity zoom)
+- flash "Flash": amount 0...2, 1; rate 0...8, 1 (0 = steady, keyframe `amount`); decay 1...40, 12; bloom 0...1, 0.5
+- vhs "VHS": amount 0...1, 0.6; scanlines 0...1, 0.5; lines 60...1080, 270; bleed 0...20, 4, "px"; noise 0...1, 0.3
+- radialBlur "Radial blur": amount 0...200, 30, "px"; centerX, centerY −0.5...0.5, 0 (fractions of the picture from its centre, y down)
+- mirror "Mirror": mode 0...4, 0 — options "Left to right", "Right to left", "Top to bottom", "Bottom to top", "Four ways"
+- kaleidoscope "Kaleidoscope": segments 2...16, 6; angle 0...360, 0, "°"
+- outlineGlow "Outline glow": width 0...40, 6, "px"; glow 0...100, 24, "px"; intensity 0...2, 1; hue 0...360, 190, "°"; saturation 0...1, 0.9; brightness 0...1, 1. Drawn around what the picture covers, so put it after Remove background (or Chroma key / masks); a full picture gets nothing.
+- lensDistortion "Lens distortion": amount −1...1, 0.35 (above 0 fisheye, below 0 pinch); zoom 0.5...2, 1.1
+- posterize "Posterize": levels 2...32, 6
+- invert "Invert": amount 0...1, 1
+- letterbox "Letterbox": ratio 1...4, 2.39 (width / height); opacity 0...1, 1. Bars only when the picture is taller than that shape. It is on the clip's own picture: for bars over the whole frame, put it on an adjustment layer.
+- removeBackground "Remove background": subject 0...1, 0 — options "People", "Any subject"; feather 0...50, 3, "px" ("Edge feather"); background 0...2, 0 — options "See-through", "Blur", "Colour"; blur 0...100, 30, "px"; hue 0...360, 120, "°"; saturation 0...1, 1; brightness 0...1, 0.8 (the colour background)
+
+Saved files: an effect kind a version doesn't know opens as `.unsupported` (its name in `savedKind`, its settings
+kept) and is written back unchanged, so a project made on a newer iPad still opens, and survives saving, on an older
+one; it draws nothing and its settings can't be changed (`addEffect(.unsupported)` is refused). `EffectKind` decoded
+on its own maps an unknown name to `.unsupported` too. App versions from before this change can't open a project
+with the new effects (they never could open unknown kinds); the Windows app keeps effects as they are and is not
+affected.
+
+### Background removal (engine: Effects/BackgroundRemoval.swift)
+- People: `VNGeneratePersonSegmentationRequest`, level `.fast` in the preview (picture made at most 512 pixels long
+  for it) and `.accurate` for export and thumbnails (up to 1024). `subject` "Any subject" uses
+  `VNGenerateForegroundInstanceMaskRequest` (iOS 17, all instances in one mask), falling back to people when it
+  finds nothing. Export is told apart by `CompositionBuilder.build` without a `media` resolver
+  (`FrameInstruction.finalQuality`, `EffectRenderer.Context.finalQuality`).
+- The mask is scaled to the picture, feathered (Gaussian, feather / 2), and the picture is blended with
+  `CIBlendWithMask` over clear (the tracks below show through), itself blurred, or a colour.
+- Masks are kept (`MaskCache`, 150 frames, shared by preview and export; the preview also uses an export's sharper
+  mask of the same frame) per clip, media, stabilisation, the effects before this one, frame time and size. Not kept
+  on adjustment layers and compound clips (their picture is what other clips draw).
+- Performance: Vision runs synchronously on the compositor's queue for every frame not in the cache: drawing the
+  small picture for it makes the graphics chip finish first, then the model runs. The fast level is a few
+  milliseconds a frame on recent devices; the accurate level can be tens of milliseconds, so exports with it are
+  slower than real time. Playback may drop frames on older devices with several cut-outs at once; the preview
+  quality setting doesn't make Vision cheaper (its input is capped already). Frames are cut out one by one, so edges
+  can shimmer a little; feather hides most of it.
+
+### Transitions
+```swift
+extension TransitionKind {
+    // new cases (directions are the way the pictures move)
+    case zoomIn, zoomOut, spin, glitch, flash, lightLeak, lumaFade
+    case whipPanLeft, whipPanRight, whipPanUp, whipPanDown
+    case slideLeft, slideRight, slideUp, slideDown
+    case pushLeft, pushRight, pushUp, pushDown
+    public static let older: [TransitionKind]       // the five every version has
+    public var olderKind: TransitionKind              // what a version without this kind shows
+    public var direction: TransitionDirection?        // .left/.right/.up/.down for whip pans, slides, pushes
+    public var defaultEasing: Easing                  // older kinds .linear; slides/pushes .easeOut; glitch, luma fade .linear; the rest .easeInOut
+    public var suggestedDuration: Time                // 0.4 s whip pans, glitch, flash; 0.5 s zooms, spin, slides, pushes; 1.2 s light leak; else 1 s
+    public static func ease(_ x: Double, _ easing: Easing) -> Double   // 0…1; hold plays as a cut in the middle
+}
+public enum TransitionDirection: String, Codable, CaseIterable, Sendable { case left, right, up, down; public var vector: (x: Double, y: Double) }
+public struct Transition {
+    public var kind: TransitionKind
+    public var duration: Time
+    public var easing: Easing                         // new: kind.defaultEasing unless given
+    public init(kind: TransitionKind = .crossDissolve, duration: Time = Time(seconds: 1), easing: Easing? = nil)
+}
+// PlayedTransition and RenderSegment.LayerTransition gain `easing` and `easedProgress(at:)` (what is drawn by).
+```
+- What each does: zoom in / out (both clips zoom through the cut with a zoom blur, the incoming one fading in over
+  the outgoing near the cut); spin (half a turn out, half in, with a spin blur and a little zoom); whip pan (both
+  pictures slide a whole frame with a motion blur that peaks at the cut); slide (the incoming slides over the
+  outgoing); push (both slide); glitch (a hard cut hidden by a glitch and RGB split that peak at the cut); flash
+  (to white at the cut with bloom); light leak (a dissolve under two warm lights crossing the frame, made from
+  gradients); luma fade (the incoming shows from its brightest parts to its darkest).
+- Played transitions: both clips are in the frame's layers (`RenderSegment.Layer.transition`, the outgoing first) and
+  play from two lanes per track (`CompositionBuilder`), each held at its edge frame past its own end; the compositor
+  draws each placed picture through `TransitionRenderer.apply(_:kind:role:progress:size:time:)` (nil = not drawn).
+  The easing now applies to the older kinds too (linear unless set).
+- Saved files: the older kinds are saved exactly as before (`{"kind": …, "duration": …}`). A new kind is saved with
+  `kind` set to `olderKind` and the real one in `style` (e.g. `{"kind": "wipeRight", "style": "whipPanRight", …}`),
+  so the Windows app and older versions open it as that older kind. `easing` is written only when it isn't the
+  kind's default. An unknown `style` falls back to `kind`; an unknown `kind` opens as a cross dissolve.
+
+### Presets
+```swift
+public struct EffectPreset: Identifiable, Hashable, Codable, Sendable {
+    public struct Key { public var offset: Time; public var value: Double; public var easing: Easing }
+    public struct Item { public var kind: EffectKind; public var values: [String: Double]; public var keyframes: [String: [Key]] }
+    public var id: String; public var name: String; public var items: [Item]
+    public var isTimed: Bool                           // has keyframes: placed at the playhead
+    public static let builtIn: [EffectPreset]
+    public static func builtIn(_ id: String) -> EffectPreset?
+}
+extension Project {
+    @discardableResult
+    public mutating func applyEffectPreset(_ preset: EffectPreset, to clipID: UUID, at time: Time) throws -> [Effect]
+}
+```
+Built in (id, name): hitShake "Hit shake", glitchHit "Glitch hit", velocityPunch "Velocity punch", flashHit
+"Flash hit", beatPulse "Beat pulse", cinematicBars "Cinematic bars", vhsTape "VHS tape", fisheyeCam "Fisheye cam",
+neonCutout "Neon cut-out". The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
+outside the clip counts as its nearest end) and stop at the clip's end. Refused on sound clips, locked tracks and
+empty presets.
+
+EditorModel (App/Sources/Engine/EditorModel+EffectPresets.swift):
+```swift
+@discardableResult func applyEffectPreset(_ preset: EffectPreset, to clipID: UUID? = nil) -> Bool   // selected clip, at the playhead; one undo step named after the preset
+@discardableResult func setTransitionEasing(_ easing: Easing, for clipID: UUID) -> Bool             // one undo step "Transition"
+```
+Suggested interface: a "Gaming" group in the Effects browser (`EffectKind.gaming`), a Presets row above it
+(`EffectPreset.builtIn`), pickers for settings with `options`, and in the transition picker the new kinds (with
+`suggestedDuration` as the starting length) and an easing menu (`Easing.presets`) calling `setTransitionEasing`.
