@@ -141,7 +141,7 @@ extension EditorAction {
 
         switch id {
         // File
-        case "file.export":
+        case "file.export", "file.exportFCPXML", "file.exportPremiereXML", "file.exportEDL":
             return now({ m, _ in m.project.duration > .zero }) { m, a in m.requestInterface(id, a) }
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }

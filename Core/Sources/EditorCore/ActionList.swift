@@ -30,6 +30,12 @@ extension ActionSpec {
                    summary: "Opens the export settings."),
         ActionSpec("file.import", "Import Media…", .file, symbol: "square.and.arrow.down", shortcut: K("i", cmd),
                    effect: .interface, summary: "Opens the media picker to add videos, pictures and sound."),
+        ActionSpec("file.exportFCPXML", "Export for Final Cut Pro / Resolve…", .file, symbol: "film.stack", effect: .interface,
+                   summary: "Opens the export for other editors with FCPXML chosen: the timeline and its media, for Final Cut Pro or DaVinci Resolve on a Mac."),
+        ActionSpec("file.exportPremiereXML", "Export for Premiere Pro…", .file, symbol: "film.stack", effect: .interface,
+                   summary: "Opens the export for other editors with Premiere Pro XML (Final Cut Pro 7 XML) chosen."),
+        ActionSpec("file.exportEDL", "Export EDL…", .file, symbol: "list.bullet.rectangle", effect: .interface,
+                   summary: "Opens the export for other editors with a CMX 3600 EDL chosen: the first video track and the sound, cuts and dissolves."),
         ActionSpec("file.save", "Save", .file, symbol: "externaldrive", shortcut: K("s", cmd), effect: .navigation,
                    summary: "Writes the project to the device now (it also saves by itself)."),
     ]

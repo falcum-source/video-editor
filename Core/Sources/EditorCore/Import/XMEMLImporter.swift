@@ -142,7 +142,9 @@ enum XMEMLImporter {
                 if let b = before {
                     let length = ImportTime.frames(b.end - b.start, rate)
                     let fromClip = items.indices.contains(i - 2) && items[i - 2].name != "transitionitem"
-                    if fromClip && !b.alignment.hasPrefix("start") { raw.transitionIn = Transition(kind: b.kind, duration: length) }
+                    if b.alignment == "end-black" {
+                        // The clip before fades out to black, right before this one: not a way in to this one.
+                    } else if fromClip && !b.alignment.hasPrefix("start") { raw.transitionIn = Transition(kind: b.kind, duration: length) }
                     else { raw.fadeIn = length }
                 }
                 if let a = after {

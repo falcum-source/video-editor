@@ -634,6 +634,57 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
   matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
 
+## Exporting for other editors (Core: Exchange/; engine: EditorModel+ExchangeExport.swift)
+```swift
+enum ExchangeFormat { case fcpxml, xmeml, edl }      // title, fileExtension, actionID, init?(actionID:)
+struct OtherEditorExport { let url: URL; let format: ExchangeFormat; let warnings: [String] }
+@MainActor func exportForOtherEditor(format: ExchangeFormat, includeMedia: ArchiveMediaMode = .all,
+                                     handle: Time = 1 s, mediaBaseURL: URL? = nil,
+                                     progress: (Double) -> Void) async throws -> OtherEditorExport
+// Core, for tests and the Windows app
+ExchangeExporter.export(_ project: Project, format:, options: ExchangeOptions) -> ExchangeExport   // data, fileName, media, warnings
+ExchangePackage.writeZip(_:files:to:options:codec:progress:) / writeFolder(_:files:in:options:)
+```
+- The reverse of importing: the main timeline (nested sequences as compound clips) as FCPXML 1.10 (Final Cut Pro
+  10.6+, DaVinci Resolve), Final Cut Pro 7 XML version 4 (Premiere Pro, Resolve) or a CMX 3600 EDL. Saves first.
+- With media (`.all`, or `.trimmed`: the used part of each video and sound file plus `handle`, cut without
+  re-encoding like a trimmed archive, the clips moved to match) the result is a zip in the temporary folder holding
+  one folder: `<Name>/<Name>.fcpxml` and `<Name>/Media/<file>`, each file named after its media ("Beach.mov",
+  unique, safe on any computer). Paths in the file are relative (`Media/Beach.mov`); with `mediaBaseURL` they are
+  absolute file URLs there instead. `.none` gives the file alone. Share it with a share sheet (AirDrop to a Mac).
+  Final Cut Pro may ask to relink relative paths: point it at the `Media` folder.
+- Show `warnings` after the export: what the other editor won't get, grouped by kind with the clips
+  ("Effects aren't in the file (“Beach”, “City” and 2 more).") and media notes (files missing, kept whole).
+- Actions (category File, `effect: .interface`, opening the sheet with the format chosen): `file.exportFCPXML`,
+  `file.exportPremiereXML`, `file.exportEDL` (`ExchangeFormat(actionID:)`).
+
+What each file holds:
+
+| | FCPXML | Premiere XML | EDL |
+|---|---|---|---|
+| Tracks | V1 the primary storyline (gaps between clips); other tracks connected clips, or connected storylines where clips touch or fade, on lanes above (video) and below (sound) | every track | V1 and A1–A4 |
+| Timing | exact fractions of a second, whole frames on the timeline ("1001/30000s" steps at 29.97, drop-frame `tcFormat`) | frames at `timebase` + `ntsc` | timecodes from 01:00:00:00 (`;` drop frame at 29.97/59.94) |
+| Picture and sound | one clip when the linked sound matches the picture, else `srcEnable` video / audio | separate clips with `link`s | separate events |
+| Speed | `timeMap` (reverse and freeze frames too; a ramp as about four straight pieces a second) | Time Remap (average speed, reverse) | `M2` (average speed) |
+| Transitions | `transition` with Cross Dissolve centred on the cut | `transitionitem` centred, clip edges −1 | `D` (wipes `W001`) |
+| Fades | transitions from and to an empty spot; next to a touching clip, `fadeIn`/`fadeOut` on opacity and volume | transition items `start-black`/`end-black` | dissolves from and to `BL` |
+| Opacity, volume | `adjust-blend`, `adjust-volume` (dB), with linear keyframes | Opacity, Audio Levels filters with keyframes | – |
+| Position, size, turn | `adjust-transform`; fill and original size as `adjust-conform` | Basic Motion | – |
+| Titles | Basic Title with font, size, colour, alignment, outline, shadow | Text generator | – |
+| Compound clips | `ref-clip` of a `media` sequence (a multicam clip: its angle in use) | nested `sequence` (described once) | one source |
+| Markers | on the storyline (orange: chapter markers, red/green: to-dos) | sequence markers | `* LOC:` comments |
+
+Not representable, so listed in `warnings`: effects, colour adjustments and grades, masks, blend modes,
+stabilisation, sound effects, graphics' shapes, adjustment layers, title animations, boxes and highlights,
+keyframes of size, position and turn, curved keyframes (written straight), track pan, the master volume, and for
+Premiere and EDL speed ramps (average speed) and freeze frames; for an EDL also everything off the first video
+track and the first four audio tracks. Transitions other than cross dissolves (and dips and wipes where the format
+has them) are written as cross dissolves, keeping their names in FCPXML. Hidden tracks and muted clips are disabled
+clips in FCPXML, disabled tracks and clips in Premiere XML.
+
+Every format reads back with this app's own importers to the same clips and timings (round-trip tests in
+`ExchangeExportTests`, at 23.976, 24, 25, 29.97 and 59.94).
+
 ## Project archives, versions and recovery (Core: Archive/Zip.swift, Archive/ProjectArchive.swift, Archive/Versions.swift; engine: Archive/, AppSession+Archive.swift, EditorModel+Archive.swift, EditorModel+Versions.swift)
 ### Archives: one `.destinova` file per project
 A `.destinova` file is an ordinary zip (any unzip tool and the Windows app can read it): `manifest.json`
