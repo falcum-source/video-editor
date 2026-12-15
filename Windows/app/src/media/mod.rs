@@ -9,6 +9,8 @@ use editor_core::{FrameRate, MediaKind, Time};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod maths;
 #[cfg(windows)]
 mod windows_impl;
 #[cfg(windows)]
