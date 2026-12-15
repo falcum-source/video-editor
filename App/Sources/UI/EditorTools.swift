@@ -10,8 +10,7 @@ struct EditorTools: View {
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
-    @State private var exporting = false
-    @State private var movie: URL?
+    @State private var showExport = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -47,7 +46,10 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add track")
 
-            Button(action: export) {
+            Button {
+                model.player.pause()
+                showExport = true
+            } label: {
                 tool("Export", "square.and.arrow.up")
             }
             .accessibilityLabel("Export video")
@@ -55,7 +57,7 @@ struct EditorTools: View {
         }
         .buttonStyle(.plain)
         .tint(.primary)
-        .disabled(!model.isOpen || exporting)
+        .disabled(!model.isOpen)
         .photosPicker(isPresented: $showPhotos, selection: $picked, selectionBehavior: .ordered,
                       matching: .any(of: [.videos, .images]))
         .onChange(of: picked) { _, items in
@@ -72,25 +74,8 @@ struct EditorTools: View {
                 model.message = error.localizedDescription
             }
         }
-        .sheet(isPresented: Binding(get: { movie != nil }, set: { if !$0 { movie = nil } })) {
-            if let movie {
-                ShareLink(item: movie) {
-                    Label("Share or save video", systemImage: "square.and.arrow.up")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .presentationDetents([.height(160)])
-            }
-        }
-        .overlay {
-            if exporting {
-                HStack {
-                    ProgressView()
-                    Text("Exporting video…")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.regularMaterial)
-            }
+        .sheet(isPresented: $showExport) {
+            ExportSheet(model: model, exporter: model.exporter)
         }
     }
 
@@ -103,14 +88,5 @@ struct EditorTools: View {
         }
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: showsTitles ? 56 : 44)
         .contentShape(Rectangle())
-    }
-
-    private func export() {
-        exporting = true
-        Task { @MainActor in
-            defer { exporting = false }
-            do { movie = try await model.export() }
-            catch { model.message = error.localizedDescription }
-        }
     }
 }
