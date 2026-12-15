@@ -1,23 +1,29 @@
-//! Every command of the editor and its keyboard shortcuts, in one table: the menus show the keys from here, the
-//! Keyboard Shortcuts window lists them, and `pressed` turns key presses into commands. The keys are the ones
-//! Premiere Pro and DaVinci Resolve use, so hands that know those editors know this one.
+//! Every command of the editor and its keyboard shortcuts. The keys are Premiere Pro's default Windows keymap
+//! wherever the editor has the command, so hands that know Premiere know this editor. The person can change them
+//! in the Keyboard Shortcuts window; their keys are kept in `%APPDATA%\Destinova Studio\shortcuts.json`.
+//!
+//! The menus, tooltips and the Keyboard Shortcuts window show the keys in use (`text`, `tip`), and `pressed` turns
+//! key presses into commands.
 
 use egui::{Event, Key};
+use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
 
 /// What the person can ask the editor to do, from a menu, a button, a key or a right-click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     // File
-    NewProject, OpenProject, Save, Import, Export, CloseProject, Exit,
+    NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
     // Edit
-    Undo, Redo, Delete, RippleDelete, Deselect,
+    Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
     // Clip
-    Split, Speed, DetachAudio, Unlink, Duplicate, AddTransition, AddTitle,
+    Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
+    AddAudioTransition, AddTitle,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
     MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
     // Playback
-    PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, TenFramesBack, TenFramesForward,
+    PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
     // Timeline tools
     ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
@@ -29,106 +35,40 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 55] = {
+    pub const ALL: [Action; 63] = {
         use Action::*;
-        [NewProject, OpenProject, Save, Import, Export, CloseProject, Exit,
-         Undo, Redo, Delete, RippleDelete, Deselect,
-         Split, Speed, DetachAudio, Unlink, Duplicate, AddTransition, AddTitle,
+        [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+         Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
+         Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
+         AddAudioTransition, AddTitle,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
          MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
-         PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, TenFramesBack, TenFramesForward,
+         PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          Shortcuts, About]
     };
-}
 
-/// Which keys must be held with a key. Exact: Ctrl+Z is not Ctrl+Shift+Z.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Mods { pub ctrl: bool, pub shift: bool, pub alt: bool }
-
-const NONE: Mods = Mods { ctrl: false, shift: false, alt: false };
-const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
-const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
-const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shortcut { pub action: Action, pub mods: Mods, pub key: Key }
-
-const fn k(action: Action, mods: Mods, key: Key) -> Shortcut { Shortcut { action, mods, key } }
-
-/// Every shortcut. An action with several lines has several keys; the first is the one menus show.
-pub const TABLE: &[Shortcut] = &[
-    k(Action::NewProject, CTRL, Key::N),
-    k(Action::OpenProject, CTRL, Key::O),
-    k(Action::Save, CTRL, Key::S),
-    k(Action::Import, CTRL, Key::I),
-    k(Action::Export, CTRL, Key::M),
-    k(Action::CloseProject, CTRL, Key::W),
-    k(Action::Undo, CTRL, Key::Z),
-    k(Action::Redo, CTRL_SHIFT, Key::Z),
-    k(Action::Redo, CTRL, Key::Y),
-    k(Action::Delete, NONE, Key::Delete),
-    k(Action::Delete, NONE, Key::Backspace),
-    k(Action::RippleDelete, SHIFT, Key::Delete),
-    k(Action::RippleDelete, SHIFT, Key::Backspace),
-    k(Action::Deselect, CTRL_SHIFT, Key::A),
-    k(Action::Split, CTRL, Key::K),
-    k(Action::Split, NONE, Key::S),
-    k(Action::Speed, CTRL, Key::R),
-    k(Action::AddTransition, CTRL, Key::D),
-    k(Action::AddTitle, CTRL, Key::T),
-    k(Action::AddMarker, NONE, Key::M),
-    k(Action::NextEdit, NONE, Key::ArrowDown),
-    k(Action::PreviousEdit, NONE, Key::ArrowUp),
-    k(Action::NextMarker, SHIFT, Key::M),
-    k(Action::PreviousMarker, CTRL_SHIFT, Key::M),
-    k(Action::MarkIn, NONE, Key::I),
-    k(Action::MarkOut, NONE, Key::O),
-    k(Action::ClearInOut, CTRL_SHIFT, Key::X),
-    k(Action::ZoomIn, NONE, Key::Equals),
-    k(Action::ZoomIn, NONE, Key::Plus),
-    k(Action::ZoomOut, NONE, Key::Minus),
-    k(Action::ZoomFit, SHIFT, Key::Z),
-    k(Action::ZoomFit, NONE, Key::Backslash),
-    k(Action::PlayPause, NONE, Key::Space),
-    k(Action::ShuttleBack, NONE, Key::J),
-    k(Action::Stop, NONE, Key::K),
-    k(Action::ShuttleForward, NONE, Key::L),
-    k(Action::FrameBack, NONE, Key::ArrowLeft),
-    k(Action::FrameForward, NONE, Key::ArrowRight),
-    k(Action::TenFramesBack, SHIFT, Key::ArrowLeft),
-    k(Action::TenFramesForward, SHIFT, Key::ArrowRight),
-    k(Action::GoToStart, NONE, Key::Home),
-    k(Action::GoToEnd, NONE, Key::End),
-    k(Action::ToolSelect, NONE, Key::V),
-    k(Action::ToolRazor, NONE, Key::C),
-    k(Action::ToolRipple, NONE, Key::B),
-    k(Action::ToolRoll, NONE, Key::N),
-    k(Action::ToolSlip, NONE, Key::Y),
-    k(Action::ToolSlide, NONE, Key::U),
-    k(Action::FullScreen, NONE, Key::F11),
-    k(Action::Shortcuts, NONE, Key::F1),
-];
-
-impl Action {
     /// The words in menus and in the shortcuts list.
     pub fn title(self) -> &'static str {
         use Action::*;
         match self {
             NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
-            Export => "Export…", CloseProject => "Close project", Exit => "Exit",
-            Undo => "Undo", Redo => "Redo", Delete => "Delete", RippleDelete => "Ripple delete", Deselect => "Deselect all",
-            Split => "Split at playhead", Speed => "Speed…", DetachAudio => "Detach audio", Unlink => "Unlink",
-            Duplicate => "Duplicate", AddTransition => "Add transition", AddTitle => "Add title",
+            ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
+            Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
+            RippleDelete => "Ripple delete", Deselect => "Deselect all",
+            Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
+            RippleTrimNext => "Ripple trim next edit to playhead", Speed => "Speed / duration…", DetachAudio => "Detach audio",
+            Unlink => "Unlink", Duplicate => "Duplicate", AddTransition => "Apply video transition",
+            AddAudioTransition => "Apply audio transition", AddTitle => "Add title",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
             PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", ClearInOut => "Clear in and out",
-            ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to fit",
-            PlayPause => "Play / pause", ShuttleBack => "Step back one second", Stop => "Stop", ShuttleForward => "Play forward",
-            FrameBack => "Previous frame", FrameForward => "Next frame", TenFramesBack => "Back ten frames",
-            TenFramesForward => "Forward ten frames", GoToStart => "Go to start", GoToEnd => "Go to end",
+            ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
+            PlayPause => "Play / stop", ShuttleBack => "Shuttle left", Stop => "Shuttle stop", ShuttleForward => "Shuttle right",
+            FrameBack => "Step back one frame", FrameForward => "Step forward one frame", FiveFramesBack => "Step back five frames",
+            FiveFramesForward => "Step forward five frames", GoToStart => "Go to start", GoToEnd => "Go to end",
             ToolSelect => "Selection tool", ToolRazor => "Razor tool", ToolRipple => "Ripple edit tool",
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
             ToggleProjectPanel => "Project and Effects panel", ToggleControlsPanel => "Effect Controls panel",
@@ -141,73 +81,288 @@ impl Action {
     pub fn group(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject | OpenProject | Save | Import | Export | CloseProject | Exit => "File",
-            Undo | Redo | Delete | RippleDelete | Deselect => "Edit",
-            Split | Speed | DetachAudio | Unlink | Duplicate | AddTransition | AddTitle => "Clip",
+            NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit => "File",
+            Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | Deselect => "Edit",
+            Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
+            | AddTransition | AddAudioTransition | AddTitle => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
             | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit => "Sequence",
-            PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | TenFramesBack | TenFramesForward
+            PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
             Shortcuts | About => "Help",
         }
     }
+
+    /// Its name in the shortcuts file (the Rust name, which stays the same when the words change).
+    fn file_name(self) -> String { format!("{self:?}") }
+
+    /// Held down, it acts again and again (moving the playhead, zooming, undoing); others act once per press.
+    fn repeats(self) -> bool {
+        use Action::*;
+        matches!(self, FrameBack | FrameForward | FiveFramesBack | FiveFramesForward | NextEdit | PreviousEdit | ZoomIn
+            | ZoomOut | Undo | Redo | NextMarker | PreviousMarker)
+    }
 }
+
+/// Which keys must be held with a key. Exact: Ctrl+Z is not Ctrl+Shift+Z.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Mods { pub ctrl: bool, pub shift: bool, pub alt: bool }
+
+const NONE: Mods = Mods { ctrl: false, shift: false, alt: false };
+const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
+const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
+const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false };
+const CTRL_ALT: Mods = Mods { ctrl: true, shift: false, alt: true };
+
+impl Mods {
+    pub fn of(m: &egui::Modifiers) -> Mods { Mods { ctrl: m.ctrl || m.command, shift: m.shift, alt: m.alt } }
+}
+
+/// A key with the keys held with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Keys { pub mods: Mods, pub key: Key }
+
+impl Keys {
+    /// As menus show it: "Ctrl+Shift+Z".
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        if self.mods.ctrl { out.push_str("Ctrl+"); }
+        if self.mods.alt { out.push_str("Alt+"); }
+        if self.mods.shift { out.push_str("Shift+"); }
+        out.push_str(key_name(self.key));
+        out
+    }
+
+    /// Reads `text`'s words back ("Ctrl+Shift+Z", "Shift+Left", "\\"); None for anything else.
+    pub fn parse(text: &str) -> Option<Keys> {
+        let mut mods = NONE;
+        let mut rest = text.trim();
+        loop {
+            if let Some(r) = rest.strip_prefix("Ctrl+") { mods.ctrl = true; rest = r; }
+            else if let Some(r) = rest.strip_prefix("Alt+") { mods.alt = true; rest = r; }
+            else if let Some(r) = rest.strip_prefix("Shift+") { mods.shift = true; rest = r; }
+            else { break; }
+        }
+        let key = KEY_NAMES.iter().find(|(_, n)| *n == rest).map(|(k, _)| *k).or_else(|| Key::from_name(rest))?;
+        Some(Keys { mods, key })
+    }
+}
+
+const KEY_NAMES: &[(Key, &str)] = &[
+    (Key::ArrowLeft, "Left"), (Key::ArrowRight, "Right"), (Key::ArrowUp, "Up"), (Key::ArrowDown, "Down"),
+    (Key::Equals, "="), (Key::Plus, "+"), (Key::Minus, "-"), (Key::Backslash, "\\"), (Key::Delete, "Delete"),
+    (Key::Backspace, "Backspace"), (Key::Space, "Space"), (Key::Escape, "Esc"), (Key::Comma, ","), (Key::Period, "."),
+    (Key::Semicolon, ";"), (Key::Quote, "'"), (Key::OpenBracket, "["), (Key::CloseBracket, "]"), (Key::Slash, "/"),
+    (Key::Backtick, "`"), (Key::PageUp, "Page Up"), (Key::PageDown, "Page Down"),
+];
+
+fn key_name(key: Key) -> &'static str {
+    KEY_NAMES.iter().find(|(k, _)| *k == key).map(|(_, n)| *n).unwrap_or_else(|| key.name())
+}
+
+/// Keys the person may give a command: not Esc, Tab or Enter on their own, which close windows and move between
+/// controls.
+pub fn assignable(keys: Keys) -> bool { !(matches!(keys.key, Key::Escape | Key::Tab | Key::Enter) && keys.mods == NONE) }
+
+/// One key for one action. An action can have several; the first is the one menus show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding { pub action: Action, pub keys: Keys }
+
+const fn k(action: Action, mods: Mods, key: Key) -> Binding { Binding { action, keys: Keys { mods, key } } }
+
+/// Premiere Pro's default keys (Windows), for the commands this editor has. A few have a second key Windows
+/// users expect (Ctrl+Y, Backspace, the + key). Not Premiere's: Ctrl+T (add title) and F11 (full screen).
+pub const PREMIERE: &[Binding] = &[
+    k(Action::NewProject, CTRL_ALT, Key::N),
+    k(Action::OpenProject, CTRL, Key::O),
+    k(Action::Save, CTRL, Key::S),
+    k(Action::Import, CTRL, Key::I),
+    k(Action::Export, CTRL, Key::M),
+    k(Action::CloseProject, CTRL_SHIFT, Key::W),
+    k(Action::Exit, CTRL, Key::Q),
+    k(Action::Undo, CTRL, Key::Z),
+    k(Action::Redo, CTRL_SHIFT, Key::Z),
+    k(Action::Redo, CTRL, Key::Y),
+    k(Action::Cut, CTRL, Key::X),
+    k(Action::Copy, CTRL, Key::C),
+    k(Action::Paste, CTRL, Key::V),
+    k(Action::Delete, NONE, Key::Delete),
+    k(Action::Delete, NONE, Key::Backspace),
+    k(Action::RippleDelete, SHIFT, Key::Delete),
+    k(Action::RippleDelete, SHIFT, Key::Backspace),
+    k(Action::Deselect, CTRL_SHIFT, Key::A),
+    k(Action::Split, CTRL, Key::K),
+    k(Action::SplitAll, CTRL_SHIFT, Key::K),
+    k(Action::RippleTrimPrevious, NONE, Key::Q),
+    k(Action::RippleTrimNext, NONE, Key::W),
+    k(Action::Speed, CTRL, Key::R),
+    k(Action::Unlink, CTRL, Key::L),
+    k(Action::AddTransition, CTRL, Key::D),
+    k(Action::AddAudioTransition, CTRL_SHIFT, Key::D),
+    k(Action::AddTitle, CTRL, Key::T),
+    k(Action::AddMarker, NONE, Key::M),
+    k(Action::NextEdit, NONE, Key::ArrowDown),
+    k(Action::PreviousEdit, NONE, Key::ArrowUp),
+    k(Action::NextMarker, SHIFT, Key::M),
+    k(Action::PreviousMarker, CTRL_SHIFT, Key::M),
+    k(Action::MarkIn, NONE, Key::I),
+    k(Action::MarkOut, NONE, Key::O),
+    k(Action::ClearInOut, CTRL_SHIFT, Key::X),
+    k(Action::ZoomIn, NONE, Key::Equals),
+    k(Action::ZoomIn, NONE, Key::Plus),
+    k(Action::ZoomOut, NONE, Key::Minus),
+    k(Action::ZoomFit, NONE, Key::Backslash),
+    k(Action::PlayPause, NONE, Key::Space),
+    k(Action::ShuttleBack, NONE, Key::J),
+    k(Action::Stop, NONE, Key::K),
+    k(Action::ShuttleForward, NONE, Key::L),
+    k(Action::FrameBack, NONE, Key::ArrowLeft),
+    k(Action::FrameForward, NONE, Key::ArrowRight),
+    k(Action::FiveFramesBack, SHIFT, Key::ArrowLeft),
+    k(Action::FiveFramesForward, SHIFT, Key::ArrowRight),
+    k(Action::GoToStart, NONE, Key::Home),
+    k(Action::GoToEnd, NONE, Key::End),
+    k(Action::ToolSelect, NONE, Key::V),
+    k(Action::ToolRazor, NONE, Key::C),
+    k(Action::ToolRipple, NONE, Key::B),
+    k(Action::ToolRoll, NONE, Key::N),
+    k(Action::ToolSlip, NONE, Key::Y),
+    k(Action::ToolSlide, NONE, Key::U),
+    k(Action::FullScreen, NONE, Key::F11),
+    k(Action::Shortcuts, CTRL_ALT, Key::K),
+];
+
+// MARK: The keys in use
+
+fn cell() -> &'static RwLock<Vec<Binding>> {
+    static CURRENT: OnceLock<RwLock<Vec<Binding>>> = OnceLock::new();
+    CURRENT.get_or_init(|| RwLock::new(PREMIERE.to_vec()))
+}
+
+/// The keys in use now.
+pub fn current() -> Vec<Binding> { cell().read().map(|m| m.clone()).unwrap_or_else(|_| PREMIERE.to_vec()) }
+
+/// Uses these keys from now on (not saved: see `save`).
+pub fn install(map: Vec<Binding>) {
+    if let Ok(mut m) = cell().write() { *m = map; }
+}
+
+/// Reads the person's keys at start-up; Premiere's when there are none.
+pub fn load_saved() {
+    let map = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| from_json(&t)).unwrap_or_else(|| PREMIERE.to_vec());
+    install(map);
+}
+
+/// Writes the keys in use to the shortcuts file.
+pub fn save() -> Result<(), String> {
+    let Some(path) = file() else { return Err("Windows names no settings folder.".into()) };
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    std::fs::write(&path, to_json(&current())).map_err(|e| format!("Couldn't save the shortcuts: {e}"))
+}
+
+fn file() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("Destinova Studio").join("shortcuts.json")) }
+
+/// The file's words: every action with its keys (an empty list when the person took them all away), so actions
+/// added in later versions, missing from older files, get their default keys.
+pub fn to_json(map: &[Binding]) -> String {
+    let mut out = serde_json::Map::new();
+    for a in Action::ALL {
+        let keys: Vec<serde_json::Value> = map.iter().filter(|b| b.action == a).map(|b| b.keys.text().into()).collect();
+        out.insert(a.file_name(), keys.into());
+    }
+    let doc = serde_json::json!({ "format": 1, "keys": out });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+/// Reads `to_json`'s words. Keys it can't read, or that another action already has, are left out.
+pub fn from_json(text: &str) -> Option<Vec<Binding>> {
+    let doc: serde_json::Value = serde_json::from_str(text).ok()?;
+    let keys = doc.get("keys")?.as_object()?;
+    let mut out: Vec<Binding> = vec![];
+    let mut add = |b: Binding| if !out.iter().any(|o| o.keys == b.keys) { out.push(b) };
+    for a in Action::ALL {
+        match keys.get(&a.file_name()).and_then(|v| v.as_array()) {
+            Some(list) => {
+                for keys in list.iter().filter_map(|v| v.as_str()).filter_map(Keys::parse).filter(|k| assignable(*k)) {
+                    add(Binding { action: a, keys });
+                }
+            }
+            None => PREMIERE.iter().filter(|b| b.action == a).for_each(|b| add(*b)),
+        }
+    }
+    Some(out)
+}
+
+/// The action that has these keys, if any.
+pub fn action_of(map: &[Binding], keys: Keys) -> Option<Action> { map.iter().find(|b| b.keys == keys).map(|b| b.action) }
+
+/// Gives `action` the keys `keys` (taking them from any other action), in place of `replacing` if given.
+pub fn assign(map: &mut Vec<Binding>, action: Action, keys: Keys, replacing: Option<Keys>) {
+    map.retain(|b| b.keys != keys || b.action == action && Some(b.keys) == replacing);
+    match replacing.and_then(|old| map.iter().position(|b| b.action == action && b.keys == old)) {
+        Some(i) => map[i].keys = keys,
+        None => {
+            // After the action's other keys, so the first (shown in menus) stays.
+            let at = map.iter().rposition(|b| b.action == action).map(|i| i + 1).unwrap_or(map.len());
+            map.insert(at, Binding { action, keys });
+        }
+    }
+}
+
+// MARK: Showing them
 
 /// The keys of an action as menus show them ("Ctrl+Shift+Z"), the first if it has several; empty if none.
 pub fn text(action: Action) -> String {
-    if action == Action::Exit { return "Alt+F4".into(); }
-    TABLE.iter().find(|s| s.action == action).map(describe).unwrap_or_default()
+    let first = current().iter().find(|b| b.action == action).map(|b| b.keys.text());
+    match (first, action) {
+        (Some(t), _) => t,
+        (None, Action::Exit) => "Alt+F4".into(),
+        (None, _) => String::new(),
+    }
 }
 
-/// Every key of an action, as "S, Ctrl+K".
+/// Every key of an action, as "Ctrl+Shift+Z, Ctrl+Y".
+#[cfg(test)]
 pub fn all_text(action: Action) -> String {
-    if action == Action::Exit { return "Alt+F4".into(); }
-    TABLE.iter().filter(|s| s.action == action).map(describe).collect::<Vec<_>>().join(", ")
+    current().iter().filter(|b| b.action == action).map(|b| b.keys.text()).collect::<Vec<_>>().join(", ")
 }
 
-pub fn describe(s: &Shortcut) -> String {
-    let mut out = String::new();
-    if s.mods.ctrl { out.push_str("Ctrl+"); }
-    if s.mods.shift { out.push_str("Shift+"); }
-    if s.mods.alt { out.push_str("Alt+"); }
-    out.push_str(match s.key {
-        Key::ArrowLeft => "Left", Key::ArrowRight => "Right", Key::ArrowUp => "Up", Key::ArrowDown => "Down",
-        Key::Equals => "=", Key::Plus => "+", Key::Minus => "-", Key::Backslash => "\\", Key::Delete => "Delete",
-        Key::Backspace => "Backspace", Key::Space => "Space", Key::Escape => "Esc",
-        other => other.name(),
-    });
-    out
+/// A tooltip with the keys: "Add edit (Ctrl+K)".
+pub fn tip(words: &str, action: Action) -> String {
+    let keys = text(action);
+    if keys.is_empty() { words.to_string() } else { format!("{words} ({keys})") }
 }
 
-/// The actions the key presses among `events` ask for, in order. None while `typing` (a text field has the
-/// keyboard), so letters typed into a name never split clips. Held keys repeat only for moving the playhead.
-pub fn pressed(events: &[Event], typing: bool) -> Vec<Shortcut> {
+// MARK: Pressing them
+
+/// The bindings the key presses among `events` ask for, in order. None while `typing` (a text field has the
+/// keyboard), so letters typed into a name never split clips.
+pub fn pressed(map: &[Binding], events: &[Event], typing: bool) -> Vec<Binding> {
     if typing { return vec![]; }
     let mut out = vec![];
     for e in events {
         let Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
-        let mods = Mods { ctrl: modifiers.ctrl || modifiers.command, shift: modifiers.shift, alt: modifiers.alt };
-        if let Some(s) = TABLE.iter().find(|s| s.key == *key && s.mods == mods) {
-            let repeats = matches!(s.action, Action::FrameBack | Action::FrameForward | Action::TenFramesBack
-                | Action::TenFramesForward | Action::NextEdit | Action::PreviousEdit | Action::ZoomIn | Action::ZoomOut | Action::Undo | Action::Redo);
-            if !*repeat || repeats { out.push(*s); }
+        let keys = Keys { mods: Mods::of(modifiers), key: *key };
+        if let Some(b) = map.iter().find(|b| b.keys == keys) {
+            if !*repeat || b.action.repeats() { out.push(*b); }
         }
     }
     out
 }
 
-/// Takes the presses of these shortcuts out of the frame's input, so a focused button or the timeline doesn't
-/// also act on them.
-pub fn consume(ctx: &egui::Context, used: &[Shortcut]) {
+/// Takes the presses of these keys out of the frame's input, so a focused button or the timeline doesn't also act
+/// on them.
+pub fn consume(ctx: &egui::Context, used: &[Binding]) {
     ctx.input_mut(|i| {
-        for s in used {
+        for b in used {
+            let s = b.keys.mods;
             let mut m = egui::Modifiers::NONE;
-            if s.mods.ctrl { m |= egui::Modifiers::COMMAND; }
-            if s.mods.shift { m |= egui::Modifiers::SHIFT; }
-            if s.mods.alt { m |= egui::Modifiers::ALT; }
-            while i.consume_key(m, s.key) {}
+            if s.ctrl { m |= egui::Modifiers::COMMAND; }
+            if s.shift { m |= egui::Modifiers::SHIFT; }
+            if s.alt { m |= egui::Modifiers::ALT; }
+            while i.consume_key(m, b.keys.key) {}
         }
     });
 }
@@ -218,6 +373,7 @@ pub const MOUSE: &[(&str, &str)] = &[
     ("Wheel", "Scroll the tracks"),
     ("Shift+Wheel", "Scroll through time"),
     ("Middle drag", "Pan the timeline"),
+    ("Alt+drag a clip", "Copy it there"),
     ("Alt+drag a clip's end", "Ripple trim with the Selection tool"),
     ("Double-click a clip", "Select it and show its Effect Controls"),
     ("Right-click", "Commands for the clip, track or place clicked"),
@@ -233,53 +389,104 @@ mod tests {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
     }
 
+    fn actions(map: &[Binding], events: &[Event]) -> Vec<Action> { pressed(map, events, false).iter().map(|b| b.action).collect() }
+
     #[test]
-    fn no_key_does_two_things() {
-        for (i, a) in TABLE.iter().enumerate() {
-            for b in &TABLE[i + 1..] {
-                assert!(!(a.key == b.key && a.mods == b.mods), "{} is both {:?} and {:?}", describe(a), a.action, b.action);
+    fn no_default_key_does_two_things() {
+        for (i, a) in PREMIERE.iter().enumerate() {
+            for b in &PREMIERE[i + 1..] {
+                assert!(a.keys != b.keys, "{} is both {:?} and {:?}", a.keys.text(), a.action, b.action);
             }
+            assert!(assignable(a.keys), "{}", a.keys.text());
         }
     }
 
     #[test]
-    fn keys_become_actions() {
-        let events = [press(Key::Z, egui::Modifiers::COMMAND), press(Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
-            press(Key::Space, egui::Modifiers::NONE), press(Key::Q, egui::Modifiers::NONE)];
-        let got: Vec<Action> = pressed(&events, false).iter().map(|s| s.action).collect();
-        assert_eq!(got, vec![Action::Undo, Action::Redo, Action::PlayPause]);
-        // Shift+M is "next marker", not "add marker".
-        let got: Vec<Action> = pressed(&[press(Key::M, egui::Modifiers::SHIFT)], false).iter().map(|s| s.action).collect();
-        assert_eq!(got, vec![Action::NextMarker]);
+    fn premiere_keys_become_actions() {
+        let ctrl = egui::Modifiers::COMMAND;
+        let events = [press(Key::Z, ctrl), press(Key::Z, ctrl | egui::Modifiers::SHIFT), press(Key::Space, egui::Modifiers::NONE),
+            press(Key::K, ctrl), press(Key::K, ctrl | egui::Modifiers::SHIFT), press(Key::Q, egui::Modifiers::NONE),
+            press(Key::W, egui::Modifiers::NONE), press(Key::Backslash, egui::Modifiers::NONE), press(Key::F12, egui::Modifiers::NONE),
+            press(Key::K, ctrl | egui::Modifiers::ALT)];
+        assert_eq!(actions(PREMIERE, &events), vec![Action::Undo, Action::Redo, Action::PlayPause, Action::Split,
+            Action::SplitAll, Action::RippleTrimPrevious, Action::RippleTrimNext, Action::ZoomFit, Action::Shortcuts]);
+        // Shift+M is "next marker", not "add marker"; Shift+Right moves five frames.
+        assert_eq!(actions(PREMIERE, &[press(Key::M, egui::Modifiers::SHIFT), press(Key::ArrowRight, egui::Modifiers::SHIFT)]),
+            vec![Action::NextMarker, Action::FiveFramesForward]);
     }
 
     #[test]
     fn nothing_fires_while_typing() {
         let events = [press(Key::S, egui::Modifiers::NONE), press(Key::Delete, egui::Modifiers::NONE),
-            press(Key::Z, egui::Modifiers::COMMAND), press(Key::Space, egui::Modifiers::NONE)];
-        assert!(pressed(&events, true).is_empty());
-        assert_eq!(pressed(&events, false).len(), 4);
+            press(Key::Z, egui::Modifiers::COMMAND), press(Key::Space, egui::Modifiers::NONE), press(Key::V, egui::Modifiers::COMMAND)];
+        assert!(pressed(PREMIERE, &events, true).is_empty());
+        assert_eq!(pressed(PREMIERE, &events, false).len(), 4);
     }
 
     #[test]
     fn held_keys_repeat_only_where_it_makes_sense() {
         let held = |key| Event::Key { key, physical_key: None, pressed: true, repeat: true, modifiers: egui::Modifiers::NONE };
-        assert_eq!(pressed(&[held(Key::ArrowRight)], false).len(), 1);
-        assert!(pressed(&[held(Key::S)], false).is_empty());
+        assert_eq!(pressed(PREMIERE, &[held(Key::ArrowRight)], false).len(), 1);
+        assert!(pressed(PREMIERE, &[held(Key::M)], false).is_empty());
     }
 
     #[test]
     fn every_shortcut_is_for_a_listed_action() {
-        for s in TABLE { assert!(Action::ALL.contains(&s.action), "{:?}", s.action); }
+        for b in PREMIERE { assert!(Action::ALL.contains(&b.action), "{:?}", b.action); }
         for (i, a) in Action::ALL.iter().enumerate() { assert!(!Action::ALL[i + 1..].contains(a), "{a:?} twice"); }
     }
 
     #[test]
+    fn keys_are_written_and_read_back() {
+        for b in PREMIERE { assert_eq!(Keys::parse(&b.keys.text()), Some(b.keys), "{}", b.keys.text()); }
+        assert_eq!(Keys::parse("Ctrl+Alt+K"), Some(Keys { mods: CTRL_ALT, key: Key::K }));
+        assert_eq!(Keys::parse("Shift+Left").unwrap().key, Key::ArrowLeft);
+        assert_eq!(Keys::parse("Ctrl+Nonsense"), None);
+    }
+
+    #[test]
+    fn a_changed_keymap_is_saved_and_loaded() {
+        let mut map = PREMIERE.to_vec();
+        // Add edit on S instead of Ctrl+K; Q taken from "ripple trim previous" for the razor; Undo loses its key.
+        assign(&mut map, Action::Split, Keys { mods: NONE, key: Key::S }, Some(Keys { mods: CTRL, key: Key::K }));
+        assign(&mut map, Action::ToolRazor, Keys { mods: NONE, key: Key::Q }, None);
+        map.retain(|b| b.action != Action::Undo);
+        let back = from_json(&to_json(&map)).unwrap();
+        assert_eq!(back.len(), map.len());
+        for b in &map { assert!(back.contains(b), "{b:?}"); }
+        assert_eq!(action_of(&back, Keys { mods: NONE, key: Key::S }), Some(Action::Split));
+        assert_eq!(action_of(&back, Keys { mods: CTRL, key: Key::K }), None);
+        assert_eq!(action_of(&back, Keys { mods: NONE, key: Key::Q }), Some(Action::ToolRazor));
+        assert!(!back.iter().any(|b| b.action == Action::RippleTrimPrevious || b.action == Action::Undo));
+        // C, the razor's first key, stays the one menus show.
+        assert_eq!(back.iter().find(|b| b.action == Action::ToolRazor).unwrap().keys.key, Key::C);
+        // An older file without some actions gives them their default keys; a broken file gives nothing.
+        let old = r#"{"format":1,"keys":{"Split":["S"]}}"#;
+        let read = from_json(old).unwrap();
+        assert_eq!(action_of(&read, Keys { mods: NONE, key: Key::S }), Some(Action::Split));
+        assert_eq!(action_of(&read, Keys { mods: CTRL, key: Key::Z }), Some(Action::Undo));
+        assert!(from_json("not json").is_none());
+    }
+
+    #[test]
+    fn keys_can_be_reassigned_without_clashing() {
+        let mut map = PREMIERE.to_vec();
+        assign(&mut map, Action::AddTitle, Keys { mods: CTRL, key: Key::K }, None);
+        assert_eq!(action_of(&map, Keys { mods: CTRL, key: Key::K }), Some(Action::AddTitle));
+        assert!(!map.iter().any(|b| b.action == Action::Split));
+        for (i, a) in map.iter().enumerate() { assert!(!map[i + 1..].iter().any(|b| b.keys == a.keys)); }
+        assert!(!assignable(Keys { mods: NONE, key: Key::Escape }));
+    }
+
+    #[test]
     fn menus_show_the_first_key() {
+        // The defaults (no test changes the keys in use).
         assert_eq!(text(Action::Redo), "Ctrl+Shift+Z");
-        assert_eq!(all_text(Action::Split), "Ctrl+K, S");
-        assert_eq!(text(Action::TenFramesBack), "Shift+Left");
-        assert_eq!(text(Action::Exit), "Alt+F4");
+        assert_eq!(all_text(Action::Redo), "Ctrl+Shift+Z, Ctrl+Y");
+        assert_eq!(text(Action::FiveFramesBack), "Shift+Left");
+        assert_eq!(text(Action::Exit), "Ctrl+Q");
         assert_eq!(text(Action::Duplicate), "");
+        assert_eq!(tip("Split", Action::Split), "Split (Ctrl+K)");
+        assert_eq!(tip("Duplicate", Action::Duplicate), "Duplicate");
     }
 }

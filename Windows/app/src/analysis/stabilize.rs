@@ -191,9 +191,9 @@ impl MotionAnalysis {
         let t = base64_decode(&f.times).ok_or(MotionFileError::Damaged)?;
         let s = base64_decode(&f.steps).ok_or(MotionFileError::Damaged)?;
         if t.len() % 8 != 0 || s.len() % 16 != 0 || t.len() / 8 != s.len() / 16 { return Err(MotionFileError::Damaged); }
-        let times: Vec<Time> = t.chunks_exact(8).map(|b| Time(i64::from_le_bytes(b.try_into().unwrap()))).collect();
-        let f32s: Vec<f64> = s.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect();
-        let steps = f32s.chunks_exact(4).map(|v| CameraPose::new(v[0], v[1], v[2], v[3])).collect();
+        let times: Vec<Time> = t.as_chunks::<8>().0.iter().map(|b| Time(i64::from_le_bytes(*b))).collect();
+        let f32s: Vec<f64> = s.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
+        let steps = f32s.as_chunks::<4>().0.iter().map(|v| CameraPose::new(v[0], v[1], v[2], v[3])).collect();
         if times.windows(2).any(|w| w[0] >= w[1]) { return Err(MotionFileError::Damaged); }
         Ok(MotionAnalysis { id: f.id, media_id: f.media_id, source_range: f.source_range, aspect: f.aspect, times, steps })
     }
@@ -702,7 +702,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
-    if text.len() % 4 != 0 { return None; }
+    if !text.len().is_multiple_of(4) { return None; }
     let value = |c: u8| ALPHABET.iter().position(|a| *a == c).map(|v| v as u32);
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     for (q, quad) in text.chunks(4).enumerate() {
@@ -991,7 +991,7 @@ mod tests {
         let frames: Vec<Picture> = (0..8).map(|i| {
             let left = 40.0 + 6.0 * i as f64;
             frame(w, h, Time(gap().0 * i as i64), move |x, y| {
-                if x >= left && x < left + 50.0 && y >= 60.0 && y < 110.0 { 255.0 - texture(x - left, y) * 0.5 } else { texture(x, y) }
+                if (left..left + 50.0).contains(&x) && (60.0..110.0).contains(&y) { 255.0 - texture(x - left, y) * 0.5 } else { texture(x, y) }
             })
         }).collect();
         let mut source = VecSource::new(frames);

@@ -7,6 +7,8 @@ import Foundation
 struct MediaResolver {
     /// The opened file to read for a media item; nil: the item can't be played.
     let entry: (UUID) -> MediaLibrary.Loaded?
+    /// Stretches rendered ahead of time, played instead of drawn (the player's builds only; RenderCache/).
+    var rendered: RenderedUnits? = nil
 
     /// The project's own files, as imported. What export always reads.
     static func originals(_ library: MediaLibrary) -> MediaResolver {
@@ -16,6 +18,13 @@ struct MediaResolver {
     /// `first` where it has a file for the item, else this one.
     func preferring(_ first: @escaping (UUID) -> MediaLibrary.Loaded?) -> MediaResolver {
         let rest = entry
-        return MediaResolver { first($0) ?? rest($0) }
+        return MediaResolver(entry: { first($0) ?? rest($0) }, rendered: rendered)
+    }
+
+    /// The same files, with these rendered stretches.
+    func rendering(_ units: RenderedUnits?) -> MediaResolver {
+        var copy = self
+        copy.rendered = units
+        return copy
     }
 }

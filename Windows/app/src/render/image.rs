@@ -20,6 +20,7 @@ impl Image {
     /// All clear.
     pub fn new(width: usize, height: usize) -> Image { Image { width, height, px: vec![[0.0; 4]; width * height] } }
 
+    #[cfg(test)]
     pub fn filled(width: usize, height: usize, c: [f32; 4]) -> Image { Image { width, height, px: vec![c; width * height] } }
 
     pub fn is_empty(&self) -> bool { self.width == 0 || self.height == 0 }
@@ -126,6 +127,7 @@ impl Image {
     }
 
     /// From straight (not premultiplied) 8-bit RGBA in Rec. 709's curve (what the preview's decoder gives).
+    #[allow(dead_code)] // the preview's (process_rgba)
     pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Image {
         Image::from_bytes(width, height, rgba, [0, 1, 2], false)
     }
@@ -153,6 +155,7 @@ impl Image {
     pub fn write_bgra_premultiplied(&self, out: &mut [u8]) { self.write_bytes(out, [2, 1, 0], true) }
 
     /// To straight 8-bit RGBA in Rec. 709's curve, clamped to 0…1.
+    #[allow(dead_code)] // the preview's (process_rgba)
     pub fn write_rgba(&self, out: &mut [u8]) { self.write_bytes(out, [0, 1, 2], false) }
 
     fn write_bytes(&self, out: &mut [u8], order: [usize; 3], premultiplied: bool) {

@@ -1,6 +1,7 @@
 //! Everything on screen. `StudioApp` is the window: the projects screen or the editor, and the screenshot mode the
 //! build uses.
 
+mod clipboard;
 mod color;
 mod editor_screen;
 mod demo_scene;
@@ -9,12 +10,15 @@ mod export_dialog;
 mod icons;
 mod inspector;
 mod keyframes;
+mod keys_window;
 mod markers;
 mod layout;
+mod look_worker;
 mod media_bin;
 mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
+mod project_import;
 mod projects;
 mod shortcuts;
 mod theme;
@@ -35,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 enum Screen {
-    Projects(ProjectsScreen),
+    Projects(Box<ProjectsScreen>),
     Editor(Box<EditorScreen>),
 }
 
@@ -46,6 +50,10 @@ pub enum Go {
     /// A new, empty project, opened at once.
     NewProject,
     BackToProjects,
+    /// File → Import project…
+    ImportProject,
+    /// Help → Keyboard shortcuts…
+    ShowShortcuts,
 }
 
 pub struct StudioApp {
@@ -63,6 +71,8 @@ pub struct StudioApp {
     clicks: Vec<crate::DemoClick>,
     drawn: u32,
     exit_code: Arc<AtomicI32>,
+    keys: keys_window::KeysWindow,
+    importer: project_import::ProjectImport,
 }
 
 /// `--screenshot`: waits for the window to have drawn a few times, asks for a picture of it, saves it, quits.
@@ -83,8 +93,10 @@ impl StudioApp {
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         let store = Store::in_documents();
+        // The build's screenshots show the default keys, whatever this machine has.
+        if args.screenshot.is_none() { shortcuts::load_saved(); }
         let mut app = StudioApp {
-            screen: Screen::Projects(ProjectsScreen::new(&store)),
+            screen: Screen::Projects(Box::new(ProjectsScreen::new(&store))),
             store,
             frames: FrameServer::new(),
             waveforms: Waveforms::new(),
@@ -94,6 +106,8 @@ impl StudioApp {
             clicks: args.clicks.clone(),
             drawn: 0,
             exit_code,
+            keys: Default::default(),
+            importer: Default::default(),
         };
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
         let ctx = cc.egui_ctx.clone();
@@ -141,9 +155,18 @@ impl StudioApp {
     }
 
     fn close_project(&mut self) {
-        let old = std::mem::replace(&mut self.screen, Screen::Projects(ProjectsScreen::empty()));
+        let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
         if let Screen::Editor(e) = old { self.audio = Some(e.close()); }
-        self.screen = Screen::Projects(ProjectsScreen::new(&self.store));
+        self.screen = Screen::Projects(Box::new(ProjectsScreen::new(&self.store)));
+    }
+
+    /// Another editor's timeline dropped on the window is imported as a project, not as media.
+    fn dropped_timelines(&mut self, ctx: &egui::Context) {
+        let timelines: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone())
+            .filter(|p| project_import::is_timeline(p)).collect());
+        if timelines.is_empty() { return; }
+        ctx.input_mut(|i| i.raw.dropped_files.retain(|f| !f.path.as_ref().is_some_and(|p| timelines.contains(p))));
+        if let Some(first) = timelines.into_iter().next() { self.importer.open_file(ctx, first); }
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
@@ -185,16 +208,24 @@ impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
+        self.dropped_timelines(ctx);
+        // While one of these windows is open, the keys are for it.
+        let blocked = self.keys.is_open() || self.importer.is_busy();
         let go = match &mut self.screen {
-            Screen::Projects(p) => p.ui(ctx, &self.store),
-            Screen::Editor(e) => e.ui(ctx, &self.frames, &self.waveforms),
+            Screen::Projects(p) => p.ui(ctx, &self.store, blocked),
+            Screen::Editor(e) => e.ui(ctx, &self.frames, &self.waveforms, blocked),
         };
         match go {
             Go::Stay => {}
             Go::Open(folder) => self.open_project(folder, None),
             Go::NewProject => self.new_project(),
             Go::BackToProjects => self.close_project(),
+            Go::ImportProject => self.importer.start(ctx),
+            Go::ShowShortcuts => self.keys.show(),
         }
+        self.keys.ui(ctx);
+        let editor = match &mut self.screen { Screen::Editor(e) => Some(&mut e.editor), _ => None };
+        if let Some(folder) = self.importer.ui(ctx, editor) { self.open_project(folder, None); }
         self.drawn += 1;
     }
 
@@ -211,7 +242,7 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
-        let old = std::mem::replace(&mut self.screen, Screen::Projects(ProjectsScreen::empty()));
+        let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
         if let Screen::Editor(e) = old { let _ = e.close(); }
     }
 

@@ -40,7 +40,7 @@ fn item(ui: &mut egui::Ui, s: &MenuState, a: Action, out: &mut Option<Chosen>) {
 }
 
 fn items(ui: &mut egui::Ui, s: &MenuState, list: &[Option<Action>], out: &mut Option<Chosen>) {
-    ui.set_min_width(230.0);
+    ui.set_min_width(300.0);
     for a in list {
         match a {
             Some(a) => item(ui, s, *a, out),
@@ -56,16 +56,17 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(Export), None, Some(CloseProject), None, Some(Exit)], o));
-        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Delete), Some(RippleDelete), None,
-            Some(Deselect)], o));
-        ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(Speed), Some(Duplicate), None, Some(DetachAudio),
-            Some(Unlink), None, Some(AddTransition), Some(AddTitle)], o));
+            Some(ImportProject), Some(Export), None, Some(CloseProject), None, Some(Exit)], o));
+        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
+            Some(Delete), Some(RippleDelete), None, Some(Deselect)], o));
+        ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
+            Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
+            Some(AddTransition), Some(AddAudioTransition), Some(AddTitle)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut),
                 Some(ClearInOut), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
-                None, Some(FrameBack), Some(FrameForward), Some(TenFramesBack), Some(TenFramesForward), None, Some(GoToStart),
+                None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
@@ -93,11 +94,11 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
 pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     use Action::*;
     let mut s = MenuState::default();
-    for a in [NewProject, OpenProject, Exit, FullScreen, Shortcuts, About] { s.enabled.insert(a, true); }
+    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, About] { s.enabled.insert(a, true); }
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), None, Some(Exit)], o));
+        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
         ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), None, Some(About)], o));
     });
@@ -107,41 +108,6 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
 /// The frame of the menu bar: the window's darkest colour, a line under it.
 pub fn frame() -> egui::Frame {
     egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 4, right: 8, top: 1, bottom: 1 })
-}
-
-/// The Keyboard Shortcuts window: every command with its keys, by group, then the mouse.
-pub fn shortcuts_window(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("Keyboard shortcuts").open(open).collapsible(false).resizable(true).default_size([520.0, 560.0])
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let mut group = "";
-                egui::Grid::new("shortcuts-grid").num_columns(2).striped(true).spacing([24.0, 3.0]).show(ui, |ui| {
-                    for a in Action::ALL {
-                        let keys = shortcuts::all_text(a);
-                        if keys.is_empty() { continue; }
-                        if a.group() != group {
-                            group = a.group();
-                            ui.label(egui::RichText::new(group).strong().color(theme::ACCENT));
-                            ui.end_row();
-                        }
-                        ui.label(a.title());
-                        ui.label(egui::RichText::new(keys).monospace().color(theme::TEXT));
-                        ui.end_row();
-                    }
-                    ui.label(egui::RichText::new("Mouse").strong().color(theme::ACCENT));
-                    ui.end_row();
-                    for (what, does) in shortcuts::MOUSE {
-                        ui.label(*does);
-                        ui.label(egui::RichText::new(*what).monospace());
-                        ui.end_row();
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("J steps back a second and L plays forward at normal speed: the sound player \
-                    doesn't play backwards or faster yet. Shortcuts don't act while a text field is being typed in.")
-                    .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            });
-        });
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {

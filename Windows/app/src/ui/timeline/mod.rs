@@ -13,6 +13,7 @@ pub mod geometry;
 mod thumbs;
 
 use super::media_bin::MediaDrag;
+use super::clipboard::Clipboard;
 use super::shortcuts::{self, Action};
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -54,7 +55,7 @@ impl Tool {
     /// What the tool does, for its tooltip.
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Select => "Move clips; drag an edge to trim (Alt: ripple)",
+            Tool::Select => "Move clips (Alt: copy); drag an edge to trim (Alt: ripple)",
             Tool::Razor => "Click a clip to cut it there",
             Tool::Ripple => "Drag an edge: trim and move everything after",
             Tool::Roll => "Drag a cut: one clip longer, its neighbour shorter",
@@ -68,7 +69,8 @@ impl Tool {
 #[derive(Clone, Debug)]
 enum Drag {
     Scrub,
-    Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time> },
+    /// With `copy` (Alt held when it began): a copy goes where the clip is dragged, the clip stays.
+    Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard> },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
     /// The cut after `left` (Roll tool).
     Roll { left: Id, points: Vec<Time> },
@@ -360,7 +362,7 @@ impl Timeline {
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             match self.drag.take() {
-                Some(Drag::Move { .. }) => editor.end_drag("Move"),
+                Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
@@ -398,6 +400,7 @@ impl Timeline {
                 let points = project.snap_points(Some(id), &extra);
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start).map(|c| (c.id, project.snap_points(Some(c.id), &extra)));
+                let copy = (alt && self.tool == Tool::Select && part == Part::Body).then(|| Clipboard::of(project, id));
                 editor.selection = Some(id);
                 if self.tool == Tool::Razor { return Drag::Nothing; }
                 if track.locked {
@@ -409,7 +412,7 @@ impl Timeline {
                     (Tool::Slip, _) => Drag::Slip { clip: id, origin: at },
                     (Tool::Slide, _) => Drag::Slide { clip: id, origin: at },
                     (_, Part::Body) => Drag::Move {
-                        clip: id, grab: at - clip.start, length: clip.duration, kind: track.kind, home: track.id, points,
+                        clip: id, grab: at - clip.start, length: clip.duration, kind: track.kind, home: track.id, points, copy,
                     },
                     (Tool::Roll, Part::End) => Drag::Roll { left: id, points },
                     (Tool::Roll, Part::Start) => {
@@ -438,7 +441,7 @@ impl Timeline {
         let snapped = |points: &[Time]| editor_core::Project::snap(at, points, tolerance);
         match drag {
             Drag::Scrub => editor.seek(rate.snap(at).max(Time::ZERO)),
-            Drag::Move { clip, grab, length, kind, home, points } => {
+            Drag::Move { clip, grab, length, kind, home, points, copy } => {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
@@ -449,6 +452,10 @@ impl Timeline {
                     .map(|t| t.id)
                     .unwrap_or(*home);
                 let (clip, start) = (*clip, start.max(Time::ZERO));
+                if let Some(board) = copy {
+                    if let Ok(new) = editor.drag_update(|p| board.paste(p, start, Some(target))) { editor.selection = Some(new); }
+                    return;
+                }
                 if editor.drag_update(|p| p.move_clip(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
                     let _ = editor.drag_update(|p| p.move_clip(clip, *home, start, PlaceMode::NearestFree));
                 }
@@ -611,9 +618,16 @@ impl Timeline {
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
+                if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
+                if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                ui.separator();
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
-                if item(ui, Action::AddTransition, can_transition) { self.asks.push(Action::AddTransition); }
+                if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
+                    let rate = editor.project().settings.frame_rate;
+                    let length = rate.snap(Time::seconds(1.0)).max(rate.frame());
+                    editor.set_transition(id, Some(editor_core::Transition::new(editor_core::TransitionKind::CrossDissolve, length)));
+                }
                 ui.separator();
                 if item(ui, Action::DetachAudio, detach && plays_own_sound) { self.asks.push(Action::DetachAudio); }
                 if item(ui, Action::Unlink, clip.link_id.is_some() && !locked) { self.asks.push(Action::Unlink); }
@@ -664,6 +678,8 @@ impl Timeline {
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
             }
             MenuFor::Empty => {
+                if item(ui, Action::Paste, true) { self.asks.push(Action::Paste); }
+                ui.separator();
                 if item(ui, Action::AddMarker, true) { self.asks.push(Action::AddMarker); }
                 if item(ui, Action::AddVideoTrack, true) { self.asks.push(Action::AddVideoTrack); }
                 if item(ui, Action::AddAudioTrack, true) { self.asks.push(Action::AddAudioTrack); }

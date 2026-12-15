@@ -14,6 +14,8 @@ pub use crate::media::mix::SoundSource;
 pub struct ClipSound(ClipVoice);
 
 impl ClipSound {
+    /// Without a track mix: only the tests build clips this way now.
+    #[cfg(test)]
     pub fn new(source: Box<dyn SoundSource>, clip: &Clip, envelope: Envelope) -> ClipSound {
         Self::with_mix(source, clip, envelope, TrackMix::UNITY)
     }

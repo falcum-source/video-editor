@@ -17,6 +17,7 @@ impl Picture {
         Picture { width, height, bgra: vec![0; width as usize * height as usize * 4] }
     }
 
+    #[cfg(test)]
     pub fn fill(&mut self, bgra: [u8; 4]) {
         for px in self.bgra.as_chunks_mut::<4>().0 { *px = bgra; }
     }

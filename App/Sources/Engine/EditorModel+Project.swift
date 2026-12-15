@@ -9,6 +9,7 @@ extension EditorModel {
     @discardableResult
     func setProjectSettings(width: Int? = nil, height: Int? = nil, frameRate: FrameRate? = nil) -> Bool {
         let settings = project.settings
+        if frameRate != nil && frameRate != settings.frameRate { snapshotBefore("Project settings") }
         var size: (width: Int, height: Int)?
         if width != nil || height != nil {
             size = (width: width ?? settings.width, height: height ?? settings.height)

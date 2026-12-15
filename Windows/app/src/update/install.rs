@@ -81,7 +81,8 @@ pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("The zip couldn't be read ({e})."))?;
         let Some(rel) = entry.enclosed_name() else {
-            return Err(format!("The zip has an unsafe file name: {}", entry.name()));
+            let name = entry.name().map(|n| n.to_string()).unwrap_or_default();
+            return Err(format!("The zip has an unsafe file name: {name}"));
         };
         let out = dest.join(rel);
         if entry.is_dir() {
@@ -396,6 +397,9 @@ mod tests {
         assert!(!install.join("data").join("extra.bin").exists());
         assert!(!install.join("DestinovaStudio.exe.old").exists());
         assert!(!install.join("How to run.txt.old").exists());
+        // The new files are back in the staging folder, ready for another try.
+        assert_eq!(read(&new_root.join(EXE_NAME)), "new exe");
+        assert_eq!(read(&new_root.join("data").join("extra.bin")), "new data");
         let _ = fs::remove_dir_all(dir);
     }
 

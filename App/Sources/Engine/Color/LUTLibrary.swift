@@ -98,6 +98,29 @@ final class LUTLibrary: @unchecked Sendable {
         return item
     }
 
+    /// Copies an imported look from one project's folder of looks to another's, with its name (a clip pasted into
+    /// another project). Nothing is copied when the target has it already. True when the target has it afterwards.
+    @discardableResult
+    func copyLook(_ id: UUID, from source: URL, to target: URL) -> Bool {
+        let files = FileManager.default
+        let to = LUTLibrary.file(id, in: target)
+        if files.fileExists(atPath: to.path) { return true }
+        let from = LUTLibrary.file(id, in: source)
+        do {
+            try files.createDirectory(at: target, withIntermediateDirectories: true)
+            try files.copyItem(at: from, to: to)
+        } catch {
+            return false
+        }
+        if let entry = list(in: source).first(where: { $0.id == id }) {
+            var index = list(in: target).filter { $0.id != id }
+            index.append(entry)
+            try? writeIndex(index, in: target)
+        }
+        register(target)
+        return true
+    }
+
     /// The looks imported into a project, in the order they came in. Files without an entry in the index (put
     /// there by hand) are listed by their file name.
     func list(in folder: URL) -> [Imported] {

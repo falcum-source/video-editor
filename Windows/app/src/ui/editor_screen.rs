@@ -60,8 +60,12 @@ pub struct EditorScreen {
     generation: u32,
     /// The Speed window's value (percent) while it is open.
     speed: Option<f64>,
-    show_shortcuts: bool,
     show_about: bool,
+    /// Ctrl+C / Ctrl+X: the clip (and its linked clips) Ctrl+V puts in at the playhead.
+    clipboard: super::clipboard::Clipboard,
+    /// J / L shuttling at more than normal speed or backwards: how many seconds of the timeline a second (0: not
+    /// shuttling; normal-speed forward play is the editor's own, with sound).
+    shuttle: f64,
     /// What to ask the window for (open another project, go back to the start page…).
     go: Option<Go>,
 }
@@ -75,7 +79,8 @@ impl EditorScreen {
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
-            layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_shortcuts: false, show_about: false, go: None,
+            layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
+            clipboard: Default::default(), shuttle: 0.0, go: None,
         }
     }
 
@@ -110,7 +115,8 @@ impl EditorScreen {
     /// Opens the Export window (also for the build's screenshot of it).
     pub fn open_export(&mut self) { self.export.open(&mut self.editor); }
 
-    pub fn ui(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) -> Go {
+    /// `blocked`: a window of the app's own (Keyboard shortcuts, Import project) has the keys.
+    pub fn ui(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms, blocked: bool) -> Go {
         let wake = self.editor.tick();
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
@@ -128,9 +134,10 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some();
+        let busy = self.export.is_open() || self.speed.is_some() || blocked;
         self.dropped_files(ctx, busy);
-        let used = shortcuts::pressed(&ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || busy);
+        self.shuttle_step(ctx);
+        let used = shortcuts::pressed(&shortcuts::current(), &ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || busy);
         shortcuts::consume(ctx, &used);
         if self.editor.is_dragging() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { self.editor.cancel_drag(); }
         for s in used {
@@ -240,7 +247,6 @@ impl EditorScreen {
 
         self.export.ui(ctx, &mut self.editor);
         self.speed_window(ctx);
-        menu::shortcuts_window(ctx, &mut self.show_shortcuts);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
         for a in std::mem::take(&mut self.timeline.asks) { if self.can(a) { self.run(a, ctx); } }
@@ -323,14 +329,13 @@ impl EditorScreen {
                 (Action::Delete, icons::TRASH, None), (Action::RippleDelete, icons::RIPPLE, None), (Action::AddMarker, icons::BOOKMARK_PLUS, Some(theme::AMBER)),
             ];
             for (action, icon, colour) in tools {
-                let keys = shortcuts::text(action);
-                let label = if keys.is_empty() { action.title().to_string() } else { format!("{} ({keys})", action.title()) };
+                let label = shortcuts::tip(action.title(), action);
                 if widgets::flat_tool(ui, icon, "", &label, self.can(action), false, colour).clicked() { pressed = Some(action); }
             }
             let button = egui::Button::new(RichText::new(icons::LAYERS).size(theme::TEXT_SIZE)).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
             let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                if widgets::menu_item(ui, "Add video track", "", true) { pressed = Some(Action::AddVideoTrack); }
-                if widgets::menu_item(ui, "Add audio track", "", true) { pressed = Some(Action::AddAudioTrack); }
+                if widgets::menu_item(ui, "Add video track", &shortcuts::text(Action::AddVideoTrack), true) { pressed = Some(Action::AddVideoTrack); }
+                if widgets::menu_item(ui, "Add audio track", &shortcuts::text(Action::AddAudioTrack), true) { pressed = Some(Action::AddAudioTrack); }
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add a track"));
             r.on_hover_text("Add a track");
@@ -338,12 +343,12 @@ impl EditorScreen {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(2.0);
                 let empty = self.editor.project().is_empty();
-                let export = widgets::flat_tool(ui, icons::SHARE, "Export", &format!("Export the video ({})", shortcuts::text(Action::Export)), !empty, true, Some(theme::ACCENT))
+                let export = widgets::flat_tool(ui, icons::SHARE, "Export", &shortcuts::tip("Export the video", Action::Export), !empty, true, Some(theme::ACCENT))
                     .on_disabled_hover_text("Put something on the timeline to export it");
                 if export.clicked() { pressed = Some(Action::Export); }
                 ui.separator();
                 for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
-                    let label = format!("{} ({})", action.title(), shortcuts::text(action));
+                    let label = shortcuts::tip(action.title(), action);
                     if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
                 }
                 ui.label(RichText::new(format!("{:.0}%", self.timeline.zoom_percent())).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM))
@@ -381,6 +386,11 @@ impl EditorScreen {
                     ui.label(dim(format!("{} × {}", s.width, s.height)));
                     ui.separator();
                     ui.label(dim(this.timeline.tool.action().title().to_string()));
+                    if this.shuttle != 0.0 {
+                        ui.separator();
+                        ui.label(RichText::new(format!("Shuttle {}{:.0}×", if this.shuttle < 0.0 { "◀ " } else { "▶ " }, this.shuttle.abs()))
+                            .color(theme::ACCENT).size(theme::SMALL_SIZE));
+                    }
                 });
             };
             match self.editor.message() {
@@ -393,7 +403,7 @@ impl EditorScreen {
                         "Import videos, sounds and pictures (Ctrl+I), or drop them on the window."
                     } else {
                         match self.timeline.tool {
-                            Tool::Select => "Space plays. Drag clips to move them, their edges to trim; Alt+drag an end to ripple. Right-click for more.",
+                            Tool::Select => "Space plays, J K L shuttle. Drag clips to move them (Alt+drag copies), their edges to trim. Right-click for more.",
                             t => t.hint(),
                         }
                     };
@@ -416,13 +426,16 @@ impl EditorScreen {
         match a {
             Undo => self.editor.can_undo(),
             Redo => self.editor.can_redo(),
-            Delete | RippleDelete | Duplicate | Speed => unlocked,
-            Deselect => clip.is_some(),
-            Split | Export | NextEdit | PreviousEdit => !p.is_empty(),
+            Delete | RippleDelete | Duplicate | Speed | Cut => unlocked,
+            Copy | Deselect => clip.is_some(),
+            Paste => !self.clipboard.is_empty(),
+            Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
+            RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
                 && track.is_some_and(|t| t.kind == TrackKind::Video),
             Unlink => unlocked && clip.is_some_and(|c| c.link_id.is_some()),
-            AddTransition => unlocked && clip.is_some_and(|c| p.can_have_transition(c.id)),
+            AddTransition => self.nearest_cut(TrackKind::Video).is_some(),
+            AddAudioTransition => self.nearest_cut(TrackKind::Audio).is_some(),
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
@@ -456,23 +469,61 @@ impl EditorScreen {
                 e.show_message(if wrote { "Saved." } else { "Everything is saved: Destinova Studio saves each change as you make it." });
             }
             Import => self.ask_for_media(ctx),
+            ImportProject => self.go = Some(Go::ImportProject),
             Export => self.open_export(),
             CloseProject => self.go = Some(Go::BackToProjects),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
+            Cut | Copy => {
+                if let Some(id) = e.selection {
+                    self.clipboard = super::clipboard::Clipboard::of(e.project(), id);
+                    if a == Cut { e.delete_selection(false); }
+                }
+            }
+            Paste => {
+                let board = self.clipboard.clone();
+                let mut pasted = None;
+                if e.edit("Paste", |p: &mut Project| board.paste(p, playhead, None).map(|id| pasted = Some(id))) {
+                    e.selection = pasted;
+                    // As in Premiere, the playhead moves to the end of what was pasted.
+                    if let Some(end) = pasted.and_then(|id| e.project().clip(id)).map(|c| c.end()) { e.seek(end); }
+                }
+            }
             Redo => e.redo(),
             Delete => e.delete_selection(false),
             RippleDelete => e.delete_selection(true),
             Deselect => e.selection = None,
             Split => e.split_at_playhead(),
+            SplitAll => {
+                let cut = e.project().settings.frame_rate.snap(playhead);
+                e.edit("Add edit to all tracks", |p: &mut Project| { p.split_all(cut); Ok::<_, editor_core::EditError>(()) });
+            }
+            RippleTrimPrevious | RippleTrimNext => {
+                if let Some(id) = self.trim_target() {
+                    let e = &mut self.editor;
+                    let start = a == RippleTrimPrevious;
+                    let name = if start { "Ripple trim previous edit" } else { "Ripple trim next edit" };
+                    let mut edge = None;
+                    e.edit(name, |p: &mut Project| {
+                        let c = if start { p.ripple_trim_start(id, playhead)? } else { p.ripple_trim_end(id, playhead)? };
+                        edge = Some(if start { c.start } else { c.end() });
+                        Ok(())
+                    });
+                    // The playhead stays on the edit, as in Premiere.
+                    if let Some(t) = edge { e.seek(t); }
+                }
+            }
             Speed => self.speed = e.selected_clip().map(|c| c.speed * 100.0),
             DetachAudio | Unlink => e.detach_or_unlink_selection(),
             Duplicate => e.duplicate_selection(),
-            AddTransition => {
-                if let Some(c) = e.selected_clip() {
-                    let (id, length) = (c.id, Time::seconds(1.0).min(c.duration));
-                    let length = e.project().settings.frame_rate.snap(length).max(e.project().frame());
+            AddTransition | AddAudioTransition => {
+                let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
+                if let Some(id) = self.nearest_cut(kind) {
+                    let e = &mut self.editor;
+                    // Premiere's default: one second, cross dissolve for pictures and a crossfade for sound.
+                    let length = e.project().settings.frame_rate.snap(Time::seconds(1.0)).max(e.project().frame());
                     e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
+                    e.selection = Some(id);
                 }
             }
             AddTitle => e.add_title(),
@@ -493,15 +544,12 @@ impl EditorScreen {
             ZoomIn => self.timeline.zoom_around_playhead(1.5, playhead),
             ZoomOut => self.timeline.zoom_around_playhead(1.0 / 1.5, playhead),
             ZoomFit => self.timeline.zoom_to_fit(e.project().duration()),
-            PlayPause => e.toggle_play(),
-            // The sound player plays forwards at normal speed only, so J steps back and L plays.
-            ShuttleBack => { e.pause(); e.seek(playhead - Time(Time::PER_SECOND)); }
-            Stop => e.pause(),
-            ShuttleForward => if !e.is_playing() { e.play() },
+            PlayPause => { self.shuttle = 0.0; e.toggle_play(); }
+            ShuttleBack | ShuttleForward | Stop => self.shuttle_key(a, ctx),
             FrameBack => e.step_frames(-1),
             FrameForward => e.step_frames(1),
-            TenFramesBack => e.step_frames(-10),
-            TenFramesForward => e.step_frames(10),
+            FiveFramesBack => e.step_frames(-5),
+            FiveFramesForward => e.step_frames(5),
             GoToStart => { e.pause(); e.seek(Time::ZERO); }
             GoToEnd => { let end = e.project().duration(); e.pause(); e.seek(end); }
             ToolSelect => self.timeline.tool = Tool::Select,
@@ -522,9 +570,77 @@ impl EditorScreen {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
-            Shortcuts => self.show_shortcuts = true,
+            Shortcuts => self.go = Some(Go::ShowShortcuts),
             About => self.show_about = true,
         }
+    }
+
+    /// The clip Q and W trim: the selected clip if the playhead is inside it, else the top clip under the playhead
+    /// on a track that isn't locked (video before audio).
+    fn trim_target(&self) -> Option<editor_core::Id> {
+        let p = self.editor.project();
+        let at = p.settings.frame_rate.snap(self.editor.playhead());
+        let inside = |c: &editor_core::Clip| c.start < at && at < c.end();
+        if let Some(c) = self.editor.selected_clip().filter(|c| inside(c)) {
+            if p.locate(c.id).is_some_and(|(t, _)| !p.tracks[t].locked) { return Some(c.id); }
+        }
+        // Videos are listed lowest first; the top one is the last.
+        let videos = p.tracks.iter().rev().filter(|t| t.kind == TrackKind::Video);
+        let audios = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+        videos.chain(audios).filter(|t| !t.locked).find_map(|t| t.clips.iter().find(|c| inside(c)).map(|c| c.id))
+    }
+
+    /// Ctrl+D / Ctrl+Shift+D: the clip after the cut nearest the playhead, on tracks of that kind that aren't
+    /// locked (on the selected clip's track first if it is of that kind).
+    fn nearest_cut(&self, kind: TrackKind) -> Option<editor_core::Id> {
+        let p = self.editor.project();
+        let at = self.editor.playhead();
+        let selected_track = self.editor.selected_clip().and_then(|c| p.locate(c.id)).map(|(t, _)| t)
+            .filter(|&t| p.tracks[t].kind == kind && !p.tracks[t].locked);
+        let cuts = |t: usize| p.tracks[t].clips.iter().filter(|c| p.can_have_transition(c.id)).map(|c| ((c.start - at).0.abs(), c.id)).collect::<Vec<_>>();
+        if let Some(best) = selected_track.and_then(|t| cuts(t).into_iter().min_by_key(|x| x.0)) { return Some(best.1); }
+        (0..p.tracks.len()).filter(|&t| p.tracks[t].kind == kind && !p.tracks[t].locked)
+            .flat_map(cuts).min_by_key(|x| x.0).map(|x| x.1)
+    }
+
+    /// J, K and L as in Premiere: L plays, pressed again 2×, 4×, 8×; J the same backwards; K stops. With K held,
+    /// J and L step a frame. Normal speed forwards plays with sound; other speeds move the picture only (the sound
+    /// player plays forwards at normal speed only).
+    fn shuttle_key(&mut self, a: Action, ctx: &egui::Context) {
+        let e = &mut self.editor;
+        let k_held = ctx.input(|i| i.key_down(egui::Key::K));
+        match a {
+            Action::Stop => { self.shuttle = 0.0; e.pause(); }
+            _ if k_held => { self.shuttle = 0.0; e.step_frames(if a == Action::ShuttleBack { -1 } else { 1 }); }
+            Action::ShuttleForward => {
+                if self.shuttle > 0.0 {
+                    self.shuttle = (self.shuttle * 2.0).min(8.0);
+                } else if e.is_playing() {
+                    e.pause();
+                    self.shuttle = 2.0;
+                } else {
+                    self.shuttle = 0.0;
+                    if e.project().duration() > Time::ZERO { e.play(); }
+                }
+            }
+            _ => {
+                e.pause();
+                self.shuttle = if self.shuttle < 0.0 { (self.shuttle * 2.0).max(-8.0) } else { -1.0 };
+            }
+        }
+    }
+
+    /// Moves the playhead while shuttling; a click anywhere or reaching an end stops it.
+    fn shuttle_step(&mut self, ctx: &egui::Context) {
+        if self.shuttle == 0.0 { return; }
+        if ctx.input(|i| i.pointer.any_pressed()) || self.editor.is_playing() { self.shuttle = 0.0; return; }
+        let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
+        let e = &mut self.editor;
+        let end = e.project().duration();
+        let next = e.playhead() + Time((dt * self.shuttle * Time::PER_SECOND as f64) as i64);
+        e.seek(next);
+        if next <= Time::ZERO || next >= end { self.shuttle = 0.0; }
+        ctx.request_repaint();
     }
 
     /// Clip → Speed…: the speed as a percentage, a few common ones, OK and Cancel.
