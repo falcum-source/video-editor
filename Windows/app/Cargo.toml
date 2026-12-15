@@ -11,7 +11,10 @@ path = "src/main.rs"
 [dependencies]
 editor-core = { path = "../core" }
 # The window and everything drawn in it, on the graphics card (Direct3D 12 through wgpu).
-eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+# "x11" only matters off Windows, so the app can be tried on Linux too.
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11"] }
+# Named only to switch on the graphics back ends eframe leaves out: Direct3D 12 first, Vulkan and OpenGL as fallbacks.
+wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "gles"] }
 egui = "0.33"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,6 +23,8 @@ rfd = "0.15"
 dirs = "6"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
+# Writing the PNG of `--screenshot`.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]
