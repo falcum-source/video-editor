@@ -51,6 +51,26 @@ struct AutoCaptionSheet: View {
     @State private var submitting = false
     @State private var cancelling = false
     @State private var error: String?
+    @State private var review: GenerationReview?
+
+    private struct GenerationReview {
+        let project: Project
+        let tracks: [Track]
+        let warning: String?
+
+        var summary: String {
+            var parts: [String] = []
+            if let warning { parts.append(warning) }
+            if !tracks.isEmpty {
+                let count = tracks.count == 1 ? "One caption track is visible." : "\(tracks.count) caption tracks are visible."
+                parts.append(count + " Existing clips and edits will be kept. Matching results won’t be added twice.")
+                if tracks.allSatisfy(CaptionGenerationReview.canHide) {
+                    parts.append("Show only this result hides earlier tracks in the same undo step.")
+                }
+            }
+            return parts.joined(separator: " ")
+        }
+    }
 
     private var languages: [String] {
         let options = ["en-US", "en-GB", "es-ES", "es-MX", "de-DE", "fr-FR", "it-IT", "pt-BR",
@@ -187,7 +207,7 @@ struct AutoCaptionSheet: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button(action: submit) {
+            Button(action: reviewGeneration) {
                 Text(submitTitle)
                     .font(.subheadline.bold())
                     .foregroundStyle(slate)
@@ -195,6 +215,24 @@ struct AutoCaptionSheet: View {
                     .background(sky, in: .rect(cornerRadius: 10))
             }
             .disabled(!model.isOpen || model.isImporting)
+            .confirmationDialog("Review caption generation", isPresented: Binding(
+                get: { review != nil }, set: { if !$0 { review = nil } }
+            ), titleVisibility: .visible, presenting: review) { checked in
+                if checked.warning != nil {
+                    Button("Switch to Timeline audio") { source = .audio }
+                }
+                if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
+                    Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
+                        submit(checked, hiding: checked.tracks)
+                    }
+                }
+                Button(checked.warning != nil ? "Use saved words anyway" : "Keep existing tracks visible") {
+                    submit(checked)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { checked in
+                Text(checked.summary)
+            }
             .padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 6)
             .background(slate)
         }
@@ -288,7 +326,7 @@ struct AutoCaptionSheet: View {
         }
         let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
         if source == .transcript {
-            return "Assign speakers in Layout → Transcript. Only transcribed words are included. Each speaker gets a colour." + availability
+            return "Uses saved words and speaker colours. Choose Timeline audio to listen again. Assign speakers in Layout → Transcript." + availability
         }
         let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
         if source == .audio, case .tracks = listen {
@@ -391,8 +429,21 @@ struct AutoCaptionSheet: View {
         model.cancelTranscription()
     }
 
-    private func submit() {
+    private func reviewGeneration() {
         guard !busy else { return }
+        let visible = trackID == nil ? model.project.captionTracks.filter { !$0.hidden } : []
+        let warning = trackID == nil && source != .audio ? model.captionTranscriptWarning : nil
+        let checked = GenerationReview(project: model.project, tracks: visible, warning: warning)
+        if !visible.isEmpty || warning != nil { review = checked }
+        else { submit(checked) }
+    }
+
+    private func submit(_ checked: GenerationReview, hiding previous: [Track] = []) {
+        guard !busy else { return }
+        guard model.project == checked.project else {
+            error = "The timeline changed. Review the tracks again."
+            return
+        }
         error = nil
         cancelling = false
         let style = self.style
@@ -424,11 +475,11 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             Task { @MainActor in
-                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style, listenTo: listen)
+                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style, listenTo: listen, hiding: previous)
                 finish(added)
             }
         case .transcript:
-            addTranscript(style)
+            addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)
         case .detect:
             guard model.supportsSpeakerDetection else {
                 error = "Automatic speaker detection is unavailable. Assign speakers in Layout → Transcript."
@@ -453,19 +504,19 @@ struct AutoCaptionSheet: View {
                     finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
                     return
                 }
-                addTranscript(style)
+                addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)
             }
         }
     }
 
-    private func addTranscript(_ style: CaptionStyle) {
+    private func addTranscript(_ style: CaptionStyle, allowPartial: Bool, hiding previous: [Track]) {
         // IDs may be sparse or unnamed. Cover the full range supported by the palette.
         guard !model.transcripts.all.isEmpty else {
             submitting = false
             error = "Transcribe your recordings in Layout → Transcript first."
             return
         }
-        finish(model.captionsFromTranscript(style: style.withSpeakerColors(count: 64)))
+        finish(model.captionsFromTranscript(style: style.withSpeakerColors(count: 64), allowPartial: allowPartial, hiding: previous))
     }
 
     private func finish(_ changed: Bool, fallback: String = "Couldn’t create captions. Check the timeline and try again.") {

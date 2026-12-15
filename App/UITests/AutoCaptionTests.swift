@@ -65,6 +65,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(detectAndGenerate.exists)
         XCTAssertFalse(listen.exists)
         XCTAssertEqual(source.value as? String, "Labelled transcript")
+        XCTAssertTrue(app.staticTexts["captions.guidance"].label.contains("Timeline audio to listen again"))
         capture("Captions from a labelled transcript", in: app)
 
         // The demo has no transcript. This option should explain why without listening to audio.
@@ -72,6 +73,9 @@ final class AutoCaptionTests: XCTestCase {
         let alert = app.alerts["Captions unavailable"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["OK"].tap()
+        XCTAssertTrue(generate.waitForExistence(timeout: 5))
+        XCTAssertTrue(generate.isEnabled)
+        XCTAssertEqual(source.value as? String, "Labelled transcript")
 
         source.tap()
         app.buttons["Timeline audio"].tap()
