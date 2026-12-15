@@ -577,11 +577,15 @@ pub mod looks {
 
     type EditResult<T> = Result<T, EditError>;
 
-    /// The effects the effects panel offers, in its order (the first nine kinds; `editor_core::effects::EFFECTS`
-    /// has them all).
-    pub static EFFECT_KINDS: [EffectKind; 9] = {
+    /// The effects the effects panel offers, in its order: every kind of `editor_core::effects::EFFECTS` but the last,
+    /// Remove background, which needs a segmentation model the Windows app doesn't have yet.
+    pub const EFFECT_COUNT: usize = editor_core::effects::EFFECTS.len() - 1;
+    pub static EFFECT_KINDS: [EffectKind; EFFECT_COUNT] = {
         let k = editor_core::effects::EFFECTS;
-        [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]]
+        let mut out = [k[0]; EFFECT_COUNT];
+        let mut i = 0;
+        while i < EFFECT_COUNT { out[i] = k[i]; i += 1; }
+        out
     };
 
     // MARK: Keyframes and animated values
