@@ -236,10 +236,10 @@ struct TranscriptPanel: View {
         matches = []
         query = ""
         jumpToFirstMatch = false
-        let words = source == nil ? model.timelineTranscript : []
         let next = await Task.detached(priority: .userInitiated) {
-            TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
-                               rate: snapshot.project.settings.frameRate)
+            let words = snapshot.source == nil ? snapshot.project.timelineWords(snapshot.files) : []
+            return TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
+                                      rate: snapshot.project.settings.frameRate)
         }.value
         guard !Task.isCancelled, snapshot == input else { return }
         documentInput = snapshot
@@ -306,7 +306,7 @@ struct TranscriptPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
                 actions(selection, in: doc)
             } else {
-                Text("Hold a word and drag the handles to select. Underlined words may need correction.")
+                Text("Tap a timecode to select a paragraph. Underlined words may need correction.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             EditorTransport(model: model, player: model.player).frame(height: 44)
@@ -354,7 +354,15 @@ struct TranscriptPanel: View {
                     correcting = true
                 }
                 .disabled(run.count != 1)
-                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all)
+                if let paragraph = doc.paragraph(containing: run), paragraph != run {
+                    Button("Select paragraph") {
+                        guard canEdit(run, in: doc) else { return }
+                        model.player.pause()
+                        selection = paragraph
+                    }
+                    .accessibilityHint("Selects all the words under this timecode.")
+                }
+                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all, used: doc.usedSpeakers)
                 Menu("Assign speaker") {
                     ForEach(options.shared, id: \.index) { choice in
                         Button(choice.name) {
