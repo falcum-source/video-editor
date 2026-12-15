@@ -6,7 +6,7 @@ import EditorCore
 final class NearbyLink {
     let connection: NWConnection
     private let crypto = CryptoKitTransferCrypto()
-    private var reader = FrameReader()
+    private var reader = EditorCore.FrameReader()
     private var channel: SecureChannel?
     private let invalid = TransferPlan.Failure.invalid
 
