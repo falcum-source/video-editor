@@ -16,7 +16,7 @@ struct FrameLayer {
 }
 
 /// What the compositor draws during one stretch of the timeline (one render segment).
-final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
+final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     let timeRange: CMTimeRange
     let enablePostProcessing = false
     let containsTweening = false
@@ -37,12 +37,13 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
 
 /// Draws every frame of the preview and the export: the layers of the frame's instruction, lowest first, on the
 /// graphics chip (Core Image on Metal).
-final class Compositor: NSObject, AVVideoCompositing {
-    let sourcePixelBufferAttributes: [String: Any]? = [
+final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    // `any Sendable` values: that is how the iOS 18 and later SDKs declare these two.
+    let sourcePixelBufferAttributes: [String: any Sendable]? = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
-    let requiredPixelBufferAttributesForRenderContext: [String: Any] = [
+    let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
@@ -54,13 +55,22 @@ final class Compositor: NSObject, AVVideoCompositing {
         return CIContext(options: options)
     }()
     private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
-    private var cancelled = false
+    /// Requests asked for before this many cancels are dropped. Read and written under `lock` (cancels come from
+    /// another thread than the drawing queue).
+    private var cancels = 0
+    private let lock = NSLock()
+
+    private var cancelCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return cancels
+    }
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        let asked = cancelCount
         queue.async {
-            if self.cancelled { request.finishCancelledRequest(); return }
+            if self.cancelCount != asked { request.finishCancelledRequest(); return }
             guard let instruction = request.videoCompositionInstruction as? FrameInstruction,
                   let output = request.renderContext.newPixelBuffer() else {
                 request.finish(with: NSError(domain: "Editor.Compositor", code: 1))
@@ -85,8 +95,7 @@ final class Compositor: NSObject, AVVideoCompositing {
     }
 
     func cancelAllPendingVideoCompositionRequests() {
-        cancelled = true
-        queue.async { self.cancelled = false }
+        lock.lock(); cancels += 1; lock.unlock()
     }
 
     private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize) -> CIImage? {

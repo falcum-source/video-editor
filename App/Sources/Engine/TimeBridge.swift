@@ -15,3 +15,8 @@ extension Time {
 extension TimeRange {
     var cm: CMTimeRange { CMTimeRange(start: start.cm, duration: duration.cm) }
 }
+
+extension FrameRate {
+    /// One frame's length the way AVFoundation likes it (1001/30000 for 29.97).
+    var frameCM: CMTime { CMTime(value: denominator, timescale: CMTimeScale(clamping: numerator)) }
+}

@@ -52,16 +52,23 @@ enum CompositionBuilder {
             if let mix { mixes.append(mix) }
         }
 
-        // A tiny black video stretched under everything: frames with no video in them (a gap, or only pictures)
-        // need some track, or nothing is drawn.
+        // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
+        // need some track, or nothing is drawn. Repeated rather than stretched, so no piece plays at an odd speed.
         var fillerID = kCMPersistentTrackID_Invalid
-        if let from = filler?.video, let asset = filler?.asset,
+        if let filler, let from = filler.video, filler.length > .zero,
            let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            let whole = CMTimeRange(start: .zero, duration: min(asset.duration, CMTime(value: 1, timescale: 1)))
-            if (try? track.insertTimeRange(whole, of: from, at: .zero)) != nil {
-                track.scaleTimeRange(whole, toDuration: duration.cm)
-                fillerID = track.trackID
+            let length = filler.length
+            var at = Time.zero
+            var covered = true
+            while at < duration {
+                let piece = min(length, duration - at)
+                if (try? track.insertTimeRange(CMTimeRange(start: .zero, duration: piece.cm), of: from, at: at.cm)) == nil {
+                    covered = false
+                    break
+                }
+                at += piece
             }
+            if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
         }
 
         let videoTracks = project.videoTracks
@@ -81,7 +88,7 @@ enum CompositionBuilder {
         let videoComposition = AVMutableVideoComposition()
         videoComposition.customVideoCompositorClass = Compositor.self
         videoComposition.renderSize = CGSize(width: project.settings.width, height: project.settings.height)
-        videoComposition.frameDuration = project.settings.frameRate.frame.cm
+        videoComposition.frameDuration = project.settings.frameRate.frameCM
         videoComposition.instructions = instructions
 
         let audioMix = AVMutableAudioMix()

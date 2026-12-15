@@ -12,6 +12,8 @@ final class MediaLibrary {
         let audio: AVAssetTrack?
         let naturalSize: CGSize
         let preferredTransform: CGAffineTransform
+        /// How long the file plays.
+        let length: Time
     }
 
     let folder: URL
@@ -33,12 +35,28 @@ final class MediaLibrary {
             let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let video = try? await asset.loadTracks(withMediaType: .video).first
             let audio = try? await asset.loadTracks(withMediaType: .audio).first
-            var size = CGSize.zero, transform = CGAffineTransform.identity
-            if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
+            let entry = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
             lock.lock()
-            loaded[item.id] = Loaded(asset: asset, video: video, audio: audio, naturalSize: size, preferredTransform: transform)
+            loaded[item.id] = entry
             lock.unlock()
         }
+    }
+
+    /// Reads what the timeline builder needs from an opened file.
+    static func load(_ asset: AVURLAsset, video: AVAssetTrack?, audio: AVAssetTrack?, length: Time) async -> Loaded {
+        var size = CGSize.zero, transform = CGAffineTransform.identity
+        if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
+        return Loaded(asset: asset, video: video, audio: audio, naturalSize: size, preferredTransform: transform, length: length)
+    }
+
+    /// Opens a file that isn't part of a project (the black filler video).
+    static func open(_ url: URL) async -> Loaded? {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let duration = try? await asset.load(.duration), duration.isNumeric, duration > .zero else { return nil }
+        let video = try? await asset.loadTracks(withMediaType: .video).first
+        let audio = try? await asset.loadTracks(withMediaType: .audio).first
+        guard video != nil || audio != nil else { return nil }
+        return await load(asset, video: video, audio: audio, length: Time(duration))
     }
 
     enum ImportFailure: Error { case unreadable }
