@@ -123,7 +123,11 @@ enum HighlightAnalysis {
             let row = bytes + y * rowBytes
             for x in bounds.x {
                 let p = row + x * 4   // blue, green, red, alpha
-                out.append(UInt8((Int(p[2]) * 77 + Int(p[1]) * 150 + Int(p[0]) * 29) >> 8))
+                let red: Int = Int(p[2]) * 77
+                let green: Int = Int(p[1]) * 150
+                let blue: Int = Int(p[0]) * 29
+                let luma: Int = (red + green + blue) >> 8
+                out.append(UInt8(luma))
             }
         }
         return (out, bounds.x.count)
