@@ -147,6 +147,15 @@ pub fn row_at(rows: &[Row], y: f32) -> Option<Row> { rows.iter().copied().find(|
 
 /// The clips (sorted by start, as a track keeps them) that overlap `from..to`: only these are drawn, so a timeline
 /// with hundreds of clips costs no more than what is on screen.
+/// How far apart in media time a clip's thumbnails are when each covers `span`: a whole number of frames, doubled
+/// until it covers the span. Zooming within a factor of two keeps the same times, so the same thumbnails (already
+/// decoded and on the graphics card) are used instead of new ones at every step of a pinch.
+pub fn thumbnail_step(frame: Time, span: Time) -> Time {
+    let mut q = frame.max(Time(1));
+    while q < span && q.0 < i64::MAX / 4 { q = Time(q.0 * 2); }
+    q
+}
+
 pub fn visible_clips(clips: &[Clip], from: Time, to: Time) -> Range<usize> {
     let first = clips.partition_point(|c| c.end() <= from);
     let last = first + clips[first..].partition_point(|c| c.start < to);
@@ -177,6 +186,17 @@ pub fn snap_move(start: Time, length: Time, points: &[Time], tolerance: Time) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_steps_double_from_a_frame() {
+        let f = Time(Time::PER_SECOND / 30);
+        assert_eq!(thumbnail_step(f, Time(1)), f);
+        assert_eq!(thumbnail_step(f, f), f);
+        assert_eq!(thumbnail_step(f, Time(f.0 + 1)), Time(f.0 * 2));
+        // Anywhere between 2.1 and 4 frames: the same step.
+        assert_eq!(thumbnail_step(f, Time(f.0 * 21 / 10)), thumbnail_step(f, Time(f.0 * 4)));
+        assert_eq!(thumbnail_step(Time::ZERO, Time(3)), Time(4));
+    }
 
     fn secs(s: f64) -> Time { Time::seconds(s) }
 

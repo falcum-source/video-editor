@@ -7,96 +7,8 @@
 use editor_core::{Clip, ClipTransform, Time};
 use serde_json::Value;
 
-/// How a value goes from one keyframe to the next. Every curve but `Hold` is a cubic Bézier from (0, 0) to (1, 1),
-/// as CSS `cubic-bezier()`, solved like WebKit.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Easing {
-    Linear,
-    Hold,
-    /// 0.42, 0, 1, 1.
-    EaseIn,
-    /// 0, 0, 0.58, 1.
-    EaseOut,
-    /// Smoothstep (exactly the curve with handles 1/3, 0, 2/3, 1).
-    EaseInOut,
-    /// Handles kept inside x 0…1, y −1…2 when read.
-    CubicBezier { x1: f64, y1: f64, x2: f64, y2: f64 },
-}
-
-impl Easing {
-    /// A saved easing: a name, or `{"cubicBezier": {"x1": …}}`. Anything else (a newer name) is linear, as on the iPad.
-    pub fn read(v: Option<&Value>) -> Easing {
-        let Some(v) = v else { return Easing::Linear };
-        if let Some(name) = v.as_str() {
-            return match name {
-                "hold" => Easing::Hold,
-                "easeIn" => Easing::EaseIn,
-                "easeOut" => Easing::EaseOut,
-                "easeInOut" => Easing::EaseInOut,
-                _ => Easing::Linear,
-            };
-        }
-        let Some(p) = v.get("cubicBezier") else { return Easing::Linear };
-        let n = |k: &str, fallback: f64| p.get(k).and_then(Value::as_f64).unwrap_or(fallback);
-        let x = |v: f64, d: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
-        let y = |v: f64, d: f64| if v.is_finite() { v.clamp(-1.0, 2.0) } else { d };
-        Easing::CubicBezier { x1: x(n("x1", 0.0), 0.0), y1: y(n("y1", 0.0), 0.0), x2: x(n("x2", 1.0), 1.0), y2: y(n("y2", 1.0), 1.0) }
-    }
-
-    /// The share of the way from the earlier value to the next at a share `x` of the time between them: 0 at 0,
-    /// 1 at 1; a custom curve may go past 0…1 between.
-    pub fn progress(self, x: f64) -> f64 {
-        if x.is_nan() || x <= 0.0 { return 0.0; }
-        if x >= 1.0 { return 1.0; }
-        let (x1, y1, x2, y2) = match self {
-            Easing::Linear => return x,
-            Easing::Hold => return 0.0,
-            Easing::EaseInOut => return x * x * (3.0 - 2.0 * x),
-            Easing::EaseIn => (0.42, 0.0, 1.0, 1.0),
-            Easing::EaseOut => (0.0, 0.0, 0.58, 1.0),
-            Easing::CubicBezier { x1, y1, x2, y2 } => (x1, y1, x2, y2),
-        };
-        UnitBezier::new(x1, y1, x2, y2).y_at_x(x)
-    }
-}
-
-/// A cubic Bézier from (0, 0) to (1, 1), solved for y at an x: a few Newton steps, then halving where they don't
-/// settle (the same steps as `UnitBezier` in Keyframes.swift).
-struct UnitBezier { ax: f64, bx: f64, cx: f64, ay: f64, by: f64, cy: f64 }
-
-impl UnitBezier {
-    fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> UnitBezier {
-        let cx = 3.0 * x1;
-        let bx = 3.0 * (x2 - x1) - cx;
-        let cy = 3.0 * y1;
-        let by = 3.0 * (y2 - y1) - cy;
-        UnitBezier { ax: 1.0 - cx - bx, bx, cx, ay: 1.0 - cy - by, by, cy }
-    }
-    fn x(&self, t: f64) -> f64 { ((self.ax * t + self.bx) * t + self.cx) * t }
-    fn y(&self, t: f64) -> f64 { ((self.ay * t + self.by) * t + self.cy) * t }
-    fn dx(&self, t: f64) -> f64 { (3.0 * self.ax * t + 2.0 * self.bx) * t + self.cx }
-
-    fn y_at_x(&self, x: f64) -> f64 {
-        let epsilon = 1e-12;
-        let mut t = x;
-        for _ in 0..8 {
-            let error = self.x(t) - x;
-            if error.abs() < epsilon { return self.y(t); }
-            let slope = self.dx(t);
-            if slope.abs() < 1e-9 { break; }
-            t -= error / slope;
-        }
-        let (mut low, mut high) = (0.0, 1.0);
-        t = t.clamp(low, high);
-        for _ in 0..64 {
-            let value = self.x(t);
-            if (value - x).abs() < epsilon { break; }
-            if value < x { low = t } else { high = t }
-            t = (low + high) / 2.0;
-        }
-        self.y(t)
-    }
-}
+/// How a value goes from one keyframe to the next: the core's curves, the same numbers as Swift's to the bit.
+pub use editor_core::Easing;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keyframe {
@@ -111,7 +23,7 @@ pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
     let mut keys: Vec<Keyframe> = list.iter().filter_map(|k| {
         let time = Time(k.get("time")?.as_i64()?);
         let value = k.get("value")?.as_f64().filter(|v| v.is_finite())?;
-        Some(Keyframe { time, value, easing: Easing::read(k.get("easing")) })
+        Some(Keyframe { time, value, easing: Easing::from_json(k.get("easing")) })
     }).collect();
     // Stable: of two keys at the same time the later one in the file wins, as the edits keep them.
     keys.sort_by_key(|k| k.time);
@@ -261,12 +173,12 @@ mod tests {
 
     #[test]
     fn easings_read_as_saved() {
-        assert_eq!(Easing::read(Some(&json!("hold"))), Easing::Hold);
-        assert_eq!(Easing::read(Some(&json!("easeInOut"))), Easing::EaseInOut);
-        assert_eq!(Easing::read(Some(&json!("someday"))), Easing::Linear);
-        assert_eq!(Easing::read(None), Easing::Linear);
+        assert_eq!(Easing::from_json(Some(&json!("hold"))), Easing::Hold);
+        assert_eq!(Easing::from_json(Some(&json!("easeInOut"))), Easing::EaseInOut);
+        assert_eq!(Easing::from_json(Some(&json!("someday"))), Easing::Linear);
+        assert_eq!(Easing::from_json(None), Easing::Linear);
         // Handles out of range are kept in range.
-        let e = Easing::read(Some(&json!({"cubicBezier": {"x1": -1, "y1": 5, "x2": 2, "y2": -7}})));
+        let e = Easing::from_json(Some(&json!({"cubicBezier": {"x1": -1, "y1": 5, "x2": 2, "y2": -7}})));
         assert_eq!(e, Easing::CubicBezier { x1: 0.0, y1: 2.0, x2: 1.0, y2: -1.0 });
     }
 

@@ -2,7 +2,9 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view) and "nested" (a compound clip opened).
+//! "multicam" (a multicam clip in the multi-camera view) and "nested" (a compound clip opened). "value-graph" is
+//! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
+//! editor.
 
 use crate::editor::looks::{self, ClipProperty};
 use crate::editor::Editor;
@@ -10,6 +12,18 @@ use editor_core::{Easing, Id, MediaKind, Time, TrackKind};
 
 /// Effect Controls cards that start folded in this screenshot, so what it is about shows.
 static FOLDED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+/// Whether every animated value's graph starts open ("value-graph" and "curve-editor").
+pub fn graphs_open() -> bool { matches!(scene().as_deref(), Some("value-graph" | "curve-editor")) }
+
+/// True once, for scale, in "curve-editor": its curve editor opens.
+pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    target == super::keyframes::Target::Property(ClipProperty::Scale) && scene().as_deref() == Some("curve-editor")
+        && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn scene() -> Option<String> { std::env::var("DESTINOVA_DEMO_SCENE").ok() }
 
 /// Whether a card of Effect Controls starts folded for the screenshot.
 pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
@@ -40,7 +54,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.selection = first_video.map(|c| c.0);
             scene.effects_tab = true;
         }
-        "effect-stack" | "keyframes" => {
+        "effect-stack" | "keyframes" | "value-graph" | "curve-editor" => {
             let Some((clip, start)) = first_video else { return scene };
             editor.selection = Some(clip);
             let blur = &looks::EFFECT_KINDS[1];
@@ -51,15 +65,22 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 let v = looks::add_effect(p, vignette, clip)?;
                 looks::set_effect_keyframing(p, true, "intensity", v, clip, a)?;
                 looks::set_effect_parameter(p, "intensity", v, clip, 1.6, Some(b))?;
-                if name == "keyframes" {
+                if name != "effect-stack" {
                     looks::set_keyframe(p, ClipProperty::Scale, clip, a, 1.0, Easing::EaseInOut)?;
                     looks::set_keyframe(p, ClipProperty::Scale, clip, b, 1.4, Easing::Linear)?;
                     looks::set_keyframe(p, ClipProperty::X, clip, b, 0.12, Easing::Linear)?;
                     looks::set_keyframe(p, ClipProperty::Opacity, clip, start + secs(4.0), 0.8, Easing::Hold)?;
                 }
+                if name == "value-graph" || name == "curve-editor" {
+                    // An overshoot: scale goes past 140% and settles back.
+                    let bounce = Easing::CubicBezier { x1: 0.3, y1: 0.0, x2: 0.35, y2: 1.45 };
+                    looks::set_keyframe_easing(p, ClipProperty::Scale, clip, a, bounce)?;
+                    looks::set_keyframe(p, ClipProperty::Scale, clip, start + secs(4.5), 1.2, Easing::EaseOut)?;
+                    looks::set_effect_keyframe_easing(p, Easing::EaseInOut, "intensity", v, clip, a)?;
+                }
                 Ok(())
             });
-            editor.seek(b);
+            editor.seek(if name == "curve-editor" { start + secs(2.0) } else { b });
             if name == "effect-stack" { let _ = FOLDED.set(vec!["Motion", "Opacity"]); }
         }
         "title" => {

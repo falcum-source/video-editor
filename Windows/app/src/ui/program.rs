@@ -6,9 +6,9 @@
 //! itself, as fast as it can be. Anything else goes to `Program`, which draws it on a thread of its own and keeps
 //! the last few finished frames by (time, project change, size, pictures).
 //!
-//! Drawing is the export's (`export::draw_frame`, on the processor) with the layers' pictures standing in for its
-//! decoders, so the two can't differ. The graphics-chip renderer (render/gpu) takes the same layer list: it goes
-//! in at `render`, marked below.
+//! Drawing is the export's, with the layers' pictures standing in for its decoders, so the two can't differ: on
+//! the graphics card (`export::draw_frame_gpu`, on the window's own device, so the frame is shown straight from
+//! the card), or on the processor (`export::draw_frame`) where there is no card. `render` picks.
 
 use crate::export::plan::{self, LayerTransition, Timeline, TransitionLook};
 use crate::export::{self, Media, Picture, TitleLook, VideoSource};
@@ -217,6 +217,8 @@ pub struct Scene {
     pub layers: Vec<LayerInput>,
     pub canvas: Canvas,
     pub time: Time,
+    /// A card-drawn frame is also read back as RGBA (for the scopes).
+    pub read_back: bool,
 }
 
 /// The frame on the processor, through the export's drawer: RGBA, `canvas` sized, opaque.
@@ -229,14 +231,112 @@ fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame
                                  scene.time, &mut media);
     let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
     img.write_rgba(&mut rgba);
-    Frame { width: c.width, height: c.height, rgba, time: scene.time }
+    Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
 }
 
-/// Draws a frame. The one place that picks the renderer.
-fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame {
-    // GPU RENDERER GOES HERE: `render::gpu::GpuRenderer::render_frame(&scene.layers, scene.canvas)` once it is
-    // in, with `draw_cpu` as the fallback when there is no graphics chip to draw with.
-    draw_cpu(scene, luts, titles)
+/// eframe's graphics device, for drawing frames on the card the window shows them from (set when the window starts).
+static RENDER_STATE: std::sync::OnceLock<eframe::egui_wgpu::RenderState> = std::sync::OnceLock::new();
+
+/// Lets full frames be drawn on the window's own graphics device and shown without copying them back.
+pub fn set_render_state(state: Option<eframe::egui_wgpu::RenderState>) {
+    if let Some(s) = state { let _ = RENDER_STATE.set(s); }
+}
+
+/// The graphics-card renderer the drawing thread uses, if any.
+enum Gpu {
+    /// On the window's device: frames are shown straight from the card.
+    Shared(crate::render::gpu::GpuRenderer, eframe::egui_wgpu::RenderState),
+    /// On a device of its own: frames are read back and uploaded like the processor's.
+    Headless(crate::render::gpu::GpuRenderer),
+    None,
+}
+
+impl Gpu {
+    /// The window's device, else one of its own, else none (also with DESTINOVA_RENDERER=cpu).
+    fn new() -> Gpu {
+        if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return Gpu::None; }
+        if let Some(state) = RENDER_STATE.get() {
+            if let Ok(r) = crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
+                return Gpu::Shared(r, state.clone());
+            }
+        }
+        match crate::render::gpu::headless(false) {
+            Ok(r) => Gpu::Headless(r),
+            Err(_) => Gpu::None,
+        }
+    }
+}
+
+/// A frame on the window's graphics card, registered with egui; freed when the last user lets go.
+pub struct CardFrame {
+    pub id: egui::TextureId,
+    _texture: wgpu::Texture,
+    state: eframe::egui_wgpu::RenderState,
+}
+
+impl Drop for CardFrame {
+    fn drop(&mut self) { self.state.renderer.write().free_texture(&self.id); }
+}
+
+/// A finished frame: on the card (shown as it is) and/or as RGBA (uploaded; also what the scopes read).
+pub struct Drawn {
+    pub card: Option<CardFrame>,
+    pub frame: Option<Arc<Frame>>,
+}
+
+/// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows. It is made
+/// sRGB, so egui reads the Rec. 709 values as they are meant to be shown.
+fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -> CardFrame {
+    let size = frame.size();
+    let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("program monitor frame"),
+        size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("program monitor copy") });
+    encoder.copy_texture_to_texture(frame.as_image_copy(), texture.as_image_copy(), size);
+    state.queue.submit([encoder.finish()]);
+    let view = texture.create_view(&Default::default());
+    let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+    CardFrame { id, _texture: texture, state: state.clone() }
+}
+
+/// Draws a frame. The one place that picks the renderer: the graphics card when there is one, the processor
+/// otherwise (the reference, and what the export does without a card).
+fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut Gpu) -> Drawn {
+    let c = scene.canvas;
+    let card_frame = |g: &mut crate::render::gpu::GpuRenderer, titles: &mut Titles| {
+        let mut pictures = Pictures::new();
+        collect_pictures(&scene.layers, &mut pictures);
+        let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
+        export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
+                               scene.time, &mut media)
+    };
+    let read = |g: &mut crate::render::gpu::GpuRenderer, tex: &wgpu::Texture| {
+        let mut rgba = vec![];
+        g.read_rgba(tex, &mut rgba);
+        (rgba.len() == c.width as usize * c.height as usize * 4)
+            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None }))
+    };
+    match gpu {
+        Gpu::Shared(g, state) => {
+            let tex = card_frame(g, titles);
+            let card = keep_on_card(state, &tex);
+            // Read back only when paused: the scopes look at it, and nothing else needs it.
+            let frame = if scene.read_back { read(g, &tex) } else { None };
+            Drawn { card: Some(card), frame }
+        }
+        Gpu::Headless(g) => {
+            let tex = card_frame(g, titles);
+            match read(g, &tex) {
+                Some(f) => Drawn { card: None, frame: Some(f) },
+                None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+            }
+        }
+        Gpu::None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+    }
 }
 
 /// What a finished frame was drawn from.
@@ -271,13 +371,13 @@ struct Job {
 
 #[derive(Default)]
 struct Done {
-    frames: HashMap<Key, Arc<Frame>>,
+    frames: HashMap<Key, Arc<Drawn>>,
     order: VecDeque<Key>,
 }
 
 /// What `Program::show` has for a frame.
 pub enum Shown {
-    Ready(Arc<Frame>),
+    Ready(Arc<Drawn>),
     /// Being drawn; the window is woken when it is ready.
     Drawing,
 }
@@ -290,11 +390,14 @@ pub struct Program {
 }
 
 impl Program {
-    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Program {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Program { Program::with_card(wake, true) }
+
+    /// With `card` false, frames are always drawn on the processor.
+    fn with_card(wake: Arc<dyn Fn() + Send + Sync>, card: bool) -> Program {
         let (tx, rx) = crossbeam_channel::unbounded::<Job>();
         let done: Arc<Mutex<Done>> = Default::default();
         let out = done.clone();
-        std::thread::Builder::new().name("program-monitor".into()).spawn(move || work(rx, out, wake)).ok();
+        std::thread::Builder::new().name("program-monitor".into()).spawn(move || work(rx, out, wake, card)).ok();
         Program { tx, done, asked: None }
     }
 
@@ -309,9 +412,11 @@ impl Program {
     }
 }
 
-fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + Sync>) {
+fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + Sync>, card: bool) {
     let mut luts: Option<(PathBuf, Arc<LutLibrary>)> = None;
     let mut titles = Titles::default();
+    // Made on the first frame, on this thread.
+    let mut gpu: Option<Gpu> = None;
     while let Ok(mut job) = rx.recv() {
         // Only the newest frame matters: the ones asked for meanwhile have been played or scrubbed past.
         while let Ok(newer) = rx.try_recv() { job = newer; }
@@ -320,7 +425,8 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
             luts = Some((job.scene.folder.clone(), Arc::new(LutLibrary::for_media_folder(&job.scene.folder))));
         }
         let Some((_, library)) = &luts else { continue };
-        let frame = Arc::new(render(&job.scene, library, &mut titles));
+        let gpu = gpu.get_or_insert_with(|| if card { Gpu::new() } else { Gpu::None });
+        let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
         {
             let mut d = done.lock();
             d.frames.insert(job.key, frame);
@@ -385,7 +491,7 @@ mod tests {
     }
 
     fn solid(rgba: [u8; 4]) -> Arc<Frame> {
-        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), time: Time::ZERO })
+        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), card: None, time: Time::ZERO })
     }
 
     /// Red for a.mp4, blue for b.mp4, green for c.mp4.
@@ -400,7 +506,7 @@ mod tests {
 
     fn drawn(p: &Project, t: f64) -> Frame {
         let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(p)), folder: "media".into(),
-            layers: layers(p, t), canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(t) };
+            layers: layers(p, t), canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(t), read_back: true };
         draw_cpu(&scene, &Arc::new(LutLibrary::new(None)), &mut Titles::default())
     }
 
@@ -492,7 +598,7 @@ mod tests {
         let l = build_layers(&p, &Timeline::new(&p), s(1.5), Path::new("media"), true, &mut none);
         assert!(l.iter().all(|l| l.picture.is_none()));
         let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
-            layers: l, canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(1.5) };
+            layers: l, canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(1.5), read_back: true };
         let f = draw_cpu(&scene, &Arc::new(LutLibrary::new(None)), &mut Titles::default());
         assert_eq!(px(&f, 8, 4), [0, 0, 0, 255]);
         let mut map = BTreeMap::new();
@@ -504,8 +610,31 @@ mod tests {
     }
 
     #[test]
+    fn the_graphics_card_draws_what_the_processor_draws() {
+        // Any card will do here, a software one included; without one there is nothing to compare.
+        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let mut gpu = Gpu::Headless(g);
+        let mut q = project();
+        q.tracks[1].clips[0].blend_mode = serde_json::json!("screen");
+        q.tracks[0].clips[0].transform.rotation = 90.0;
+        for t in [0.5, 1.5, 4.0] {
+            let scene = Scene { project: Arc::new(q.clone()), timeline: Arc::new(Timeline::new(&q)), folder: "media".into(),
+                layers: layers(&q, t), canvas: Canvas { width: 16, height: 8, frame: q.settings.frame_rate.frame() },
+                time: s(t), read_back: true };
+            let luts = Arc::new(LutLibrary::new(None));
+            let card = render(&scene, &luts, &mut Titles::default(), &mut gpu);
+            let cpu = draw_cpu(&scene, &luts, &mut Titles::default());
+            let card = card.frame.expect("read back");
+            for (x, y) in [(8, 4), (1, 4), (8, 1)] {
+                let (a, b) = (px(&card, x, y), px(&cpu, x, y));
+                assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 3), "at {t} s ({x}, {y}): {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn premultiplied_bgra() {
-        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], time: Time::ZERO };
+        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, time: Time::ZERO };
         assert_eq!(to_picture(&f).bgra, vec![0, 128, 255, 255, 25, 50, 100, 128]);
     }
 
@@ -525,17 +654,18 @@ mod tests {
     #[test]
     fn frames_are_drawn_on_the_thread_and_kept() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut program = Program::new(Arc::new(move || { let _ = tx.send(()); }));
+        let mut program = Program::with_card(Arc::new(move || { let _ = tx.send(()); }), false);
         let p = project();
         let canvas = Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() };
         let l = layers(&p, 1.5);
         let key = Key::new(s(1.5), 1, canvas, &l);
         let scene = || Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
-            layers: l.clone(), canvas, time: s(1.5) };
+            layers: l.clone(), canvas, time: s(1.5), read_back: true };
         assert!(matches!(program.show(key, scene), Shown::Drawing));
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let Shown::Ready(f) = program.show(key, || panic!("kept: no scene needed")) else { panic!("not kept") };
-        assert_eq!(px(&f, 8, 4), [0, 255, 0, 255]);
+        assert!(f.card.is_none());
+        assert_eq!(px(f.frame.as_ref().unwrap(), 8, 4), [0, 255, 0, 255]);
         // Another picture for a layer is another frame.
         let mut other = l.clone();
         other[0].picture = Some(solid([1, 2, 3, 255]));
