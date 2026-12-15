@@ -3,14 +3,8 @@ import XCTest
 
 final class AutoCaptionTests: XCTestCase {
     @MainActor
-    func testDemoCaptionStylesBeforeAskingForSpeechAccess() {
+    private func openDemoCaptions() -> XCUIApplication {
         continueAfterFailure = false
-        let device = XCUIDevice.shared
-        let original = device.orientation
-        let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        device.orientation = tablet ? .landscapeLeft : .portrait
-        defer { device.orientation = original }
-
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
@@ -19,8 +13,58 @@ final class AutoCaptionTests: XCTestCase {
                                               object: captions)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         captions.tap()
+        XCTAssertTrue(app.buttons["Generate captions"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor
+    func testCaptionSourcesBeforeAskingForSpeechAccess() {
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+
+        let app = openDemoCaptions()
+        let source = app.buttons["captions.source"]
+        let language = app.buttons["Spoken language"]
         let generate = app.buttons["Generate captions"]
-        XCTAssertTrue(generate.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "Timeline audio")
+        XCTAssertTrue(language.exists)
+        XCTAssertTrue(generate.isEnabled)
+        source.tap()
+        let detect = app.buttons["Detect speakers"]
+        XCTAssertTrue(detect.waitForExistence(timeout: 5))
+        XCTAssertFalse(detect.isEnabled)
+        capture("Caption sources and speaker detection availability", in: app)
+
+        app.buttons["Labelled transcript"].tap()
+        XCTAssertTrue(language.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "Labelled transcript")
+        capture("Captions from a labelled transcript", in: app)
+
+        // The demo has no transcript. This option should explain why without listening to audio.
+        generate.tap()
+        let alert = app.alerts["Captions unavailable"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["OK"].tap()
+
+        source.tap()
+        app.buttons["Timeline audio"].tap()
+        XCTAssertTrue(language.waitForExistence(timeout: 5))
+        XCTAssertTrue(generate.isEnabled)
+        app.buttons["Close"].tap()
+    }
+
+    @MainActor
+    func testDemoCaptionStylesBeforeAskingForSpeechAccess() {
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        device.orientation = tablet ? .landscapeLeft : .portrait
+        defer { device.orientation = original }
+
+        let app = openDemoCaptions()
+        let generate = app.buttons["Generate captions"]
         XCTAssertTrue(app.buttons["Clean"].isSelected)
         XCTAssertGreaterThanOrEqual(generate.frame.height, 44)
         if tablet && app.frame.width >= 900 {
@@ -31,10 +75,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(boxed.waitForExistence(timeout: 5))
         boxed.tap()
         XCTAssertTrue(boxed.isSelected)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "Auto captions style choices"
-        shot.lifetime = .keepAlways
-        add(shot)
+        capture("Auto captions style choices", in: app)
         app.buttons["Customize style"].tap()
         let apply = app.buttons["Apply"]
         XCTAssertTrue(apply.waitForExistence(timeout: 5))
@@ -44,6 +85,14 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(custom.isSelected)
         XCTAssertFalse(boxed.isSelected)
         app.buttons["Close"].tap()
-        XCTAssertTrue(captions.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Auto captions"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func capture(_ name: String, in app: XCUIApplication) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }
