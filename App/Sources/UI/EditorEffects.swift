@@ -16,21 +16,17 @@ struct EditorEffects: View {
                         .font(.headline).lineLimit(1)
                     if track.locked {
                         Text("Unlock the track to change this clip.")
-                    } else if track.kind == .audio {
-                        Text("Select a video or photo for picture effects.")
-                    } else if controls {
-                        adjustment("Scale", \.transform.scale, 0.1...4, percent: true)
-                        adjustment("Rotation", \.transform.rotation, -180...180)
-                        adjustment("Opacity", \.opacity, 0...1, percent: true)
-                        preset("Reset picture settings") {
-                            $0.transform.scale = 1
-                            $0.transform.rotation = 0
-                            $0.opacity = 1
+                    } else if let item = model.project.mediaItem(clip.mediaID) {
+                        if controls {
+                            clipControls(clip, item: item, track: track)
+                        } else if track.kind == .video {
+                            preset("Zoom in") { $0.transform.scale = 1.25 }
+                            preset("Turn right") { $0.transform.rotation = 90 }
+                            preset("Half opacity") { $0.opacity = 0.5 }
+                        } else {
+                            preset("Half volume") { $0.volume = 0.5 }
+                            preset("Full volume") { $0.volume = 1 }
                         }
-                    } else {
-                        preset("Zoom in") { $0.transform.scale = 1.25 }
-                        preset("Turn right") { $0.transform.rotation = 90 }
-                        preset("Half opacity") { $0.opacity = 0.5 }
                     }
                     if controls {
                         Divider()
@@ -49,6 +45,69 @@ struct EditorEffects: View {
         }
         .onDisappear { finishAdjustment() }
         .onChange(of: controls) { _, _ in finishAdjustment() }
+    }
+
+    @ViewBuilder
+    private func clipControls(_ clip: Clip, item: MediaItem, track: Track) -> some View {
+        if item.kind != .image {
+            Menu {
+                ForEach([0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 12, 16, 20], id: \.self) { speed in
+                    Button("\(speed.formatted())×") { model.setSpeed(speed) }
+                }
+            } label: {
+                LabeledContent("Speed", value: "\(clip.speed.formatted())×")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Clip speed")
+            .accessibilityValue("\(clip.speed.formatted()) times")
+        }
+
+        if track.kind == .video {
+            adjustment("Scale", \.transform.scale, 0.1...4, percent: true)
+            adjustment("Horizontal position", \.transform.x, -1...1, percent: true)
+            adjustment("Vertical position", \.transform.y, -1...1, percent: true)
+            adjustment("Rotation", \.transform.rotation, -180...180)
+            adjustment("Opacity", \.opacity, 0...1, percent: true)
+            preset("Reset picture settings") {
+                $0.transform = .identity
+                $0.opacity = 1
+            }
+        }
+
+        if item.hasAudio {
+            Divider()
+            Toggle("Mute clip", isOn: Binding(
+                get: { clip.muted },
+                set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
+            ))
+            .frame(minHeight: 44)
+            adjustment("Volume", \.volume, 0...4, percent: true)
+                .disabled(clip.muted)
+            if track.kind == .video {
+                action("Detach audio", id: clip.id, detach: true)
+                    .disabled(clip.muted)
+            }
+        }
+        action("Duplicate clip", id: clip.id, detach: false)
+    }
+
+    private func action(_ name: String, id: UUID, detach: Bool) -> some View {
+        Button {
+            var result: Clip?
+            let changed = model.edit(name) { project in
+                result = detach ? try project.detachAudio(id) : try project.duplicate(id)
+            }
+            if changed, let result {
+                model.selection = result.id
+                model.editorSeek(result.start)
+            } else {
+                model.message = "This clip could not be changed."
+            }
+        } label: {
+            Text(name).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
     }
 
     private func finishAdjustment() {
