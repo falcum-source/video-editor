@@ -36,9 +36,7 @@ final class MediaLibrary {
             let video = try? await asset.loadTracks(withMediaType: .video).first
             let audio = try? await asset.loadTracks(withMediaType: .audio).first
             let entry = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
-            lock.lock()
-            loaded[item.id] = entry
-            lock.unlock()
+            lock.withLock { loaded[item.id] = entry }
         }
     }
 
