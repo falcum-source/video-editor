@@ -197,6 +197,39 @@ fn titles_animate_on_the_card_alike() {
 }
 
 #[test]
+fn ten_bit_frames_are_made_alike() {
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, ProjectDynamicRange as R, TransferFunction};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let img = picture(96, 64, 21);
+    for range in [R::Sdr, R::Pq, R::Hlg] {
+        let base = ClipLook::read(&clip_with(vec![effect("vignette", json!({"intensity": 0.4, "radius": 1}))], json!({"saturation": 1.2}), vec![], "normal"));
+        // For HDR, an HDR clip kept bright (above white), as an HDR export keeps it.
+        let look = match range {
+            R::Sdr => base,
+            _ => ClipLook { hdr: Some(HdrSource::new(TransferFunction::Pq, ColorPrimariesKind::Rec2020, None)), ..base },
+        };
+        let layers = [layer(&img, &look, &luts, SIZE)];
+        let mut canvas = Image::new(SIZE.0 as usize, SIZE.1 as usize);
+        canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        super::bench::cpu_layers(&layers, &mut canvas);
+        let mut cpu = vec![];
+        if range == R::Sdr { crate::export::to_p010(&canvas, &mut cpu); } else { crate::export::to_p010_hdr(&canvas, &mut cpu, range); }
+        r.render_frame(&layers, SIZE);
+        let mut gpu = vec![];
+        r.read_p010(range, &mut gpu);
+        assert_eq!(gpu.len(), cpu.len());
+        let worst = cpu.iter().zip(&gpu).map(|(a, b)| ((a >> 6) as i32 - (b >> 6) as i32).abs()).max().unwrap();
+        let off = cpu.iter().zip(&gpu).filter(|(a, b)| ((**a >> 6) as i32 - (**b >> 6) as i32).abs() > 4).count();
+        assert!(off * 500 < cpu.len() && worst <= 2, "{range:?}: {off} of {} values more than 4 of 1023 apart (largest {worst})", cpu.len());
+        // Brighter than white survives in HDR.
+        if range != R::Sdr { assert!(gpu[..(SIZE.0 * SIZE.1) as usize].iter().any(|v| (v >> 6) > 600), "{range:?}"); }
+    }
+}
+
+#[test]
 fn colour_is_drawn_alike() {
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 3);
@@ -470,6 +503,8 @@ fn frames_one_after_another_reuse_pictures() {
     let img = picture(96, 64, 16);
     let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 8}))], json!({"exposure": 0.2}), vec![], "normal"));
     let first = gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE);
+    // The second frame settles the pool: the last frame's canvas is kept (for a 10-bit read) while the next is drawn.
+    assert_eq!(gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE), first);
     let pictures = r.engine.slots_alive();
     for _ in 0..5 { assert_eq!(gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE), first); }
     assert_eq!(r.engine.slots_alive(), pictures);

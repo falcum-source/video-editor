@@ -418,7 +418,7 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
 
 /// For `--benchmark`: exports `range` of the project as the export does, decoding and drawing every frame, into
 /// an encoder that keeps nothing. On the card when `gpu` is given. Frames drawn and the seconds it took.
-pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, gpu: Option<GpuRenderer>)
+pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, mut gpu: Option<GpuRenderer>)
                           -> Result<(usize, f64), String> {
     struct Count(Arc<std::sync::atomic::AtomicUsize>);
     impl Encoder for Count {
@@ -434,7 +434,7 @@ pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, me
     let settings = ExportSettings { range: Some(range), ..ExportSettings::for_project(project) };
     let start = std::time::Instant::now();
     run_with(project, folder, &settings, media, Box::new(move || Ok(Box::new(Count(f)) as Box<dyn Encoder>)),
-             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu)?;
+             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu.as_mut())?;
     Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
 }
 
@@ -537,17 +537,16 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 #[allow(clippy::too_many_arguments)]
 pub fn run_hdr(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
                shared: &Shared, deep: bool, range: ProjectDynamicRange) -> Result<(), String> {
-    // The card gives 8-bit frames: a 10-bit export draws on the processor, from the float picture.
-    let gpu = if deep { None } else { export_gpu() };
-    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr }, gpu)
+    // 10-bit and HDR exports too: the card keeps the frame's light for them (`GpuRenderer::read_p010`).
+    let mut gpu = export_gpu();
+    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr },
+             gpu.as_mut())
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 #[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
-    // 10 bits need the float picture, which only the processor's path keeps.
-    if deep { gpu = None; }
+            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<&mut GpuRenderer>) -> Result<(), String> {
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
@@ -618,7 +617,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let t = range.start + plan::frame_time(n, rate);
 
             // The picture: on the card, read back as NV12 below; or on the processor (always for 10 bits).
-            let on_card = match gpu.as_mut() {
+            let on_card = match gpu.as_deref_mut() {
                 Some(g) => Some(drawer.gpu_frame(g, &timeline, t, &mut **media.borrow_mut())),
                 None => {
                     drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
@@ -662,7 +661,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], p010: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0 - first_sample;
-            match (&on_card, gpu.as_mut()) {
+            match (&on_card, gpu.as_deref_mut()) {
+                (Some(_), Some(g)) if deep => g.read_p010(output, &mut packet.p010),
                 (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
                 _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
@@ -831,7 +831,7 @@ mod tests {
 
     #[test]
     fn the_card_exports_the_same_frames() {
-        let Some((_turn, gpu)) = crate::render::gpu::test_renderer() else { return };
+        let Some((_turn, mut gpu)) = crate::render::gpu::test_renderer() else { return };
         // Looks, an adjustment layer, a compound clip and a transition.
         let mut p = project(&["a.mp4", "b.mp4", "c.mp4"]);
         p.tracks[0].clips[0].color = serde_json::json!({"exposure": 0.5, "saturation": 1.4});
@@ -849,19 +849,23 @@ mod tests {
         p.tracks[ti].clips[ci].duration = Time::seconds(3.0);
         let settings = ExportSettings { range: None, width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
                                         codec: Codec::H264, loudness_target: None };
-        let mut frames = vec![];
-        for gpu in [None, Some(gpu)] {
-            let out = Arc::new(Mutex::new(vec![]));
-            let o = out.clone();
-            run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
-                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, ProjectDynamicRange::Sdr, gpu).unwrap();
-            frames.push(out.lock().clone());
-        }
-        assert_eq!(frames[0].len(), 75);
-        assert_eq!(frames[0].len(), frames[1].len());
-        for (n, (a, b)) in frames[0].iter().zip(&frames[1]).enumerate() {
-            let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
-            assert!(worst <= 2, "frame {n}: {worst}");
+        // 8 bits (NV12) and 10 bits (P010, which the stand-in encoder gets rounded to 8): the same frames either way.
+        for deep in [false, true] {
+            let mut frames = vec![];
+            for card in [false, true] {
+                let out = Arc::new(Mutex::new(vec![]));
+                let o = out.clone();
+                run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
+                         Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), deep,
+                         ProjectDynamicRange::Sdr, card.then_some(&mut gpu)).unwrap();
+                frames.push(out.lock().clone());
+            }
+            assert_eq!(frames[0].len(), 75);
+            assert_eq!(frames[0].len(), frames[1].len());
+            for (n, (a, b)) in frames[0].iter().zip(&frames[1]).enumerate() {
+                let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+                assert!(worst <= 2, "{} bits, frame {n}: {worst}", if deep { 10 } else { 8 });
+            }
         }
     }
 
