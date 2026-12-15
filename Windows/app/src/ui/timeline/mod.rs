@@ -8,6 +8,7 @@
 //!   the track or the place clicked; a double-click on a clip selects it and asks for its Effect Controls.
 
 mod draw;
+mod key_lines;
 pub use draw::marker_colour;
 pub mod geometry;
 mod thumbs;
@@ -19,6 +20,7 @@ use super::shortcuts::{self, Action};
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::FrameServer;
+use crate::editor::looks::ClipProperty;
 use editor_core::{Id, MarkerColor, PlaceMode, Project, Time, TrackKind};
 use egui::{CursorIcon, Pos2, Rect, Sense};
 use geometry::{Part, Row, View};
@@ -81,6 +83,8 @@ enum Drag {
     Slide { clip: Id, origin: Time },
     /// One of the selected clip's fade handles: the fade out when `out`, else the fade in.
     Fade { clip: Id, out: bool },
+    /// One of a clip's keyframes on its keyframe line, dragged up or down.
+    Key { clip: Id, property: ClipProperty, at: Time, easing: editor_core::Easing },
     /// A track's bottom edge: its height when the drag began, and where.
     Resize { track: Id, from: f32, y: f32 },
     /// A box drawn over empty space to select the clips it touches (multi_select.rs).
@@ -131,6 +135,9 @@ pub struct Timeline {
     pub asks: Vec<Action>,
     /// A clip was double-clicked: its Effect Controls should show.
     pub wants_controls: bool,
+    /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
+    pub key_lines: bool,
+    key_property: ClipProperty,
 }
 
 impl Default for Timeline {
@@ -139,7 +146,7 @@ impl Default for Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], wants_controls: false,
+            last_rows: vec![], asks: vec![], wants_controls: false, key_lines: false, key_property: ClipProperty::Opacity,
         }
     }
 }
@@ -235,7 +242,7 @@ impl Timeline {
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
-            snap_line: self.snap_line, frames, waveforms,
+            snap_line: self.snap_line, frames, waveforms, key_lines: self.key_lines.then_some(self.key_property),
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         if let (Some(Drag::Box(b)), Some(pos)) = (&self.drag, ui.input(|i| i.pointer.latest_pos())) {
@@ -336,6 +343,7 @@ impl Timeline {
             }
         } else if response.clicked_by(egui::PointerButton::Primary) {
             let pos = response.interact_pointer_pos().unwrap_or_default();
+            if ui.input(|i| i.modifiers.command) && self.add_key_at(editor, rows, areas, pos) { return; }
             match self.hit(editor.project(), rows, areas, pos) {
                 Hit::Ruler { marker: Some(id) } => {
                     if let Some(t) = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.time) {
@@ -360,7 +368,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
@@ -379,6 +387,7 @@ impl Timeline {
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
                 Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
                 Some(Drag::Fade { .. }) => editor.end_drag("Fade"),
+                Some(Drag::Key { .. }) => editor.end_drag("Keyframe"),
                 _ => {}
             }
             self.snap_line = None;
@@ -398,6 +407,16 @@ impl Timeline {
                 editor.begin_drag();
                 return Drag::Fade { clip, out };
             }
+        }
+        if let Some((clip, Some(key_lines::Pick::Key { property, at, easing }))) = self.key_pick(project, rows, areas, origin) {
+            if !key_lines::editable(project, clip) {
+                editor.show_message("The track is locked: unlock it to change its keyframes.");
+                return Drag::Nothing;
+            }
+            multi_select::select_only(editor, clip);
+            editor.pause();
+            editor.begin_drag();
+            return Drag::Key { clip, property, at, easing };
         }
         match self.hit(project, rows, areas, origin) {
             Hit::Ruler { .. } => {
@@ -533,12 +552,39 @@ impl Timeline {
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
             }
+            Drag::Key { clip, property, at, easing } => {
+                if let Some(rect) = self.clip_rect(editor.project(), rows, areas, *clip) {
+                    key_lines::set_value(editor, *clip, *property, *at, *easing, key_lines::value_at_y(*property, rect, pos.y));
+                }
+            }
             Drag::Box(b) => b.update(editor, rows, at, pos.y - areas.tracks.min.y + self.scroll_y),
             Drag::Resize { track, from, y } => {
                 self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
             }
             Drag::Nothing => {}
         }
+    }
+
+    /// With keyframe lines shown: the clip under `pos` and what is on its line there.
+    fn key_pick(&self, project: &Project, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, Option<key_lines::Pick>)> {
+        if !self.key_lines || self.tool != Tool::Select || !areas.lanes.contains(pos) { return None; }
+        let Hit::Clip { id, .. } = self.hit(project, rows, areas, pos) else { return None };
+        let rect = self.clip_rect(project, rows, areas, id)?;
+        let clip = project.clip(id)?;
+        let kind = project.tracks[project.locate(id)?.0].kind;
+        Some((id, key_lines::pick(&self.view, clip, kind, self.key_property, rect, pos)))
+    }
+
+    /// Ctrl-click on a keyframe line puts a keyframe there. Gives whether the click was on a line.
+    fn add_key_at(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, pos: Pos2) -> bool {
+        let Some((id, Some(key_lines::Pick::Line { property, at }))) = self.key_pick(editor.project(), rows, areas, pos) else { return false };
+        if !key_lines::editable(editor.project(), id) {
+            editor.show_message("The track is locked: unlock it to change its keyframes.");
+            return true;
+        }
+        let Some(clip) = editor.project().clip(id).cloned() else { return false };
+        multi_select::select_only(editor, id);
+        key_lines::add_key(editor, &clip, property, at)
     }
 
     /// The selected clip's fade handle under the pointer, if any: (the clip, whether it is the fade out).
@@ -572,11 +618,14 @@ impl Timeline {
             Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
             Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
             Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
+            Some(Drag::Key { .. }) => Some(CursorIcon::ResizeVertical),
             Some(_) => None,
             None => {
                 let Some(pos) = response.hover_pos() else { return };
                 if self.row_edge(rows, areas, pos).is_some() {
                     Some(CursorIcon::ResizeVertical)
+                } else if let Some((_, Some(pick))) = self.key_pick(editor.project(), rows, areas, pos) {
+                    Some(match pick { key_lines::Pick::Key { .. } => CursorIcon::ResizeVertical, key_lines::Pick::Line { .. } => CursorIcon::Crosshair })
                 } else {
                     match self.hit(editor.project(), rows, areas, pos) {
                         Hit::Clip { id, part } => {
@@ -674,6 +723,8 @@ impl Timeline {
                 ui.separator();
                 if item(ui, Action::Delete, !locked) { self.asks.push(Action::Delete); }
                 if item(ui, Action::RippleDelete, !locked) { self.asks.push(Action::RippleDelete); }
+                ui.separator();
+                key_lines::menu(ui, &mut self.key_lines, &mut self.key_property);
             }
             MenuFor::Marker(id) => {
                 let Some(marker) = editor.project().markers.iter().find(|m| m.id == id).cloned() else { ui.close(); return };
@@ -725,6 +776,8 @@ impl Timeline {
                 if item(ui, Action::AddAudioTrack, true) { self.asks.push(Action::AddAudioTrack); }
                 ui.separator();
                 if item(ui, Action::ZoomFit, true) { self.asks.push(Action::ZoomFit); }
+                ui.separator();
+                key_lines::menu(ui, &mut self.key_lines, &mut self.key_property);
             }
         }
     }

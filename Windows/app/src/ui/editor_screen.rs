@@ -122,6 +122,7 @@ impl EditorScreen {
             self.mixer_tab = true;
         }
         self.multicam_view = scene.multicam_view;
+        self.timeline.key_lines = scene.key_lines;
     }
 
     /// Opens the Export window (also for the build's screenshot of it).
