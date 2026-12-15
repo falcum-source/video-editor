@@ -98,6 +98,7 @@ struct KeyframeControls: View {
     @ObservedObject var player: PlayerEngine
     let clip: Clip
     let track: KeyframeTrack
+    @State private var showingGraph = false
     let name: String
 
     var body: some View {
@@ -114,6 +115,9 @@ struct KeyframeControls: View {
                 navigation(previous, next, now: now, filled: current != nil)
                 if !keys.isEmpty { options(now, current: current) }
             }
+        }
+        .sheet(isPresented: $showingGraph) {
+            KeyframeGraphSheet(model: model, clipID: clip.id, property: track.graphProperty, name: name)
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.accentColor)
@@ -146,6 +150,13 @@ struct KeyframeControls: View {
 
     private func options(_ time: Time, current: EditorCore.Keyframe?) -> some View {
         Menu {
+            Button {
+                model.player.pause()
+                showingGraph = true
+            } label: {
+                Label("Open keyframe graph", systemImage: "chart.xyaxis.line")
+            }
+            .accessibilityIdentifier("keyframe.graph")
             if let current {
                 let easing = Binding<Easing>(get: { current.easing }, set: { setEasing($0, at: time, value: current.value) })
                 Picker("Easing", selection: easing) {

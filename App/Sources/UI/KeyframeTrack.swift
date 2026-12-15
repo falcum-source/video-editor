@@ -6,6 +6,14 @@ enum KeyframeTrack {
     case parameter(Effect, EffectParameter)
     case mask(Mask, MaskParameter)
 
+    var graphProperty: KeyframedProperty {
+        switch self {
+        case let .property(property): return .clip(property)
+        case let .parameter(effect, parameter): return .effect(effect.id, parameter: parameter.key)
+        case let .mask(mask, parameter): return .mask(mask.id, parameter)
+        }
+    }
+
     func keys(in clip: Clip) -> [Keyframe] {
         switch self {
         case let .property(property): return clip.keyframes[property]
