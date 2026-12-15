@@ -175,6 +175,34 @@ final class EditTests: XCTestCase {
         XCTAssertEqual(now.start, .zero); XCTAssertEqual(now.transform.x, 0.25)
     }
 
+    func testTrimsComeBackToTheFullLengthAtAnySpeed() throws {
+        // Dragging an edge in and all the way out again must reach the media's first and last frame exactly,
+        // whatever the speed and frame rate: rounding must never cost a frame.
+        for rate in [FrameRate.fps24, .fps25, .fps30, .ntsc30, .fps60, .ntsc60] {
+            for speed in [0.05, 0.25, 0.5, 1, 1.37, 2, 3, 7.3, 20] {
+                var (p, video, _, _, v1, _) = makeProject()
+                p.settings.frameRate = rate
+                let clip = try p.insert(media: video, inTrack: v1, at: s(100))
+                let full = try p.setSpeed(clip.id, speed)
+                let name = "\(rate.framesPerSecond) fps at \(speed)x"
+                // The most frames the 10 s of media can fill at this speed: one more would run past its end.
+                let longest = try p.trimEnd(clip.id, to: s(9999))
+                XCTAssertGreaterThanOrEqual(longest.duration, full.duration, name)
+                XCTAssertLessThanOrEqual(longest.sourceDuration, s(10) + Time(flicks: 128), name)
+                XCTAssertGreaterThan((longest.duration + rate.frame).scaled(by: speed), s(10) + Time(flicks: 128), name)
+                // In and all the way out again: the same frame, every time.
+                try p.trimEnd(clip.id, to: full.start + rate.frame)
+                XCTAssertEqual(try p.trimEnd(clip.id, to: s(9999)).duration, longest.duration, name)
+                try p.trimStart(clip.id, to: longest.end - rate.frame)
+                let back = try p.trimStart(clip.id, to: .zero)
+                XCTAssertEqual(back.start, full.start, name)
+                XCTAssertEqual(back.duration, longest.duration, name)
+                XCTAssertLessThanOrEqual(back.sourceStart.flicks, 64, name)
+                XCTAssertEqual(p.problems(), [], name)
+            }
+        }
+    }
+
     func testDuplicate() throws {
         var (p, video, _, _, v1, _) = makeProject()
         let a = try p.append(media: video, toTrack: v1)

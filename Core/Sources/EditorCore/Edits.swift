@@ -37,6 +37,12 @@ extension Project {
         return item.duration
     }
 
+    /// How many whole frames of timeline a stretch of media lasts at a speed. A sliver of slack (64 flicks, a tenth
+    /// of a microsecond), so that rounding to whole flicks never costs a frame.
+    func frames(in source: Time, speed: Double) -> Int64 {
+        max(0, Int64(((Double(source.flicks) + 64) / (Double(frame.flicks) * speed)).rounded(.down)))
+    }
+
     /// The kind of track a media file goes on when it is first placed.
     public static func trackKind(for media: MediaKind) -> TrackKind { media == .audio ? .audio : .video }
 
@@ -270,7 +276,7 @@ extension Project {
         var clip = tracks[at.track].clips[at.clip]
         var low = at.clip > 0 ? tracks[at.track].clips[at.clip - 1].end : Time.zero
         if sourceLength(of: clip) != nil {
-            low = max(low, settings.frameRate.ceil(clip.start - clip.sourceStart.scaled(by: 1 / clip.speed)))
+            low = max(low, clip.start - Time(flicks: frames(in: clip.sourceStart, speed: clip.speed) * frame.flicks))
         }
         let start = settings.frameRate.snap(time).clamped(low, clip.end - frame)
         if sourceLength(of: clip) != nil {
@@ -291,7 +297,7 @@ extension Project {
         var clip = tracks[at.track].clips[at.clip]
         var high: Time?
         if let length = sourceLength(of: clip) {
-            high = clip.start + settings.frameRate.floor((length - clip.sourceStart).scaled(by: 1 / clip.speed))
+            high = clip.start + Time(flicks: frames(in: length - clip.sourceStart, speed: clip.speed) * frame.flicks)
         }
         let next = at.clip + 1 < tracks[at.track].clips.count ? tracks[at.track].clips[at.clip + 1].start : nil
         if !ripple, let next { high = min(high ?? next, next) }
@@ -319,9 +325,10 @@ extension Project {
         // Rounding to whole frames must not make it play past the end of its media: a frame less, or (for a clip
         // already one frame long) not quite as fast.
         let left = length - clip.sourceStart
-        if clip.sourceDuration > left {
-            clip.duration = max(frame, settings.frameRate.floor(left.scaled(by: 1 / clip.speed)))
-            if clip.sourceDuration > left {
+        let slack = Time(flicks: 64)
+        if clip.sourceDuration > left + slack {
+            clip.duration = Time(flicks: max(1, frames(in: left, speed: clip.speed)) * frame.flicks)
+            if clip.sourceDuration > left + slack {
                 clip.speed = max(Project.speedRange.lowerBound, Double(left.flicks) / Double(clip.duration.flicks))
             }
         }
@@ -400,7 +407,7 @@ extension Project {
                 if !Project.fits(item, on: track.kind) { out.append("clip on the wrong kind of track \(track.name)") }
                 if clip.sourceStart < .zero { out.append("clip starts before its media on \(track.name)") }
                 // A sliver of slack for rounding to whole flicks.
-                if item.kind != .image, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 64) {
+                if item.kind != .image, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 cursor = clip.end
