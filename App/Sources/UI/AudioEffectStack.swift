@@ -11,12 +11,23 @@ struct AudioEffectStack: View {
             StudioHeading("Audio effects")
             Button {
                 model.player.pause()
-                model.enhanceVoice(clipID: clip.id)
+                if let existing = clip.audioEffects.first(where: { $0.kind == .enhanceVoice }) {
+                    // Reopening the controls must not replace the user's strength keyframes.
+                    if !existing.enabled {
+                        model.edit("Enable voice enhancement") {
+                            try $0.setAudioEffectEnabled(existing.id, in: clip.id, true)
+                        }
+                    }
+                    expanded = existing.id
+                } else {
+                    model.enhanceVoice(clipID: clip.id)
+                }
             } label: {
                 Label("Enhance voice", systemImage: "waveform.badge.mic")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(StudioButton())
+            AudioRepairControls(model: model, progress: model.loudnessProgress, clip: clip, expanded: $expanded)
             HStack(spacing: 5) {
                 Menu {
                     moods(nil)
