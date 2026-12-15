@@ -428,7 +428,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let left = scroll.contentOffset.x - padding
         ruler.update(scale, left: left)
         renderStrip.update(scale, left: left)
-        markers.update(model.project.markers, scale: scale, left: left)
+        markers.update(project?.markers ?? model.project.markers, scale: scale, left: left)
         // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
         defer { positionHandles() }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
@@ -958,6 +958,32 @@ extension TimelineSurface: UIGestureRecognizerDelegate {
 }
 
 private final class TimelineRuler: UIView {
+    private let ticks = TimelineTickLabels()
+    private var drawn: TimelineTickWindow?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        ticks.isUserInteractionEnabled = false
+        ticks.isOpaque = false
+        addSubview(ticks)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func update(_ scale: TimelineScale, left: CGFloat) {
+        if let drawn, drawn.covers(scale: scale, left: left, width: bounds.width) {
+            ticks.frame.origin.x = drawn.origin - left
+            return
+        }
+        let window = TimelineTickWindow(scale: scale, left: left, width: bounds.width)
+        drawn = window
+        ticks.frame = CGRect(x: window.origin - left, y: 0, width: window.width, height: 26)
+        ticks.update(scale, left: window.origin)
+    }
+}
+
+private final class TimelineTickLabels: UIView {
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var left: CGFloat = 0
 
