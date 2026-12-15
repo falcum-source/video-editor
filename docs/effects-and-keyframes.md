@@ -186,3 +186,47 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+
+## Projects home screen (Core: ProjectSummary.swift, ProjectSettingsChange.swift; engine: AppSession.swift, ProjectStore.swift, ProjectThumbnailer.swift, EditorModel+Project.swift)
+The app starts on the projects list; the editor shows while a project is open. One object holds both:
+```swift
+final class AppSession: ObservableObject                      // main thread
+    static func launch(demo: Bool) async -> AppSession       // nothing open; with -demo the sample project is open
+    let store: ProjectStore
+    @Published private(set) var current: EditorModel?        // nil: show the list; else EditorView(model: current)
+    var lastProjectID: UUID?                                 // the project open last time (for "Continue"), never opened by itself
+    func openProject(_ id: UUID) throws -> EditorModel       // closes the one open before
+    func newProject(name: String, settings: ProjectSettings) throws -> EditorModel   // creates and opens
+    func closeProject()                                      // saves, stops playing, makes the picture, lets go of the player
+    func duplicateProject(_ id: UUID) throws -> ProjectSummary   // "<name> copy", media included, listed first
+    func renameProject(_ id: UUID, to name: String) throws   // ProjectStore.Failure.noName for a blank name
+    func deleteProject(_ id: UUID) -> Bool                   // for good: ask the user first; false if it is still there
+    func appDidEnterBackground()                             // called by the session itself; saves the open project
+
+ProjectStore
+    @Published private(set) var summaries: [ProjectSummary] // the list, newest first (by `modified`)
+    func summary(_ id: UUID) -> ProjectSummary?
+    func reload()
+    @Published private(set) var projects: [Project]         // old, full projects: goes once the screens use `summaries`
+
+public struct ProjectSummary: Identifiable, Hashable        // Core
+    id, name, created: Date, modified: Date, duration: Time, settings: ProjectSettings (width, height, frameRate),
+    clipCount: Int, thumbnailURL: URL?, thumbnailDate: Date?
+```
+- The picture is `thumbnailURL` (a JPEG about 480 pixels wide), nil while there is none (an empty project): draw a
+  placeholder then. It is made about 2 s after a save, from the frame at the playhead (1 s in when the playhead is
+  at the start), with effects; `thumbnailDate` changes when a new one is written, so key the image on it.
+  Load it off the main thread.
+- Saving is automatic: a second after the last edit (a drag saves at its end), on closing, and when the app goes to
+  the background. There is no save button.
+- Project settings after creation, one undo step: `model.setProjectSettings(width:height:frameRate:) -> Bool` (nil
+  keeps that value; false for a size that isn't positive). A new frame rate moves every clip and marker to its
+  frames (`Project.changeSettings(size:rate:)`), so an old 30 fps project can become 60. Rename the open project with
+  `model.renameProject(_:)` (one undo step) or `session.renameProject`.
+- Switching the screens over: the app's root holds `@State private var session: AppSession?`, set in its `.task`
+  from `await AppSession.launch(demo: ProcessInfo.processInfo.arguments.contains("-demo"))`, observes it (a child
+  view with `@ObservedObject var session`) and shows the list when
+  `session.current` is nil, else `EditorView(model: session.current!)`, whose "Projects" button calls
+  `session.closeProject()`. The list reads `session.store.summaries` and calls the session's methods above.
+  Until then the old way still works (`EditorModel.initialEditor(demo:)`, `model.store.projects`,
+  `EditorModel(project:store:)`).
