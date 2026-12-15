@@ -36,6 +36,7 @@ private struct TransportTimecode: View {
     @ObservedObject var player: PlayheadClock
 
     var body: some View {
+        Group {
             Text(model.project.settings.frameRate.timecode(player.time))
                 .font(.system(.callout, design: .monospaced).weight(.medium))
                 .foregroundStyle(Color.accentColor)
@@ -45,6 +46,7 @@ private struct TransportTimecode: View {
                 .accessibilityLabel("Playhead time")
                 .accessibilityValue(model.project.settings.frameRate.timecode(player.time))
                 .accessibilityIdentifier("editor.timecode")
+        }
     }
 }
 
