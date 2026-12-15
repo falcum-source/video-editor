@@ -412,6 +412,18 @@ extension EditorAction {
             return later({ m, _ in m.project.duration > .zero && !m.captionProgress.isRunning }) { m, _ in
                 await m.generateCaptions()
             }
+        case "text.captionsFromTranscript":
+            return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
+                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: max(1, m.captionSpeakerNames.count)))
+            }
+        case "text.captionMode":
+            return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
+                guard let track = m.targetCaptionTrack,
+                      let mode = CaptionMode(rawValue: a?.text ?? CaptionMode.shortPhrases.rawValue) else { return false }
+                return m.resegmentCaptions(trackID: track, style: CaptionStyle().withMode(mode))
+            }
+        case "text.bleepMarkers":
+            return now({ m, _ in !m.project.captionTracks.isEmpty }) { m, _ in m.addBleepMarkers() > 0 }
 
         // Colour
         case "color.auto":

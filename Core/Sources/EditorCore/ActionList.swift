@@ -301,6 +301,16 @@ extension ActionSpec {
                    summary: "Adds a title at the playhead on an upper video track."),
         ActionSpec("text.captions", "Generate Captions", .text, symbol: "captions.bubble", effect: .background,
                    summary: "Listens to the timeline's speech and puts it on as captions."),
+        ActionSpec("text.captionsFromTranscript", "Captions from Transcript", .text, symbol: "text.bubble",
+                   effect: .background,
+                   summary: "Puts the timeline's transcript on as captions, each speaker in their own colour."),
+        ActionSpec("text.captionMode", "Recut Captions", .text, symbol: "rectangle.split.3x1",
+                   parameter: ActionParameter("mode", .choice, "Full lines, short phrases or one word at a time.",
+                                              choices: CaptionMode.allCases.map(\.rawValue),
+                                              defaultValue: .choice(CaptionMode.shortPhrases.rawValue)),
+                   summary: "Cuts the selected (or top) captions track again, keeping fixes typed into it."),
+        ActionSpec("text.bleepMarkers", "Mark Swear Words", .text, symbol: "exclamationmark.bubble",
+                   summary: "Puts a red marker where each swear word of the top captions track is said."),
     ]
 
     static let color: [ActionSpec] = [

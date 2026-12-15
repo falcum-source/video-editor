@@ -66,6 +66,8 @@ final class FrameReader {
         guard reader.startReading() else { throw reader.error ?? Failure.unreadable }
         defer { if reader.status == .reading { reader.cancelReading() } }
         while let sample = output.copyNextSampleBuffer() {
+            // A hot device: wait (PerformanceMonitor.swift).
+            BackgroundWork.shared.waitWhilePaused()
             try Task.checkCancellation()
             guard let source = CMSampleBufferGetImageBuffer(sample) else { continue }
             let time = Time(CMSampleBufferGetPresentationTimeStamp(sample))

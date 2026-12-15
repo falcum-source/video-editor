@@ -154,18 +154,22 @@ extension EditorModel {
     }
 
     /// The captions as SRT, WebVTT or a transcript. `track`: nil for the top captions track. For a range export,
-    /// pass the same range: the cues are cut to it and timed from its start.
+    /// pass the same range: the cues are cut to it and timed from its start. The cues are the captions' own clips,
+    /// so the file always matches the burned-in captions. With `speakerVoices`, WebVTT names each caption's
+    /// speaker (`<v Name>`, from `captionSpeakerNames`).
     func subtitleText(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
-                      range: ExportRange = .whole) -> String {
-        rootProject.subtitleText(format: format, options: SubtitleOptions(trackID: track, keepStyling: keepStyling,
-                                                                         range: range))
+                      range: ExportRange = .whole, speakerVoices: Bool = false) -> String {
+        rootProject.subtitleText(format: format, options: SubtitleOptions(
+            trackID: track, keepStyling: keepStyling, range: range,
+            speakerNames: speakerVoices ? captionSpeakerNames : [:]))
     }
 
     /// `subtitleText` written to a file (UTF-8) named after the project, for sharing. Throws when there are no
     /// captions to write.
     func exportSubtitles(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
-                         range: ExportRange = .whole) throws -> URL {
-        let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range)
+                         range: ExportRange = .whole, speakerVoices: Bool = false) throws -> URL {
+        let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range,
+                                      speakerNames: speakerVoices ? captionSpeakerNames : [:])
         guard !rootProject.subtitleCues(options).isEmpty else {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }

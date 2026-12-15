@@ -12,10 +12,16 @@ extension EditorModel {
             objectWillChange.send()
             player.previewQuality = newValue
             PreviewQuality.saved = newValue
+            performance.qualityChanged()
         }
     }
 
     /// Frames per second, average drawing time and dropped frames while playing, refreshed once a second. Observe
-    /// `model.player` to be told when it changes.
-    var playbackStats: PlaybackStats { player.stats }
+    /// `model.performance` (not the player: it doesn't announce these) to be told when it changes.
+    var playbackStats: PlaybackStats { performance.stats }
+
+    /// What the Automatic preview quality is doing and why (its level and size, heat, Low Power Mode, background
+    /// work paused), for a small indicator; `performanceState.summary` is a ready line of text, nil when there is
+    /// nothing to say. Observe `model.performance` to be told when it changes.
+    var performanceState: PerformanceState { performance.state }
 }

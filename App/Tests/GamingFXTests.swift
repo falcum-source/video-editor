@@ -90,4 +90,32 @@ final class GamingFXTests: XCTestCase {
             model.close()
         }
     }
+
+    func testTemplatePreviewAndSlowMoPresetAreOneUndoStep() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tpl-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = await MainActor.run { EditorModel(project: project, store: store) }
+        await model.open()
+        await MainActor.run {
+            XCTAssertEqual(EditorModel.templateCategories.flatMap { EditorModel.graphicTemplates(in: $0) }.count,
+                           EditorModel.graphicTemplates.count)
+            XCTAssertEqual(EditorModel.searchTemplates("kill").first, .killFeed)
+            let parts = model.templatePreview(.lowerThird)
+            XCTAssertEqual(parts.count, 3)
+            guard let clip = model.project.tracks.first(where: { $0.kind == .video })?.clips.first else {
+                return XCTFail("no video clip in the demo project")
+            }
+            let before = clip.effects.count
+            XCTAssertTrue(model.applyEffectPreset(EffectPreset.builtIn("slowMoPunch")!, to: clip.id))
+            XCTAssertEqual(model.project.clip(clip.id)?.effects.count, before + 2)
+            XCTAssertNotNil(model.project.clip(clip.id)?.speedRamp)
+            XCTAssertEqual(model.undoName, "Slow-mo punch")
+            model.undo()
+            XCTAssertEqual(model.project.clip(clip.id)?.effects.count, before)
+            XCTAssertNil(model.project.clip(clip.id)?.speedRamp)
+            model.close()
+        }
+    }
 }
