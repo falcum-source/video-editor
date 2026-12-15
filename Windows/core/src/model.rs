@@ -54,6 +54,9 @@ pub struct MediaItem {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub frame_rate: Option<FrameRate>,
     pub has_audio: bool,
+    /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -151,6 +154,9 @@ pub struct Clip {
     pub audio_effects: Vec<Value>,
     #[serde(rename = "linkID", skip_serializing_if = "Option::is_none", default)]
     pub link_id: Option<Id>,
+    /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Clip {
@@ -160,6 +166,7 @@ impl Clip {
             muted: false, opacity: 1.0, transform: ClipTransform::default(), fade_in: Time::ZERO,
             fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
+            extra: Default::default(),
         }
     }
     pub fn end(&self) -> Time { self.start + self.duration }
@@ -205,11 +212,14 @@ pub struct Track {
     pub muted: bool,
     pub hidden: bool,
     pub locked: bool,
+    /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Track {
     pub fn new(kind: TrackKind, name: String) -> Track {
-        Track { id: Id::new(), kind, name, clips: vec![], muted: false, hidden: false, locked: false }
+        Track { id: Id::new(), kind, name, clips: vec![], muted: false, hidden: false, locked: false, extra: Default::default() }
     }
     pub fn end(&self) -> Time { self.clips.last().map(|c| c.end()).unwrap_or(Time::ZERO) }
     pub fn clip_at(&self, t: Time) -> Option<&Clip> { self.clips.iter().find(|c| c.range().contains(t)) }
@@ -230,6 +240,9 @@ pub struct Marker {
     pub time: Time,
     pub name: String,
     pub color: MarkerColor,
+    /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -275,6 +288,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Project {
@@ -283,7 +299,7 @@ impl Project {
     pub fn new(name: &str) -> Project {
         Project {
             format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
-            media: vec![], markers: vec![],
+            media: vec![], markers: vec![], extra: Default::default(),
             tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
         }
     }

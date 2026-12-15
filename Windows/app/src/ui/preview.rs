@@ -228,7 +228,7 @@ mod tests {
 
     fn item(kind: MediaKind) -> MediaItem {
         MediaItem { id: Id::new(), name: "x".into(), kind, file_name: "x".into(), duration: Time::seconds(10.0),
-            width: 100, height: 100, frame_rate: Some(FrameRate::FPS30), has_audio: false }
+            width: 100, height: 100, frame_rate: Some(FrameRate::FPS30), has_audio: false, extra: Default::default() }
     }
 
     #[test]

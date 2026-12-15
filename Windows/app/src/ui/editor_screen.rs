@@ -1,6 +1,7 @@
 //! The editor: toolbar on top, media on the left, the preview in the middle, the inspector on the right and the
 //! timeline along the bottom, as in Premiere or DaVinci Resolve.
 
+use super::export_dialog::{self, ExportDialog};
 use super::inspector::Inspector;
 use super::media_bin::MediaBin;
 use super::preview::Preview;
@@ -29,6 +30,7 @@ pub struct EditorScreen {
     name: String,
     /// Files chosen in the import dialog, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Vec<PathBuf>>>,
+    export: ExportDialog,
 }
 
 impl EditorScreen {
@@ -36,7 +38,7 @@ impl EditorScreen {
         let name = editor.project().name.clone();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector, name, picked: None,
+            inspector: Inspector, name, picked: None, export: ExportDialog::default(),
         }
     }
 
@@ -50,6 +52,9 @@ impl EditorScreen {
         self.editor.seek(Time::seconds(3.0));
     }
 
+    /// Opens the Export window (also for the build's screenshot of it).
+    pub fn open_export(&mut self) { self.export.open(&mut self.editor); }
+
     pub fn ui(&mut self, ctx: &egui::Context, frames: &FrameServer) -> Go {
         let mut go = Go::Stay;
         let wake = self.editor.tick();
@@ -61,9 +66,11 @@ impl EditorScreen {
                 self.editor.import(files);
             }
         }
+        // While the Export window is open the project stays as it is: no dropped files, no shortcuts.
+        let exporting = self.export.is_open();
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if !dropped.is_empty() { self.editor.import(dropped); }
-        if !ctx.wants_keyboard_input() { self.keys(ctx); }
+        if !dropped.is_empty() && !exporting { self.editor.import(dropped); }
+        if !ctx.wants_keyboard_input() && !exporting { self.keys(ctx); }
         if self.editor.project().name != self.name && !ctx.wants_keyboard_input() {
             self.name = self.editor.project().name.clone();
         }
@@ -100,46 +107,56 @@ impl EditorScreen {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(8))
             .show(ctx, |ui| self.preview.ui(ui, &mut self.editor, frames));
 
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) { drop_hint(ctx); }
+        self.export.ui(ctx, &mut self.editor);
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !exporting { drop_hint(ctx); }
         go
     }
 
     /// True when "back to projects" was pressed.
     fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let mut back = false;
-        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                back = widgets::tool_button(ui, "⬅", "Projects", "Back to the projects", true).clicked();
-                let name = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0).font(egui::TextStyle::Heading)
-                    .hint_text("Project name").margin(egui::vec2(8.0, 10.0)));
-                name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
-                if name.lost_focus() {
-                    self.editor.rename_project(&self.name);
-                    self.name = self.editor.project().name.clone();
-                }
-                ui.separator();
-                if widgets::tool_button(ui, "⬇", "Import", "Import media (Ctrl+I)", true).on_hover_text("Import media (Ctrl+I)").clicked() {
-                    self.ask_for_files(ctx);
-                }
-                ui.separator();
-                let undo_tip = self.editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
-                if widgets::icon_button(ui, "⟲", &undo_tip, self.editor.can_undo()).clicked() { self.editor.undo(); }
-                let redo_tip = self.editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
-                if widgets::icon_button(ui, "⟳", &redo_tip, self.editor.can_redo()).clicked() { self.editor.redo(); }
-                ui.separator();
-                if widgets::tool_button(ui, "✂", "Split", "Split at the playhead (S)", true).on_hover_text("Split at the playhead (S)").clicked() {
-                    self.editor.split_at_playhead();
-                }
-                let has = self.editor.selection.is_some();
-                if widgets::tool_button(ui, "🗑", "Delete", "Delete the selected clip (Delete)", has).on_hover_text("Delete the selected clip (Delete)").clicked() {
-                    self.editor.delete_selection(false);
-                }
-                if widgets::tool_button(ui, "⚑", "Marker", "Add a marker at the playhead (M)", true).on_hover_text("Add a marker at the playhead (M)").clicked() {
-                    self.editor.add_marker();
-                }
-                ui.separator();
-                if widgets::tool_button(ui, "+", "Video track", "Add a video track", true).clicked() { self.editor.add_track(TrackKind::Video); }
-                if widgets::tool_button(ui, "+", "Audio track", "Add an audio track", true).clicked() { self.editor.add_track(TrackKind::Audio); }
+        // Export stays at the right end; the other tools scroll if the window is too narrow for them all.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let empty = self.editor.project().is_empty();
+            let export = export_dialog::accent_button(ui, "⬆  Export", "Export the video (Ctrl+E)", !empty)
+                .on_hover_text("Export the video (Ctrl+E)")
+                .on_disabled_hover_text("Put something on the timeline to export it");
+            if export.clicked() { self.open_export(); }
+            ui.separator();
+            egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    back = widgets::tool_button(ui, "⬅", "Projects", "Back to the projects", true).clicked();
+                    let name = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0).font(egui::TextStyle::Heading)
+                        .hint_text("Project name").margin(egui::vec2(8.0, 10.0)));
+                    name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
+                    if name.lost_focus() {
+                        self.editor.rename_project(&self.name);
+                        self.name = self.editor.project().name.clone();
+                    }
+                    ui.separator();
+                    if widgets::tool_button(ui, "⬇", "Import", "Import media (Ctrl+I)", true).on_hover_text("Import media (Ctrl+I)").clicked() {
+                        self.ask_for_files(ctx);
+                    }
+                    ui.separator();
+                    let undo_tip = self.editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
+                    if widgets::icon_button(ui, "⟲", &undo_tip, self.editor.can_undo()).clicked() { self.editor.undo(); }
+                    let redo_tip = self.editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
+                    if widgets::icon_button(ui, "⟳", &redo_tip, self.editor.can_redo()).clicked() { self.editor.redo(); }
+                    ui.separator();
+                    if widgets::tool_button(ui, "✂", "Split", "Split at the playhead (S)", true).on_hover_text("Split at the playhead (S)").clicked() {
+                        self.editor.split_at_playhead();
+                    }
+                    let has = self.editor.selection.is_some();
+                    if widgets::tool_button(ui, "🗑", "Delete", "Delete the selected clip (Delete)", has).on_hover_text("Delete the selected clip (Delete)").clicked() {
+                        self.editor.delete_selection(false);
+                    }
+                    if widgets::tool_button(ui, "⚑", "Marker", "Add a marker at the playhead (M)", true).on_hover_text("Add a marker at the playhead (M)").clicked() {
+                        self.editor.add_marker();
+                    }
+                    ui.separator();
+                    if widgets::tool_button(ui, "+", "Video track", "Add a video track", true).clicked() { self.editor.add_track(TrackKind::Video); }
+                    if widgets::tool_button(ui, "+", "Audio track", "Add an audio track", true).clicked() { self.editor.add_track(TrackKind::Audio); }
+                });
             });
         });
         back
@@ -183,6 +200,7 @@ impl EditorScreen {
     fn keys(&mut self, ctx: &egui::Context) {
         let e = &mut self.editor;
         let mut import = false;
+        let mut export = false;
         let mut zoom = 0.0f32;
         ctx.input_mut(|i| {
             let none = Modifiers::NONE;
@@ -195,6 +213,7 @@ impl EditorScreen {
             if i.consume_key(cmd, Key::Z) { e.undo(); }
             if i.consume_key(cmd, Key::K) { e.split_at_playhead(); }
             if i.consume_key(cmd, Key::I) { import = true; }
+            if i.consume_key(cmd, Key::E) { export = true; }
             if i.consume_key(none, Key::Space) { e.toggle_play(); }
             // J, K and L: back, stop, play. The sound player plays forwards at normal speed only for now.
             if i.consume_key(none, Key::J) {
@@ -217,6 +236,7 @@ impl EditorScreen {
             if i.consume_key(none, Key::Minus) { zoom = 1.0 / 1.5; }
         });
         if import { self.ask_for_files(ctx); }
+        if export { self.open_export(); }
         if zoom != 0.0 { self.timeline.zoom_around_playhead(zoom, self.editor.playhead()); }
     }
 }

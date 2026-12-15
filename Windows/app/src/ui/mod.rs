@@ -2,6 +2,7 @@
 //! build uses.
 
 mod editor_screen;
+mod export_dialog;
 mod inspector;
 mod media_bin;
 mod preview;
@@ -78,7 +79,10 @@ impl StudioApp {
             match store::create_demo() {
                 Ok((folder, project)) => {
                     app.open_project(folder, Some(project));
-                    if let Screen::Editor(e) = &mut app.screen { e.set_up_demo(); }
+                    if let Screen::Editor(e) = &mut app.screen {
+                        e.set_up_demo();
+                        if args.export_dialog { e.open_export(); }
+                    }
                 }
                 Err(e) => {
                     eprintln!("{e}");

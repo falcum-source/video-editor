@@ -1,11 +1,13 @@
 //! Destinova Studio for Windows.
 //!
-//! `DestinovaStudio.exe [--demo] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
+//! `DestinovaStudio.exe [--demo] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
-//! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900).
+//! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
+//! `--export-dialog` opens the demo's Export window, for the build's screenshot of it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod editor;
+mod export;
 mod media;
 mod store;
 mod ui;
@@ -18,17 +20,19 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub demo: bool,
+    pub export_dialog: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (f32, f32),
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args { demo: false, screenshot: None, size: (1600.0, 900.0) };
+        let mut out = Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--demo" => out.demo = true,
+                "--export-dialog" => out.export_dialog = true,
                 "--screenshot" => out.screenshot = Some(args.next().ok_or("--screenshot needs a file name")?.into()),
                 "--size" => {
                     let v = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
@@ -143,7 +147,8 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse("").unwrap();
-        assert_eq!(a, Args { demo: false, screenshot: None, size: (1600.0, 900.0) });
+        assert_eq!(a, Args { demo: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0) });
+        assert!(parse("--demo --export-dialog").unwrap().export_dialog);
         let a = parse("--demo --screenshot shot.png --size 1280x720").unwrap();
         assert!(a.demo);
         assert_eq!(a.screenshot, Some(PathBuf::from("shot.png")));
