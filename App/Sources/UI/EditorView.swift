@@ -358,9 +358,10 @@ struct EditorView: View {
                     Button {
                         tab = item
                     } label: {
-                        let symbol = item == .controls ? "slider.horizontal.3" : "rectangle.stack"
+                        let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
+                        let iconOnly = narrow && (item != .effects || area.size.width < 160)
                         WorkspaceTab(title: item.rawValue, selected: active, movable: movable,
-                                     compactSymbol: narrow && item != .effects ? symbol : nil)
+                                     compactSymbol: iconOnly ? symbol : nil)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.rawValue)
