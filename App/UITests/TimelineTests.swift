@@ -25,6 +25,9 @@ final class TimelineTests: XCTestCase {
         let grip = fade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(fade.frame.midX, start + 20)
+        XCTAssertTrue(play.isEnabled)
+        XCTAssertTrue(app.buttons["Trim tool"].isEnabled)
+        XCTAssertTrue(app.buttons["Undo"].isEnabled)
         let faded = XCTAttachment(screenshot: app.screenshot())
         faded.name = "Fade in"
         faded.lifetime = .keepAlways
@@ -39,6 +42,9 @@ final class TimelineTests: XCTestCase {
         let edge = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(handle.frame.midX, original + 20)
+        for label in ["Back to projects", "Split at playhead", "timeline.multiselect"] {
+            XCTAssertTrue(app.buttons[label].isEnabled, "\(label) stayed disabled after the trim")
+        }
         let trimmed = XCTAttachment(screenshot: app.screenshot())
         trimmed.name = "Trimmed start"
         trimmed.lifetime = .keepAlways
@@ -48,12 +54,22 @@ final class TimelineTests: XCTestCase {
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
 
         let clock = app.staticTexts["editor.timecode"]
-        let initial = clock.value as? String
-        XCTAssertNotNil(initial)
+        let initial = "00:00:00:00"
+        XCTAssertEqual(clock.value as? String, initial)
         let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.1))
         let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.1))
+        // A fast scrub must leave playback paused and allow an immediate exact jump.
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0.3)
+        let changed = NSPredicate(format: "value != nil AND value != %@", initial)
+        let fast = XCTNSPredicateExpectation(predicate: changed, object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [fast], timeout: 5), .completed)
+        XCTAssertEqual(play.label, "Play")
+        app.buttons["Go to start"].tap()
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial), object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 5), .completed)
+
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
-        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: clock)
+        let moved = XCTNSPredicateExpectation(predicate: changed, object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
         let scrubbed = clock.value as? String
         timeline.pinch(withScale: 1.7, velocity: 1.2)
@@ -62,5 +78,22 @@ final class TimelineTests: XCTestCase {
         shot.name = "Timeline after scrubbing and zooming"
         shot.lifetime = .keepAlways
         add(shot)
+
+        for action in ["Zoom out timeline", "Zoom in timeline", "Fit sequence"] {
+            if !app.buttons[action].exists {
+                app.buttons["Layout"].tap()
+                app.buttons["Timeline zoom"].tap()
+            }
+            app.buttons[action].tap()
+            XCTAssertEqual(clock.value as? String, scrubbed)
+            XCTAssertFalse(app.buttons["Undo"].isEnabled)
+        }
+        let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Blue,'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 3))
+        XCTAssertLessThanOrEqual(last.frame.maxX, timeline.frame.maxX + 1)
+        let fit = XCTAttachment(screenshot: app.screenshot())
+        fit.name = "Full sequence at the same playhead time"
+        fit.lifetime = .keepAlways
+        add(fit)
     }
 }

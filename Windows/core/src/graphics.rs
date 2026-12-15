@@ -7,6 +7,8 @@
 //! effects' settings), keyed by `GraphicParameter`. A `GraphicCounter` replaces the title's words with a clock.
 
 use crate::easing::Easing;
+use crate::keyframes::{Animatable, Keyframe};
+pub use crate::title::Rgba;
 use crate::edits::{EditError, EditResult, PlaceMode};
 use crate::model::*;
 use crate::time::Time;
@@ -84,64 +86,14 @@ impl GraphicParameter {
     }
 }
 
-/// A colour, sRGB 0…1 (RGBA in Looks.swift).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Rgba { pub red: f64, pub green: f64, pub blue: f64, pub alpha: f64 }
-
-impl Rgba {
-    pub const WHITE: Rgba = Rgba { red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0 };
-    pub const BLACK: Rgba = Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 };
-    pub fn new(red: f64, green: f64, blue: f64, alpha: f64) -> Rgba { Rgba { red, green, blue, alpha } }
-    pub fn clamped(self) -> Rgba {
-        let c = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-        Rgba::new(c(self.red), c(self.green), c(self.blue), c(self.alpha))
-    }
-    /// Blended `amount` (0…1) of the way towards `other`.
-    pub fn mixed(self, other: Rgba, amount: f64) -> Rgba {
-        let t = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
-        if t == 0.0 { return self; }
-        if t == 1.0 { return other; }
-        let m = |a: f64, b: f64| a + (b - a) * t;
-        Rgba::new(m(self.red, other.red), m(self.green, other.green), m(self.blue, other.blue), m(self.alpha, other.alpha))
-    }
-}
-
-/// One keyframe of a shape's number, in the media's own time.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ShapeKeyframe { pub time: Time, pub value: f64, pub easing: Easing }
-
-/// A shape's number that may change over the clip (Animatable in Keyframes.swift). With no keyframes it is `value`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ShapeValue { pub value: f64, pub keyframes: Vec<ShapeKeyframe> }
-
-impl ShapeValue {
-    pub fn new(value: f64) -> ShapeValue { ShapeValue { value, keyframes: vec![] } }
-    pub fn is_animated(&self) -> bool { !self.keyframes.is_empty() }
-    /// The value at a media time: before the first keyframe its value, after the last its value, in between by the
-    /// earlier one's easing.
-    pub fn value_at(&self, time: Time) -> f64 {
-        let (Some(first), Some(last)) = (self.keyframes.first(), self.keyframes.last()) else { return self.value };
-        if time <= first.time { return first.value; }
-        if time >= last.time { return last.value; }
-        let (mut low, mut high) = (0, self.keyframes.len() - 1);
-        while low < high {
-            let mid = (low + high).div_ceil(2);
-            if self.keyframes[mid].time <= time { low = mid } else { high = mid - 1 }
-        }
-        let (a, b) = (self.keyframes[low], self.keyframes[low + 1]);
-        let span = (b.time - a.time).0 as f64;
-        let f = if span > 0.0 { (time - a.time).0 as f64 / span } else { 1.0 };
-        if a.easing == Easing::Hold { return a.value; }
-        a.value + (b.value - a.value) * a.easing.progress(f)
-    }
-    /// Sets the keyframe at a time: one closer than `tolerance` is changed in place, else a new one is added.
-    fn set(&mut self, time: Time, value: f64, tolerance: Time) {
-        if let Some(k) = self.keyframes.iter_mut().find(|k| (k.time - time).0.abs() < tolerance.0) {
-            k.value = value;
-        } else {
-            self.keyframes.push(ShapeKeyframe { time, value, easing: Easing::Linear });
-            self.keyframes.sort_by_key(|k| k.time);
-        }
+/// Sets the keyframe at a time: one closer than `tolerance` is changed in place, else a new one is added (as
+/// `[Keyframe].set` in Keyframes.swift).
+fn set_key(a: &mut Animatable, time: Time, value: f64, tolerance: Time) {
+    if let Some(k) = a.keyframes.iter_mut().find(|k| (k.time - time).0.abs() < tolerance.0) {
+        k.value = value;
+    } else {
+        a.keyframes.push(Keyframe::new(time, value, Easing::Linear));
+        a.keyframes.sort_by_key(|k| k.time);
     }
 }
 
@@ -195,7 +147,7 @@ pub struct GraphicShape {
     pub id: Id,
     pub kind: ShapeKind,
     /// The animatable numbers, keyed by `GraphicParameter::key`; a missing one is its default.
-    pub parameters: BTreeMap<String, ShapeValue>,
+    pub parameters: BTreeMap<String, Animatable>,
     /// Corners of a polygon, points of a star (3…24).
     pub sides: i64,
     /// A star's inner points, as a share of its outer radius (0.1…0.95).
@@ -222,7 +174,7 @@ impl<'de> Deserialize<'de> for GraphicShape {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Raw {
-            id: Option<Id>, kind: Option<serde_json::Value>, parameters: Option<BTreeMap<String, ShapeValue>>,
+            id: Option<Id>, kind: Option<serde_json::Value>, parameters: Option<BTreeMap<String, Animatable>>,
             sides: Option<i64>, inner_ratio: Option<f64>, fill: Option<Rgba>, gradient: Option<GraphicGradient>,
             stroke: Option<Rgba>, shadow: Option<GraphicShadow>, arrow_head: Option<f64>, reveal_follows_clip: Option<bool>,
         }
@@ -260,7 +212,7 @@ impl GraphicShape {
             gradient: None, stroke: None, shadow: None, arrow_head: 0.2, reveal_follows_clip: false };
         for (p, v) in [(GraphicParameter::X, x), (GraphicParameter::Y, y), (GraphicParameter::Width, width),
                        (GraphicParameter::Height, height), (GraphicParameter::CornerRadius, corner_radius)] {
-            if v != p.default_value() { shape.parameters.insert(p.key().into(), ShapeValue::new(p.clamp(v))); }
+            if v != p.default_value() { shape.parameters.insert(p.key().into(), Animatable::constant(p.clamp(v))); }
         }
         shape
     }
@@ -275,7 +227,7 @@ impl GraphicShape {
 
     /// Sets a number without keyframes (they are dropped).
     pub fn set(&mut self, parameter: GraphicParameter, value: f64) {
-        self.parameters.insert(parameter.key().into(), ShapeValue::new(parameter.clamp(value)));
+        self.parameters.insert(parameter.key().into(), Animatable::constant(parameter.clamp(value)));
     }
 
     /// Every value in range (unknown keys dropped), sides and ratios kept sensible.
@@ -286,10 +238,10 @@ impl GraphicShape {
             let Some(a) = self.parameters.get(key.key()) else { continue };
             let mut a = a.clone();
             a.value = key.clamp(a.value);
-            let mut keys: Vec<ShapeKeyframe> = a.keyframes.iter()
-                .map(|k| ShapeKeyframe { time: k.time, value: key.clamp(k.value), easing: k.easing.normalized() }).collect();
+            let mut keys: Vec<Keyframe> = a.keyframes.iter()
+                .map(|k| Keyframe { time: k.time, value: key.clamp(k.value), easing: k.easing }).collect();
             keys.sort_by_key(|k| k.time);
-            let mut unique: Vec<ShapeKeyframe> = vec![];
+            let mut unique: Vec<Keyframe> = vec![];
             for k in keys { if unique.last().map(|u| u.time) != Some(k.time) { unique.push(k); } }
             a.keyframes = unique;
             p.insert(key.key().to_string(), a);
@@ -540,9 +492,9 @@ impl Project {
         Ok(clip.source_time(t))
     }
 
-    fn shape_value(&mut self, at: (usize, usize, usize), parameter: GraphicParameter) -> &mut ShapeValue {
+    fn shape_value(&mut self, at: (usize, usize, usize), parameter: GraphicParameter) -> &mut Animatable {
         let shape = &mut self.tracks[at.0].clips[at.1].graphic.as_mut().unwrap().shapes[at.2];
-        shape.parameters.entry(parameter.key().into()).or_insert_with(|| ShapeValue::new(parameter.default_value()))
+        shape.parameters.entry(parameter.key().into()).or_insert_with(|| Animatable::constant(parameter.default_value()))
     }
 
     /// Without keyframes: sets the number. With keyframes: sets (adds or replaces) the keyframe at `time` (timeline
@@ -560,7 +512,7 @@ impl Project {
             let time = time.ok_or(EditError::OutOfRange)?;
             let t = self.shape_keyframe_time(&clip, time)?;
             let tolerance = Clip::keyframe_tolerance(self.frame(), clip.keyframe_speed());
-            self.shape_value(at, parameter).set(t, v, tolerance);
+            set_key(self.shape_value(at, parameter), t, v, tolerance);
         }
         Ok(())
     }
@@ -572,10 +524,10 @@ impl Project {
         let at = self.located_shape(shape_id, clip_id)?;
         let clip = self.tracks[at.0].clips[at.1].clone();
         let shape = clip.graphic.as_ref().unwrap().shapes[at.2].clone();
-        let mut a = shape.parameters.get(parameter.key()).cloned().unwrap_or_else(|| ShapeValue::new(parameter.default_value()));
+        let mut a = shape.parameters.get(parameter.key()).cloned().unwrap_or_else(|| Animatable::constant(parameter.default_value()));
         if on == a.is_animated() { return Ok(()); }
         if on {
-            a.keyframes = vec![ShapeKeyframe { time: self.shape_keyframe_time(&clip, time)?, value: parameter.clamp(a.value), easing: Easing::Linear }];
+            a.keyframes = vec![Keyframe { time: self.shape_keyframe_time(&clip, time)?, value: parameter.clamp(a.value), easing: Easing::Linear }];
         } else {
             let t = self.settings.frame_rate.snap(time).clamped(clip.start, clip.end());
             a.value = shape.value(parameter, clip.source_time(t));

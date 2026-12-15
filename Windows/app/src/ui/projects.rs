@@ -1,7 +1,9 @@
 //! The start page: a table of recent projects (name, length, format, date modified, size on disk), newest first,
 //! with New project and Open… beside it. Double-click (or Enter) opens a project; right-click it to open, rename,
-//! duplicate, change its canvas size and frame rate, show it in Explorer or delete it.
+//! duplicate, change its canvas size and frame rate, open its folder in Explorer, pin it to the top, take it off the
+//! list (its files stay) or delete it.
 
+use super::recent::{self, RecentPrefs};
 use super::shortcuts::{self, Action};
 use super::{icons, menu, theme, widgets, Go};
 use crate::store::{self, ProjectSummary, Store};
@@ -59,7 +61,13 @@ pub struct ProjectsScreen {
     error: Option<String>,
     picked: Option<Receiver<Option<PathBuf>>>,
     show_about: bool,
+    /// Pinned and removed projects, remembered between runs (recent.rs).
+    prefs: RecentPrefs,
 }
+
+/// A project's row, and the card at its left.
+const CARD_ROW: f32 = 46.0;
+const CARD_SIZE: egui::Vec2 = egui::vec2(56.0, 32.0);
 
 /// Frame rates offered in Project settings.
 const RATES: [(FrameRate, &str); 8] = [
@@ -83,12 +91,25 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false }
+            picked: None, show_about: false, prefs: RecentPrefs::default() }
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
 
-    fn reload(&mut self, store: &Store) { self.projects = store.list().into_iter().map(Entry::read).collect(); }
+    /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
+    fn reload(&mut self, store: &Store) {
+        self.prefs = RecentPrefs::load(store);
+        let prefs = &self.prefs;
+        let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
+        all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
+        self.projects = all.into_iter().map(Entry::read).collect();
+    }
+
+    fn pin(&mut self, store: &Store, folder: &std::path::Path, pinned: bool) {
+        self.prefs.set_pinned(folder, pinned);
+        self.prefs.save(store);
+        self.reload(store);
+    }
 
     pub fn ui(&mut self, ctx: &egui::Context, store: &Store, blocked: bool) -> Go {
         let mut go = Go::Stay;
@@ -119,6 +140,7 @@ impl ProjectsScreen {
                 }
                 Action::ImportProject => go = Go::ImportProject,
                 Action::Shortcuts => go = Go::ShowShortcuts,
+                Action::CheckUpdates => crate::update::updater().check_now(),
                 Action::About => self.show_about = true,
                 _ => {}
             }
@@ -130,6 +152,13 @@ impl ProjectsScreen {
                     let n = self.projects.len();
                     ui.label(RichText::new(format!("{n} project{}  ·  {}", if n == 1 { "" } else { "s" }, store.root.display()))
                         .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    let removed = self.prefs.removed.iter().filter(|f| f.is_dir()).count();
+                    if removed > 0 && ui.link(RichText::new(format!("Show {removed} removed")).size(theme::SMALL_SIZE))
+                        .on_hover_text("Put the projects taken off this list back (their files were never touched)").clicked() {
+                        self.prefs.restore_all();
+                        self.prefs.save(store);
+                        self.reload(store);
+                    }
                 });
             });
         egui::CentralPanel::default()
@@ -239,7 +268,7 @@ impl ProjectsScreen {
     fn row(&mut self, ui: &mut egui::Ui, e: &Entry, n: usize, cols: &[f32; 5], now: SystemTime, store: &Store) -> Option<Go> {
         let mut go = None;
         let p = &e.summary;
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 2.0), Sense::click());
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CARD_ROW), Sense::click());
         let selected = self.selected.as_ref() == Some(&p.folder);
         let painter = ui.painter().clone();
         if selected { painter.rect_filled(rect, 0, theme::ACCENT_DIM); }
@@ -249,9 +278,12 @@ impl ProjectsScreen {
         let mut x = rect.min.x + 10.0;
         let text = |at: egui::Pos2, s: String, colour, align| { painter.text(at, align, s, egui::FontId::proportional(theme::TEXT_SIZE), colour); };
         let cy = rect.center().y;
-        painter.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, icons::FILM, egui::FontId::proportional(theme::ICON_SIZE), theme::ACCENT);
+        let card = egui::Rect::from_center_size(egui::pos2(x + CARD_SIZE.x / 2.0, cy), CARD_SIZE);
+        recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some());
+        let pinned = self.prefs.is_pinned(&p.folder);
+        let name_x = x + CARD_SIZE.x + 10.0;
         if renaming_this {
-            let field = egui::Rect::from_min_size(egui::pos2(x + 20.0, rect.min.y + 2.0), egui::vec2(cols[0] - 40.0, rect.height() - 4.0));
+            let field = egui::Rect::from_min_size(egui::pos2(name_x, cy - 11.0), egui::vec2(cols[0] - CARD_SIZE.x - 60.0, 22.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
             let (_, name) = self.renaming.as_mut().expect("checked");
             let edit = child.add(egui::TextEdit::singleline(name).desired_width(field.width()).hint_text("Project name"));
@@ -270,10 +302,21 @@ impl ProjectsScreen {
             }
         } else {
             let mut job = egui::text::LayoutJob::simple_singleline(p.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), egui::Color32::WHITE);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(cols[0] - 40.0);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(cols[0] - CARD_SIZE.x - 60.0);
             let galley = painter.layout_job(job);
-            painter.galley(egui::pos2(x + 20.0, cy - galley.size().y / 2.0), galley, egui::Color32::WHITE);
+            painter.galley(egui::pos2(name_x, cy - galley.size().y / 2.0), galley, egui::Color32::WHITE);
         }
+        // The pin: shown when pinned, or while the row is hovered.
+        let pin = egui::Rect::from_center_size(egui::pos2(x + cols[0] - 22.0, cy), egui::vec2(24.0, 24.0));
+        let pin_response = ui.interact(pin, ui.id().with(("pin", &p.folder)), Sense::click());
+        if pinned || r.hovered() || pin_response.hovered() {
+            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+            painter.text(pin.center(), egui::Align2::CENTER_CENTER, recent::PIN_ICON,
+                egui::FontId::proportional(theme::ICON_SIZE), colour);
+        }
+        let pin_label = if pinned { format!("Unpin {}", p.name) } else { format!("Pin {}", p.name) };
+        pin_response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, pinned, &pin_label));
+        if pin_response.on_hover_text(if pinned { "Unpin" } else { "Pin to the top" }).clicked() { self.pin(store, &p.folder, !pinned); }
         x += cols[0];
         let dim = theme::TEXT_DIM;
         match &p.problem {
@@ -315,7 +358,13 @@ impl ProjectsScreen {
                 }
             }
             if widgets::menu_item(ui, "Project settings…", "", ok) { self.open_settings(e); }
-            if cfg!(windows) && widgets::menu_item(ui, "Show in Explorer", "", true) { show_in_explorer(&p.folder); }
+            if widgets::menu_item(ui, if pinned { "Unpin" } else { "Pin to the top" }, "", true) { self.pin(store, &p.folder, !pinned); }
+            if cfg!(windows) && widgets::menu_item(ui, "Open containing folder", "", true) { recent::show_in_explorer(&p.folder); }
+            if widgets::menu_item(ui, "Remove from list", "", true) {
+                self.prefs.remove(&p.folder);
+                self.prefs.save(store);
+                self.reload(store);
+            }
             ui.separator();
             if widgets::menu_item(ui, "Delete…", "Delete", true) { self.deleting = Some(p.clone()); }
         });
@@ -454,12 +503,6 @@ fn bytes_text(bytes: u64) -> String {
     else if b < 1e9 { format!("{:.0} MB", b / 1e6) }
     else { format!("{:.1} GB", b / 1e9) }
 }
-
-#[cfg(windows)]
-fn show_in_explorer(folder: &std::path::Path) { let _ = std::process::Command::new("explorer").arg(folder).spawn(); }
-
-#[cfg(not(windows))]
-fn show_in_explorer(_: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {

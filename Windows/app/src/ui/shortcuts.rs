@@ -15,13 +15,14 @@ pub enum Action {
     // File
     NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
     // Edit
-    Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
+    Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect,
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
-    AddAudioTransition, AddTitle,
+    AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
+    DetectBeats, SplitAtScenes, RemoveSilences,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
+    MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -29,25 +30,32 @@ pub enum Action {
     ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
     // View
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
+    // Window
+    ToggleMixer, ToggleMulticamView,
     // Help
-    Shortcuts, About,
+    Shortcuts, CheckUpdates, About,
+    // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
+    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 63] = {
+    pub const ALL: [Action; 87] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
+         Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
-         AddAudioTransition, AddTitle,
+         AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
+         DetectBeats, SplitAtScenes, RemoveSilences,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit,
+         MarkIn, MarkOut, ClearInOut, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
-         Shortcuts, About]
+         ToggleMixer, ToggleMulticamView,
+         Shortcuts, CheckUpdates, About,
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -57,15 +65,20 @@ impl Action {
             NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
-            RippleDelete => "Ripple delete", Deselect => "Deselect all",
+            RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
             RippleTrimNext => "Ripple trim next edit to playhead", Speed => "Speed / duration…", DetachAudio => "Detach audio",
             Unlink => "Unlink", Duplicate => "Duplicate", AddTransition => "Apply video transition",
-            AddAudioTransition => "Apply audio transition", AddTitle => "Add title",
+            AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
+            Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
+            CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
+            RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline",
+            ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
             PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", ClearInOut => "Clear in and out",
             ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
+            RenderInToOut => "Render in to out", RenderAll => "Render all", DeleteRenderFiles => "Delete render files",
             PlayPause => "Play / stop", ShuttleBack => "Shuttle left", Stop => "Shuttle stop", ShuttleForward => "Shuttle right",
             FrameBack => "Step back one frame", FrameForward => "Step forward one frame", FiveFramesBack => "Step back five frames",
             FiveFramesForward => "Step forward five frames", GoToStart => "Go to start", GoToEnd => "Go to end",
@@ -73,7 +86,10 @@ impl Action {
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
             ToggleProjectPanel => "Project and Effects panel", ToggleControlsPanel => "Effect Controls panel",
             TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset layout", FullScreen => "Full screen",
-            Shortcuts => "Keyboard shortcuts…", About => "About Destinova Studio",
+            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
+            AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
+            ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
+            ShowCaptions => "Captions panel", ShowProxies => "Proxies panel",
         }
     }
 
@@ -82,16 +98,22 @@ impl Action {
         use Action::*;
         match self {
             NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit => "File",
-            Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | Deselect => "Edit",
+            Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
-            | AddTransition | AddAudioTransition | AddTitle => "Clip",
+            | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
+            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit => "Sequence",
+            | MarkOut | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
+            | DeleteRenderFiles => "Sequence",
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
-            Shortcuts | About => "Help",
+            ToggleMixer | ToggleMulticamView => "Window",
+            Shortcuts | CheckUpdates | About => "Help",
+            ImportSubtitles | ExportSubtitles => "File",
+            AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
+            ShowCaptions | ShowProxies => "View",
         }
     }
 
@@ -192,6 +214,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Delete, NONE, Key::Backspace),
     k(Action::RippleDelete, SHIFT, Key::Delete),
     k(Action::RippleDelete, SHIFT, Key::Backspace),
+    k(Action::SelectAll, CTRL, Key::A),
     k(Action::Deselect, CTRL_SHIFT, Key::A),
     k(Action::Split, CTRL, Key::K),
     k(Action::SplitAll, CTRL_SHIFT, Key::K),
@@ -231,6 +254,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToolSlip, NONE, Key::Y),
     k(Action::ToolSlide, NONE, Key::U),
     k(Action::FullScreen, NONE, Key::F11),
+    k(Action::ToggleMixer, SHIFT, Key::Num6),
     k(Action::Shortcuts, CTRL_ALT, Key::K),
 ];
 

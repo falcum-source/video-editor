@@ -1,0 +1,38 @@
+name: Start Codemagic TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full main commit to verify before spending Mac minutes
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: start-codemagic-testflight
+  cancel-in-progress: false
+jobs:
+  start:
+    if: github.ref == 'refs/heads/main' && inputs.revision == github.sha && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Request one signed iOS build
+        env:
+          CM_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+          app = '6b215c4d350e9eb0fab9906d'
+          body = json.dumps(dict(appId=app, workflowId='testflight', branch='main')).encode()
+          request = urllib.request.Request('https://api.codemagic.io/builds', data=body)
+          request.add_header('Content-Type', 'application/json')
+          request.add_unredirected_header('x-auth-token', os.environ.pop('CM_TOKEN'))
+          try:
+              with urllib.request.urlopen(request, timeout=40) as response:
+                  build = json.load(response)['buildId']
+              if not re.fullmatch('[a-f0-9]{24}', build):
+                  raise ValueError()
+              print(f'https://codemagic.io/app/{app}/build/{build}')
+          except Exception:
+              sys.exit('Could not confirm submission. Check Codemagic before retrying.')
+          PY

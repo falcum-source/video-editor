@@ -17,6 +17,13 @@ pub mod audio_fx;
 mod maths;
 #[allow(dead_code)]
 pub mod mix;
+// The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "windows/pixels.rs"]
+mod pixels;
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "windows/scheduler.rs"]
+mod scheduler;
 #[allow(dead_code)]
 pub mod recording;
 #[allow(dead_code)]
@@ -25,6 +32,12 @@ pub mod waveform;
 mod windows_impl;
 #[cfg(windows)]
 use windows_impl as imp;
+/// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
+#[cfg(windows)]
+pub(crate) use windows_impl::CardShare;
+/// The part of a decoded picture to show (for `CardShare::share`).
+#[cfg(windows)]
+pub(crate) use maths::Crop;
 #[cfg(not(windows))]
 #[allow(dead_code)]
 mod stand_in;
@@ -47,14 +60,29 @@ pub struct Probe {
 /// Reads what a file is. Slow (it opens the file): call it on a background thread.
 pub fn probe(path: &Path) -> Result<Probe, String> { imp::probe(path) }
 
-/// A decoded picture: RGBA, 8 bits each, rows top to bottom, no padding.
+/// A decoded picture: RGBA, 8 bits each, rows top to bottom, no padding; or, when the frame server was asked to
+/// keep pictures on the graphics card (`FrameServer::send_to_card`), the card's own NV12 picture in `card` and no
+/// bytes in `rgba`.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The picture on the graphics card, nothing copied to the processor (zero-copy decoding).
+    pub card: Option<CardFrame>,
     /// The media time this picture shows.
     pub time: Time,
+}
+
+/// A decoded picture left on the graphics card: an NV12 texture (BT.709, video range) of `Frame`'s size, on the
+/// device given to `FrameServer::send_to_card`. Draw it with render::gpu's `LayerSource::Nv12Texture`. The
+/// decoder reuses the texture once every copy of this is dropped.
+#[derive(Clone, Debug)]
+pub struct CardFrame {
+    pub texture: wgpu::Texture,
+    /// Held while the picture is in use; the decoder's pool watches it.
+    #[allow(dead_code)] // held, never read
+    pub keep: Arc<()>,
 }
 
 /// Decodes pictures from video and picture files on background threads and keeps recent ones.
@@ -71,6 +99,14 @@ impl FrameServer {
         self.inner.frame(path, t, playing, max_width)
     }
 
+    /// From now on, video decoded on the graphics chip stays there: pictures come as `Frame::card` textures on
+    /// `device`, which must be a Direct3D 12 device on the same graphics chip with `Features::TEXTURE_FORMAT_NV12`
+    /// (otherwise, and elsewhere than Windows, nothing changes and this is false). Only for a caller that draws
+    /// every picture with the GPU renderer: such frames have no bytes. Files opened before keep their decoders
+    /// until they are next opened. `None` goes back to pictures in memory.
+    #[allow(dead_code)] // for the Program monitor's GPU path
+    pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool { self.inner.send_to_card(device) }
+
     /// A small picture for the timeline (about `width` pixels wide). Lower priority than `frame`.
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.inner.thumbnail(path, t, width) }
 
@@ -80,7 +116,43 @@ impl FrameServer {
     /// Called from the decoding threads whenever an asked-for picture or thumbnail arrives, so the app can sleep
     /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
+
+    /// Gets the picture of `path` at media time `t` decoded before it is needed: call it while playing for the
+    /// next clip (from about a second before the cut), so the cut doesn't stutter. Runs on a thread of its own, so
+    /// it never slows the clip playing now, even when both are parts of the same file. Does nothing when playback
+    /// will reach that picture anyway, or elsewhere than Windows.
+    #[allow(dead_code)]
+    pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {
+        #[cfg(windows)]
+        self.inner.prefetch(path, t, max_width);
+        #[cfg(not(windows))]
+        let _ = (path, t, max_width);
+    }
 }
+
+/// How the picture decoding is keeping up, for the preview-quality readout. Counters run from the app's start;
+/// the rates cover about the last half second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MediaStats {
+    /// Pictures the decoders turned out per second (including ones passed over on the way to an asked time).
+    pub decode_fps: f64,
+    /// Pictures made ready for the screen per second.
+    pub ready_fps: f64,
+    pub frames_decoded: u64,
+    /// Pictures asked for while playing that weren't decoded in time (each counted once).
+    pub frames_dropped: u64,
+    /// Jumps to a key frame (scrubbing, or the playhead moving).
+    pub seeks: u64,
+    /// Pictures decoded ahead of the playhead, ready to show (the file playing last).
+    pub buffered: usize,
+    /// Decoders open now on the graphics chip, and on the processor (no hardware decoder for that file's format).
+    pub gpu_decoders: usize,
+    pub cpu_decoders: usize,
+}
+
+/// How the picture decoding is keeping up (see `MediaStats`). Cheap: call it every frame if needed.
+#[allow(dead_code)]
+pub fn stats() -> MediaStats { scheduler::Stats::global().snapshot() }
 
 /// One clip's sound in the mix.
 #[derive(Clone, Debug, PartialEq)]

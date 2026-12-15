@@ -1,12 +1,13 @@
 //! Paste Attributes and Remove Attributes, as in Core/Sources/EditorCore/Attributes.swift (Premiere's ⌥⌘V): some of
 //! one clip's settings onto other clips, or back to their defaults. Keyframes keep their place in the clip (a keyframe
 //! one second into the copied clip is one second into each clip it goes on), whatever part of its media each plays.
-//! The looks (effects, masks, colour, titles) are kept as the iPad writes them, so this works on their JSON.
+//! Clips keep their effects, masks, colour and keyframes as the iPad writes them, so those are moved as JSON.
 
 use crate::clipboard::ClipClipboard;
 use crate::edits::{EditError, EditResult};
 use crate::model::*;
 use crate::time::Time;
+use crate::title::TitleContent;
 use serde_json::{json, Value};
 
 /// The kinds of clip settings Paste Attributes and Remove Attributes work on (a set of bits, as the iPad's).
@@ -86,14 +87,6 @@ fn color_is_identity(color: &Value) -> bool {
             .all(|(k, v)| color.get(*k).and_then(|x| x.as_f64()) == Some(*v))
 }
 
-/// A title with another's look and its own words (`TitleContent.withLook(of:)`).
-fn with_look(title: &Value, look: &Value) -> Value {
-    let mut out = look.clone();
-    out["text"] = title.get("text").cloned().unwrap_or(json!(""));
-    match title.get("words") { Some(w) => out["words"] = w.clone(), None => { if let Some(o) = out.as_object_mut() { o.remove("words"); } } }
-    out
-}
-
 /// Keyframes of one clip (in its media's time) moved onto another so each stays as far into the clip as it was;
 /// sorted, with no time twice (the later one wins).
 fn retimed(keys: &Value, source: &Clip, target: &Clip) -> Value {
@@ -164,9 +157,8 @@ impl Project {
         if sound.volume != 1.0 || has_keys(&sound.keyframes, "volume") { out.insert(ClipAttributes::VOLUME); }
         if !sound.audio_effects.is_empty() { out.insert(ClipAttributes::AUDIO_EFFECTS); }
         if !clip.masks.is_empty() { out.insert(ClipAttributes::MASKS); }
-        if let Some(title) = &clip.title {
-            let text = title.get("text").and_then(|t| t.as_str()).unwrap_or("");
-            if with_look(title, &crate::title::default_title(text)) != *title { out.insert(ClipAttributes::TITLE_STYLE); }
+        if let Some(title) = clip.title_content() {
+            if title.with_look_of(&TitleContent::new(&title.text)) != title { out.insert(ClipAttributes::TITLE_STYLE); }
         }
         if clip.fade_in > Time::ZERO || clip.fade_out > Time::ZERO { out.insert(ClipAttributes::FADES); }
         out
@@ -277,12 +269,9 @@ impl Project {
         }
         if wanted.contains(ClipAttributes::AUDIO_EFFECTS) { clip.audio_effects = moved_effects(&sound.audio_effects, sound, &timing); }
         if wanted.contains(ClipAttributes::TITLE_STYLE) {
-            if let Some(title) = &clip.title {
-                let text = title.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                let look = source.title.clone().unwrap_or_else(|| crate::title::default_title(&text));
-                // The iPad also keeps the look's values in range here (TitleContent.clamped); titles made there
-                // always are.
-                clip.title = Some(with_look(title, &look));
+            if let Some(title) = clip.title_content() {
+                let look = source.title_content().unwrap_or_else(|| TitleContent::new(&title.text));
+                clip.title = Some(title.with_look_of(&look).clamped().to_value());
             }
         }
         if wanted.contains(ClipAttributes::FADES) {

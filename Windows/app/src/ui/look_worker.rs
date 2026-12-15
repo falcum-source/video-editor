@@ -70,7 +70,8 @@ impl LookWorker {
     /// frame size; `original`: the file's width at one pixel per project pixel, in frame widths.
     pub fn look_of(&mut self, clip: &Clip, frame: &Arc<Frame>, time: Time, size: (u32, u32), original: f64,
                    media_folder: &std::path::Path) -> Looked {
-        if render::changes_nothing(&ClipLook::read(clip)) { return Looked::Plain; }
+        // A picture left on the graphics card has no bytes to draw on here (the card renderer draws those).
+        if render::changes_nothing(&ClipLook::read(clip)) || frame.card.is_some() { return Looked::Plain; }
         let key = Key { picture: Arc::as_ptr(frame) as usize, look: look_hash(clip), source: clip.source_time(time) };
         if let Some(found) = self.done.lock().pictures.get(&key) { return Looked::Ready(found.clone()); }
         if self.asked != Some(key) {
@@ -111,7 +112,7 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let mut rgba = job.frame.rgba.clone();
         let (w, h) = (job.frame.width, job.frame.height);
         let drawn = render::process_rgba(&mut rgba, w, h, &job.clip, job.time, job.size, job.original, library);
-        let picture = if drawn { Arc::new(Frame { width: w, height: h, rgba, time: job.frame.time }) } else { job.frame.clone() };
+        let picture = if drawn { Arc::new(Frame { width: w, height: h, rgba, card: None, time: job.frame.time }) } else { job.frame.clone() };
         {
             let mut d = done.lock();
             d.pictures.insert(job.key, picture);
@@ -134,7 +135,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut worker = LookWorker::new(Arc::new(move || { let _ = tx.send(()); }));
         let mut clip = Clip::new(Default::default(), Time::ZERO, Time::seconds(1.0));
-        let frame = Arc::new(Frame { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 255], time: Time::ZERO });
+        let frame = Arc::new(Frame { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 255], card: None, time: Time::ZERO });
         let folder = std::env::temp_dir();
         assert!(matches!(worker.look_of(&clip, &frame, Time::ZERO, (1920, 1080), 0.0, &folder), Looked::Plain));
         clip.effects.push(json!({"kind": "invert", "parameters": {"amount": {"value": 1, "keyframes": []}}}));

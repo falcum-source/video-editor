@@ -1,41 +1,95 @@
+import Combine
 import EditorCore
 import SwiftUI
 import UIKit
 
 struct MotionPreviewLink: View {
     let model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let player: PlayerEngine
     let clip: Clip
+    @State private var outside: Bool?
 
     var body: some View {
-        if !clip.range.contains(player.time) {
+        let range = clip.range
+        ZStack { link }
+        .onReceive(player.clock.$time.map { !range.contains($0) }.removeDuplicates()) { value in
+            if outside != value { outside = value }
+        }
+    }
+
+    @ViewBuilder private var link: some View {
+        if outside ?? !clip.range.contains(player.clock.time) {
             Button {
                 player.pause()
                 model.editorSeek(clip.start)
             } label: {
                 Text("Show clip in preview").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(StudioButton())
         }
     }
 }
 
 struct MotionOverlay: View {
+    let model: EditorModel
+    let player: PlayerEngine
+
+    var body: some View {
+        PausedClipOverlay(model: model, player: player) { clip, item, time in
+            MotionSurface(model: model, clip: clip, media: item, time: time)
+                .id(clip.id)
+                .clipped()
+        }
+    }
+}
+
+// Neither the clock nor the selection needs an observer while handles are hidden.
+struct PausedClipOverlay<Content: View>: View {
+    let model: EditorModel
+    let player: PlayerEngine
+    @ViewBuilder let overlay: (Clip, MediaItem, Time) -> Content
+    @State private var playing: Bool?
+
+    var body: some View {
+        ZStack {
+            if !(playing ?? player.isPlaying) {
+                SelectedPicture(model: model, clock: player.clock, overlay: overlay)
+            }
+        }
+        .onReceive(player.$isPlaying) { value in
+            if playing != value { playing = value }
+        }
+    }
+}
+
+private struct SelectedPicture<Content: View>: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let clock: PlayheadClock
+    let overlay: (Clip, MediaItem, Time) -> Content
 
     var body: some View {
         let project = model.project
-        let time = project.settings.frameRate.snap(player.time)
-        if !player.isPlaying, let clip = model.selectedClip, clip.range.contains(time),
-           let location = project.locate(clip.id), let media = project.mediaItem(clip.mediaID) {
+        if let id = model.selection, let location = project.locate(id) {
             let track = project.tracks[location.track]
-            if track.kind == .video && !track.locked && !track.hidden {
-                MotionSurface(model: model, clip: clip, media: media, time: time)
-                    .id(clip.id)
-                    .clipped()
+            let clip = track.clips[location.clip]
+            if track.kind == .video, !track.locked, !track.hidden, let item = project.mediaItem(clip.mediaID) {
+                PictureClock(clock: clock, clip: clip, item: item, rate: project.settings.frameRate, overlay: overlay)
             }
         }
+    }
+}
+
+// Scrubbing updates only this leaf. Finding the selected clip and media stays off the clock.
+private struct PictureClock<Content: View>: View {
+    @ObservedObject var clock: PlayheadClock
+    let clip: Clip
+    let item: MediaItem
+    let rate: FrameRate
+    let overlay: (Clip, MediaItem, Time) -> Content
+
+    var body: some View {
+        let time = rate.snap(clock.time)
+        if clip.range.contains(time) { overlay(clip, item, time) }
     }
 }
 

@@ -71,6 +71,115 @@ fn easing(rng: &mut Rng) -> Value {
     }
 }
 
+/// A number around a range of `low…high`, now and then past either end.
+fn around(rng: &mut Rng, low: f64, high: f64) -> f64 { low + (rng.unit() * 1.4 - 0.2) * (high - low) }
+
+fn rgba(rng: &mut Rng) -> Value {
+    json!({"red": around(rng, 0.0, 1.0), "green": around(rng, 0.0, 1.0), "blue": around(rng, 0.0, 1.0), "alpha": around(rng, 0.0, 1.0)})
+}
+
+/// A title's content with every field, numbers and colours now and then out of range.
+fn title_content(rng: &mut Rng) -> Value {
+    let texts = ["Hello", "Two\nlines", "", "\n\nThird line first", "A very long title that goes on well past forty characters", "Ünïcødé ✨"];
+    let mut t = json!({
+        "text": rng.pick(&texts), "fontName": rng.pick(&["Futura-Medium", "HelveticaNeue-Bold", "NoSuchFont"]),
+        "size": around(rng, 0.0, 0.5), "color": rgba(rng), "alignment": rng.pick(&["leading", "center", "trailing"]),
+        "background": rgba(rng),
+    });
+    if rng.chance(70) {
+        t["backgroundStyle"] = json!(rng.pick(&["none", "box", "pill"]));
+        t["outlineWidth"] = json!(around(rng, 0.0, 0.5));
+        t["shadowRadius"] = json!(around(rng, 0.0, 2.0));
+        t["shadowOffsetX"] = json!(around(rng, -1.0, 1.0));
+        t["shadowOffsetY"] = json!(around(rng, -1.0, 1.0));
+        t["uppercase"] = json!(rng.chance(30));
+        t["animation"] = json!({
+            "inStyle": rng.pick(&["none", "fade", "pop", "scaleUp", "slideUp", "bounce", "typewriter", "wordPop", "karaoke", "punch"]),
+            "outStyle": rng.pick(&["none", "fade", "pop", "slideDown"]),
+            "inDuration": rng.offset(14), "outDuration": rng.offset(14),
+        });
+        let words: Vec<Value> = (0..rng.below(4)).map(|_| json!({"text": "w", "start": rng.offset(3), "duration": rng.offset(2),
+                                                                  "emphasis": rng.chance(30)})).collect();
+        t["words"] = json!(words);
+    }
+    for key in ["outline", "shadow", "highlight", "highlightBackground", "emphasisColor"] {
+        if rng.chance(30) { t[key] = rgba(rng); }
+    }
+    t
+}
+
+fn curve_points(rng: &mut Rng, y_high: f64) -> Value {
+    let points: Vec<Value> = (0..rng.below(20)).map(|_| {
+        let x = match rng.below(6) { 0 => 1.0, 1 => 0.0, 2 => 0.5, _ => around(rng, 0.0, 1.0) };
+        json!({"x": x, "y": around(rng, 0.0, y_high)})
+    }).collect();
+    json!({"points": points})
+}
+
+fn wheel(rng: &mut Rng) -> Value {
+    json!({"red": around(rng, -1.0, 1.0), "green": around(rng, -1.0, 1.0), "blue": around(rng, -1.0, 1.0), "luma": around(rng, -1.0, 1.0)})
+}
+
+fn lab_stats(rng: &mut Rng) -> Value {
+    json!({"mean": [rng.unit() * 100.0, rng.unit() * 50.0 - 25.0, rng.unit() * 50.0 - 25.0],
+           "deviation": [rng.unit() * 30.0, rng.unit() * 20.0, rng.unit() * 20.0]})
+}
+
+fn color_match(rng: &mut Rng) -> Value {
+    json!({"source": lab_stats(rng), "target": lab_stats(rng), "strength": around(rng, 0.0, 1.0), "matchesLightness": rng.chance(50)})
+}
+
+/// A grade with any of its parts, values now and then out of range.
+fn grade(rng: &mut Rng) -> Value {
+    let mut g = json!({});
+    if rng.chance(60) {
+        let mut curves = json!({});
+        for key in ["luma", "red", "green", "blue"] { if rng.chance(50) { curves[key] = curve_points(rng, 1.0); } }
+        if rng.chance(50) { curves["hueVsSaturation"] = curve_points(rng, 2.0); }
+        g["curves"] = curves;
+    }
+    for key in ["lift", "gamma", "gain"] { if rng.chance(50) { g[key] = wheel(rng); } }
+    if rng.chance(40) {
+        let mut s = json!({});
+        for (key, low, high) in [("hue", -400.0, 800.0), ("hueRange", 0.0, 180.0), ("hueSoftness", 0.0, 180.0),
+                                 ("saturationLow", 0.0, 1.0), ("saturationHigh", 0.0, 1.0), ("saturationSoftness", 0.0, 1.0),
+                                 ("lumaLow", 0.0, 1.0), ("lumaHigh", 0.0, 1.0), ("lumaSoftness", 0.0, 1.0),
+                                 ("hueShift", -180.0, 180.0), ("saturation", 0.0, 2.0), ("brightness", -1.0, 1.0)] {
+            if rng.chance(50) { s[key] = json!(around(rng, low, high)); }
+        }
+        if rng.chance(30) { s["invert"] = json!(true); }
+        if rng.chance(20) { s["showMask"] = json!(true); }
+        g["secondary"] = s;
+    }
+    if rng.chance(25) { g["match"] = color_match(rng); }
+    g
+}
+
+fn lut(rng: &mut Rng) -> Value {
+    let mut l = json!({"id": rng.pick(&["builtin.tealOrange", "builtin.mono", "", "8A3C2F1E-0000-4000-8000-000000000001"]),
+                       "name": "Look", "intensity": around(rng, 0.0, 1.0)});
+    if rng.chance(30) {
+        let keys: Vec<Value> = (0..rng.below(4)).map(|_| json!({"time": rng.time(1) * 3, "value": around(rng, 0.0, 1.0),
+                                                                 "easing": easing(rng)})).collect();
+        l["intensityKeyframes"] = json!(keys);
+    }
+    l
+}
+
+/// A whole mask, as `updateMask` sends it: numbers now and then out of range.
+fn mask(rng: &mut Rng) -> Value {
+    let mut m = json!({"id": "00000000-0000-0000-0000-000000000000", "shape": rng.pick(&["rectangle", "ellipse"]),
+                       "inverted": rng.chance(40), "mode": rng.pick(&["cut", "blur", "pixelate"]), "amount": around(rng, 1.0, 200.0)});
+    for (key, low, high) in [("centerX", -2.0, 2.0), ("centerY", -2.0, 2.0), ("width", 0.0, 4.0), ("height", 0.0, 4.0),
+                             ("rotation", -400.0, 400.0), ("feather", 0.0, 500.0), ("roundness", 0.0, 1.0), ("opacity", 0.0, 1.0)] {
+        if rng.chance(70) { m[key] = json!({"value": around(rng, low, high), "keyframes": []}); }
+    }
+    m
+}
+
+const MASK_PARAMETERS: [&str; 8] = ["centerX", "centerY", "width", "height", "rotation", "feather", "roundness", "opacity"];
+const CLIP_PROPERTIES: [&str; 6] = ["opacity", "volume", "scale", "x", "y", "rotation"];
+
 /// Random speed ramp keys at clip times (some before the clip or past its end, some too close to count apart).
 fn speed_keys(rng: &mut Rng) -> Value {
     let s = Time::PER_SECOND;
@@ -96,6 +205,11 @@ enum Target {
     Bin(usize), SmartBin(usize), Subclip(usize), Item(usize), Items(u32),
     /// Graphic clips, and the first shape of one.
     Graphic(usize), ShapeOf(usize),
+    /// Title clips only; clips with a creative look only.
+    Title(usize), WithLook(usize),
+    /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
+    /// mask (with its clip).
+    Effect(usize, usize), Mask(usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -144,6 +258,15 @@ fn resolve(project: &Project, target: Target) -> Value {
             if matches!(target, Target::Graphic(_)) { clip.map(|c| c.id) }
             else { clip.and_then(|c| c.graphic.as_ref()?.shapes.first().map(|s| s.id)) }
         }
+        Target::Title(i) => {
+            let titles: Vec<&&Clip> = clips.iter().filter(|c| c.title.is_some()).collect();
+            titles.get(i % titles.len().max(1)).map(|c| c.id)
+        }
+        Target::WithLook(i) => {
+            let looks: Vec<&&Clip> = clips.iter().filter(|c| c.color_adjustment().lut.is_some()).collect();
+            looks.get(i % looks.len().max(1)).map(|c| c.id)
+        }
+        Target::Effect(..) | Target::Mask(_) => unreachable!("set by concrete"),
         Target::Clips(bits) => {
             return json!(clips.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, c)| c.id).collect::<Vec<_>>());
         }
@@ -222,7 +345,12 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
         };
     }
-    match rng.below(80) {
+    // Where on its clip a keyframe edit goes: a share of the clip's length ("at", turned into a time by `concrete`),
+    // now and then just past either end; else anywhere on the timeline.
+    let at = |rng: &mut Rng, request: &mut Value| {
+        if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
+    };
+    match rng.below(94) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -393,12 +521,117 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             }
         }
         47 => (json!({"op": "changeClipGain", "decibels": rng.unit() * 40.0 - 20.0}), vec![("clipID", clip)]),
-        50..=79 => random_newer_request(rng),
+        // Effects.
+        48 | 49 => {
+            let kinds: Vec<&str> = editor_core::effects::EFFECTS.iter().map(|k| k.raw).chain(["sparkle", "unsupported"]).collect();
+            (json!({"op": "addEffect", "effectKind": rng.pick(&kinds)}), vec![("clipID", clip)])
+        }
+        50 => {
+            let effect = vec![("effect", Target::Effect(rng.below(20), rng.below(8)))];
+            match rng.below(3) {
+                0 => (json!({"op": "removeEffect"}), effect),
+                1 => (json!({"op": "moveEffect", "index": rng.below(6) as i64 - 1}), effect),
+                _ => (json!({"op": "setEffectEnabled", "enabled": rng.chance(50)}), effect),
+            }
+        }
+        51 | 52 => {
+            let mut request = json!({"op": "setEffectParameter", "value": match rng.below(3) { 0 => rng.unit(), 1 => rng.unit() * 100.0, _ => around(rng, -500.0, 1500.0) }});
+            if rng.chance(70) { at(rng, &mut request); }
+            if rng.chance(5) { request["key"] = json!("nothing"); }
+            (request, vec![("effect", Target::Effect(rng.below(20), rng.below(8)))])
+        }
+        53 => {
+            let mut request = match rng.below(3) {
+                0 => json!({"op": "setEffectKeyframing", "on": rng.chance(65)}),
+                1 => json!({"op": "setEffectKeyframeEasing", "easing": easing(rng)}),
+                _ => json!({"op": "removeEffectKeyframe"}),
+            };
+            at(rng, &mut request);
+            (request, vec![("effect", Target::Effect(rng.below(20), rng.below(8)))])
+        }
+        // A clip's own keyframes.
+        54 | 55 => {
+            let property = if rng.chance(3) { "loudness" } else { rng.pick(&CLIP_PROPERTIES) };
+            let mut request = match rng.below(6) {
+                0 | 1 | 2 => {
+                    let mut r = json!({"op": "setKeyframe", "property": property, "value": around(rng, -2.0, 4.0)});
+                    if rng.chance(60) { r["easing"] = easing(rng); }
+                    r
+                }
+                3 => json!({"op": "setKeyframeEasing", "property": property, "easing": easing(rng)}),
+                4 => json!({"op": "removeKeyframe", "property": property}),
+                _ => json!({"op": "clearKeyframes", "property": property}),
+            };
+            if request["op"] != "clearKeyframes" { at(rng, &mut request); }
+            (request, vec![("clipID", clip)])
+        }
+        // Blend modes and masks.
+        56 => if rng.chance(40) {
+            let modes = ["normal", "multiply", "screen", "overlay", "softLight", "difference", "luminosity"];
+            (json!({"op": "setBlendMode", "blendMode": rng.pick(&modes)}), vec![("clipID", clip)])
+        } else {
+            (json!({"op": "addMask", "shape": rng.pick(&["rectangle", "ellipse"])}), vec![("clipID", clip)])
+        },
+        57 | 58 => {
+            let parameter = if rng.chance(3) { "radius" } else { rng.pick(&MASK_PARAMETERS) };
+            let mut request = match rng.below(8) {
+                0 => json!({"op": "removeMask"}),
+                1 => json!({"op": "updateMask", "mask": mask(rng)}),
+                2 | 3 => json!({"op": "setMaskParameter", "parameter": parameter, "value": around(rng, -3.0, 5.0)}),
+                4 | 5 => {
+                    let mut r = json!({"op": "setMaskKeyframe", "parameter": parameter, "value": around(rng, -3.0, 5.0)});
+                    if rng.chance(50) { r["easing"] = easing(rng); }
+                    r
+                }
+                6 => json!({"op": "setMaskKeyframeEasing", "parameter": parameter, "easing": easing(rng)}),
+                _ => json!({"op": if rng.chance(50) { "removeMaskKeyframe" } else { "clearMaskKeyframes" }, "parameter": parameter}),
+            };
+            let op = request["op"].as_str().unwrap().to_string();
+            if op == "setMaskParameter" { if rng.chance(70) { at(rng, &mut request); } }
+            else if op != "removeMask" && op != "updateMask" && op != "clearMaskKeyframes" { at(rng, &mut request); }
+            (request, vec![("mask", Target::Mask(rng.below(20)))])
+        }
+        // Titles.
+        59 => if rng.chance(45) {
+            let mut request = json!({"op": "insertTitle", "time": rng.time(30), "mode": modes[rng.below(3)]});
+            if rng.chance(70) { request["title"] = title_content(rng); }
+            if rng.chance(60) { request["duration"] = json!(rng.time(8)); }
+            (request, vec![("trackID", Target::Track(rng.below(8)))])
+        } else {
+            let target = if rng.chance(85) { Target::Title(rng.below(6)) } else { clip };
+            (json!({"op": "setTitle", "title": title_content(rng)}), vec![("clipID", target)])
+        },
+        // Colour.
+        60 => {
+            let mut request = match rng.below(6) {
+                0 | 1 => json!({"op": "setLUT", "lut": if rng.chance(80) { lut(rng) } else { Value::Null }}),
+                2 => json!({"op": "setLUTIntensity", "value": around(rng, 0.0, 1.0)}),
+                3 => json!({"op": "setLUTIntensityKeyframing", "on": rng.chance(65)}),
+                4 => json!({"op": "setLUTIntensityKeyframeEasing", "easing": easing(rng)}),
+                _ => json!({"op": "removeLUTIntensityKeyframe"}),
+            };
+            let op = request["op"].as_str().unwrap().to_string();
+            if op != "setLUT" && (op != "setLUTIntensity" || rng.chance(70)) { at(rng, &mut request); }
+            let target = if op != "setLUT" && rng.chance(80) { Target::WithLook(rng.below(6)) } else { clip };
+            (request, vec![("clipID", target)])
+        }
+        61 => if rng.chance(70) {
+            (json!({"op": "setGrade", "grade": grade(rng)}), vec![("clipID", clip)])
+        } else {
+            (json!({"op": "setColorMatch", "colorMatch": if rng.chance(75) { color_match(rng) } else { Value::Null }}), vec![("clipID", clip)])
+        },
+        64..=93 => random_newer_request(rng),
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
-            (json!({"op": "setClip", "name": "Adjust", "volume": rng.unit() * 5.0, "opacity": rng.unit() * 1.2,
-                    "fadeIn": rng.time(4), "fadeOut": (rng.unit() * 4.0 * s as f64) as i64, "x": rng.unit() - 0.5}),
-             vec![("clip", clip)])
+            // Now and then its colour too (values out of range on purpose), and new words for a title.
+            let mut request = json!({"op": "setClip", "name": "Adjust", "volume": rng.unit() * 5.0, "opacity": rng.unit() * 1.2,
+                    "fadeIn": rng.time(4), "fadeOut": (rng.unit() * 4.0 * s as f64) as i64, "x": rng.unit() - 0.5});
+            if rng.chance(40) {
+                request["color"] = json!({"exposure": around(rng, -3.0, 3.0), "contrast": around(rng, 0.0, 2.0),
+                    "saturation": around(rng, 0.0, 2.0), "temperature": around(rng, -1.0, 1.0), "tint": around(rng, -1.0, 1.0)});
+            }
+            if rng.chance(20) { request["title"] = title_content(rng); }
+            (request, vec![("clip", clip)])
         }
     }
 }
@@ -466,7 +699,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(35) {
+    match rng.below(34) {
         // Replace with clip.
         30 => {
             let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
@@ -479,17 +712,6 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip), ("mediaID", Target::Media(rng.below(6)))])
         }
         31 => (json!({"op": "replaceMediaEverywhere"}), vec![("mediaIDs", Target::Medias(1 << rng.below(5) | 1 << rng.below(5)))]),
-        // Graphic templates.
-        34 => {
-            let mut request = json!({"op": "addTemplate", "time": rng.time(30), "nest": rng.chance(30),
-                "template": rng.pick(&["lowerThird", "subscribeButton", "progressBar", "countdown", "killFeed", "facecamFrame"])});
-            if rng.chance(40) { request["duration"] = json!(rng.time(8)); }
-            if rng.chance(40) {
-                request["options"] = json!({"text": rng.pick(&["", "Ann", "Two\nlines"]), "detail": rng.pick(&["", "Host"]),
-                                            "accent": colour(rng), "fontName": "Futura"});
-            }
-            (request, vec![])
-        }
         // Paste and remove attributes.
         32 | 33 => {
             let attributes = if rng.chance(30) { 1023 } else { rng.below(1024) as i64 };
@@ -607,7 +829,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
         // Graphics.
         26 => {
             let mut request = json!({"op": "insertGraphic", "time": rng.time(30), "mode": rng.pick(&modes),
-                                     "shape": rng.pick(&["rectangle", "roundedRectangle", "ellipse", "line", "arrow", "polygon", "star"])});
+                                     "shapeKind": rng.pick(&["rectangle", "roundedRectangle", "ellipse", "line", "arrow", "polygon", "star"])});
             if rng.chance(50) { request["duration"] = json!(rng.time(8)); }
             if rng.chance(30) { request["graphic"] = graphic(rng); }
             (request, vec![("trackID", Target::Track(rng.below(8)))])
@@ -625,7 +847,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
                 2 => json!({"op": "setShapeKeyframing", "on": rng.chance(60)}),
                 _ => json!({"op": rng.pick(&["setShapeKeyframeEasing", "removeShapeKeyframe"]), "easing": easing(rng)}),
             };
-            request["parameter"] = json!(parameter);
+            request["shapeParameter"] = json!(parameter);
             if rng.chance(90) { request["time"] = json!(rng.time(30)); }
             (request, targets)
         }
@@ -644,13 +866,54 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             let mut c = serde_json::to_value(c).unwrap();
             for k in ["volume", "opacity", "fadeIn", "fadeOut"] { c[k] = template[k].clone(); }
             c["transform"]["x"] = template["x"].clone();
+            if let Some(color) = template.get("color").and_then(|v| v.as_object()) {
+                for (k, v) in color { c["color"][k] = v.clone(); }
+            }
+            if let Some(title) = template.get("title") { c["title"] = title.clone(); }
             request = json!({"op": "setClip", "name": "Adjust", "clip": c});
+        } else if key == "effect" {
+            // The i-th effect on any clip, with its clip and the k-th setting of its kind.
+            let Target::Effect(i, k) = target else { unreachable!() };
+            let effects: Vec<(&Clip, Effect)> = project.tracks.iter().flat_map(|t| &t.clips)
+                .flat_map(|c| c.effect_list().into_iter().flatten().map(move |e| (c, e))).collect();
+            match effects.get(i % effects.len().max(1)) {
+                Some((c, e)) => {
+                    request["clipID"] = json!(c.id);
+                    request["effectID"] = json!(e.id);
+                    let params = e.info().map(|k| k.params).unwrap_or(&[]);
+                    if request.get("key").is_none() {
+                        request["key"] = json!(params.get(k % params.len().max(1)).map_or("radius", |p| p.key));
+                    }
+                }
+                None => {
+                    request["clipID"] = resolve(project, Target::Clip(i));
+                    request["effectID"] = json!("00000000-0000-0000-0000-000000000000");
+                    request["key"] = json!("radius");
+                }
+            }
+        } else if key == "mask" {
+            let Target::Mask(i) = target else { unreachable!() };
+            let masks: Vec<(&Clip, Mask)> = project.tracks.iter().flat_map(|t| &t.clips)
+                .flat_map(|c| c.mask_list().into_iter().flatten().map(move |m| (c, m))).collect();
+            match masks.get(i % masks.len().max(1)) {
+                Some((c, m)) => { request["clipID"] = json!(c.id); request["maskID"] = json!(m.id); }
+                None => {
+                    request["clipID"] = resolve(project, Target::Clip(i));
+                    request["maskID"] = json!("00000000-0000-0000-0000-000000000000");
+                }
+            }
         } else if (key == "itemIDs" && !matches!(target, Target::Items(_)))
             || (key == "trackIDs" && !matches!(target, Target::Clips(_) | Target::Medias(_))) {
             request[key] = json!([resolve(project, target)]);
         } else {
             request[key] = resolve(project, target);
         }
+    }
+    // A share of the clip's length: the time on the timeline it falls at.
+    if let Some(share) = request.as_object_mut().and_then(|r| r.remove("at")) {
+        let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id));
+        let time = clip.map_or(0, |c| c.start.0 + (share.as_f64().unwrap() * c.duration.0 as f64) as i64);
+        request["time"] = json!(time);
     }
     request
 }
@@ -681,7 +944,17 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
         let on = |p: &Project, open: Option<Id>| open.and_then(|id| p.focused(id)).unwrap_or_else(|| p.clone());
         let mut log = vec![];
         for step in 0..80 {
-            let (template, targets) = random_request(&mut rng, dragging);
+            // The first steps now and then give the project a mask, a look, a title and an effect, so the edits of
+            // those meet one often enough.
+            let (template, targets) = match step {
+                0 if rng.chance(70) => (json!({"op": "addMask", "shape": "ellipse"}), vec![("clipID", Target::Clip(0))]),
+                1 if rng.chance(70) => (json!({"op": "setLUT", "lut": {"id": "builtin.mono", "name": "Mono", "intensity": 0.5}}),
+                                        vec![("clipID", Target::Clip(0))]),
+                2 if rng.chance(60) => (json!({"op": "insertTitle", "time": rng.time(20), "title": title_content(&mut rng)}),
+                                        vec![("trackID", Target::VideoTrack(0))]),
+                3 if rng.chance(60) => (json!({"op": "addEffect", "effectKind": "glow"}), vec![("clipID", Target::Clip(0))]),
+                _ => random_request(&mut rng, dragging),
+            };
             let rust_request = concrete(&template, &targets, &on(rust.project(), rust_open));
             let swift_request = concrete(&template, &targets, &on(&swift_project, swift_open));
             log.push(rust_request.to_string());

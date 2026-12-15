@@ -27,7 +27,8 @@ public struct EasingControlPoints: Hashable, Sendable {
     public var x1, y1, x2, y2: Double
     public var clamped: EasingControlPoints
 }
-public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing }
+public struct Keyframe: Hashable, Codable, Sendable { public var time: Time; public var value: Double; public var easing: Easing
+                                               public var temporal: KeyframeTemporal?; public var spatial: SpatialTangents? }   // see "Keyframe graph"
 /// A number that may change over a clip. With no keyframes it is `value`.
 public struct Animatable: Hashable, Codable, Sendable {
     public var value: Double
@@ -113,6 +114,130 @@ can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in
 `setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
 arguments as the Project edits).
 
+## Keyframe graph: temporal and spatial interpolation (Core: KeyframeGraph.swift, KeyframeGraphEdits.swift; engine: EditorModel+KeyframeGraph.swift)
+
+Premiere's Effect Controls graph (with After Effects' keyframe velocity) for every keyframed number of a clip.
+
+**Temporal interpolation.** Each keyframe can have `temporal: KeyframeTemporal?`: an incoming side (linear or
+Bézier) and an outgoing side (linear, Bézier or hold), a handle per side (`TemporalHandle`: `speed` = slope of the
+value graph in value units per second of SOURCE time, `influence` 0…1 = how far into the stretch on that side it
+reaches) and a `HandleMode` (`broken`, `continuous`: one speed through the keyframe, `auto`: worked out from the
+neighbours whenever they change: the slope between them, 0 at a peak or dip, limited so it never overshoots
+(Fritsch–Carlson), the straight slope at an end). A stretch is the cubic Bézier in (time, value) through both
+keyframes and the earlier one's out handle / the later one's in handle (a linear side's handle lies on the straight
+line at a third); it is solved for its parameter at a time (Newton, bisection fallback) and never runs back in time.
+A stretch follows the handles only when both keyframes have them, else the earlier keyframe's `easing` as before.
+
+Backward compatibility: keyframes from older files have no `temporal` and play exactly as before; the first graph
+edit of a number gives all its keyframes handles made from their easing (exactly the same curve, except a custom
+curve with x1 = 0 and y1 ≠ 0, which has no speed and is flattened). `easing` is kept up to date beside the handles
+(the closest 0 → 1 curve, y clamped to −1…2), so versions without handles still play something close; the old
+`setKeyframeEasing` edits still work and turn into handles. Saved: `"temporal": {"incoming","outgoing","mode",
+"inHandle":{"speed","influence"},"outHandle":…}` and `"spatial"` only when set; unknown kinds open as linear/broken/
+auto Bézier, out-of-range numbers are clamped.
+
+```swift
+public enum KeyframedProperty: Hashable, Sendable {
+    case clip(ClipProperty), effect(UUID, parameter: String), audioEffect(UUID, parameter: String)
+    case mask(UUID, MaskParameter), shape(UUID, GraphicParameter), lutIntensity
+}
+public enum KeyframeInterpolation: String, CaseIterable { case linear, bezier, autoBezier, continuousBezier, hold, easeIn, easeOut, easyEase; var title: String }
+public enum TemporalSide { case linear, bezier, hold }      public enum HandleMode { case broken, continuous, auto }
+public enum KeyframeHandleSide { case incoming, outgoing }
+public struct TemporalHandle { var speed: Double; var influence: Double }   // defaultInfluence 1/3
+public struct KeyframeTemporal { var incoming, outgoing: TemporalSide; var mode: HandleMode; var inHandle, outHandle: TemporalHandle
+                                 var interpolation: KeyframeInterpolation? }   // nil: a mix no menu item gives
+// Keyframe gains: temporal: KeyframeTemporal?, spatial: SpatialTangents?
+
+// Project (Core). Times are TIMELINE times; keyframes are found within half a frame of them (they needn't be on a frame).
+func graphSamples(property: KeyframedProperty, clip: UUID, range: TimeRange, count: Int) throws -> KeyframeGraph
+func keyframeTimes(_ p: KeyframedProperty, of clipID: UUID) throws -> [Time]                        // select all
+mutating func setKeyframeInterpolation(_ kind: KeyframeInterpolation, _ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws
+@discardableResult mutating func moveKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time], by: Time, valueBy: Double = 0) throws -> [Time]
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side: KeyframeHandleSide, toTime: Time, value: Double, breakHandles: Bool = false) throws   // drag in graph space
+mutating func setKeyframeHandle(_ p:, of:, at time: Time, side:, speed: Double /* per timeline second */, influence: Double, breakHandles: Bool = false) throws
+func copyKeyframes(_ p: KeyframedProperty, of clipID: UUID, at times: [Time]) throws -> KeyframeClipboard   // times from the first, timeline time
+@discardableResult mutating func pasteKeyframes(_ board: KeyframeClipboard, into p: KeyframedProperty, of clipID: UUID, at time: Time) throws -> [Time]
+
+public struct KeyframeGraph {
+    var samples: [KeyframeGraphSample]    // time (timeline), value (as it plays, in range), speed (per TIMELINE second)
+    var keyframes: [KeyframeGraphKey]     // time, sourceTime, value, interpolation, mode, inHandle/outHandle: KeyframeGraphHandle?, roving
+    var valueBounds, speedBounds: ClosedRange<Double>   // for fitting the view (handles included in valueBounds)
+    var showsPathDistance: Bool           // Position X on a motion path: the distance along it (see below)
+}
+public struct KeyframeGraphHandle { var time: Time; var value: Double; var speed: Double; var influence: Double }   // its end in graph space
+```
+- Samples: `count` even ones over the range plus every keyframe in it and the moment just before a hold's jump, so
+  joining them with lines draws holds upright. Handles only for Bézier sides with a keyframe on that side (also for
+  old keyframes, from their easing: dragging one gives the list handles).
+- Moves put the offset on the frame grid; they must stay inside the clip and can't pass or land on a keyframe that
+  isn't moving (`outOfRange`; a drag just keeps its last good position). Values are clamped to the range.
+- A handle drag: influence = how far the point is into the stretch (0.001…1), speed = the slope to it; a point on the
+  wrong side counts as at the keyframe. Continuous/auto keyframes turn the other handle (auto becomes continuous)
+  unless `breakHandles`. Interpolations: Linear; Bezier (both sides Bézier, handles broken; a linear side starts on
+  the straight line); Continuous (one speed: the mean, or the auto one); Auto; Hold (outgoing); Ease In / Ease Out
+  (that side Bézier, speed 0, influence 1/3); Easy Ease (both, continuous).
+- Paste: keyframes landing outside the clip are left out, one at a keyframe's time replaces it; pasting into a
+  picture setting of a sound clip is `wrongTrackKind`; an empty board `nothingToPaste`. Speeds are kept as they are
+  (per source second), so a paste onto a clip at another speed keeps the handles' slope in the media's time.
+- Errors as elsewhere: `trackLocked`, `noSuchClip`, `noSuchEffect`, `noSuchMask`, `GraphicError`, `outOfRange`.
+
+**Spatial interpolation (motion path).** `ClipKeyframes.motionPath: MotionPathSettings?` (nil: Position X and Y
+animate on their own, as before). When set, Position X and Y keep keyframes at the same times (an edit of one adds
+or removes the other's; `syncMotionPath`) and the position follows a cubic Bézier through the points, curved by the
+tangents kept on the Position X keyframes (`SpatialTangents`: `interpolation` linear (corner) / bezier / continuous
+/ auto (along the line from the point before to the one after, scaled by the two stretches' lengths; none at the
+ends), `inX, inY, outX, outY` in position units from the point, `roving`). Lengths are measured as seen (x in frame
+widths × `aspect`, so in frame heights). Within a stretch the clip moves along the curve by distance, timed by
+Position X's keyframes: their handles' speeds are then frame heights per second along the path (After Effects'
+speed graph), so `graphSamples(.clip(.x))` shows the distance travelled (`showsPathDistance`) and timing edits on
+Position X or Y act on it; Position Y's graph shows the y values without handles. A clip never overshoots past a
+point along the path. Roving points (never the first or last) get their times from the distance, and the timing
+through a run of them is linear: all middle points roving = one even speed from the first keyframe to the last.
+Older versions see ordinary X and Y keyframes (they play straight lines with the path's easing). Attaching a clip
+to a tracked path (`attach(_:to:of:anchor:)`) and auto reframe turn the motion path off.
+
+```swift
+public struct PathPoint { var x, y: Double }
+public enum SpatialInterpolation: String, CaseIterable { case linear, bezier, continuousBezier, autoBezier; var title: String }
+public var followsMotionPath: Bool                 // on ClipKeyframes: on, with ≥ 2 points
+mutating func setMotionPath(_ on: Bool, of clipID: UUID) throws            // on: smooth through the points; off: X and Y take the path's easing
+mutating func setSpatialInterpolation(_ kind: SpatialInterpolation, of clipID: UUID, at times: [Time]) throws
+mutating func setMotionPathTangent(of clipID: UUID, at time: Time, side: KeyframeHandleSide, to handleEnd: PathPoint, breakTangents: Bool = false) throws
+mutating func moveMotionPathPoint(of clipID: UUID, at time: Time, to point: PathPoint) throws
+mutating func setMotionPathRoving(_ on: Bool, of clipID: UUID, at times: [Time]? = nil) throws   // nil: every middle point (constant speed)
+func motionPath(of clipID: UUID, count: Int = 200) -> MotionPathGraph?
+public struct MotionPathGraph { var points: [Point] /* time, position, inHandle, outHandle (ends), interpolation, roving */
+                                var curve: [PathPoint]; var frameDots: [PathPoint] /* one per frame */; var length: Double; var constantSpeed: Bool }
+```
+The path refuses clips on sound tracks (`wrongTrackKind`) and, but for `setMotionPath`, needs it on (`outOfRange`).
+
+EditorModel (each one undo step, false/nil when refused; wrap drags in `beginDrag()`/`endDrag(name)`):
+`keyframeGraph(_:of:range:count:)`, `allKeyframeTimes(_:of:)`, `setKeyframeInterpolation(_:_:of:at:)` ("Keyframe
+interpolation"), `moveKeyframes(_:of:at:by:valueBy:) -> [Time]?` ("Move keyframes"), both `setKeyframeHandle`
+("Keyframe handle"), `copyKeyframes(_:of:at:)` (kept in memory, `canPasteKeyframes`), `pasteKeyframes(into:of:at:)
+-> [Time]?` ("Paste keyframes"), `motionPath(of:)`, `setMotionPath`, `setSpatialInterpolation`,
+`setMotionPathTangent`, `moveMotionPathPoint`, `setMotionPathRoving` ("Motion path").
+
+Suggested UI (Premiere-like):
+- A graph panel under each keyframed row in the inspector (or a sheet on iPhone): value graph on top, speed graph
+  below, toggled like Premiere's twirl-down. Draw `samples` as a polyline; keyframes as diamonds (hold: a square
+  half, Bézier: an hourglass, auto: a circle, as Premiere); handles as lines from the keyframe to a dot. Fit the
+  view to `valueBounds`/`speedBounds` with a little margin; pinch to zoom time, two-finger drag to scroll.
+- Tap selects, Shift/second-finger tap adds, a marquee drag selects several, "Select All" = `allKeyframeTimes`.
+  Drag selected keyframes inside `beginDrag`/`endDrag("Move keyframes")` calling `moveKeyframes` with the offset
+  from the drag's start against the times at the start (keep the returned times as the new selection). Dragging
+  only up/down after a short hold changes values only (as Premiere's Shift).
+- Drag a handle dot: `setKeyframeHandle(..., toTime:value:)` with the finger's graph point; with the
+  Option/second-finger modifier pass `breakHandles: true`. A long press on a keyframe opens the interpolation menu
+  (`KeyframeInterpolation.allCases`, `title`, ticked by `interpolation`) for the whole selection, plus Copy / Paste
+  (paste at the playhead) and a "Keyframe Velocity…" sheet with speed and influence fields per side.
+- Motion path: while Position is selected, draw `motionPath(of:)` over the preview: the `curve`, `frameDots` (closer
+  dots = slower), points as squares with tangent handles. Drag a point = `moveMotionPathPoint`, a handle =
+  `setMotionPathTangent`; the point's menu: Spatial Interpolation (Linear / Bezier / Continuous / Auto) and "Rove
+  Across Time"; Position's menu: "Motion Path" on/off and "Constant Speed" (`setMotionPathRoving(true, at: nil)`).
+  When `showsPathDistance`, label the X graph "Position (speed along path)".
+
 ## Blend modes and masks (Core: Masks.swift)
 
 ```swift
@@ -170,13 +295,18 @@ and silent videos are refused with `EditError.noSound`. Keyframe times are sourc
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
+    case limiter                                     // see "Track effects, submixes and sends"
+    case mood                                        // a sound mood, see "Sound moods" below
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
 public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {   // like Effect
     public var id: UUID; public var kind: AudioEffectKind; public var enabled: Bool
     public var parameters: [String: Animatable]
-    public init(kind: AudioEffectKind)
+    public var mood: SoundMood?                     // .mood only (always set there), nil for the others
+    public init(kind: AudioEffectKind)              // a .mood starts as .behindWall
+    public init(mood: SoundMood)
+    public var title: String                        // the mood's title for .mood, else kind.title (use it for names)
     public func value(_ key: String, at sourceTime: Time) -> Double
 }
 public var audioEffects: [AudioEffect]              // on Clip, run in order, after the clip's volume and fades
@@ -191,8 +321,9 @@ public mutating func removeAudioEffectKeyframe(parameter key: String, of effectI
 ```
 Parameters (key: range, default, unit):
 - equalizer: low −24...24, 0, "dB" (shelf at 120 Hz); mid −24...24, 0, "dB"; midFrequency 200...5000, 1000, "Hz"; high −24...24, 0, "dB" (shelf at 8 kHz)
-- highPass: frequency 20...2000, 80, "Hz"
-- lowPass: frequency 500...20000, 8000, "Hz"
+- highPass: frequency 20...2000, 80, "Hz"; resonance 0.5...10, 0.7071, "" (the Q: 0.7071 flat, higher rings at the cutoff)
+- lowPass: frequency (title "Cutoff") 50...20000, 8000, "Hz"; resonance 0.5...10, 0.7071, "" (as high pass). Older
+  files open with a flat resonance; the range used to start at 500 Hz
 - compressor: threshold −60...0, −18, "dB"; ratio 1...20, 4, ""; attack 0.1...200, 10, "ms"; release 10...2000, 150, "ms"; makeup 0...24, 0, "dB"
 - noiseGate: threshold −90...0, −50, "dB"
 - reverb: mix 0...1, 0.3, ""; size 0...1, 0.5, ""
@@ -202,9 +333,80 @@ Parameters (key: range, default, unit):
 - denoise (title "Noise reduction"): amount 0...1, 0.6, "" (0 nothing, 1 up to 30 dB less noise)
 - deEss (title "De-esser"): frequency 2000...12000, 6000, "Hz"; threshold −60...0, −30, "dB"; range 0...24, 8, "dB"
 - deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
+- limiter (title "Limiter"): gain 0...24, 0, "dB" (input gain); ceiling −24...0, −1, "dB"; release 10...1000, 100, "ms".
+  No look-ahead, so no delay (sample peaks, not true peaks); mostly for submixes and the master (next sections)
+- mood (title "Sound mood"; show `effect.title`): amount 0...1, 1, ""; tone −1...1, 0, ""; space 0...2, 1, "";
+  character 0...2, 1, "" (see "Sound moods")
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
+
+### Enhance voice
+
+Use `model.enhanceVoice(clipID:strength:)` on a picture with linked audio or a sound clip. The default strength
+is 0.7. Reapplying enables the existing effect and replaces its strength automation with the requested value.
+`model.setVoiceMic(_:of:in:)` changes the microphone without touching automation. The effect uses
+`AudioEffectKind.enhanceVoice`, separate from the older `.voiceEnhance` preset. It stores a `voiceMic` of
+`general`, `headset`, `deskMic`, `laptop` or `phone`. The spectral stage delays the sound by one analysis frame
+(1024 samples at 48 kHz), even with strength set to zero. Bypass the effect to remove the delay.
+
+Actions `audio.enhanceVoice` (strength 0–1) and `audio.makeVoiceLevel` (−30 to −10 LUFS, default −16) work on
+the selected clip and selected sound clips respectively. Levelling measures each clip with its effects up to
+three times, compensating for compression. It uses clip gain, so the existing +12 dB limit still applies.
+Cancelling or changing the project while measuring discards all pending gain changes.
+
+### Sound moods (Core: SoundMoods.swift, MoodDSP.swift; engine: Audio/AudioMoods.swift)
+One-tap effects that make a sound seem to come from somewhere or someone else. Each is a designed chain of DSP, not
+one filter, turned by ONE `amount` (0 untouched, 1 the full mood). Keyframe `amount` to fade a mood in and out (muffled
+hearing after an explosion coming back): inside, it is glided over ~15 ms and every block follows it (filters glide
+from wide open to their place on a log scale, bells, gain, pitch, drive, modulation, noise and room grow with it, the
+ringing tone with its square so it dies sooner than the muffle); below 0.25 the result also crossfades to the sound
+itself, and at exactly 0 the sound passes untouched, bit for bit (tested). Advanced: `tone` (−1 darker … +1 brighter:
+moves the filters an octave), `space` (0 dry … 2 twice the room: reverb, echo), `character` (0 … 2: what makes the
+mood: wobble, bubbles, ringing, hiss and squelch, distortion, ring modulation, pitch).
+```swift
+public enum SoundMood: String, Codable, CaseIterable, Sendable {   // menu order; `group`: muffled, devices, places, voices
+    case behindWall, nextRoom, underwater, muffled, earRinging
+    case phoneCall, walkieTalkie, megaphone, carRadio, smallSpeaker
+    case farAway, helmet, smallRoom, bigHall, cave, stadium
+    case slowed, chipmunk, deepVoice, robot, alien, monster
+    var title: String; var summary: String; var symbol: String; var group: Group   // Group.title for headers
+    var fade: [EffectPreset.Key]                    // earRinging: holds 0.5 s, wears off by 4.5 s; others none
+    var recipe: SoundMoodRecipe                     // what the chain is made of
+}
+@discardableResult mutating func addSoundMood(_ mood: SoundMood, to clipID: UUID, at time: Time? = nil) throws -> AudioEffect
+    // after the clip's audio effects; a mood with a `fade` gets amount keyframes from `time` (none without a time)
+mutating func setSoundMood(_ mood: SoundMood, of effectID: UUID, in clipID: UUID) throws   // .mood only; keeps settings
+final class SoundMoodProcessor { init(mood:sampleRate:channels:); set(amount:tone:space:character:); process(_:count:frames:); reset() }
+```
+Engine: `EditorModel.addSoundMood(_:to:)` (the selected clip's sound, undo step named after the mood; earRinging
+fades from the playhead), `setSoundMood(_:of:in:)`. Actions: `audio.mood.<rawValue>` ("Sound Mood: Underwater"…),
+optional clip argument. Also works as a track/submix/master effect (`addMixEffect(.mood, …)` starts as Behind a wall).
+
+How each is built (values at amount 1; LP/HP = 12 dB/octave low/high pass, cascaded when two are listed):
+- Behind a wall: LP 650 Hz (Q 0.55) + LP 1.8 kHz, +4 dB at 180 Hz, small dark room (12 %), −6 dB
+- Next room: LP 1.1 kHz + 3 kHz, +2 dB at 250 Hz, room 25 % with 12 ms pre-delay, dry 0.8, −4 dB
+- Underwater: resonant LP 420 Hz (Q 1.4) + 1 kHz, +4 dB at 250 Hz, 0.7 Hz pitch wobble (3 ms), 2.5 Hz tremolo,
+  bubbles (rising blips, ~3 a second, only while there is sound), dark reverb, −3 dB
+- Muffled: LP 450 + 900 Hz, low shelf +3 dB, −6 dB
+- Ears ringing: LP 350 + 800 Hz, −9 dB, a 3.6 kHz tone at −16 dBFS (× amount²); added with keyframes from the playhead
+- Phone call: HP 320 Hz ×2, LP 3.4 kHz ×2, +4 dB at 1.5 kHz, soft-clip drive 1.8
+- Walkie-talkie: HP 500 ×2, LP 2.7 kHz ×2, +6 dB at 1.8 kHz, drive 5, hiss −34 dB while the carrier is open (held
+  0.15 s through gaps), a squelch burst when it closes after ≥ 0.25 s
+- Megaphone: HP 550 ×2, LP 4.2 + 6 kHz, +8 dB at 2 kHz, drive 3.5, 120 ms slap echo
+- Car radio: HP 110, LP 6 + 9 kHz, +5 dB boom at 120 Hz, −3 dB at 2.5 kHz, drive 1.5, tiny cabin
+- Small speaker: resonant HP 650 Hz (Q 1.3), LP 7.5 kHz, +4 dB at 2.5 kHz, drive 1.3
+- Far away: HP 180, LP 2.2 kHz, reverb 50 % (size 0.7, 60 ms pre-delay), dry 0.35, −8 dB
+- Inside a helmet: HP 120, LP 5 kHz, +6 dB at 500 Hz (Q 2), +3 dB at 1.2 kHz, 1.6 ms comb, tiny reflections
+- Small room / Big hall: reverb 30 % size 0.35 / 40 % size 0.85 (25 ms pre-delay)
+- Cave: reverb 45 % size 0.95 (40 ms) + 320 ms echoes; Stadium: reverb 30 % size 0.9 + 220 ms echoes
+- Slowed and dreamy: −3 semitones, LP 7 kHz, reverb 35 % size 0.8
+- Chipmunk: +7 st (character 2: +12), HP 150; Deep voice: −6 st, low shelf +3 dB
+- Robot: 70 Hz ring modulation (depth 0.8), 5 ms metallic comb, drive 1.2
+- Alien: +3 st, 450 Hz ring modulation (0.5), 5 Hz wobble, reverb; Monster: −8 st, low shelf +5 dB, drive 2.5, reverb
+Distortion takes back half its small-signal gain (in dB), so crunchy moods aren't much louder. Pitch moods delay the
+sound by ~25 ms while they shift (like Pitch) and fade in over 50–100 ms after a seek; while a pitch or echo mood is
+at amount 0 it keeps listening, so turning it up doesn't start from silence.
 
 ## Title and caption styles (Core: Looks.swift, TitleAnimation.swift, Captions.swift)
 `TitleContent` gains (all decode from older files; sizes are fractions of the letters' size unless said):
@@ -231,7 +433,28 @@ boldOutline, gamerPunch, bounce, typewriter, neon, pill, minimalLower), `Caption
 heard words' timing (`Project.timedCaptionLines`, `addCaptions(timed:style:)`); words typed with "!" or in capitals
 are emphasised. `Project.restyleCaptions(trackID:style:)` changes the look of every caption on a track.
 Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption style"),
-`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
+`setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:listenTo:)`.
+
+What captions listen to (Core: CaptionListening.swift, SpeechPresence.swift; engine: Captions.swift):
+```swift
+public enum CaptionAudioChoice { case automatic, everything, tracks([UUID]) }   // listenTo:, default .automatic
+public struct CaptionAudioSource { trackID, name, kind, looksLikeVoice: Bool, streams: [String] }   // for a picker
+model.captionAudioSources: [CaptionAudioSource]      // tracks with sound (video tracks for videos playing their own)
+Project.captionListening(_:) -> Project              // the timeline as captions hear it (never saved)
+Project.captionsPreferVoiceStreams: Bool             // .automatic differs from .everything
+SpeechPresence.analyze(_ samples: [Float], sampleRate:) -> SpeechPresence   // isSilent, mayHaveSpeech
+```
+- `.automatic` (default): files with several sound tracks (game recordings) are heard through their voice streams
+  only (`MediaItem.likelyVoiceStreams`: tracks named like a microphone or voice chat, else the mono tracks next to a
+  stereo one), even where the timeline plays another stream of them; everything else as it plays. When that finds
+  no words it listens again to everything as it plays. `.tracks`: only those tracks, even muted ones.
+- Each piece (about a minute) is mixed down with AVAssetReader as export reads the sound, at 16 kHz mono, and
+  checked first: a silent piece isn't sent to the recogniser. A piece the device's recogniser fails on is tried
+  again with Apple's server. A language that isn't offered ("English (Belgium)") is heard in the same language of
+  another region (British English first).
+- Messages say which it was: "Couldn't hear anything" (all silent), "Something that sounds like speech was heard,
+  but no … words could be made out" (speech-like sound, no words), "Speech recognition failed: <reason>",
+  "… can't be recognised on this device without the internet", or "No speech was found on the timeline (<language>)".
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
 ```swift
@@ -285,6 +508,48 @@ clip blocks it. `detachAudio` on a linked picture only unlinks. Audio effects ca
 For the timeline: draw the sound clip on its audio track; when one clip of a group is selected, show the whole
 group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
 "Unlink" / "Link" in the clip menu.
+
+### Files with several sound tracks (Core: AudioStreams.swift; engine: EditorModel+AudioStreams.swift)
+Game recordings often hold the game, the microphone and voice chat on sound tracks of their own (OBS tracks; an
+iPhone or iPad screen recording with the microphone on). Import notes every one (`MediaItem.audioStreams`; files
+brought in before are read when the project opens, with no undo step, and keep playing their first track).
+```swift
+public struct MediaAudioStream { index, trackID, channels, name: String?, language: String?, duration, enabled; label }
+public var audioStreams: [MediaAudioStream]?          // on MediaItem; nil: not noted (counts as one stream)
+MediaItem.audioStreamCount, likelyVoiceStreams: [Int]
+public var audioStream: Int?                          // on Clip; nil: the first; Clip.allAudioStreams (-1): all mixed
+Clip.audioStreams(of count:) -> [Int]; Project.audioStreams(of clip:) -> [Int]
+public enum AudioStreamLayout { case separate, merged }        // ProjectSettings.audioStreamLayout (default separate)
+// Core (Project)
+insert(media:inTrack:at:mode:linkSound:streams: AudioStreamLayout? = nil)   // also append(…streams:), insert(item:…streams:)
+setAudioStream(_ clipID:, to: Int?) throws            // outOfRange for a stream the file doesn't have; noSound
+mergeAudioStreams(_ clipID:) throws -> Clip           // one clip of them all (the top sound clip stays)
+separateAudioStreams(_ clipID:) throws -> [Clip]      // a linked clip per stream, on free audio tracks below
+Waveform.combined(_:) -> Waveform?                    // several streams drawn as one
+// Engine (EditorModel)
+func audioStreams(of mediaID: UUID) -> [MediaAudioStream]
+var audioStreamLayout: AudioStreamLayout; func setAudioStreamLayout(_:) -> Bool      // "Audio tracks"
+func place(_ mediaID:, streams:); func placeItem(_:at:track:mode:streams:)            // a choice for one placing
+func audioStream(of clipID: UUID?) -> Int?; func setAudioStream(_ stream: Int, clipID: UUID?) -> Bool   // "Audio track"
+func mergeAudioStreams(clipID:) -> Bool; func separateAudioStreams(clipID:) -> Bool
+waveforms.waveform(for clip: Clip, of item: MediaItem, completion:)    // the clip's stream(s); also (for:stream:completion:)
+```
+- Placing a video with N streams (as Premiere does): N linked sound clips on N audio tracks (the first free track
+  and the ones below it, adding tracks), one per stream; with `.merged` one sound clip playing them all. On an
+  audio track: its streams on that track and the ones below it. Unlinked (`linkSound: false`) the picture plays
+  them all itself. Three-point edits follow the project's layout; a multicam angle plays all of its file's streams.
+- The stream clips are ordinary linked clips: move, trim, split, ripple, delete, duplicate, copy and paste, nest and
+  speed act on them together, each keeping its stream. Replacing the media drops the clips of streams the new file
+  doesn't have.
+- Every stream plays: the timeline builder puts each stream a clip plays on its own composition track with the
+  clip's volume, fades, effects and track fader. Proxies take the sound from the original; an optimised
+  (constant-frame-rate) copy keeps every sound track; reversed clips reverse each stream; a trimmed archive keeps
+  the whole file when the trimmed copy would lose a sound track. Auto ducking, silences, sync by sound and noise
+  learning read the stream the clip plays; a file's transcript listens to its voice streams.
+- For the timeline: a stream clip's waveform is its own stream's (`waveform(for:of:completion:)`); label it with
+  `audioStreams(of:)[i].label` ("Track 2 · Mic · mono"). Suggested clip menu: "Audio track" (pick a stream or
+  "All"), "Merge audio tracks" / "Separate audio tracks"; a setting "Files with several audio tracks: each on its own
+  / all in one clip" (`setAudioStreamLayout`), and the same choice when placing.
 
 ## Trim tools, marks and shuttle (Core: TrimTools.swift, Marks.swift, Shuttle.swift, Ducking.swift; engine: EditorModel+Trim.swift, EditorModel+Ducking.swift, PlayerEngine.swift)
 
@@ -515,6 +780,70 @@ model.editorScrub(_ time: Time)                  // a finger dragging the playhe
 - The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
   unset on purpose, so preview and export both run at the project's rate (the first video sets it).
 
+### Observing the player without redrawing too much (for the interface)
+```swift
+model.player.clock: PlayheadClock          // ObservableObject; `time` at the display's rate (up to 120 Hz) while playing
+model.player.$time                         // a publisher of every playhead change (as before)
+model.player                               // ObservableObject: playing, duration, and the playhead at most 15×/s while
+                                           // playing (`PlayerEngine.announcedTimesPerSecond`), every change when paused
+model.performance                          // ObservableObject: `state` (PerformanceState) and `stats` (PlaybackStats)
+model.performanceState: PerformanceState   // = model.performance.state
+model.playbackStats: PlaybackStats         // = model.performance.stats (the player no longer announces them)
+```
+- A view that only needs to know roughly where the playhead is (keyframe buttons, overlays, the inspector) can keep
+  observing `model.player`: it is redrawn at most 15 times a second while playing instead of 60–120. A view that
+  moves with the playhead (a playhead line, a running timecode) observes `model.player.clock`, as small a view as
+  possible. Large views (the editor, the timeline's SwiftUI parts) should observe neither.
+- While playing, the playhead follows the player once per frame of the screen (a display link, up to 120 Hz on
+  ProMotion), so a timeline scrolled from `$time` moves in step with the display. Info.plist has
+  `CADisableMinimumFrameDurationOnPhone` so iPhones with ProMotion get 120 Hz too.
+
+### Nothing reloads the preview while it plays
+- Background work never replaces the player's timeline while it plays: file details read after opening
+  (`amendWithoutUndo`), a proxy or reversed copy that became ready (`reloadPreview`, `rebuildPlayer`), render
+  cache files. The rebuild waits until playing stops. The user's own edits still show at once.
+- A new preview size from the view (a panel or window being moved or resized) is applied only when it differs from
+  the drawn one by more than 8 % a side (`PlayerEngine.sizeSlack`), and while playing only once playing stops.
+- The render cache doesn't render while the preview plays (it shares the decoders and the graphics chip), and the
+  projects list picture (`ProjectThumbnailer`) waits until playing stops.
+
+### Adaptive Automatic quality (Core: AdaptivePreview.swift; engine: PerformanceMonitor.swift)
+- With `.auto`, `AdaptivePreviewPolicy` draws the preview smaller in levels (1, 0.75, 0.5, 0.375 of the usual
+  automatic size; never under a quarter of the project's size) when about a second of playing drops frames (more
+  than one a second, or under 90 % of the wanted rate) or takes longer than a frame's time on average. It goes up
+  one level after 8 s of calm playing with room to spare (under 55 % of a frame's time, nothing dropped); a raise
+  taken back within 20 s doubles that wait, up to 64 s, so a borderline timeline settles instead of switching.
+  Measurements in the 1.5 s after a change or a start of playing are left out. Only at normal speed (not J/K/L).
+- Lowering applies at once, also while playing; raising waits until playing stops (a new drawing restarts the
+  picture). A size the user chose (Full, Half, Quarter) is never changed.
+- Device conditions set a lowest level: heat serious → 1, critical → 2; Low Power Mode → 1; a memory warning → 1
+  for 30 s. While the device is serious or critical, background work waits (`BackgroundWork.shared`): timeline
+  thumbnails, waveforms, analysis (Vision frame reading, sound for beats/sync/silence) and the render cache.
+- A memory warning empties the caches: drawn titles and graphics, decoded stills and animated frames, background
+  removal masks, timeline thumbnails, the analysis sound, the render cache's kept unit plan.
+- In-memory caches are sized by the device's memory (`CacheBudget.forDevice`, together about an eighth of it):
+  stills 64–384 MB, animated frames 32–192 MB, titles 32–128 MB, graphics 24–96 MB, thumbnails 24–96 MB (by bytes
+  now, not only by count), analysis sound 48–192 MB.
+```swift
+struct PerformanceState { var isAutomatic: Bool; var level: Int; var scale: Double
+                          var reason: AdaptivePreviewPolicy.Reason   // .none, .droppedFrames, .slowFrames, .recovered,
+                                                                    // .heat, .lowPower, .memory, .conditionsEased
+                          var changedAt: Date?; var heat: DeviceHeat; var lowPowerMode: Bool
+                          var backgroundWorkPaused: Bool
+                          var summary: String? }   // "Preview at 75%: device hot"; nil when there's nothing to say
+```
+- Suggested indicator (interface side): a small badge over the preview when `summary` isn't nil, observing only
+  `model.performance`.
+- Device log category "performance": each level change and timeline builds over 8 ms.
+
+### Building the timeline during a drag
+- `CompositionBuilder.build` for the drag preview (a slider or gesture changing how clips draw, about 30 times a
+  second) runs off the main thread on a serial queue, one at a time; the newest state is built when one finishes,
+  and a result is dropped if a build on the main thread happened since (`buildGeneration`: the drag ended, an
+  undo). Every other build stays on the main thread, so the player has the new timeline as soon as an edit
+  returns (the screens and tests rely on that); `model.performance.lastBuildMilliseconds` and the log show how
+  long they take.
+
 ## Render cache (Core: RenderCachePlan.swift; engine: RenderCache/, EditorModel+RenderCache.swift)
 Like Premiere's "Render In to Out": heavy stretches are drawn ahead of time, in the background, into small video
 files that the preview then plays as one plain picture. Export never uses them (it always draws everything).
@@ -562,7 +891,7 @@ model.renderCache.waiting: Int                  // units asked for (or wanted wh
   renderer (`ExportRenderer`, AVAssetReaderVideoCompositionOutput into AVAssetWriter) over the unit's stretch.
   Least recently used files (any project) go past the limit, never the open project's current units.
 - Order: the unit under the playhead, then those ahead by distance, then those behind; one unit at a time; a
-  hash once. It pauses while a drag goes on, while a heavy stretch that isn't rendered plays, in the background
+  hash once. It pauses while a drag goes on, while the preview plays (any stretch), in the background
   and when the device is hot; an export cancels it (it starts again after). `.whenIdle` starts 3 s after the last
   edit or play, never in Low Power Mode. A unit that failed isn't tried again until asked or the project reopens.
 - Playing: the player's `MediaResolver` carries `rendered` (`EditorModel.previewMedia`). `CompositionBuilder`
@@ -636,6 +965,57 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   open while it relinks each match through `relink(mediaID:to:)` (which copies the file into the project). It
   returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
   matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
+
+## Exporting for other editors (Core: Exchange/; engine: EditorModel+ExchangeExport.swift)
+```swift
+enum ExchangeFormat { case fcpxml, xmeml, edl }      // title, fileExtension, actionID, init?(actionID:)
+struct OtherEditorExport { let url: URL; let format: ExchangeFormat; let warnings: [String] }
+@MainActor func exportForOtherEditor(format: ExchangeFormat, includeMedia: ArchiveMediaMode = .all,
+                                     handle: Time = 1 s, mediaBaseURL: URL? = nil,
+                                     progress: (Double) -> Void) async throws -> OtherEditorExport
+// Core, for tests and the Windows app
+ExchangeExporter.export(_ project: Project, format:, options: ExchangeOptions) -> ExchangeExport   // data, fileName, media, warnings
+ExchangePackage.writeZip(_:files:to:options:codec:progress:) / writeFolder(_:files:in:options:)
+```
+- The reverse of importing: the main timeline (nested sequences as compound clips) as FCPXML 1.10 (Final Cut Pro
+  10.6+, DaVinci Resolve), Final Cut Pro 7 XML version 4 (Premiere Pro, Resolve) or a CMX 3600 EDL. Saves first.
+- With media (`.all`, or `.trimmed`: the used part of each video and sound file plus `handle`, cut without
+  re-encoding like a trimmed archive, the clips moved to match) the result is a zip in the temporary folder holding
+  one folder: `<Name>/<Name>.fcpxml` and `<Name>/Media/<file>`, each file named after its media ("Beach.mov",
+  unique, safe on any computer). Paths in the file are relative (`Media/Beach.mov`); with `mediaBaseURL` they are
+  absolute file URLs there instead. `.none` gives the file alone. Share it with a share sheet (AirDrop to a Mac).
+  Final Cut Pro may ask to relink relative paths: point it at the `Media` folder.
+- Show `warnings` after the export: what the other editor won't get, grouped by kind with the clips
+  ("Effects aren't in the file (“Beach”, “City” and 2 more).") and media notes (files missing, kept whole).
+- Actions (category File, `effect: .interface`, opening the sheet with the format chosen): `file.exportFCPXML`,
+  `file.exportPremiereXML`, `file.exportEDL` (`ExchangeFormat(actionID:)`).
+
+What each file holds:
+
+| | FCPXML | Premiere XML | EDL |
+|---|---|---|---|
+| Tracks | V1 the primary storyline (gaps between clips); other tracks connected clips, or connected storylines where clips touch or fade, on lanes above (video) and below (sound) | every track | V1 and A1–A4 |
+| Timing | exact fractions of a second, whole frames on the timeline ("1001/30000s" steps at 29.97, drop-frame `tcFormat`) | frames at `timebase` + `ntsc` | timecodes from 01:00:00:00 (`;` drop frame at 29.97/59.94) |
+| Picture and sound | one clip when the linked sound matches the picture, else `srcEnable` video / audio | separate clips with `link`s | separate events |
+| Speed | `timeMap` (reverse and freeze frames too; a ramp as about four straight pieces a second) | Time Remap (average speed, reverse) | `M2` (average speed) |
+| Transitions | `transition` with Cross Dissolve centred on the cut | `transitionitem` centred, clip edges −1 | `D` (wipes `W001`) |
+| Fades | transitions from and to an empty spot; next to a touching clip, `fadeIn`/`fadeOut` on opacity and volume | transition items `start-black`/`end-black` | dissolves from and to `BL` |
+| Opacity, volume | `adjust-blend`, `adjust-volume` (dB), with linear keyframes | Opacity, Audio Levels filters with keyframes | – |
+| Position, size, turn | `adjust-transform`; fill and original size as `adjust-conform` | Basic Motion | – |
+| Titles | Basic Title with font, size, colour, alignment, outline, shadow | Text generator | – |
+| Compound clips | `ref-clip` of a `media` sequence (a multicam clip: its angle in use) | nested `sequence` (described once) | one source |
+| Markers | on the storyline (orange: chapter markers, red/green: to-dos) | sequence markers | `* LOC:` comments |
+
+Not representable, so listed in `warnings`: effects, colour adjustments and grades, masks, blend modes,
+stabilisation, sound effects, graphics' shapes, adjustment layers, title animations, boxes and highlights,
+keyframes of size, position and turn, curved keyframes (written straight), track pan, the master volume, and for
+Premiere and EDL speed ramps (average speed) and freeze frames; for an EDL also everything off the first video
+track and the first four audio tracks. Transitions other than cross dissolves (and dips and wipes where the format
+has them) are written as cross dissolves, keeping their names in FCPXML. Hidden tracks and muted clips are disabled
+clips in FCPXML, disabled tracks and clips in Premiere XML.
+
+Every format reads back with this app's own importers to the same clips and timings (round-trip tests in
+`ExchangeExportTests`, at 23.976, 24, 25, 29.97 and 59.94).
 
 ## Project archives, versions and recovery (Core: Archive/Zip.swift, Archive/ProjectArchive.swift, Archive/Versions.swift; engine: Archive/, AppSession+Archive.swift, EditorModel+Archive.swift, EditorModel+Versions.swift)
 ### Archives: one `.destinova` file per project
@@ -894,7 +1274,9 @@ public struct ExportSettings {          // Codable, Hashable; init has defaults 
     var audio: ExportAudio              // .none, .aac(AACBitrate: .kbps128/.kbps192/.kbps256/.kbps320), .pcm (.mov only); .title
     var range: ExportRange              // .whole, .range(TimeRange), .clip(UUID)
     var fileType: ExportFileType        // .mp4, .mov; ProRes, HEVC alpha and PCM always write .mov (`effectiveFileType`)
-    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge (readable)
+    var sizeTarget: ExportSizeTarget?   // at most this many bytes (below); nil: the bitrate as set
+    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge,
+                                        // .hdrNeedsCodec, .targetSizeTooSmall(target:minimum:) (all readable)
     func estimatedFileSize(duration: Time, project: ProjectSettings) -> Int64
 }
 ResolvedExport: width, height, frameRate, videoBitsPerSecond, keyframeIntervalFrames, range, fileType,
@@ -928,6 +1310,190 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+`model.export(settings:to:)` takes a destination URL (the queue uses it); without one the file goes to the temporary
+Export folder as before.
+
+### Target file size (Core: ExportSizeTarget.swift)
+```swift
+ExportSizeTarget(bytes:, lowerResolutionIfNeeded: true, headroom: 0.05, correction: 1)
+ExportSizeTarget.megabytes(10)          // decimal MB (10 000 000 bytes), a little under limits counted in MiB
+settings.sizeTarget = .megabytes(10)    // any export; ignored for ProRes (fixed data rate)
+target.plan(codec:width:height:fps:audio:duration:normalVideoBitsPerSecond:) throws -> ExportSizePlan
+    // width, height, videoBitsPerSecond, audio, loweredResolution, loweredAudio, estimatedBytes
+target.minimumBytes(audio:duration:) -> Int64       // the smallest target that works for this length
+target.corrected(actualBytes:) -> ExportSizeTarget? // the second pass's budget when the file came out too large
+```
+Video bitrate = (bytes × (1 − headroom) × correction × 8 / 1.01 container) / seconds − the sound's bitrate. When
+the sound would take more than an eighth of a tight budget, AAC goes down to 128 kbit/s. Below 150 kbit/s for the
+picture it throws `.targetSizeTooSmall` with the minimum. With `lowerResolutionIfNeeded` the size steps down, keeping
+its shape (4K, 1440p, 1080p, 720p, 540p, 480p, 360p boxes), while the bits per pixel per frame are under 0.035
+(H.264) / 0.021 (HEVC). The target is a ceiling: a short export keeps the settings' own bitrate. "Two pass": the
+encoder can't hit a size exactly, so the queue measures the file and, when it is over, exports once more with the
+budget scaled by target ÷ actual × 0.97 (`ExportQueue.needsSecondPass`). `estimatedFileSize` follows the plan.
+
+### Presets for each site (Core: PlatformPresets.swift)
+```swift
+SocialPlatform: .tikTok, .youTubeShorts, .instagramReels, .youTube, .twitch, .discord, .x   // .title, .isVertical
+PlatformPreset: id, platform, title, settings, maxDuration: Time?, minDuration: Time?, maxFileBytes: Int64?,
+    shape (.vertical/.landscape/.any), note (one line about the site's limits), exportPreset
+PlatformPreset.all / .presets(for: platform) / .preset(id)
+preset.warnings(for: project, settings: nil) -> [PlatformWarning]   // .message, .isBlocking
+model.platformPresets: [PlatformPreset]                // those this device can make
+model.platformWarnings(preset, settings: nil) -> [PlatformWarning]
+```
+| Preset | Size | fps | Video | Sound | Limits warned about |
+|---|---|---|---|---|---|
+| TikTok | 1080×1920 | 60 | H.264 16 Mbit/s | AAC 256 | 3 s – 10 min, 4 GB |
+| YouTube Shorts | 1080×1920 | 60 | H.264 16 | AAC 320 | 3 min |
+| Instagram Reels | 1080×1920 | 30 | H.264 12 | AAC 256 | 3 s – 3 min, 4 GB |
+| YouTube 1080p / 1080p60 | 1080p | 30 / 60 | H.264 10 / 15 | AAC 320 | 12 h |
+| YouTube 4K / 4K60 | 4K | 30 / 60 | HEVC 45 / 68 | AAC 320 | 12 h |
+| Twitch clip | 1080p | 60 | H.264 8 | AAC 192 | 60 s, 10 GB |
+| Discord 10 / 50 / 500 MB | 720p / 1080p / 1080p | 30 / 60 / 60 | H.264 ≤ 12, from the length | AAC 192 (128 when tight) | the target size |
+| X | 1080p | 60 | H.264 12 (≤ 512 MB) | AAC 192 | 0.5 s – 2:20, 512 MB |
+
+The sizes named "1080p"/"4K" keep the project's shape; the tall ones are 1080 × 1920 whatever the project (clips
+laid out again by their fit mode: warned as `.reframed`). Warnings: `.tooLong`, `.fileTooLarge`,
+`.sizeTargetTooSmall`, `.emptyRange` are blocking (the site refuses it); `.tooShort`, `.notVertical`,
+`.notLandscape`, `.reframed`, `.resolutionLowered` are advice. The sites change their limits now and then: the
+numbers are in one place to update.
+
+### Safe zones (Core: SafeZones.swift)
+For the preview to draw over the picture, in fractions of the frame from its top-left corner (y down):
+```swift
+NormalizedRect(x:y:width:height:)       // intersection, union, contains, coveredFraction(by:), area
+model.safeZones(for: platform?, settings: nil) -> SafeZones
+    .covered: [CoveredArea]             // id ("top", "buttons", "bottom"), title (what is there), rect
+    .titleSafe / .actionSafe            // 90% / 93% of the frame (5% / 3.5% in from each side)
+    .clearArea: NormalizedRect?         // the space between the bands, a guide for where text goes
+model.safeZoneWarnings(for: platform?, settings:) -> [SafeZoneWarning]   // .message, .item.clipID, .kind
+Project.textItems(in:width:height:includeCaptions:) -> [SafeZoneItem]    // where each title and caption is drawn
+SafeZones.check(_ items: [SafeZoneItem], tolerance: 0.02) -> [SafeZoneWarning]
+```
+Covered areas exist for TikTok, Shorts and Reels on a tall export only (approximate, from the sites' creator guides
+and common templates; the apps move things now and then). For the others, and wide exports, only title-safe applies.
+A title warns when more than 2% of it is under a covered area (`.covered(platform:areas:)`), else when it pokes out
+of title-safe (`.outsideTitleSafe`). Where a title sits is estimated in the core as the title renderer lays it out
+(centred, wrapped in 88% of the width, letters about 0.55 of their height wide, the clip's position, scale and turn;
+keyframed values use their resting value), so treat it as a close guide.
+
+### Export queue (Core: ExportQueue.swift; engine: Export/ExportQueueRunner.swift, Export/ExportBackgroundTime.swift,
+EditorModel+ExportQueue.swift)
+```swift
+model.queueExport(settings:, title:, presetID: nil) throws -> ExportQueueItem   // range in settings: .whole,
+    // .range(markedRange) for in to out, .clip(id); a snapshot of the project now: later edits don't change it
+model.queueExport(preset: PlatformPreset, range: .whole) throws -> ExportQueueItem
+model.queueExport(projectID:, settings:, title:) throws -> ExportQueueItem    // another project, as saved
+model.exportQueue: ExportQueueRunner    // ObservableObject, the app's one queue
+    .queue: ExportQueue                 // .items (in order), .running, .waiting, .isPaused, .overallProgress
+    .job: ExportJob?                    // the running export: progress, secondsLeft, isPaused…
+    .overallProgress                    // 0…1 over the exports queued together, weighted by length
+    .cancel(id), .remove(id, deleteFile:), .removeDone(), .move(fromOffsets:toOffset:) (for onMove),
+    .retry(id), .pause(), .resume(), .fileURL(for: item) -> URL?   // the finished file, for sharing
+ExportQueueItem: id, projectName, title, presetID, settings, duration, status, progress (0…1), attempts, pass,
+    added, ended
+ExportQueueStatus: .waiting, .running, .finished(fileName:), .failed(String), .cancelled   // isPending, isDone
+```
+One export at a time, in list order. Each renders from its snapshot with a model of its own made only for exporting
+(`EditorModel(project:store:exportOnly: true)`: never saves, no preview, leaves proxies and media alone), so the user
+can go on editing meanwhile. Files go to Documents/Exports ("<project> - <preset>.mp4", numbered when taken), which
+the Files app shows, and stay until the user deletes them. The queue is saved (Application Support/ExportQueue/
+queue.json) after every change and read back at launch: an export that was running when the app ended starts again
+from the beginning (a half-written file can't be continued; its file is removed); after 3 starts it is marked
+failed. It notifies "Export finished / failed" when the app isn't in front (permission asked when the first export
+is queued).
+
+In the background: a UIKit background task covers about half a minute (the gap between exports included). On iOS 26
+and later the queue also asks for a continued-processing task (`BGContinuedProcessingTask`, started from the user's
+tap, strategy `.fail`): the system shows its progress and keeps the app running until the queue is done. Drawing
+needs the graphics chip, which apps may only use in the background with that task's GPU access
+(`BGTaskScheduler.supportedResources.contains(.gpu)`); until the owner turns on the "Background GPU Access"
+capability for the app id and the `com.apple.developer.background-tasks.continued-processing.gpu` entitlement is added
+to App/project.yml, exports pause in the background and go on when the app is back. If the system stops the task, or
+suspends the app and the export fails after it, the export goes back to waiting and starts again. Info.plist:
+`BGTaskSchedulerPermittedIdentifiers` = `com.destinovacall.editor.export.*` (App/project.yml). The continued-processing
+code only builds with Xcode 26; should Apple's names differ, the `DISABLE_CONTINUED_PROCESSING` compilation condition
+switches it off.
+
+### Pro captions: cutting rules, languages, speakers, clean-up (Core: CaptionRules.swift, CaptionTracks.swift; engine: Captions.swift, CaptionTranslation.swift, EditorModel+Captions.swift)
+```swift
+// CaptionStyle gains (all decode from older saved styles with these defaults)
+var mode: CaptionMode = .lines                  // .lines, .shortPhrases (3 words, 1 line), .singleWord; .title
+var maxWordsPerCaption: Int = 0                 // 0: no limit (.shortPhrases then 3)
+var closeGapsUnder: Time = 0.25 s               // a shorter gap between captions is closed (no flicker)
+var keepNamesAndNumbersTogether: Bool = true    // never "New | York", "20 | kills", "$ | 5"; avoid ending on "the"
+var cleanup: CaptionCleanup                     // captions only; the video is never cut here
+var speakerStyles: [CaptionSpeakerStyle]        // speaker, color?, highlight?, verticalPosition?, horizontalPosition?
+func withMode(_:) -> CaptionStyle               // short phrases / one word also set one line
+func withSpeakerColors(count:) -> CaptionStyle  // CaptionSpeakerStyle.palette (white first)
+func look(for speaker: Int?) -> (title, x, y)
+CaptionCleanup(language: "", removeFillers: false, fillers: [String]? = nil, profanity: .off / .mask / .hide,
+               extraProfanity: [], allowedWords: [])   // "word*" = starts with, "*word*" = inside
+    .isProfane(_:), .masked(_:), defaultFillers (sounds only: um, uh, euh, äh…), defaultProfanity (en nl fr de es it pt)
+TranscribedWord.speaker: Int?; TitleWord.speaker: Int?          // only written when set
+
+// Core
+Project.timedCaptionLines(words, style:, frameRate:)            // the one segmenter: burn-in, SRT, VTT, soft track
+Project.cleanedCaptionWords(words, cleanup:) / profanityRanges(words, cleanup:)
+Project.captionWords(_ timelineWords: [TimelineWord]) -> [TranscribedWord]   // with speakers
+Project.wordsByLength(text, over: TimeRange, speaker:) -> [TranscribedWord]
+project.captionTrackWords(trackID:) throws -> [(word, clipID)]
+project.resegmentCaptions(trackID:style:keepLooks: true) throws
+project.setCaptionSpeaker(_ clipID, speaker: Int?, style: CaptionStyle?) throws
+project.addTranslatedCaptions(from: trackID, translations: [clipID: String], language: "fr", style:) throws -> UUID
+project.bleepRanges(trackID:cleanup:) throws -> [TimeRange]     // frames, merged; masked words count
+Project.subtitleCues(words:style:frameRate:speakerNames:)       // cues without a track, same rules
+SubtitleOptions.speakerNames: [Int: String]; SubtitleCue.speaker: String?   // WebVTT `<v Name>`
+
+// Engine (EditorModel)
+static func captionLanguages() -> [RecognitionLanguage]          // id, name, onDevice; the user's own first
+func generateCaptions(locale:style:onDeviceOnly: false) async -> Bool   // a close region is used if needed
+func captionsFromTranscript(style:) -> Bool                      // "Add captions", keeps speakers
+func resegmentCaptions(trackID:style:keepLooks:) -> Bool         // "Caption timing"
+func setCaptionSpeaker(_ clipID, speaker:, style:) -> Bool       // "Caption speaker"
+func assignTranscriptSpeaker(mediaID:words:speaker:) / assignTimelineSpeaker(_ run, speaker:)  // not undo steps
+var captionSpeakerNames: [Int: String]; var targetCaptionTrack: UUID?
+func captionBleepRanges(trackID:cleanup:) -> [TimeRange]; func addBleepMarkers(trackID:cleanup:) -> Int  // red "Bleep"
+func subtitleText(format:track:keepStyling:range:speakerVoices: false) / exportSubtitles(…speakerVoices:)
+static var canTranslateCaptions: Bool                            // iOS 18+
+func captionTranslationLanguages() async -> [(language: Locale.Language, name: String)]
+func captionTranslationStatus(from:to:) async -> CaptionTranslationStatus   // .ready, .needsDownload, .unsupported, .unavailable (+ message)
+@available(iOS 18) func translateCaptions(trackID: UUID? = nil, to: Locale.Language, using: TranslationSession,
+                                          style:) async -> UUID?   // "Translate captions": new track "Captions (fr)"
+```
+Cutting: a new caption after a pause of `gapToSplit`, a sentence's end, a speaker change, or a comma once a line is
+full. When the next word doesn't fit (lines, words, `maxDuration`) the caption ends at the best place in it: a full
+caption, punctuation and pauses score up, a break inside a number or a name scores far down, after "the" a little;
+a short head (under half full) is only taken when the carried words still make a caption. Two lines are balanced
+the same way. At most two lines. Timing as before (on frames, `minDuration`, never overlapping), plus gap closing.
+
+Re-cutting (`resegmentCaptions`) reads the track's words back: a caption whose text still has as many words as its
+timing keeps each word's time with the text as it is now (typed fixes, masks); an edited caption with more or fewer
+words is spread over its clip by length. Line breaks typed by hand are not kept. With `keepLooks`, each new caption
+keeps the look and place (whole transform) of the caption its first word came from. Turning the profanity filter
+off doesn't unmask words already masked (the original words aren't in the captions any more).
+
+Speakers: words from text-based editing's transcripts carry `speaker` (Apple's recogniser gives none: label runs
+with `assignTimelineSpeaker`, or a caption with `setCaptionSpeaker`). A caption takes the speaker of most of its
+words; `restyleCaptions` keeps speaker colours.
+
+Translation: Apple hands out a `TranslationSession` only through SwiftUI. The screen sets
+`TranslationSession.Configuration(source:target:)` and attaches
+`.translationTask(config) { session in await model.translateCaptions(trackID: id, to: target, using: session) }`;
+the system asks to download languages. Each caption is translated whole and keeps its time, look and place; its
+words are spread by length (translated words have no heard timing); lines are re-wrapped, longer if needed rather
+than losing words. On iOS 17 show `CaptionTranslationStatus.unavailable.message`.
+
+Subtitles and soft tracks read the same title clips as the burned-in captions, so they always match;
+`Project.subtitleCues(words:…)` gives the same cues straight from words. Actions: `text.captionsFromTranscript`,
+`text.captionMode` (choice: lines, shortPhrases, singleWord; the selected or top captions track),
+`text.bleepMarkers`.
+
+**Not checked on a device yet**: `SFSpeechRecognizer.supportedLocales()` / `supportsOnDeviceRecognition` per
+language (making a recogniser for each may take a moment), `LanguageAvailability.status(from:to:)` and
+`supportedLanguages`, `TranslationSession.prepareTranslation()` and `translations(from:)` keeping each request's
+`clientIdentifier`, and how the download prompt shows when the session comes from `.translationTask`.
+App/Tests/CaptionEngineTests.swift checks the rest on the simulator.
 
 ## Stills, GIFs, subtitles and chapters (Core: StillExport.swift, SubtitleExport.swift, SoftSubtitles.swift, Chapters.swift; engine: Export/StillRenderer.swift, Export/ExportTextTracks.swift, EditorModel+ExportExtras.swift)
 Every picture is drawn by the same compositor as export (all effects, titles, captions), at exactly the asked
@@ -1446,6 +2012,114 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Track effects, submixes and sends (Core: MixRouting.swift, Mixer.swift; engine: Audio/AudioLaneProgram.swift, Audio/AudioEffectsTap.swift, Audio/AudioMeters.swift, CompositionBuilder.swift, EditorModel+Mixer.swift)
+
+Premiere Pro's audio track mixer past the faders. The sound's way:
+```
+clip volume and fades → clip effects → TRACK effects → track fader → track pan ─┬→ output: a submix … or the master
+                                                                                └→ sends (level, pre or post fader) → a submix …
+submix: its effects → its fader → its pan → its output (another submix or the master)
+master: its effects → the master fader → (export: loudness target gain → true-peak limiter)
+```
+```swift
+// Core
+public enum MixStrip: Hashable, Codable, Sendable { case track(UUID), submix(UUID), master }
+public struct Submix: Identifiable { id, name, effects: [AudioEffect], volume (0…4, 1), pan (−1…1, 0), muted, solo,
+                                     output: UUID?  /* nil: master */ }
+public struct AudioSend: Identifiable { id, submix: UUID, level (0…4, 1), preFader (false) }
+public struct TrackMix { trackID, effects: [AudioEffect], output: UUID?, sends: [AudioSend], isDefault }
+public struct MixRouting { submixes, tracks: [TrackMix], masterEffects, isEmpty, track(_:), submix(_:) }
+Project.mix: MixRouting                      // saved as "mix" only when something is set
+Project.trackMix(_ trackID) -> TrackMix, submix(_:) -> Submix?, mixEffects(_ strip) -> [AudioEffect],
+        submixChain(from: UUID?) -> [Submix], mixPaths(for: Track) -> [MixPath]
+Project.hasSolo (tracks or submixes), isAudible(_ track) (through its output), mixGain(of:) (product of the faders
+        on its output's way, 0 when not heard)
+// Edits (one History step each, allowed on locked tracks; refused edits change nothing)
+@discardableResult addSubmix(name: String? = nil) -> Submix          // "Submix 1", "Submix 2"…
+removeSubmix(_:)            // what went into it goes where it went; sends to it are removed
+renameSubmix(_:to:), moveSubmix(_:to:), setSubmixVolume(_:to:), setSubmixPan(_:to:), setSubmixMuted(_:_:),
+setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to: UUID?)          // a loop: EditError.outOfRange
+setTrackOutput(_ trackID, to: UUID?)
+@discardableResult addSend(from: trackID, to: submixID, level: = 1, preFader: = false) -> AudioSend
+removeSend(_:from:), setSendLevel(_:of:to:), setSendPreFader(_:of:_:)
+@discardableResult addMixEffect(_ kind: AudioEffectKind, to: MixStrip) -> AudioEffect
+removeMixEffect(_:from:), moveMixEffect(_:in:to:), setMixEffectEnabled(_:in:_:)          // false: bypass
+setMixEffectParameter(_ key, of:, in:, to:, at: Time?), setMixEffectKeyframing(_:parameter:of:in:at:),
+setMixEffectKeyframeEasing(_:parameter:of:in:at:), removeMixEffectKeyframe(parameter:of:in:at:),
+hasMixKeyframe(parameter:of:in:at:) -> Bool, setMixNoiseProfile(_:of:in:)
+// What the engine plays (and other ports can use): every way a track reaches the master
+public struct MixStage { role: .strip(MixStrip) | .send(UUID), effects (switched-on), gain, pan, metered }
+public struct MixPath { send: UUID?, stages, gain, hasEffects, foldingGains(), render(_:effect:meter:) }
+public final class PeakLimiter(sampleRate:) { set(ceiling:releaseMs:inputGain:), process, reset, gain }
+
+// Engine (EditorModel, one undo step each; wrap sliders in beginDrag/endDrag)
+addSubmix(name:) -> Submix?, removeSubmix, renameSubmix, moveSubmix, setSubmixVolume, setSubmixPan,
+setSubmixMuted, setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to:), setTrackOutput(_:to:),
+addSend(from:to:level:preFader:) -> AudioSend?, removeSend, setSendLevel, setSendPreFader,
+addMixEffect(_:to:) -> AudioEffect?, removeMixEffect, moveMixEffect, setMixEffectEnabled,
+setMixEffectParameter(_:of:in:to:at: = playhead), setMixEffectKeyframing, setMixEffectKeyframeEasing,
+removeMixEffectKeyframe
+model.audioMeters.level(of: MixStrip) -> AudioLevels   // peak and RMS per side; .master also has momentary LUFS
+model.audioMeters.strips: [MixStrip: AudioLevels]      // published about 20 times a second while playing
+```
+- **Effects**: any `AudioEffectKind` on a track, a submix or the master, in order, with bypass
+  (`enabled`). Settings and keyframes work as on clips, but keyframe times are **timeline times** (they stay put
+  when clips move, like Premiere's track keyframes). Settings change once per audio block (about 10–20 ms).
+- **Order**: clip effects, then the track's effects, then its fader and pan (track effects are pre-fader, as
+  Premiere's inserts). Since this change a clip's effects also work before the track's fader and the master
+  (before, a fader turned down fed a clip's compressor less); it only shows with dynamics effects on clips.
+- **Mute and solo**: a muted submix silences everything going into it (sends from other tracks to other submixes
+  still play). When anything is soloed, a track is heard where it, or a submix on the way, is soloed. A muted
+  track is never heard, sends included. Exclusive solo clears tracks' and submixes' solos.
+- **Sends**: post-fader by default (after the track's fader and pan, so the fader moves them too); pre-fader takes
+  the sound after the track's effects only. For a reverb bus, put a reverb with mix 1 on the submix.
+- **Compound clips**: their content plays through the effects, output and sends of the track the compound clip
+  is on and shows on that track's meter. Routing set on a nested sequence's own tracks isn't used when it plays
+  inside another timeline.
+- **Removed tracks**: their routing entry stays in the file (ignored) so undo brings it back.
+- **Saved files**: nothing is written until something is set, so older files and the Windows app's files read and
+  write back exactly as before. The Windows app (Rust core) doesn't know "mix" yet: it would drop it on save.
+
+**How the engine plays it, and the trade-off.** AVFoundation mixes the composition's audio tracks itself and
+offers no tap on a bus or on the finished mix: only one MTAudioProcessingTap per composition track (the existing
+effects taps). So a submix or the master can't be a real summing point while AVPlayer plays. Instead each track's
+lanes run their whole path in their own tap (`AudioLaneProgram.stages`): the track's effects, fader and pan, then
+each submix's effects, fader and pan on the way, then the master's effects and fader. A send is another copy of
+the track's lanes (the same clips placed again on new composition tracks, so the file is read twice) running the
+send's path. Playback, export and loudness measuring all use the same taps, so **what you hear is what exports**.
+What this means for the owner:
+- Exact: everything linear, as if the sound were really summed first: faders, pans, sends, EQ, high and low pass,
+  echo and reverb (a reverb on a bus sounds the same; each track just runs its own copy of it).
+- Per track instead of on the sum: dynamics and level-dependent effects on a submix or the master (compressor,
+  limiter, noise gate, de-esser, voice enhance, noise reduction). A compressor on a "Dialogue" bus compresses each
+  dialogue track on its own; a master limiter keeps each track under the ceiling, not their sum. For a hard
+  ceiling on the finished file, use the export's loudness target: its true-peak limiter works on the real mix.
+- Cost: each effect on a submix or the master runs once per track lane going into it (two lanes per track, plus
+  two per send). Fine for a few tracks and buses; heavy reverbs on the master of a 20-track project cost CPU.
+- No added delay: every effect here runs in the tap with no look-ahead (the limiter has none; noise reduction
+  delays by its usual 21 ms, as on clips).
+- When nothing on a path has effects (and no clip on the track has effects), its gains go into the clips' volume
+  curves as before and the lane may need no tap at all (export, loudness). While playing, the meters need the
+  gains in the tap.
+- Not verified on a device: whether AVFoundation keeps calling a lane's tap in gaps between clips and after a
+  track's last clip, which decides whether reverb and echo tails on a track or bus ring out there (with clip
+  effects it was already so).
+
+**Meters**: each track and submix strip is metered after its fader and pan (`AudioMeters.strips`, peak and RMS
+per side, no loudness); a track is metered on its own output only, a submix on every lane going into it, added as
+the master is (peaks add, RMS adds as power). The master (`levels`) is unchanged.
+
+**Loudness**: `measureLoudness(.track)` now includes the track's effects but not its submixes, sends or the master's
+effects; `.clip` leaves all mixer effects out; `.mix` and an export's loudness target measure the mix with
+everything, so normalising (which moves the master fader, after the master's effects) stays exact.
+
+Suggested interface (ChatGPT's side), like Premiere's Audio Track Mixer:
+- A strip per track, then one per submix, then the master, each with: an effects rack at the top (five slots,
+  "+" opens the effect list, a long press: bypass, remove, move; tapping one opens its settings with the keyframe
+  buttons used for clip effects, at the playhead), a sends area (submix picker, level knob, pre/post toggle), the
+  output picker ("Master" or a submix; loops are refused, show them greyed out), pan knob, M and S buttons,
+  fader in dB and a meter (`level(of:)`).
+- "Add submix" at the end of the strips; rename by tapping its name; a submix strip in a different tint.
 ## Beats, sync by sound and silence removal (Core: BeatDetection.swift, AudioSync.swift, SilenceRemoval.swift; engine: Audio/AnalysisAudioReader.swift, EditorModel+AudioAnalysis.swift)
 
 Plain-Swift DSP in the core, tested on Linux with made-up click tracks, shifted noise and silences. The engine reads a
@@ -1563,6 +2237,83 @@ Actions (category Audio): `audio.detectBeats` (clip), `audio.snapToBeats` (flag;
   `silencePreview` drawn as red bands on the timeline and a list with ticks and times ("12 silences, 1:23 in all"),
   then "Remove n" (`removeSilences(_:)` with the ticked ones).
 
+## Remix: music to length (Core: MusicRemix.swift, BeatDetection.swift; engine: EditorModel+Remix.swift)
+
+As Premiere's Remix: a music clip made a chosen length by cutting the song and joining it again where it sounds the
+same, so it starts at its own start and ends at its own ending, only where the video ends. A target longer than the
+song extends it by playing sections again (the same search; jumps then go backwards). Plain Swift in the core,
+tested on Linux with made-up songs (sections of different chords and loudness over a click track, repeated
+choruses).
+
+```swift
+// Core – planning
+enum MusicRemixCrossfade: String, Codable { none, short /* ~50 ms, at least a frame */, beat /* one beat */ }
+struct MusicRemixSettings: Codable { toleranceBeats 1; jumpCost 1; keepIntroBars 2; keepOutroBars 2;
+                                     trimSilence true; crossfade .short }
+struct MusicRemixSegment: Codable { sourceStart; sourceEnd; duration }        // media time
+struct MusicRemixJump: Codable { from; to; similarity (0…1); onDownbeat; keepsBar }
+struct MusicRemixPlan: Codable { mediaID?; segments; jumps; target; duration; beat; withinTolerance;
+                                 songRange; error /* duration − target */; extends }
+enum MusicRemixError: Error { noBeat, tooShort, tooLong, cancelled, notMusic, linkedToPicture, noRoom, noTarget }
+struct MusicBeatFeatures { beats; phase; beatsPerBar; chroma [[12]]; timbre [[8]]; loudness (dB); songStart; songEnd }
+MusicRemixer.songRange(_ signal, trim: = true) -> TimeRange            // silence at the ends left out
+MusicRemixer.features(_ signal, grid:, trimSilence: = true) -> MusicBeatFeatures
+MusicRemixer.plan(_ signal, grid: BeatGrid?, target: Time, settings:, progress:, isCancelled:) throws -> MusicRemixPlan
+MusicRemixer.plan(features:target:settings:progress:isCancelled:) throws -> MusicRemixPlan
+
+// Core – on the timeline
+enum MusicRemixTarget { duration(Time), endingAt(Time) /* playhead */, videoEnd, marks }
+struct MusicRemixSource { mediaID; trackIndex; clipIDs; start; end; isRemix }
+Project.musicRemixSource(of clipID) throws -> MusicRemixSource     // notMusic, linkedToPicture
+Project.musicRemixRange(of clipID, target:) throws -> TimeRange     // start and length, on frames; noTarget
+Project.applyMusicRemix(_ plan, to clipID, at start: Time? = nil, crossfade: = .short) throws -> [UUID]
+                                                                    // noRoom, trackLocked; the pieces in order
+
+// Engine (EditorModel)
+enum MusicRemixEnd: String, CaseIterable { videoEnd, playhead, marks; title }
+var remixClip: Clip?                                   // the selected clip when it can be remixed
+func remixTarget(_ end: MusicRemixEnd) -> MusicRemixTarget
+func remixRange(clipID: UUID? = nil, to: MusicRemixEnd) -> TimeRange?      // for showing before it runs
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixTarget, settings:) async -> MusicRemixPlan?  // "Remix music"
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixEnd, settings:) async -> MusicRemixPlan?
+// progress and cancel: audioAnalysis (job .remix, "Remixing the music"), cancel()
+```
+
+- **Profile per beat**: an FFT of the analysis sound (2048 points, hop 1024 at 11 025 Hz), each frame's magnitudes
+  summed into the 12 pitch classes (65 Hz…2.1 kHz, the chroma) and 8 log-spaced bands (50 Hz…5 kHz, the timbre),
+  averaged over the frames inside each beat; the loudness from the samples. Two beats' similarity = 0.55 × chroma
+  cosine + 0.3 × timbre cosine + 0.15 × (1 − loudness difference / 12 dB). A jump from beat boundary p to q is
+  judged by the bar before and the bar after each (the self-similarity matrix's diagonal around (p, q)).
+- **Search**: dynamic programming over (beats played, place in the song), from the song's start to its last beat
+  and its tail. Playing on costs nothing; a jump costs `jumpCost` + 3 × (1 − similarity), +0.6 off the downbeat
+  (same beat of the bar), +4 when it breaks the bar (only taken when no whole-bar path lands within the
+  tolerance). Jumps are never into or out of the first `keepIntroBars` and last `keepOutroBars` bars (one each for
+  a short song), so intro and outro play whole. The cheapest ending within `toleranceBeats` of the target wins
+  (a quarter of a jump's cost added per beat away from the target); with none in reach, the nearest (shorter than
+  the intro and outro together: the shortest there is, `withinTolerance` false). The same input always gives the same plan.
+  The song already fitting within half a beat: played as it is. Up to ~20× the song (`tooLong` beyond).
+- **Applying**: the clip (or every piece of an earlier remix: a group of touching clips of the same file on one
+  track, so re-remixing starts again from the whole song) is replaced on its track by one clip per segment from the
+  music's start (the in mark for `.marks`), on frames (each edge at the frame nearest its exact time, so rounding
+  never adds up), grouped (Groups.swift), each join a `.crossDissolve` `transitionIn` (the audio crossfades through
+  the clips' handles, CompositionBuilder's transition lanes). The pieces keep the clip's volume, mute and sound
+  effects (new effect ids), the first its fade in and the last its fade out; keyframes don't carry over.
+  `noRoom` when other clips on the track are in the way (nothing changes). Only sound clips on audio tracks
+  playing forwards at normal speed (`notMusic`); a video's linked sound must be unlinked first. The file's beat
+  grid is used, or found and kept on it in the same undo step. Nothing new is saved: a remix is ordinary clips.
+
+Action (category Audio): `audio.remix` (to: videoEnd / playhead / marks; videoEnd), background.
+
+### Suggested interface (ChatGPT's side)
+- "Remix…" in a music clip's menu and the audio inspector (enabled per `canPerform("audio.remix")`). A compact
+  sheet: "End at" segmented control (End of video / Playhead / Marks, `MusicRemixEnd`), the length it gives from
+  `remixRange` ("0:42 → 0:30"), a "Crossfade" picker (Short / One beat / None) and, folded away, "Keep intro" and
+  "Keep ending" steppers (bars). Remix runs with the `audioAnalysis` bar and Cancel.
+- After it: the pieces show as one group with small seam marks at the joins (the pieces' starts); a toast "Remixed
+  to 0:30.2 (2 edits)" from the returned plan (`duration`, `jumps.count`), and `message` when the song can't reach
+  the length. Selecting a piece and choosing Remix again re-remixes from the whole song. Dragging the group's end
+  edge could offer "Remix to here" (`remixMusic(to: .endingAt(time))`).
+
 ## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
 
 For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
@@ -1674,7 +2425,9 @@ public struct EffectPreset: Identifiable, Hashable, Codable, Sendable {
     public struct Key { public var offset: Time; public var value: Double; public var easing: Easing }
     public struct Item { public var kind: EffectKind; public var values: [String: Double]; public var keyframes: [String: [Key]] }
     public var id: String; public var name: String; public var items: [Item]
-    public var isTimed: Bool                           // has keyframes: placed at the playhead
+    public var speedRamp: SpeedRampPreset?             // video clips only; saved presets without it decode
+    public var isTimed: Bool                           // has keyframes or a slow-mo hit: placed at the playhead
+    public static let gamingPack: [EffectPreset]
     public static let builtIn: [EffectPreset]
     public static func builtIn(_ id: String) -> EffectPreset?
 }
@@ -1685,7 +2438,14 @@ extension Project {
 ```
 Built in (id, name): hitShake "Hit shake", glitchHit "Glitch hit", velocityPunch "Velocity punch", flashHit
 "Flash hit", beatPulse "Beat pulse", cinematicBars "Cinematic bars", vhsTape "VHS tape", fisheyeCam "Fisheye cam",
-neonCutout "Neon cut-out". The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
+neonCutout "Neon cut-out". Then the gaming pack (`EffectPreset.gamingPack`, also in `builtIn`): hitFlashShake "Hit flash +
+shake", slowMoPunch "Slow-mo punch" (with a slow-mo hit ramp), slowMoCinematic "Slow-mo cinematic" (ramp, bars,
+vignette, grain), cinematicLook, retroVhsGlitch, glitchTransition (glitch, RGB split and a flash peaking 0.2 s in),
+headshotPop, dreamGlow, invertFlash, warpSpeed, dizzyCam, bodycam, retroArcade, posterPop, beatFlash, mirrorSplit,
+kaleidoTrip (turning), dashBlur, replayLook, heartbeat, powerUp (glow and zoom building for a second to a flash),
+rgbWobble, screenTear. A preset's `speedRamp: SpeedRampPreset?` is put on video clips after the effects (whose
+keyframes are on media time, so they stay on the same moment as the clip stretches), as one edit; other clips get
+the effects alone. A slow-mo hit slows around where the preset is put, so such a preset `isTimed`. The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
 outside the clip counts as its nearest end) and stop at the clip's end. Refused on sound clips, locked tracks and
 empty presets.
 
@@ -1812,21 +2572,75 @@ func setShapeKeyframeEasing(_:_:of:in:at:) -> Bool
 func removeShapeKeyframe(_:of:in:at:) -> Bool
 ```
 
-### Templates
-`GraphicTemplate`: `lowerThird`, `subscribeButton`, `progressBar` (fills over the clip by itself), `countdown`
-(a ring with seconds counting down to 0 at the clip's end), `killFeed` (a gaming kill-feed banner: two names and an
-arrow), `facecamFrame` (a glowing border for a 4:3 camera picture in the lower left, with a label). A template is a
-few ordinary clips: each part on a video track of its own above the lowest one (new tracks on top where none is
-free), at the same place and length, linked, so they move and trim together and each stays editable; with `nest`,
-one compound clip. `TemplateOptions(text:detail:accent:fontName:)` gives the words and colour
-(`TemplateOptions.defaults(for:)`); `duration` nil: the template's own (to the end of the timeline for the progress
-bar and facecam frame).
+### Templates (Core: GraphicTemplates.swift, GraphicTemplateLayout.swift, GraphicTemplateLibrary.swift)
+`GraphicTemplate` is a library of 39 original designs made only of shapes and titles, in eight groups
+(`TemplateCategory`, `title` to show):
+
+- Lower thirds: `lowerThird` (dark bar, accent stripe), `lowerThirdNeon` (glowing outline, second colour line),
+  `lowerThirdSplit` (name block in the accent, role block under it), `lowerThirdMinimal` (a short line and words, no
+  box), `lowerThirdBadge` (a hexagon badge with a tag, name and handle).
+- Social: `subscribeButton`, `followReminder` (pill with a spinning star, channel under it), `likeSubscribeBar`
+  (three pills popping in turn: a row on wide frames, one above the other on tall ones), `socialHandle`.
+- Gaming: `killFeed`, `killFeedStack` (up to three rows, each a moment later), `scoreboard` (two teams, two scores,
+  a round pill), `roundBanner` (a band across the frame), `punchTitle` (a big word on a spinning star burst: "GG",
+  "ACE", "CLUTCH!" style), `victoryBanner` (slanted stripes sliding in, a score), `clipOfTheWeek`, `highlightTag`,
+  `playerCard` (name, title, stats).
+- Timers: `countdown` (ring, seconds to 0 at the clip's end), `countdown321` (big numbers, the ring beats every
+  second), `countUpTimer` (a clock pill with a label), `progressBar` (fills over the clip; along the top on tall
+  frames), `startingSoon` (a full screen with a minutes:seconds countdown).
+- Badges and alerts: `liveBadge` (red pill, blinking dot), `chatBubble` (name and message, broken into lines that
+  fit the bubble, typed in), `followerAlert`.
+- Titles: `introTitle`, `introTitleBold` (accent wipe, slanted block), `chapterHeader`, `sectionDivider`,
+  `quoteCard`.
+- Frames and screens: `facecamFrame`, `webcamNeon`, `webcamCorners` (corner brackets), `webcamNamePlate` (4:3
+  camera frames: in a corner of wide and square frames, across the top of tall ones), `endScreen` (two 16:9 places
+  for videos, a subscribe button and a title; side by side, or stacked on tall frames).
+- Callouts: `arrowCallout`, `circleCallout`, `emojiReaction` (an emoji on a burst, a caption).
+
+Each has `title`, `category`, `tags` (lower-case words to find it by), `defaultDuration` (nil: to the end of the
+timeline: the progress bar, timer and camera frames), `referenceDuration` (the length its moves are designed for),
+`defaultAccent` and `defaultSecondary`, and `fields`: the words it takes (`TemplateField`: `id`, `title` for a form,
+`defaultValue`, `multiline`). Field "text" and "detail" are `TemplateOptions.text` and `detail` (an empty one shows
+nothing); the others are `TemplateOptions.fields[id]` (a missing one shows its default). `TemplateOptions` also has
+`accent`, `secondary` (nil: the template's own) and `fontName`; `options[field: id]` reads and writes any field;
+`TemplateOptions.defaults(for:)` fills them all. Options saved before `secondary` and `fields` still decode.
+
+`GraphicTemplate.all(in:)` lists a group; `GraphicTemplate.search(_:in:)` finds templates whose title, group or tags
+hold every word typed (case and accents ignored, word starts), title matches first.
+
+**Layout for any frame.** A template is designed in units of the frame's shorter side, from its centre, so its
+boxes and letters are the same size in pixels in 16:9, 9:16 and 1:1, and it stays inside the frame's safe area
+(`TemplateAspect` from the frame's width / height: above 1.3 landscape, below 0.77 portrait, else square). Tall
+frames keep clear of the apps' buttons and captions (the bottom 0.42 and top 0.2 short sides). Boxes grow with their
+words, long words get smaller (down to a quarter) to fit, and some designs re-arrange (the like bar stacks, the end
+screen stacks, camera frames move to the top). `Project.addTemplate` uses the project's shape; `parts` takes any.
+
+**Length.** `parts(_:aspect:duration:)` scales every move in and out with the template's length: their own time at
+`referenceDuration`, stretched from half to twice as long, and at most a third of the length each, so in and out
+never meet. Shapes come in and go out by keyframes on their own numbers (reveal, opacity, width and height with a
+little overshoot, position, rotation); words by their `TitleAnimation`. Beats on the clock (the 3-2-1's ring, the
+live dot) stay one a second. A template is a few ordinary clips: each part on a video track of its own above the
+lowest one (new tracks on top where none is free), at the same place and length, linked, so they move and trim
+together and each stays editable; with `nest`, one compound clip. `TemplatePart.field` says which field a part's
+words come from.
 
 ```swift
+public enum GraphicTemplate { …39 cases…; title; category: TemplateCategory; tags: [String]; fields: [TemplateField]
+    defaultDuration: Time?; referenceDuration: Time; defaultAccent: RGBA; defaultSecondary: RGBA
+    static func all(in: TemplateCategory) -> [GraphicTemplate]
+    static func search(_ query: String, in: TemplateCategory? = nil) -> [GraphicTemplate]
+    func parts(_ options: TemplateOptions, aspect: Double = 16 / 9, duration: Time? = nil) -> [TemplatePart] }
+public enum TemplateCategory { lowerThirds, social, gaming, timers, badges, titles, frames, callouts; title }
+public enum TemplateAspect { landscape, portrait, square; ratio; title ("16:9"…); init(ratio:) }
+public struct TemplateField { id; title; defaultValue; multiline }
+public struct TemplateOptions { text; detail; accent; fontName; secondary: RGBA?; fields: [String: String]
+    subscript(field id: String) -> String?; static func defaults(for:) -> TemplateOptions }
+public struct TemplatePart { name; title; graphic; transform; field: String? }
 Project.addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, at: Time, duration: Time? = nil,
                     nest: Bool = false) throws -> [UUID]
-GraphicTemplate.parts(_ options: TemplateOptions, aspect: Double) -> [TemplatePart]   // for a preview
 EditorModel.graphicTemplates: [GraphicTemplate]
+EditorModel.templateCategories: [TemplateCategory]; EditorModel.graphicTemplates(in:); EditorModel.searchTemplates(_:in:)
+func templatePreview(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil) -> [TemplatePart]
 func addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil,
                  nest: Bool = false) -> Bool                           // at the playhead, the first part selected
 ```
@@ -1838,8 +2652,8 @@ animated WebP and HEIC sequences now import as pictures with `MediaItem.animatio
 length, and their frames play by the clip's own clock (`Clip.sourceTime(at:)`: a split clip goes on where it was;
 speed plays them faster), looping as the file says. `Project.animationFrame(of:at:)` gives the frame shown.
 
-Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a grid of the six with
-their names, then a short form for the words and an accent colour, and a "Keep together as one clip" switch for
+Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a search field, the groups as
+tabs and a grid of previews, then a form with the template's `fields`, accent and second colour, and a "Keep together as one clip" switch for
 `nest`), and Sticker (the photo picker or Files, pictures only). The inspector of a graphic: a shape list (add,
 remove, reorder; tap to edit), per shape the kind, fill colour or gradient (two colours, angle, radial switch),
 stroke colour and width, corner radius (rounded rectangle), sides and inner ratio (polygon, star), shadow, and
@@ -2008,6 +2822,101 @@ from `suggestFaceBox`), pick a corner, size and shape, or, in a tall project, "S
 for the game. "Reset layout" puts a clip back. While a layout is chosen, show a live preview of the cells over the
 viewer.
 
+## Find highlights (Core: Highlights.swift; engine: Analysis/HighlightAnalysis.swift, EditorModel+Highlights.swift)
+
+Finds the best moments of a long gameplay recording on the device, with no cloud service: every second of the file
+gets a score from several cues, and the best stretches become highlights. They can be marked on the timeline, made
+into subclips in a "Highlights" bin, or put in order in a new sequence (a first cut of a montage), each one undo
+step.
+
+```swift
+// Core
+enum HighlightCue { action, intensity, voice, keywords, motion, region; var title }   // "Action", "Voice", "Words", "On screen"…
+struct HighlightKeywords { phrases: [String: Double]; stretchedWordWeight: Double = 0.5
+    static let standard                    // en, nl/Flemish, fr, de, es, pt, it: "let's go", "oh my god", "clutch", "ace", "kom op"…
+    static func tokens(_ text) -> [String] // lower case, no accents/apostrophes, "gooooo" → "go"
+    func hits(in words: [TranscriptWord]) -> [HighlightKeywordHit] }   // longest phrase wins; held letters ("noooo") are a hint
+struct HighlightAudioAnalyzer { init(sampleRate:tracksPitch:); add(_ samples); finish() -> HighlightAudioFeatures }  // streaming
+struct HighlightAudioFeatures { loudness, transients, bursts, pitch, voiced: [Float] /* per second */ }
+struct HighlightRegion { x, y, width, height /* 0…1 from top left */; static topRightFeed, topLeftFeed; clamped
+    pixelBounds(width:height:); static detail(_ luma, width:); static difference(_:_:) }
+struct HighlightVideoAccumulator { add(time:histogram:region:regionWidth:); finish(seconds:) -> HighlightVideoFeatures }
+struct HighlightVideoFeatures { motion, region: [Float]; init(scenes: SceneSignal, seconds:) }   // motion from scene detection's reading
+struct HighlightSignals: Codable { mediaID, duration, audio, voice, voiceStream: Int?, video, region; var seconds }
+struct HighlightWeights { action 1, intensity 0.6, voice 1, keywords 1.2, motion 0.4, region 1; subscript(cue) }
+enum HighlightScorer { static func score(_ signals, keywordHits:, weights:) -> HighlightScores; static let strongestShare = 0.5 }
+struct HighlightScores { seconds: [Double] /* 0…1 */; parts: [HighlightCue: [Double]]; keywordHits }
+struct HighlightSettings { padBefore 3 s, padAfter 2 s, minLength 4 s, maxLength 30 s, mergeGap 3 s, maxCount: Int? = 10,
+                           threshold: Double? = nil /* auto */; clamped; static standard }
+struct Highlight: Codable { range: TimeRange /* media time */, peak: Time, score: Double, cues: [HighlightCue], keywords: [String]; summary }
+enum HighlightFinder { static func find(_ scores, duration:, settings:, within: TimeRange?, frameRate:) -> [Highlight]
+                       static func automaticThreshold(_ scores) -> Double }
+enum HighlightError { noHighlights, notOnTimeline }
+extension Project {
+    mutating func addHighlightMarkers(_ highlights, mediaID:, clipIDs: Set<UUID>? = nil, color: .red) throws -> [Marker]  // "Highlight 1"…
+    mutating func makeHighlightSubclips(_ highlights, mediaID:, binName: "Highlights", addedAt:) throws -> (bin: UUID?, subclips: [UUID])
+    mutating func assembleHighlights(_ highlights, mediaID:, name: String? = nil, crossfade: Time = .zero) throws -> UUID   // new sequence
+}
+
+// EditorModel
+struct HighlightOptions { settings, weights, keywords, region: HighlightRegion?, voiceStream: Int?, readPicture: Bool }
+model.findHighlights(inMedia: mediaID, options:, within: TimeRange? = nil) async -> [Highlight]?   // reads once, then picks
+model.findHighlights(inClip: clipID?, options:) async -> [Highlight]?      // the part of the file the clip plays
+model.highlights(inMedia:, options:, within:) -> [Highlight]?              // instant, once read (sliders); nil: not read
+model.highlightScores(inMedia:, options:) -> HighlightScores?              // per-second curve and each cue's part
+model.soundStreamCount(of: mediaID) async -> Int                          // for a voice stream picker
+model.addHighlightMarkers(_ highlights, mediaID:, clipID: UUID? = nil) -> Bool                 // "Add highlight markers"
+model.makeHighlightSubclips(_ highlights, mediaID:) -> (bin: UUID?, subclips: [UUID])?        // "Make highlight subclips"
+model.assembleHighlights(_ highlights, mediaID:, name:, crossfade: 0.5 s, open: false) -> UUID? // "Assemble highlights"
+model.markHighlights(inClip:) / makeHighlightSubclips(ofMedia:) / assembleHighlights(ofMedia:)  // find + use, for the actions
+model.highlightProgress   // phase (.sound "Listening for action", .voice, .picture), fraction, mediaID; model.cancelHighlights()
+```
+
+- The cues, each per second of the file and scaled against the recording itself (its median is 0, its 98th
+  percentile 1, with a minimum spread so a quiet file's noise doesn't become a highlight):
+  - action: sudden rises in loudness (25 ms blocks, dB above the quieter part of the 200 ms before: gunfire, hits,
+    explosions) and how many such shots come in three seconds (a burst of fire);
+  - intensity: the level over five seconds;
+  - voice: the player's voice louder (2 dB, full at 10 dB) and higher (a semitone, full at 6) than their own usual
+    voice (its median over the seconds they speak), weighted by how much of the second is voiced: shouting and
+    laughing. Pitch by normalised autocorrelation, 75–500 Hz;
+  - keywords: excited words in the file's transcript, when it has one (transcribe first for this cue);
+  - motion: the change between frames (colour histograms, as scene detection);
+  - region: new detail (text, icons) appearing in a chosen part of the picture, such as the kill feed.
+  The score is half the weighted mean of the cues and half the strongest weighted cue, so a moment only one cue
+  shows (only the kill feed, only a shout) still counts and moments where several agree count more; then each
+  second is smoothed with its neighbours.
+- Picking: peaks above the threshold (auto: the scores' mean plus 1.5 standard deviations, 0.25…0.8), best first;
+  each runs from where its score falls under half its peak, padded (3 s before, 2 s after); a peak within
+  `mergeGap` of a better one joins it while the two fit in `maxLength`, else it is dropped; then lengthened to
+  `minLength` or cut to `maxLength` around the peak; never overlapping, on frames, at most `maxCount`, in time order.
+- Reading (engine): the sound is streamed through the analyzer, never held whole (an hour costs a few seconds and
+  little memory). A file with several sound streams (OBS, ShadowPlay with the microphone separate): the first is
+  the game, the last (or `voiceStream`) the voice; with one stream the voice is listened for in it. The picture is
+  only read when a region is watched (or `readPicture`): every frame is decoded, but only 8 a second are made small
+  (256 pixels with a region, 64 without), so it takes about as long as scene detection. A file already read for
+  scene detection gives its motion for nothing. What was read is saved per file
+  (`Analysis/highlights-<media id>.json`): changing the settings, weights or keywords, or transcribing the file
+  afterwards, picks again at once with `highlights(inMedia:options:)`.
+- Markers go where each highlight starts in every clip that plays part of it (at the first frame it shows; linked
+  picture and sound give one), named "Highlight 1"… in red; a frame that has a marker gets none. Subclips are
+  "Highlight 1"… in a new bin "Highlights" ("Highlights 2" beside one) next to the recording. The sequence
+  ("<media> highlights") has each highlight placed as the file is placed (picture with its sound linked), back to
+  back, with a cross dissolve of `crossfade` on picture and sound between them; the main timeline doesn't change.
+- Actions: `markers.addHighlightMarkers` (clip), `media.highlightSubclips` and `sequence.assembleHighlights` (media;
+  the selected clip's when left out), all background, with the standard options.
+
+Suggested interface (ChatGPT's side): "Find Highlights…" in the clip's menu, the Project panel's item menu and the
+source viewer opens a compact sheet: a "Watch the kill feed" switch with a box to drag over the preview (prefilled
+`topRightFeed`, or `topLeftFeed`), a voice stream picker when `soundStreamCount` is above one ("Mic: stream 2"),
+and a Find button with the bar from `model.highlightProgress` (its phase title) and Cancel. Then the results: a
+score curve under the source viewer (`highlightScores(inMedia:).seconds`) with the highlights as bands, and a list
+of them (thumbnail at `peak`, length, `summary`, a checkbox each), with sliders for "How many" (`maxCount`),
+"Sensitivity" (`threshold`) and "Before / After" padding that re-pick instantly with `highlights(inMedia:options:)`,
+and an "Advanced" disclosure with the cue weights. Three buttons act on the checked ones: "Add markers", "Make
+subclips" and "Make a montage" (`assembleHighlights(…, open: true)`, with a crossfade switch). If the file has no
+transcript, a hint "Transcribe it to also catch excited words" with a Transcribe button.
+
 ## Actions and shortcuts (Core: Actions.swift, ActionList.swift, KeyShortcuts.swift; engine: EditorActions.swift, EditorModel+Actions.swift, ShortcutSettings.swift)
 
 Every editing command is an action with a stable id. Menus, hardware-keyboard shortcuts, Pencil and trackpad
@@ -2062,7 +2971,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
 - Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media"), `media.replaceEverywhere`
   (argument: the media item to use instead of the selected clip's media).
 
-- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media").
+- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media"),
+  `media.highlightSubclips` (background; media: "Find highlights").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
@@ -2078,7 +2988,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `playback.stepForward5` ⇧→, `playback.previousEdit` ↑, `playback.nextEdit` ↓, `playback.goToStart` Home,
   `playback.goToEnd` End, `playback.goToTime` (argument: time).
 - Markers: `markers.add` M (argument: name), `markers.next` ⇧M, `markers.previous` ⇧⌘M, `markers.remove` ⌥M (the
-  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip).
+  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip), `markers.addHighlightMarkers`
+  (background; clip: "Find highlights").
 - Clip: `clip.unlink` ⌘L, `clip.freezeFrame` (seconds, 2), `clip.stabilize`, `clip.removeStabilization`,
   `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`,
   `clip.sceneEditDetection` (background; clip), `clip.replaceWithMedia` (media, required), `clip.resetLayout`,
@@ -2088,16 +2999,21 @@ EditorAction.catalog                              // = ActionCatalog.standard
   when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
   `slowMoHit`).
 - Effects: `effects.preset.<EffectPreset.id>` (`hitShake`, `glitchHit`, `velocityPunch`, `flashHit`, `beatPulse`,
-  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`).
+  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`, and the gaming pack: `hitFlashShake`, `slowMoPunch`,
+  `slowMoCinematic`, `cinematicLook`, `retroVhsGlitch`, `glitchTransition`, `headshotPop`, `dreamGlow`,
+  `invertFlash`, `warpSpeed`, `dizzyCam`, `bodycam`, `retroArcade`, `posterPop`, `beatFlash`, `mirrorSplit`,
+  `kaleidoTrip`, `dashBlur`, `replayLook`, `heartbeat`, `powerUp`, `rgbWobble`, `screenTear`).
 - Transitions: `transitions.default` ⌘D (a one-second cross dissolve), `transitions.remove`,
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
-- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
+- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`, `text.captionsFromTranscript`,
+  `text.captionMode` (choice), `text.bleepMarkers`.
 - Colour: `color.auto`, `color.resetGrade`.
 - Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place),
   `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),
   `audio.syncBySound` (clip), `audio.removeSilences` (threshold, −40).
 - Tracks: `tracks.addVideo`, `tracks.addAudio`.
-- Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`.
+- Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`,
+  `sequence.assembleHighlights` (background; media).
 - Transcript: `transcript.transcribe`, `transcript.removeFillers`.
 - View (interface): `view.zoomIn` =, `view.zoomOut` -, `view.zoomToFit` \, `view.commandPalette` ⇧⌘P,
   `view.shortcuts` ⌥⌘K.
@@ -2198,3 +3114,21 @@ or `model.makeSubclips(...)`.
 - **Drag and drop:** items and bins onto a bin row (`moveToBin`), onto the timeline (`placeItem` with the drop's
   time and track); multi-select with Edit mode or ⌘/⇧-click on iPad.
 - **Source viewer:** opens a subclip at its `sourceRange`, its marks passed as `marks` to `sourceEditItem`.
+
+## Auto censor
+
+Open **Transcript → Auto censor** or run `audio.autoCensor`. Transcribe first. Review the timeline or selected
+sound clip, audition hits, and choose Bleep, Mute or Skip per word. Enter additional words and exceptions separated
+by commas. The pitch in Hz and linear level apply to bleeps. Mask keeps the first letter. Hide replaces every
+letter with a star. Only matching timed captions are updated.
+
+`Project.censorHits(_:cleanup:clipID:)` uses the project's transcript mapping and caption dictionaries. Multi-stream
+files use likely voice streams only, skipping uncertain layouts. `EditorModel.autoCensor(_:cleanup:pitch:level:blur:)`
+commits the reviewed changes together. Each optional `Clip.censors` entry stores a source range in flicks, stream
+index, sound (bleep or mute), pitch and level. The audio tap fades over 3 ms at each edge before clip effects.
+Mouth blur requires one visible face and linked picture. Vision outer-lip landmarks drive standard tracked blur
+masks, gated by source time. An ambiguous face or missing path stops the edit. Review the result before sharing,
+especially after stream changes or when several microphones are recorded.
+
+The review refreshes when transcripts change. Applied edits are snapshots. Undo before reapplying a corrected
+transcript. Reverse and custom replacement sounds are pending.

@@ -21,8 +21,15 @@ final class ProjectThumbnailer {
         pending[id]?.cancel()
         // Keeps hold of the model: a project closed right after an edit still gets its picture.
         let work = DispatchWorkItem { [weak self] in
-            self?.pending[id] = nil
-            Task { @MainActor in await self?.make(model) }
+            guard let self else { return }
+            // Drawing a frame of the timeline uses the decoders and the graphics chip the preview is playing with:
+            // it waits until playing stops (or the project is closed, `flush`).
+            if model.player.isPlaying {
+                self.schedule(model)
+                return
+            }
+            self.pending[id] = nil
+            Task { @MainActor in await self.make(model) }
         }
         pending[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + ProjectThumbnailer.delay, execute: work)

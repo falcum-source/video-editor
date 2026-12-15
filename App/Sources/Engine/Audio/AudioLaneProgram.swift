@@ -2,8 +2,9 @@ import Foundation
 import EditorCore
 
 /// What one audio lane of the composition plays, for its effects tap: where each clip with audio effects sounds on
-/// the lane and the effects it has. Made with the composition and never changed, so the audio thread can read it
-/// without locks.
+/// the lane and the effects it has, then the mixer stages the whole lane goes through (the track's effects, fader
+/// and pan, a send's level, submixes, the master: `Project.mixPaths`). Made with the composition and never changed,
+/// so the audio thread can read it without locks.
 struct AudioLaneProgram: Sendable {
     struct Piece: Sendable {
         /// Where the clip sounds on the lane: the clip plus what it plays past its edges during transitions.
@@ -15,32 +16,56 @@ struct AudioLaneProgram: Sendable {
         /// Gain past what the mix's volume ramps can give (they stop at 1): the clip's loudest point over 1, times
         /// its track's fader and the master (`CompositionBuilder`). 1 for none.
         var boost: Float = 1
+        var envelope: [LoudnessPoint] = []
+        var censors: [(range: TimeRange, edit: WordCensor)] = []
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
     }
 
+    /// One `MixStage` of the lane's path: its switched-on effects (keyframes in timeline time), gain, pan on the
+    /// first two channels, then its strip's meter.
+    struct Stage: Sendable {
+        let effects: [AudioEffect]
+        let gain: Float
+        let pan: Double
+        /// The strip's slot in `meters` (track and submix strips during playback); nil: not metered here.
+        var meterSlot: Int? = nil
+
+        var doesSomething: Bool { !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil }
+    }
+
     /// In time order, never overlapping.
     private(set) var pieces: [Piece] = []
-    /// The lane's track's pan (Mixer.swift), applied to the first two channels.
-    var pan: Double = 0
+    /// After the clips' effects, in order, over the whole lane.
+    var stages: [Stage] = []
     /// Where the lane's levels go for the meters (`AudioMeterBus`), during playback.
     var meters: AudioMeterBus? = nil
+    /// The master meter's slot (the lane's level after everything, with its loudness).
     var meterSlot: Int? = nil
 
     var isEmpty: Bool { pieces.isEmpty }
-    /// Whether the lane needs an effects tap at all: effects, gain over 1, pan or meters.
-    var needsTap: Bool { !pieces.isEmpty || pan != 0 || (meters != nil && meterSlot != nil) }
+    /// Whether the lane needs an effects tap at all: effects, gain over 1, a mixer stage that does something, or
+    /// meters.
+    var needsTap: Bool {
+        !pieces.isEmpty || stages.contains(where: \.doesSomething) || (meters != nil && meterSlot != nil)
+    }
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
-    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1) {
+    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
+                      rise: TimeRange? = nil, fall: TimeRange? = nil) {
         let effects = clip.audioEffects.filter(\.enabled)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
-        guard !effects.isEmpty || boost != 1 else { return }
+        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor)? in
+            guard edit.stream == stream, let span = edit.interval(in: clip) else { return nil }
+            return (span, edit)
+        }.sorted { $0.0.start < $1.0.start }
+        guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost))
+        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost,
+                            envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors))
         pieces.sort { $0.range.start < $1.range.start }
     }
 }
@@ -51,6 +76,10 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
+    /// Each mixer stage's effects.
+    private let stageChains: [[AudioEffectUnit]]
+    /// Each stage's pan as left and right gains; nil when centred.
+    private let stagePans: [(left: Float, right: Float)?]
     /// Pointers into the caller's channels, moved along for each stretch.
     private let stretch: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
 
@@ -58,6 +87,12 @@ final class AudioLaneRenderer {
         self.program = program
         self.format = format
         chains = program.pieces.map { piece in piece.effects.map { AudioEffectUnit($0, format: format) } }
+        stageChains = program.stages.map { stage in stage.effects.map { AudioEffectUnit($0, format: format) } }
+        stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
+            guard stage.pan != 0 else { return nil }
+            let g = Mixer.panGains(stage.pan)
+            return (Float(g.left), Float(g.right))
+        }
         stretch = .allocate(capacity: AudioFormat.maxChannels)
     }
 
@@ -66,16 +101,43 @@ final class AudioLaneRenderer {
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
         for chain in chains { for unit in chain { unit.reset() } }
+        for chain in stageChains { for unit in chain { unit.reset() } }
     }
 
     /// Processes `frames` samples of `count` channels in place. The first sample is at `start` on the lane's
-    /// timeline and each next one `flicksPerSample` later. Samples where no clip with effects plays are left as
-    /// they are.
+    /// timeline and each next one `flicksPerSample` later. First each clip's own effects (samples where no clip
+    /// with effects plays are left as they are), then the mixer stages over everything.
     func render(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, start: Time,
                 flicksPerSample: Double) {
         let count = min(count, format.channels, AudioFormat.maxChannels)
+        guard count > 0, frames > 0, flicksPerSample > 0 else { return }
+        renderClips(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+        renderStages(channels, count: count, frames: frames, start: start)
+    }
+
+    /// The mixer stages, in order: effects (settings at the block's start: a block is a few milliseconds), gain,
+    /// pan, then the strip's meter (as `MixPath.render`).
+    private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
+                              start: Time) {
+        let stages = program.stages
+        for s in stages.indices {
+            for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
+            let gain = stages[s].gain
+            if gain != 1 { for c in 0..<count { VectorOps.scale(channels[c], gain, frames) } }
+            if let pan = stagePans[s], count >= 2 {
+                VectorOps.scale(channels[0], pan.left, frames)
+                VectorOps.scale(channels[1], pan.right, frames)
+            }
+            if let slot = stages[s].meterSlot, let meters = program.meters {
+                meters.add(slot: slot, channels: channels, count: count, frames: frames, momentaryPower: 0)
+            }
+        }
+    }
+
+    private func renderClips(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
+                             start: Time, flicksPerSample: Double) {
         let pieces = program.pieces
-        guard count > 0, frames > 0, flicksPerSample > 0, !pieces.isEmpty else { return }
+        guard !pieces.isEmpty else { return }
         var i = 0
         while i < frames {
             let t = start + Time(flicks: Int64((Double(i) * flicksPerSample).rounded()))
@@ -95,6 +157,32 @@ final class AudioLaneRenderer {
             let n = min(frames - i, max(1, samples(from: t, to: pieces[p].range.end, flicksPerSample)))
             for c in 0..<count { stretch[c] = channels[c] + i }
             let sourceTime = pieces[p].sourceTime(at: t)
+            // Replace samples before delay and reverb can echo the original word.
+            let step = flicksPerSample / Double(Time.perSecond)
+            for (range, edit) in pieces[p].censors {
+                if range.end <= t { continue }
+                if (range.start - t).seconds >= Double(n) * step { break }
+                let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
+                let hi = min(n, samples(from: t, to: range.end, flicksPerSample))
+                guard lo < hi else { continue }
+                // The tap receives post-fader samples. Give the replacement tone the same envelope.
+                let envelope = pieces[p].envelope
+                var point = 0
+                for j in lo..<hi {
+                    let elapsed = (t - range.start).seconds + Double(j) * step
+                    let gains = edit.gains(elapsed: elapsed, duration: range.duration.seconds)
+                    var tone = gains.tone
+                    if tone != 0, !envelope.isEmpty {
+                        let time = Double(j) * step
+                        while point + 1 < envelope.count && (envelope[point + 1].time - t).seconds <= time { point += 1 }
+                        let a = envelope[point], b = envelope[min(point + 1, envelope.count - 1)]
+                        let width = (b.time - a.time).seconds
+                        let fraction = width > 0 ? max(0, (time - (a.time - t).seconds) / width) : 0
+                        tone *= Float(a.gain + (b.gain - a.gain) * fraction) / max(1, pieces[p].boost)
+                    }
+                    for c in 0..<count { stretch[c][j] = stretch[c][j] * gains.original + tone }
+                }
+            }
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }

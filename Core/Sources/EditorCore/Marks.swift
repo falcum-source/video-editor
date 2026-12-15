@@ -232,22 +232,25 @@ extension Project {
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
             clip.graphic = placedGraphic(of: mediaID)
         }
-        var items: [(clip: Clip, track: Int)] = []
-        if let v {
-            var picture = clip
-            if item.kind == .video, item.hasAudio, a == nil { picture.muted = true }
-            items.append((picture, v))
+        return try transact { p in
+            var items: [(clip: Clip, track: Int)] = []
+            if let v {
+                var picture = clip
+                if item.kind == .video, item.hasAudio, a == nil { picture.muted = true }
+                items.append((picture, v))
+            }
+            if let a {
+                var sound = clip
+                sound.id = UUID()
+                sound.transform = .identity
+                // A file with several sound tracks: one clip per stream from `a` down, or one of them all.
+                items += p.streamSoundClips(sound, item: item, layout: p.settings.audioStreamLayout, first: a, freeOver: nil)
+            }
+            if items.count > 1 {
+                let link = UUID()
+                for i in items.indices { items[i].clip.linkID = link }
+            }
+            return try p.placeTogether(items, mode: mode == .insert ? .ripple : .overwrite)
         }
-        if let a {
-            var sound = clip
-            sound.id = UUID()
-            sound.transform = .identity
-            items.append((sound, a))
-        }
-        if items.count > 1 {
-            let link = UUID()
-            for i in items.indices { items[i].clip.linkID = link }
-        }
-        return try transact { try $0.placeTogether(items, mode: mode == .insert ? .ripple : .overwrite) }
     }
 }

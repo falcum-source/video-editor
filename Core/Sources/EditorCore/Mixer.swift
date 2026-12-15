@@ -21,18 +21,21 @@ public enum Mixer {
 }
 
 extension Project {
-    /// Whether any track is soloed: then only soloed tracks are heard.
-    public var hasSolo: Bool { tracks.contains { $0.solo } }
+    /// Whether any track or submix is soloed: then only soloed tracks, and tracks going into a soloed submix, are
+    /// heard.
+    public var hasSolo: Bool { tracks.contains { $0.solo } || (mixStore?.submixes.contains { $0.solo } ?? false) }
 
-    /// Whether a track's sound is heard: not muted, and soloed if any track is.
+    /// Whether a track's sound is heard through its output: not muted, no submix on the way muted, and soloed (or
+    /// going into a soloed submix) if anything is. Its sends may still be heard when this is false
+    /// (`mixPaths(for:)`).
     public func isAudible(_ track: Track) -> Bool {
-        !track.muted && (!hasSolo || track.solo)
+        isAudible(track, through: submixChain(from: mixStore?.track(track.id)?.output), solo: hasSolo)
     }
 
-    /// What the mix does to a track's sound: its fader times the master, or 0 when it isn't heard.
+    /// What the mix does to a track's sound through its output: its fader times the faders of the submixes on the
+    /// way and the master, or 0 when it isn't heard there. Effects and pans aside.
     public func mixGain(of track: Track) -> Double {
-        guard isAudible(track) else { return 0 }
-        return Mixer.clamp(track.volume) * Mixer.clamp(masterVolume)
+        mixPaths(for: track).first { $0.send == nil }?.gain ?? 0
     }
 
     func locatedTrack(_ trackID: UUID) throws -> Int {
@@ -59,7 +62,7 @@ extension Project {
     /// `exclusive`: every other track's solo goes off (a long press on solo in most mixers).
     public mutating func setTrackSolo(_ trackID: UUID, _ solo: Bool, exclusive: Bool = false) throws {
         let t = try locatedTrack(trackID)
-        if exclusive, solo { for i in tracks.indices { tracks[i].solo = false } }
+        if exclusive, solo { clearSolos() }
         tracks[t].solo = solo
     }
 
@@ -102,6 +105,11 @@ extension Project {
     }
 }
 
+extension AudioEffectKind {
+    /// Whether the kind takes a learned `NoiseProfile`: noise reduction and "Enhance voice".
+    public var learnsNoise: Bool { self == .denoise || self == .enhanceVoice }
+}
+
 extension Mixer {
     static func clamp(_ v: Double) -> Double { v.isFinite ? min(max(v, volumeRange.lowerBound), volumeRange.upperBound) : 1 }
 }
@@ -109,10 +117,11 @@ extension Mixer {
 // MARK: Noise profiles on effects
 
 extension Project {
-    /// Stores a learned noise profile on a noise reduction effect (nil: back to following the noise as it plays).
+    /// Stores a learned noise profile on a noise reduction or "Enhance voice" effect (nil: back to following the
+    /// noise as it plays).
     public mutating func setNoiseProfile(_ profile: NoiseProfile?, of effectID: UUID, in clipID: UUID) throws {
         let at = try locatedAudioEffect(effectID, in: clipID)
-        guard tracks[at.track].clips[at.clip].audioEffects[at.effect].kind == .denoise else { throw EditError.outOfRange }
+        guard tracks[at.track].clips[at.clip].audioEffects[at.effect].kind.learnsNoise else { throw EditError.outOfRange }
         if let profile, !profile.isSound { throw EditError.outOfRange }
         tracks[at.track].clips[at.clip].audioEffects[at.effect].noiseProfile = profile
     }

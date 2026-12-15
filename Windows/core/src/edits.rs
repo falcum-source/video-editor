@@ -24,6 +24,10 @@ pub enum EditError {
     NotGroupable,
     /// A paste was given a clipboard without clips (clipboard.rs).
     NothingToPaste,
+    /// An effect or a mask that isn't on the clip (any more).
+    NoSuchEffect, NoSuchMask,
+    /// Only a title clip has words to change.
+    NotATitle,
 }
 
 impl fmt::Display for EditError {
@@ -50,6 +54,9 @@ impl fmt::Display for EditError {
             EditError::NoMarks => "Set in and out marks on the timeline first.",
             EditError::NotGroupable => "Choose at least two clips to group.",
             EditError::NothingToPaste => "There are no clips to paste.",
+            EditError::NoSuchEffect => "That effect is no longer there.",
+            EditError::NoSuchMask => "That mask is no longer there.",
+            EditError::NotATitle => "That isn't a title.",
         })
     }
 }
@@ -608,9 +615,17 @@ impl Project {
         clip.speed_ramp = old.speed_ramp.clone(); clip.reversed = old.reversed; clip.freeze = old.freeze;
         clip.slow_motion_quality = old.slow_motion_quality;
         clip.stabilization = old.stabilization.clone();
-        // Titles and colour are changed in the iPad app only for now: kept as they were.
-        clip.title = old.title.clone();
-        clip.color = old.color.clone();
+        // A title stays a title (its content kept in range), and nothing else becomes one; colour kept in range.
+        clip.title = match &old.title {
+            None => None,
+            // Kept as it was written when nothing in it changed (so the same title is no undo step).
+            Some(_) => match clip.title_content().map(|t| t.clamped()) {
+                Some(t) if old.title_content().as_ref() != Some(&t) => Some(t.to_value()),
+                _ => old.title.clone(),
+            },
+        };
+        let color = serde_json::from_value::<crate::color::ColorAdjustment>(clip.color.clone()).unwrap_or_else(|_| old.color_adjustment()).clamped();
+        clip.color = if color == old.color_adjustment() { old.color.clone() } else { color.to_value() };
         clip.volume = if clip.volume.is_finite() { clip.volume.clamp(0.0, 4.0) } else { old.volume };
         clip.opacity = if clip.opacity.is_finite() { clip.opacity.clamp(0.0, 1.0) } else { old.opacity };
         clip.transform.scale = if clip.transform.scale.is_finite() { clip.transform.scale.clamp(0.01, 100.0) } else { old.transform.scale };
@@ -619,6 +634,33 @@ impl Project {
         self.clamp_fades(&mut clip);
         self.tracks[at.0].clips[at.1] = clip;
         Ok(())
+    }
+
+    /// Takes away links that no longer hold (a group of one, clips that no longer match), as `repairLinks` in
+    /// Links.swift: after edits that change clips one by one, such as relinking a file. A video clip whose linked
+    /// sound clip goes on playing its sound is silenced.
+    pub(crate) fn repair_links(&mut self) {
+        let mut groups: HashMap<Id, Vec<&Clip>> = HashMap::new();
+        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
+            if let Some(l) = clip.link_id { groups.entry(l).or_default().push(clip); }
+        }
+        let broken: Vec<Id> = groups.iter().filter(|(_, clips)| {
+            let first = clips[0];
+            clips.len() < 2
+                || clips.iter().any(|c| c.start != first.start || c.duration != first.duration)
+                || clips.iter().any(|a| clips.iter().any(|b| a.media_id == b.media_id && !b.plays_same_time(a)))
+        }).map(|(l, _)| *l).collect();
+        for link in broken {
+            let sounds: HashSet<Id> = self.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
+                .filter(|c| c.link_id == Some(link)).map(|c| c.media_id).collect();
+            for track in self.tracks.iter_mut() {
+                let video = track.kind == TrackKind::Video;
+                for clip in track.clips.iter_mut().filter(|c| c.link_id == Some(link)) {
+                    if video && sounds.contains(&clip.media_id) { clip.muted = true; }
+                    clip.link_id = None;
+                }
+            }
+        }
     }
 
     pub(crate) fn clamp_fades(&self, clip: &mut Clip) {
@@ -794,6 +836,7 @@ impl Project {
     pub fn problems(&self) -> Vec<String> {
         let mut out = vec![];
         let mut seen = HashSet::new();
+        let (mut effects_seen, mut masks_seen) = (HashSet::new(), HashSet::new());
         let mut audio_seen = false;
         let rate = self.settings.frame_rate;
         for track in &self.tracks {
@@ -813,6 +856,10 @@ impl Project {
                 if clip.fade_in < Time::ZERO || clip.fade_out < Time::ZERO || clip.fade_in + clip.fade_out > clip.duration {
                     out.push(format!("fades longer than the clip on {}", track.name))
                 }
+                if (item.kind == MediaKind::Title) != clip.title.is_some() { out.push("title without words, or words on a non-title".into()) }
+                out.extend(Project::effect_problems(clip, track, &mut effects_seen));
+                out.extend(Project::keyframe_problems(clip, track));
+                out.extend(Project::mask_problems(clip, track, &mut masks_seen));
                 let has_length = item.has_length();
                 if has_length && clip.source_start + clip.source_duration() > item.duration + Time(128) {
                     out.push(format!("clip runs past its media on {}", track.name))

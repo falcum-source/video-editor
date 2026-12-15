@@ -42,6 +42,13 @@ final class ProjectImportTests: XCTestCase {
         XCTAssertTrue(app.buttons["Find all in folder"].exists)
         XCTAssertTrue(app.staticTexts["/Footage/drive.mov"].exists)
         capture(app, "Relink media")
+        app.buttons["Projects"].tap()
+        let options = app.buttons["Options for Road test"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        app.buttons["Relink media"].tap()
+        XCTAssertTrue(app.buttons["Locate drive.mov"].waitForExistence(timeout: 5))
+        capture(app, "Resume relinking from library")
         app.buttons["Open project"].tap()
         XCTAssertTrue(app.buttons["Layout"].waitForExistence(timeout: 5))
     }

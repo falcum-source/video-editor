@@ -1,0 +1,447 @@
+import EditorCore
+import SwiftUI
+
+struct TranscriptPanel: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject var store: TranscriptStore
+    @ObservedObject var progress: CaptionProgress
+    @Environment(\.dismiss) private var dismiss
+    @State private var source: UUID?
+    @State private var language = Locale.current.identifier
+    @State private var cleanup = false
+    @State private var censor = false
+    @State private var confirmReplacement = false
+    @State private var error: String?
+    @State private var document: TranscriptDocument?
+    @State private var documentInput: Input?
+    @State private var selection: ClosedRange<Int>?
+    @State private var query = ""
+    @State private var jumpToFirstMatch = false
+    @State private var matches: [ClosedRange<Int>] = []
+    @State private var match = 0
+    @State private var correcting = false
+    @State private var speaker: Int?
+    @State private var replacement = ""
+    @State private var speakerChange: SpeakerChange?
+
+    private struct SpeakerChange {
+        let documentID: UUID
+        let run: ClosedRange<Int>
+        let index: Int?
+        let newIn: Set<UUID>
+        let name: String?
+        let title: String
+
+        var asksForName: Bool { name == nil && !newIn.isEmpty }
+    }
+
+    private struct Input: Equatable {
+        let project: Project
+        let path: [UUID]
+        let files: [UUID: Transcript]
+        let source: UUID?
+    }
+
+    private var input: Input {
+        Input(project: model.project, path: model.timelinePath, files: store.all, source: source)
+    }
+    private let sky = Color(red: 0.49, green: 0.75, blue: 1)
+    private let card = Color(red: 0.137, green: 0.153, blue: 0.196)
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 4) {
+                if progress.isRunning {
+                    ProgressView("Transcribing speech…", value: progress.fraction)
+                    Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
+                } else {
+                    options
+                    Divider()
+                    if let document, documentInput == input {
+                        if document.words.isEmpty {
+                            instructions
+                        } else {
+                            reader(document)
+                        }
+                    } else {
+                        ProgressView().frame(maxHeight: .infinity)
+                    }
+                    if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.106, green: 0.118, blue: 0.149))
+            .navigationTitle("Transcript")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.disabled(progress.isRunning)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        model.player.pause()
+                        censor = true
+                    } label: {
+                        Image(systemName: "speaker.slash").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Auto censor")
+                    .disabled(progress.isRunning)
+                    .popover(isPresented: $censor) {
+                        AutoCensorPanel(model: model, store: store)
+                            .presentationCompactAdaptation(.popover)
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.player.pause()
+                        cleanup = true
+                    } label: {
+                        Image(systemName: "scissors").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Remove fillers and pauses")
+                    .disabled(progress.isRunning || model.project.isEmpty)
+                }
+            }
+        }
+        .confirmationDialog("Replace this transcript and its corrections?", isPresented: $confirmReplacement,
+                            titleVisibility: .visible) {
+            Button("Transcribe again", role: .destructive, action: transcribe)
+        }
+        .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
+            get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
+        ), presenting: speakerChange) { change in
+            if change.asksForName {
+                TextField("Speaker name", text: $replacement)
+            }
+            Button("Cancel", role: .cancel) {}
+            Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
+                .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { change in
+            let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
+            Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
+        }
+        .interactiveDismissDisabled(progress.isRunning)
+        .tint(sky)
+        .task(id: input) { await reload() }
+        .sheet(isPresented: $cleanup) {
+            let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
+            TranscriptCleanup(model: model, language: code)
+        }
+        .onDisappear { model.player.pause() }
+    }
+
+    private var options: some View {
+        HStack(spacing: 6) {
+            Picker("Transcript source", selection: $source) {
+                Text("Timeline").tag(nil as UUID?)
+                ForEach(model.project.media.filter { $0.hasAudio && ($0.kind == .video || $0.kind == .audio) }) { item in
+                    Text(item.name).tag(Optional(item.id))
+                }
+            }
+            .accessibilityLabel("Transcript source")
+            .accessibilityIdentifier("Transcript source")
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .background(card, in: .rect(cornerRadius: 5))
+            if source != nil || !model.untranscribedMedia.isEmpty {
+                Picker("Speech language", selection: $language) {
+                    ForEach(languages, id: \.self) { id in
+                        Text(Locale.current.localizedString(forIdentifier: id) ?? id).tag(id)
+                    }
+                }
+                .accessibilityLabel("Speech language")
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                let exists = source.flatMap { store.all[$0] } != nil
+                Button(exists ? "Retranscribe" : "Transcribe") {
+                    if exists { confirmReplacement = true } else { transcribe() }
+                }
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(sky.opacity(0.18), in: .rect(cornerRadius: 5))
+            }
+        }
+        .lineLimit(1)
+        .font(.footnote.weight(.medium))
+        .pickerStyle(.menu)
+    }
+
+    private func transcribe() {
+        model.player.pause()
+        error = nil
+        Task { @MainActor in
+            let locale = Locale(identifier: language)
+            if let source {
+                await model.transcribe(mediaID: source, locale: locale)
+            } else {
+                await model.transcribeTimeline(locale: locale)
+            }
+            showError()
+        }
+    }
+
+    private var languages: [String] {
+        let current = Locale.current.identifier
+        let options = ["en-US", "en-GB", "es-ES", "es-MX", "de-DE", "fr-FR", "it-IT", "pt-BR",
+                       "nl-NL", "ar-SA", "hi-IN", "zh-CN", "ja-JP", "ko-KR"]
+        return [current] + options.filter { $0 != current.replacingOccurrences(of: "_", with: "-") }
+    }
+
+    private var instructions: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
+                Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
+                    .font(.headline)
+                Text("Choose a file or the timeline and select the spoken language. Apple may process the audio on its servers if on-device recognition is unavailable.")
+                Text("Select words, then choose Assign speaker in Word options to label the voices.")
+                if source == nil && model.untranscribedMedia.isEmpty {
+                    Text("No words found. Add a clip with speech or choose a source file.")
+                }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.secondary)
+            .padding()
+        }
+    }
+
+    @MainActor
+    private func reload() async {
+        let snapshot = input
+        error = nil
+        document = nil
+        documentInput = nil
+        selection = nil
+        correcting = false
+        speakerChange = nil
+        matches = []
+        query = ""
+        jumpToFirstMatch = false
+        let words = source == nil ? model.timelineTranscript : []
+        let next = await Task.detached(priority: .userInitiated) {
+            TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
+                               rate: snapshot.project.settings.frameRate)
+        }.value
+        guard !Task.isCancelled, snapshot == input else { return }
+        documentInput = snapshot
+        document = next
+    }
+
+    private var searchText: Binding<String> {
+        Binding(get: { query }, set: { term in
+            guard term != query else { return }
+            selection = nil
+            matches = []
+            match = 0
+            jumpToFirstMatch = !term.isEmpty
+            query = term
+        })
+    }
+
+    private func readerSelection(in doc: TranscriptDocument) -> Binding<ClosedRange<Int>?> {
+        Binding(get: { selection }, set: { run in
+            guard document?.id == doc.id, !correcting, speakerChange == nil else { return }
+            // A selection made while search is running takes priority over its first result.
+            jumpToFirstMatch = false
+            selection = run
+        })
+    }
+
+    private func reader(_ doc: TranscriptDocument) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 2) {
+                TextField("Find words", text: searchText)
+                    .submitLabel(.search)
+                    .padding(.horizontal, 8).frame(minHeight: 44)
+                    .background(card, in: .rect(cornerRadius: 5))
+                if !query.isEmpty {
+                    Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
+                    ForEach([-1, 1], id: \.self) { step in
+                        Button {
+                            jump(match + step, in: doc)
+                        } label: {
+                            Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
+                        .disabled(matches.isEmpty)
+                    }
+                }
+            }
+            .task(id: query) {
+                let term = query
+                guard !term.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                let found = await Task.detached(priority: .userInitiated) {
+                    TranscriptSearch.matches(term, in: doc.words.map(\.text))
+                }.value
+                guard !Task.isCancelled, term == query, doc.id == document?.id else { return }
+                matches = found
+                if jumpToFirstMatch && !found.isEmpty { jump(0, in: doc) }
+            }
+            TranscriptReader(model: model, document: doc, selection: readerSelection(in: doc))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let selection, doc.words.indices.contains(selection.upperBound) {
+                Text(source == nil ? "Lift leaves a gap. Delete closes it on all unlocked tracks."
+                                   : "Place at the In mark or playhead. Overwrite replaces existing clips.")
+                    .font(.caption).foregroundStyle(.secondary)
+                actions(selection, in: doc)
+            } else {
+                Text("Hold a word and drag the handles to select. Underlined words may need correction.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            EditorTransport(model: model, player: model.player).frame(height: 44)
+        }
+    }
+
+    private func jump(_ index: Int, in doc: TranscriptDocument) {
+        guard !matches.isEmpty, document?.id == doc.id, documentInput == input else { return }
+        jumpToFirstMatch = false
+        match = (index + matches.count) % matches.count
+        let run = matches[match]
+        selection = run
+        if source == nil {
+            model.player.pause()
+            model.editorSeek(doc.words[run.lowerBound].start)
+        }
+    }
+
+    private func actions(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
+        let word = doc.words[run.lowerBound]
+        return HStack(spacing: 5) {
+            Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if let source {
+                Button("Insert") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .insert) } }
+                Button("Overwrite") { edit(run, in: doc) { model.insertSourceWords(run, of: source, mode: .overwrite) } }
+            } else {
+                Button("Lift") { edit(run, in: doc) { model.liftTranscriptRange(run) } }
+                    .accessibilityHint("Leaves a gap across unlocked tracks.")
+                Button("Delete", role: .destructive) { edit(run, in: doc) { model.deleteTranscriptRange(run) } }
+                    .accessibilityHint("Closes the gap across unlocked tracks.")
+            }
+            Menu {
+                if source == nil {
+                    Button("Mark In and Out") {
+                        guard canEdit(run, in: doc) else { return }
+                        model.markTranscriptRange(run)
+                    }
+                }
+                Button("Copy text") { UIPasteboard.general.string = doc.words[run].map(\.text).joined(separator: " ") }
+                Button("Correct word") {
+                    guard canEdit(run, in: doc) else { return }
+                    speaker = nil
+                    replacement = word.text
+                    correcting = true
+                }
+                .disabled(run.count != 1)
+                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all)
+                Menu("Assign speaker") {
+                    ForEach(options.shared, id: \.index) { choice in
+                        Button(choice.name) {
+                            prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
+                                           newIn: choice.newIn, name: choice.name)
+                        }
+                    }
+                    Button("New speaker") {
+                        guard let index = options.next else { return }
+                        prepareSpeaker(run, in: doc, index: index, title: "New speaker", newIn: options.media)
+                    }
+                    .disabled(options.next == nil)
+                    Button("Clear speaker", role: .destructive) {
+                        prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+                    }
+                    .disabled(!options.canClear)
+                }
+                if let index = word.speaker, options.canRename {
+                    Button("Rename speaker") {
+                        guard canEdit(run, in: doc) else { return }
+                        speaker = index
+                        let names = store.all[word.mediaID]?.speakers ?? []
+                        replacement = names.indices.contains(index) ? names[index] : ""
+                        correcting = true
+                    }
+                }
+                Button("Clear selection") { selection = nil }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Word options")
+        }
+        .font(.footnote.weight(.semibold))
+        .buttonStyle(TranscriptButtonStyle())
+        .alert(speaker == nil ? "Correct word" : "Rename speaker", isPresented: $correcting) {
+            TextField("Replacement", text: $replacement)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                guard canEdit(run, in: doc) else { return }
+                if let speaker {
+                    model.renameSpeaker(mediaID: word.mediaID, speaker: speaker,
+                                        to: replacement.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    model.correctTranscriptWord(mediaID: word.mediaID, index: word.index, to: replacement)
+                }
+            }
+            .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("This changes the source transcript everywhere it appears and cannot be undone.")
+        }
+    }
+
+    private func prepareSpeaker(_ run: ClosedRange<Int>, in doc: TranscriptDocument, index: Int?,
+                                title: String, newIn: Set<UUID> = [], name: String? = nil) {
+        guard canEdit(run, in: doc) else { return }
+        model.player.pause()
+        replacement = ""
+        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn, name: name, title: title)
+    }
+
+    private func applySpeaker(_ change: SpeakerChange) {
+        guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
+        if let index = change.index, !change.newIn.isEmpty {
+            let name = change.name ?? replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            for id in change.newIn {
+                model.renameSpeaker(mediaID: id, speaker: index, to: name)
+                guard let names = model.transcript(of: id)?.speakers, names.indices.contains(index),
+                      names[index] == name else {
+                    error = "Couldn’t save the speaker name. Check the source transcripts."
+                    return
+                }
+            }
+        }
+        if let source {
+            model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index)
+        } else {
+            model.assignTimelineSpeaker(change.run, speaker: change.index)
+        }
+    }
+
+    // The engine resolves word indices against the live timeline, even for an already open menu.
+    private func canEdit(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> Bool {
+        model.isOpen && !model.isDragging && !progress.isRunning &&
+            selection == run && document?.id == doc.id && documentInput == input
+    }
+
+    private func edit(_ run: ClosedRange<Int>, in doc: TranscriptDocument, _ perform: () -> Bool) {
+        guard canEdit(run, in: doc) else { return }
+        model.player.pause()
+        if perform() { selection = nil }
+        showError()
+    }
+
+    private func showError() {
+        error = model.message
+        model.message = nil
+    }
+}
+
+private struct TranscriptButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(Color.white.opacity(configuration.isPressed ? 0.16 : 0.07), in: .rect(cornerRadius: 5))
+    }
+}

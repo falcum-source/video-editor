@@ -20,7 +20,12 @@ pub struct FramePixels {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout { Rgba, Bgra }
+pub enum Layout {
+    Rgba,
+    // The iPad's decoder gives BGRA; the one here gives RGBA, so only the tests use it.
+    #[allow(dead_code)]
+    Bgra,
+}
 
 /// The widest frame the scopes look at: more columns than a scope panel has pixels gains nothing.
 pub const SCOPE_WIDTH: usize = 320;
@@ -41,7 +46,7 @@ impl FramePixels {
     fn row(&self, y: usize) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
         let (ri, bi) = if self.layout == Layout::Rgba { (0, 2) } else { (2, 0) };
         let start = y * self.bytes_per_row;
-        self.bytes[start..start + self.width * 4].chunks_exact(4).map(move |p| (p[ri] as usize, p[1] as usize, p[bi] as usize))
+        self.bytes[start..start + self.width * 4].as_chunks::<4>().0.iter().map(move |p| (p[ri] as usize, p[1] as usize, p[bi] as usize))
     }
 
     /// Every pixel as (red, green, blue), row by row from the top.
@@ -65,7 +70,7 @@ impl FramePixels {
                 let mut sum = [0u32; 4];
                 for y in y0..y1 {
                     let line = &rgba[(y * width + x0) * 4..(y * width + x1) * 4];
-                    for p in line.chunks_exact(4) {
+                    for p in line.as_chunks::<4>().0 {
                         for c in 0..4 { sum[c] += p[c] as u32; }
                     }
                 }

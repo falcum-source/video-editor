@@ -30,6 +30,12 @@ extension ActionSpec {
                    summary: "Opens the export settings."),
         ActionSpec("file.import", "Import Media…", .file, symbol: "square.and.arrow.down", shortcut: K("i", cmd),
                    effect: .interface, summary: "Opens the media picker to add videos, pictures and sound."),
+        ActionSpec("file.exportFCPXML", "Export for Final Cut Pro / Resolve…", .file, symbol: "film.stack", effect: .interface,
+                   summary: "Opens the export for other editors with FCPXML chosen: the timeline and its media, for Final Cut Pro or DaVinci Resolve on a Mac."),
+        ActionSpec("file.exportPremiereXML", "Export for Premiere Pro…", .file, symbol: "film.stack", effect: .interface,
+                   summary: "Opens the export for other editors with Premiere Pro XML (Final Cut Pro 7 XML) chosen."),
+        ActionSpec("file.exportEDL", "Export EDL…", .file, symbol: "list.bullet.rectangle", effect: .interface,
+                   summary: "Opens the export for other editors with a CMX 3600 EDL chosen: the first video track and the sound, cuts and dissolves."),
         ActionSpec("file.save", "Save", .file, symbol: "externaldrive", shortcut: K("s", cmd), effect: .navigation,
                    summary: "Writes the project to the device now (it also saves by itself)."),
     ]
@@ -42,7 +48,12 @@ extension ActionSpec {
         ActionSpec("media.replaceEverywhere", "Replace Media Everywhere", .media, symbol: "arrow.triangle.2.circlepath",
                    parameter: ActionParameter("media", .media, "The media item to use instead.", required: true),
                    summary: "Puts a media item in place of every use of the selected clip's media, at the same media times."),
+        ActionSpec("media.highlightSubclips", "Make Highlight Subclips", .media, symbol: "star.square.on.square",
+                   effect: .background, parameter: highlightMedia,
+                   summary: "Finds the best moments in a recording and makes a subclip of each in a new bin \"Highlights\"."),
     ]
+
+    private static let highlightMedia = ActionParameter("media", .media, "The recording; the selected clip's when left out.")
 
     static let edit: [ActionSpec] = [
         ActionSpec("edit.undo", "Undo", .edit, symbol: "arrow.uturn.backward", shortcut: K("z", cmd), effect: .navigation,
@@ -202,6 +213,9 @@ extension ActionSpec {
         ActionSpec("markers.addSceneMarkers", "Add Markers at Scene Changes", .markers, symbol: "bookmark.square",
                    effect: .background, parameter: clipParameter,
                    summary: "Finds the cuts between shots in a video clip and puts a marker at each."),
+        ActionSpec("markers.addHighlightMarkers", "Add Highlight Markers", .markers, symbol: "star.square",
+                   effect: .background, parameter: clipParameter,
+                   summary: "Finds the best moments in a clip's recording (shots, shouts, excited words) and puts a marker at each."),
     ]
 
     static let clip: [ActionSpec] = {
@@ -301,6 +315,16 @@ extension ActionSpec {
                    summary: "Adds a title at the playhead on an upper video track."),
         ActionSpec("text.captions", "Generate Captions", .text, symbol: "captions.bubble", effect: .background,
                    summary: "Listens to the timeline's speech and puts it on as captions."),
+        ActionSpec("text.captionsFromTranscript", "Captions from Transcript", .text, symbol: "text.bubble",
+                   effect: .background,
+                   summary: "Puts the timeline's transcript on as captions, each speaker in their own colour."),
+        ActionSpec("text.captionMode", "Recut Captions", .text, symbol: "rectangle.split.3x1",
+                   parameter: ActionParameter("mode", .choice, "Full lines, short phrases or one word at a time.",
+                                              choices: CaptionMode.allCases.map(\.rawValue),
+                                              defaultValue: .choice(CaptionMode.shortPhrases.rawValue)),
+                   summary: "Cuts the selected (or top) captions track again, keeping fixes typed into it."),
+        ActionSpec("text.bleepMarkers", "Mark Swear Words", .text, symbol: "exclamationmark.bubble",
+                   summary: "Puts a red marker where each swear word of the top captions track is said."),
     ]
 
     static let color: [ActionSpec] = [
@@ -315,6 +339,8 @@ extension ActionSpec {
                                               maximum: LoudnessTarget.customRange.upperBound, defaultValue: .number(-14))
 
     static let audio: [ActionSpec] = [
+        ActionSpec("audio.autoCensor", "Auto Censor…", .audio, symbol: "speaker.slash", effect: .interface,
+                   summary: "Review words to bleep or mute and mask in timed captions."),
         ActionSpec("audio.normalizeClip", "Normalise Clip Loudness", .audio, symbol: "speaker.wave.2", effect: .background,
                    parameter: lufs, summary: "Brings the selected clip's sound to a loudness."),
         ActionSpec("audio.normalizeMix", "Normalise Mix Loudness", .audio, symbol: "speaker.wave.3", effect: .background,
@@ -332,6 +358,10 @@ extension ActionSpec {
                    summary: "Trims the selected clip and the ones after it on its track so every cut lands on a beat."),
         ActionSpec("audio.splitAtBeats", "Split at Beats", .audio, symbol: "square.split.2x1", parameter: beats,
                    summary: "Cuts the selected clip on the music's beats."),
+        ActionSpec("audio.remix", "Remix Music", .audio, symbol: "music.note.list", effect: .background,
+                   parameter: ActionParameter("to", .choice, "Where the music should end: the video's end, the playhead or the out mark.",
+                                              choices: ["videoEnd", "playhead", "marks"], defaultValue: .choice("videoEnd")),
+                   summary: "Cuts and rejoins the selected song on the beat so it ends naturally where the video ends (or loops it longer)."),
         ActionSpec("audio.syncBySound", "Sync by Sound", .audio, symbol: "waveform.path.badge.plus", effect: .background,
                    parameter: ActionParameter("clip", .clip, "The clip to line up with; the one playing beside the selected clip when left out."),
                    summary: "Moves the selected clip so its sound lines up with another recording of the same moment."),
@@ -340,7 +370,21 @@ extension ActionSpec {
                                               minimum: SilenceSettings.thresholdRange.lowerBound,
                                               maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
                    summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
-    ]
+        ActionSpec("audio.enhanceVoice", "Enhance Voice", .audio, symbol: "waveform.and.mic",
+                   parameter: ActionParameter("strength", .number, "How much: 0 untouched, 1 the whole clean-up.",
+                                              minimum: 0, maximum: 1, defaultValue: .number(VoiceEnhancer.defaultStrength)),
+                   summary: "Cleans up the selected clip's voice in one go: hum, rumble, noise, echo, muddiness, harsh s sounds and uneven level."),
+        ActionSpec("audio.makeVoiceLevel", "Make Voice Level", .audio, symbol: "dial.medium", effect: .background,
+                   parameter: ActionParameter("lufs", .number, "The loudness to reach; −16 suits speech.",
+                                              minimum: VoiceLevel.targetRange.lowerBound,
+                                              maximum: VoiceLevel.targetRange.upperBound,
+                                              defaultValue: .number(VoiceLevel.defaultTarget)),
+                   summary: "Sets the gain of the selected voice clips so they all reach the same loudness."),
+    ] + SoundMood.allCases.map { mood in
+        ActionSpec("audio.mood.\(mood.rawValue)", "Sound Mood: \(mood.title)", .audio, symbol: mood.symbol,
+                   parameter: clipParameter,
+                   summary: "Adds the \(mood.title.lowercased()) sound mood to the selected clip's sound: \(mood.summary)")
+    }
 
     private static let beats = ActionParameter("beats", .integer, "How many beats apart.", minimum: 1, maximum: 64,
                                                defaultValue: .integer(1))
@@ -363,6 +407,9 @@ extension ActionSpec {
                    effect: .navigation, summary: "Back to the timeline the nested sequence was opened from."),
         ActionSpec("sequence.adjustmentLayer", "Add Adjustment Layer", .sequence, symbol: "square.3.layers.3d",
                    summary: "Adds an adjustment layer at the playhead: its effects and colour act on everything under it."),
+        ActionSpec("sequence.assembleHighlights", "Assemble Highlights", .sequence, symbol: "star.leadinghalf.filled",
+                   effect: .background, parameter: highlightMedia,
+                   summary: "Finds the best moments in a recording and puts them in order in a new sequence, with short crossfades."),
     ]
 
     static let transcript: [ActionSpec] = [

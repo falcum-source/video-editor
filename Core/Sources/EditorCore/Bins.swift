@@ -581,10 +581,10 @@ extension Project {
     /// `trackID`.
     @discardableResult
     public mutating func insert(item id: UUID, inTrack trackID: UUID, at start: Time, mode: PlaceMode = .nearestFree,
-                                linkSound: Bool = true) throws -> Clip {
+                                linkSound: Bool = true, streams: AudioStreamLayout? = nil) throws -> Clip {
         guard let sub = panel.subclip(id) else {
             guard mediaItem(id) != nil else { throw BinError.noSuchItem }
-            return try insert(media: id, inTrack: trackID, at: start, mode: mode, linkSound: linkSound)
+            return try insert(media: id, inTrack: trackID, at: start, mode: mode, linkSound: linkSound, streams: streams)
         }
         guard let range = sourceRange(ofItem: id) else { throw EditError.outOfRange }
         let duration = Time(flicks: frames(in: range.duration, speed: 1) * frame.flicks)
@@ -596,7 +596,8 @@ extension Project {
             guard let m = p.media.firstIndex(where: { $0.id == sub.mediaID }) else { throw EditError.noSuchMedia }
             let real = p.media[m]
             p.media[m].duration = duration
-            let placed = try p.insert(media: sub.mediaID, inTrack: trackID, at: start, mode: mode, linkSound: linkSound)
+            let placed = try p.insert(media: sub.mediaID, inTrack: trackID, at: start, mode: mode, linkSound: linkSound,
+                                      streams: streams)
             p.media[m] = real
             let group = p.linkedClips(of: placed.id).map(\.id) + [placed.id]
             for t in p.tracks.indices {

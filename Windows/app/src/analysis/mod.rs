@@ -5,6 +5,9 @@
 //!   laid-out captions for the picture renderer. `speech` hears the words (Windows' own offline recogniser).
 //! - `proxies`: small H.264 copies of heavy video files for the preview, made one at a time in the background.
 //! - `reverse`: reversed copies of a file (picture and sound) for reversed clips.
+//! - `beats`, `scenes`, `silence`, `sound_sync`: beats of a file's sound, the shots of a video file, the silences on
+//!   the timeline and lining recordings up by their sound, worked out by the core (editor_core::{beats,scenes,
+//!   silence,audio_sync}) from sound read by `sound_signal`, frames and waveforms.
 //! - `stabilize`, `tracking`: the picture's motion and a followed box, measured in plain Rust (`flow`) from frames
 //!   handed over by a `FrameSource`; the same data the iPad keeps.
 //!
@@ -15,12 +18,17 @@
 // The screens that call this come later; until then most of it is used only by its tests.
 #![allow(dead_code)]
 
+pub mod beats;
 pub mod captions;
 pub mod flow;
 pub mod frames;
 pub mod job;
 pub mod proxies;
 pub mod reverse;
+pub mod scenes;
+pub mod silence;
+pub mod sound_signal;
+pub mod sound_sync;
 pub mod speech;
 pub mod stabilize;
 pub mod tracking;

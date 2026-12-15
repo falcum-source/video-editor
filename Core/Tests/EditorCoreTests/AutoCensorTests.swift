@@ -1,0 +1,64 @@
+import XCTest
+@testable import EditorCore
+
+final class AutoCensorTests: XCTestCase {
+    let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret", "pass"], allowedWords: ["pass"])
+
+    func testReviewAndVoiceRouting() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        p.settings.frameRate = .ntsc30
+        var clip = Clip(mediaID: video, start: .zero, duration: FrameRate.ntsc30.frame.scaled(by: 90))
+        clip.audioStream = Clip.allAudioStreams
+        p.tracks[0].clips = [clip]
+        p.media[0].audioStreams = [MediaAudioStream(index: 0, name: "Game"), MediaAudioStream(index: 1, name: "Mic")]
+        var files = [video: everySecond(video, ["Secret!", "pass", "secret"])]
+        files[video]?.words[2].duration = .zero
+        let hits = p.censorHits(files, cleanup: rules)
+        XCTAssertEqual(hits.map(\.text), ["Secret!"])
+        let hit = try XCTUnwrap(hits.first)
+        try p.autoCensor(files, choices: [hit.id: .bleep], cleanup: rules, pitch: 1000, level: 0.3)
+        let edit = try XCTUnwrap(p.clip(clip.id)?.censors?.first)
+        XCTAssertEqual(edit.stream, 1)
+        XCTAssertEqual(edit.interval(in: clip), hit.range)
+        XCTAssertEqual(edit.gains(elapsed: 0, duration: 0.5).original, 1)
+        XCTAssertEqual(edit.gains(elapsed: 0.01025, duration: 0.5).tone, 0.3, accuracy: 0.001)
+        XCTAssertEqual(edit.gains(elapsed: 0.5, duration: 0.5).tone, 0)
+        XCTAssertEqual(try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(p.clip(clip.id))), p.clip(clip.id))
+        files[video]?.words[0].text = "allowed"
+        XCTAssertTrue(p.censorHits(files, cleanup: rules).isEmpty)
+    }
+
+    func testOnlyReviewedCaptionWordsChange() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        p.tracks[0].clips = [Clip(mediaID: video, start: .zero, duration: s(3))]
+        let files = [video: everySecond(video, ["Secret!", "secret"])]
+        let words = Project.captionWords(p.timelineWords(files))
+        let timed = TimedCaption(text: "Secret! secret", range: TimeRange(start: .zero, duration: s(2)), words: words)
+        let track = try p.addCaptions(timed: [timed])
+        let first = try XCTUnwrap(p.censorHits(files, cleanup: rules).first)
+        try p.autoCensor(files, choices: [first.id: .mute], cleanup: rules, pitch: 880, level: 1)
+        let title = try XCTUnwrap(p.track(track)?.clips.first?.title)
+        XCTAssertEqual(title.text, "S*****! secret")
+        XCTAssertEqual(title.words.map(\.text), ["S*****!", "secret"])
+        XCTAssertTrue(p.problems().isEmpty)
+    }
+
+    func testAtomicAndReversed() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        var clip = Clip(mediaID: video, start: s(1), duration: s(4))
+        clip.reversed = true
+        p.tracks[0].clips = [clip]
+        p.tracks[0].locked = true
+        let files = [video: everySecond(video, ["secret", "secret"])]
+        let hit = try XCTUnwrap(p.censorHits(files, cleanup: rules).first)
+        let before = p
+        XCTAssertThrowsError(try p.autoCensor(files, choices: [hit.id: .mute], cleanup: rules, pitch: 880, level: 1))
+        XCTAssertEqual(p, before)
+        p.tracks[0].locked = false
+        try p.autoCensor(files, choices: [hit.id: .mute], cleanup: rules, pitch: 880, level: 1)
+        let edit = try XCTUnwrap(p.clip(clip.id)?.censors?.first)
+        XCTAssertEqual(edit.interval(in: clip), hit.range)
+        XCTAssertEqual(edit.gains(elapsed: 0.2, duration: 0.5).tone, 0)
+        XCTAssertEqual(edit.gains(elapsed: 0.2, duration: 0.5).original, 0)
+    }
+}

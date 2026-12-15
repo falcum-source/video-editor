@@ -384,11 +384,6 @@ impl Project {
         Ok(cuts)
     }
 
-    /// Cuts silences out and closes the gaps (SilenceRemoval.swift's edit): as `extract_ranges`.
-    pub fn remove_silences(&mut self, ranges: &[TimeRange], track_ids: Option<&[Id]>) -> EditResult<Vec<TimeRange>> {
-        self.extract_ranges(ranges, track_ids)
-    }
-
     /// Where a moment ends up after `cuts` (normalized) are rippled out: for keeping the playhead on the same moment.
     pub fn time_after_cuts(time: Time, cuts: &[TimeRange]) -> Time {
         let mut shift = Time::ZERO;
@@ -529,52 +524,6 @@ impl Project {
         }
         if cursor < self.duration() { out.push(between(cursor, self.duration())); }
         out
-    }
-
-    // MARK: Scene cuts (SceneDetection.swift's edits)
-
-    /// Where cuts in a clip's media (media times) fall on the timeline inside the clip: on frames, at least a frame
-    /// from its ends and from each other, in time order. None for a freeze frame or a clip without media of its own
-    /// length.
-    pub fn scene_cut_times(&self, clip_id: Id, cuts: &[Time]) -> Vec<Time> {
-        let Some(clip) = self.clip(clip_id) else { return vec![] };
-        if clip.freeze || self.source_length(clip).is_none() { return vec![]; }
-        let range = clip.source_range();
-        let frame = self.frame();
-        let mut out: Vec<Time> = cuts.iter().filter(|&&c| c > range.start && c < range.end())
-            .map(|&c| self.settings.frame_rate.snap(clip.timeline_time_at_source(c)))
-            .filter(|&t| t - clip.start >= frame && clip.end() - t >= frame).collect();
-        out.sort();
-        let mut kept: Vec<Time> = vec![];
-        for t in out { if kept.last().is_none_or(|&l| t - l >= frame) { kept.push(t); } }
-        kept
-    }
-
-    /// Cuts a clip (and its linked clips) at every cut in its media. Gives the ids of its pieces in time order; the
-    /// first keeps the clip's id. `OutOfRange` when no cut falls inside it.
-    pub fn split_at_scene_cuts(&mut self, clip_id: Id, cuts: &[Time]) -> EditResult<Vec<Id>> {
-        self.unlocked_group(clip_id)?;
-        let times = self.scene_cut_times(clip_id, cuts);
-        if times.is_empty() { return Err(EditError::OutOfRange); }
-        self.transact(|p| {
-            let mut rights = vec![];
-            // Latest first, so the clip keeps its id as the left piece each time.
-            for &t in times.iter().rev() { rights.push(p.split(clip_id, t)?.1); }
-            rights.reverse();
-            Ok(std::iter::once(clip_id).chain(rights).collect())
-        })
-    }
-
-    /// A timeline marker at every cut in a clip's media, named "Scene 2", "Scene 3"…. A time that already has a
-    /// marker gets none. Gives the markers added.
-    pub fn add_scene_markers(&mut self, clip_id: Id, cuts: &[Time], color: MarkerColor) -> EditResult<Vec<Marker>> {
-        if self.clip(clip_id).is_none() { return Err(EditError::NoSuchClip); }
-        let mut added = vec![];
-        for (n, t) in self.scene_cut_times(clip_id, cuts).into_iter().enumerate() {
-            if self.markers.iter().any(|m| m.time == t) { continue; }
-            added.push(self.add_marker(t, &format!("Scene {}", n + 2), color));
-        }
-        Ok(added)
     }
 }
 

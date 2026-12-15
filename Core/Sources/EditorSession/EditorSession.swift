@@ -152,23 +152,39 @@ public final class EditorSession {
         var ranges: [TimeRange]?
         var names: [String]?
         /// A graphic: one shape of a kind (`insertGraphic`), or the whole content (`setGraphic`; none: a plain title).
-        var shape: ShapeKind?
+        var shapeKind: ShapeKind?
         var graphic: GraphicContent?
         var shapeID: UUID?
-        var parameter: GraphicParameter?
-        var value: Double?
-        var on: Bool?
-        var easing: Easing?
+        var shapeParameter: GraphicParameter?
         /// Replace with clip: "sourceIn", "sameSourceTime" or "match" (`sourceStart` shows at `time`), and whether
         /// the linked sound follows.
         var alignment: String?
         var linkedSound: Bool?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
-        /// For `addTemplate`.
-        var template: GraphicTemplate?
-        var options: TemplateOptions?
-        var nest: Bool?
+        /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
+        var analysis: AnalysisRequest?
+        /// A clip's look: an effect or a mask on it, an effect kind's name, a setting's key and value, a place in
+        /// the effect stack, on or off, a keyframe's curve, a clip setting (`ClipProperty`) or a mask's number
+        /// (`MaskParameter`) by name, and the rest whole.
+        var effectID: UUID?
+        var maskID: UUID?
+        var effectKind: String?
+        var key: String?
+        var value: Double?
+        var index: Int?
+        var enabled: Bool?
+        var on: Bool?
+        var easing: Easing?
+        var property: String?
+        var parameter: String?
+        var shape: MaskShape?
+        var blendMode: BlendMode?
+        var mask: Mask?
+        var title: TitleContent?
+        var lut: LUTReference?
+        var grade: ColorGrade?
+        var colorMatch: ColorMatch?
     }
 
     struct State: Encodable {
@@ -191,6 +207,9 @@ public final class EditorSession {
         var clipID: UUID?
         /// A nested sequence made (`createMulticam`).
         var sequenceID: UUID?
+        /// An effect or a mask added.
+        var effectID: UUID?
+        var maskID: UUID?
         var time: Time?
         var file: String?
         /// For `importProject`: what was changed or left out, and the files the project still needs.
@@ -201,6 +220,8 @@ public final class EditorSession {
         var itemID: UUID?
         var itemIDs: [UUID]?
         var ranges: [TimeRange]?
+        /// What `analyze` found.
+        var analysis: AnalysisAnswer?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -439,6 +460,115 @@ public final class EditorSession {
             let id = try need(r.clipID)
             try perform(preset.name) { _ = try $0.applyEffectPreset(preset, to: id, at: r.time ?? .zero) }
 
+        // Effects (Effects.swift).
+        case "addEffect":
+            guard let kind = EffectKind(rawValue: try need(r.effectKind)) else { throw EditError.outOfRange }
+            let id = try need(r.clipID)
+            out.effectID = try perform("Add effect") { try $0.addEffect(kind, to: id).id }
+        case "removeEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            try perform("Remove effect") { try $0.removeEffect(effect, from: id) }
+        case "moveEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID), index = try need(r.index)
+            try perform("Move effect") { try $0.moveEffect(effect, in: id, to: index) }
+        case "setEffectEnabled":
+            let id = try need(r.clipID), effect = try need(r.effectID), on = try need(r.enabled)
+            try perform(on ? "Turn on effect" : "Turn off effect") { try $0.setEffectEnabled(effect, in: id, on) }
+        case "setEffectParameter":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
+            try perform("Effect setting") { try $0.setEffectParameter(key, of: effect, in: id, to: value, at: r.time) }
+        case "setEffectKeyframing":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), on = try need(r.on)
+            let time = try need(r.time)
+            try perform("Keyframes") { try $0.setKeyframing(on, parameter: key, of: effect, in: id, at: time) }
+        case "setEffectKeyframeEasing":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), easing = try need(r.easing)
+            let time = try need(r.time)
+            try perform("Keyframe easing") { try $0.setEffectKeyframeEasing(easing, parameter: key, of: effect, in: id, at: time) }
+        case "removeEffectKeyframe":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
+            try perform("Remove keyframe") { try $0.removeEffectKeyframe(parameter: key, of: effect, in: id, at: time) }
+
+        // A clip's own keyframes (Keyframes.swift).
+        case "setKeyframe":
+            let id = try need(r.clipID), property = try clipProperty(r.property), time = try need(r.time), value = try need(r.value)
+            try perform("Keyframe") { try $0.setKeyframe(property, of: id, at: time, value: value, easing: r.easing ?? .linear) }
+        case "setKeyframeEasing":
+            let id = try need(r.clipID), property = try clipProperty(r.property), time = try need(r.time), easing = try need(r.easing)
+            try perform("Keyframe easing") { try $0.setKeyframeEasing(easing, property, of: id, at: time) }
+        case "removeKeyframe":
+            let id = try need(r.clipID), property = try clipProperty(r.property), time = try need(r.time)
+            try perform("Remove keyframe") { try $0.removeKeyframe(property, of: id, at: time) }
+        case "clearKeyframes":
+            let id = try need(r.clipID), property = try clipProperty(r.property)
+            try perform("Clear keyframes") { try $0.clearKeyframes(property, of: id) }
+
+        // Blend modes and masks (Masks.swift).
+        case "setBlendMode":
+            let id = try need(r.clipID), mode = try need(r.blendMode)
+            try perform("Blend mode") { try $0.setBlendMode(mode, of: id) }
+        case "addMask":
+            let id = try need(r.clipID), shape = try need(r.shape)
+            out.maskID = try perform("Add mask") { try $0.addMask(shape, to: id).id }
+        case "removeMask":
+            let id = try need(r.clipID), mask = try need(r.maskID)
+            try perform("Remove mask") { try $0.removeMask(mask, from: id) }
+        case "updateMask":
+            let id = try need(r.clipID), mask = try need(r.maskID), new = try need(r.mask)
+            try perform("Mask") { try $0.updateMask(mask, in: id) { $0 = new } }
+        case "setMaskParameter":
+            let id = try need(r.clipID), mask = try need(r.maskID), p = try maskParameter(r.parameter), value = try need(r.value)
+            try perform("Mask") { try $0.setMaskParameter(p, of: mask, in: id, to: value, at: r.time) }
+        case "setMaskKeyframe":
+            let id = try need(r.clipID), mask = try need(r.maskID), p = try maskParameter(r.parameter)
+            let time = try need(r.time), value = try need(r.value)
+            try perform("Keyframe") { try $0.setMaskKeyframe(p, of: mask, in: id, at: time, value: value, easing: r.easing ?? .linear) }
+        case "setMaskKeyframeEasing":
+            let id = try need(r.clipID), mask = try need(r.maskID), p = try maskParameter(r.parameter)
+            let time = try need(r.time), easing = try need(r.easing)
+            try perform("Keyframe easing") { try $0.setMaskKeyframeEasing(easing, p, of: mask, in: id, at: time) }
+        case "removeMaskKeyframe":
+            let id = try need(r.clipID), mask = try need(r.maskID), p = try maskParameter(r.parameter), time = try need(r.time)
+            try perform("Remove keyframe") { try $0.removeMaskKeyframe(p, of: mask, in: id, at: time) }
+        case "clearMaskKeyframes":
+            let id = try need(r.clipID), mask = try need(r.maskID), p = try maskParameter(r.parameter)
+            try perform("Clear keyframes") { try $0.clearMaskKeyframes(p, of: mask, in: id) }
+
+        // Titles (Looks.swift).
+        case "insertTitle":
+            let mode = try placeMode(r.mode)
+            let track = try need(r.trackID), time = try need(r.time)
+            let content = r.title ?? TitleContent()
+            out.clipID = try perform("Add title") {
+                try $0.insertTitle(content, inTrack: track, at: time, duration: r.duration ?? Project.stillDuration, mode: mode).id
+            }
+        case "setTitle":
+            let id = try need(r.clipID), content = try need(r.title)
+            try perform("Edit title") { try $0.setTitle(id, content) }
+
+        // Colour (ColorEdits.swift).
+        case "setLUT":
+            let id = try need(r.clipID)
+            try perform(r.lut == nil ? "Remove look" : "Look") { try $0.setLUT(r.lut, of: id) }
+        case "setLUTIntensity":
+            let id = try need(r.clipID), value = try need(r.value)
+            try perform("Look intensity") { try $0.setLUTIntensity(value, of: id, at: r.time) }
+        case "setLUTIntensityKeyframing":
+            let id = try need(r.clipID), on = try need(r.on), time = try need(r.time)
+            try perform("Keyframes") { try $0.setLUTIntensityKeyframing(on, of: id, at: time) }
+        case "setLUTIntensityKeyframeEasing":
+            let id = try need(r.clipID), easing = try need(r.easing), time = try need(r.time)
+            try perform("Keyframe easing") { try $0.setLUTIntensityKeyframeEasing(easing, of: id, at: time) }
+        case "removeLUTIntensityKeyframe":
+            let id = try need(r.clipID), time = try need(r.time)
+            try perform("Remove keyframe") { try $0.removeLUTIntensityKeyframe(of: id, at: time) }
+        case "setGrade":
+            let id = try need(r.clipID), grade = try need(r.grade)
+            try perform("Grade") { try $0.setGrade(grade, of: id) }
+        case "setColorMatch":
+            let id = try need(r.clipID)
+            try perform(r.colorMatch == nil ? "Remove colour match" : "Match colour") { try $0.setColorMatch(r.colorMatch, of: id) }
+
         // The mixer (Mixer.swift).
         case "setTrackVolume":
             let id = try need(r.trackID), volume = try need(r.volume)
@@ -633,15 +763,10 @@ public final class EditorSession {
             out.clipIDs = report.replaced
             out.itemIDs = report.skipped
 
-        // MARK: Graphics (Graphics.swift, GraphicTemplates.swift)
-        case "addTemplate":
-            let template = try need(r.template), time = try need(r.time)
-            out.clipIDs = try perform("Add \(template.title.lowercased())") {
-                try $0.addTemplate(template, options: r.options, at: time, duration: r.duration, nest: r.nest ?? false)
-            }
+        // MARK: Graphics (Graphics.swift)
         case "insertGraphic":
             let track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
-            let content = try r.graphic ?? GraphicContent.shape(need(r.shape))
+            let content = try r.graphic ?? GraphicContent.shape(need(r.shapeKind))
             out.clipID = try perform("Add graphic") {
                 try $0.insertGraphic(content, name: r.name, inTrack: track, at: time,
                                      duration: r.duration ?? Project.stillDuration, mode: mode).id
@@ -650,18 +775,18 @@ public final class EditorSession {
             let id = try need(r.clipID)
             try perform("Edit graphic") { try $0.setGraphic(id, r.graphic) }
         case "setShapeParameter":
-            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter), v = try need(r.value)
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.shapeParameter), v = try need(r.value)
             try perform("Shape") { try $0.setShapeParameter(p, of: shape, in: id, to: v, at: r.time) }
         case "setShapeKeyframing":
-            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.shapeParameter)
             let on = try need(r.on), time = try need(r.time)
             try perform("Keyframes") { try $0.setShapeKeyframing(on, parameter: p, of: shape, in: id, at: time) }
         case "setShapeKeyframeEasing":
-            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.shapeParameter)
             let easing = try need(r.easing), time = try need(r.time)
             try perform("Keyframe easing") { try $0.setShapeKeyframeEasing(easing, p, of: shape, in: id, at: time) }
         case "removeShapeKeyframe":
-            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter), time = try need(r.time)
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.shapeParameter), time = try need(r.time)
             try perform("Remove keyframe") { try $0.removeShapeKeyframe(p, of: shape, in: id, at: time) }
 
         case "beginDrag":
@@ -684,6 +809,9 @@ public final class EditorSession {
             // Asked many times a second while something is dragged: the answer is only the time.
             let points = view.snapPoints(ignoring: r.clipID, extra: r.extra ?? [])
             out.time = Project.snap(try need(r.time), to: points, tolerance: try need(r.tolerance))
+            changes = false
+        case "analyze":
+            out.analysis = try analysis(try need(r.analysis))
             changes = false
         case "problems":
             // For checks: what the core finds wrong with the project, in `error`; ok when nothing.
@@ -738,6 +866,18 @@ public final class EditorSession {
     private func need<T>(_ value: T?) throws -> T {
         guard let value else { throw Unknown.missing }
         return value
+    }
+
+    private func clipProperty(_ name: String?) throws -> ClipProperty {
+        let name = try need(name)
+        guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
+        return property
+    }
+
+    private func maskParameter(_ name: String?) throws -> MaskParameter {
+        let name = try need(name)
+        guard let parameter = MaskParameter(rawValue: name) else { throw Unknown.op("parameter \(name)") }
+        return parameter
     }
 
     private func placeMode(_ name: String?) throws -> PlaceMode {

@@ -302,29 +302,7 @@ impl Project {
         self.selection_closure(clip_ids).into_iter().filter_map(|id| self.clip(id).map(|c| c.end())).max()
     }
 
-    // MARK: Helpers shared with other edits (Links.swift, ProjectSettingsChange.swift)
-
-    /// Takes away links that no longer hold (a group of one, clips that no longer match).
-    pub(crate) fn repair_links(&mut self) {
-        let mut groups: HashMap<Id, Vec<Clip>> = HashMap::new();
-        let mut order = vec![];
-        for track in &self.tracks {
-            for clip in &track.clips {
-                if let Some(l) = clip.link_id {
-                    if !groups.contains_key(&l) { order.push(l); }
-                    groups.entry(l).or_default().push(clip.clone());
-                }
-            }
-        }
-        for link in order {
-            let clips = &groups[&link];
-            let first = &clips[0];
-            let broken = clips.len() < 2
-                || clips.iter().any(|c| c.start != first.start || c.duration != first.duration)
-                || clips.iter().any(|a| clips.iter().any(|b| a.media_id == b.media_id && !a.plays_same_time(b)));
-            if broken { self.dissolve_link(link); }
-        }
-    }
+    // MARK: Shared with other edits (ProjectSettingsChange.swift)
 
     /// Puts every clip and marker back on the project's frames (after its frame rate changed).
     pub(crate) fn snap_to_frames(&mut self) {

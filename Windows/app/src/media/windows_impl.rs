@@ -4,6 +4,8 @@
 
 #[path = "windows/capture.rs"]
 mod capture;
+#[path = "windows/card.rs"]
+mod card;
 #[path = "windows/com.rs"]
 mod com;
 #[path = "windows/frames.rs"]
@@ -20,6 +22,7 @@ mod sound_file;
 mod video;
 
 pub use capture::start_capture;
+pub(crate) use card::CardShare;
 pub use frames::FrameServer;
 pub use probe::probe;
 pub use sound::AudioPlayer;

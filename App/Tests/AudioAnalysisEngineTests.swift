@@ -113,4 +113,33 @@ final class AudioAnalysisEngineTests: XCTestCase {
             XCTAssertFalse(model.audioAnalysis.isRunning)
         }
     }
+
+    func testRemixMusicToThePlayheadIsOneUndoStep() async throws {
+        let model = try await openDemo()
+        let tone = await MainActor.run { () -> Clip in
+            let tone = model.project.audioTracks[0].clips[0]
+            // A beat every 0.4 s on the tone (as if detected).
+            XCTAssertTrue(model.edit("Beats") {
+                try $0.setBeatGrid(BeatGrid(bpm: 150, beats: (1..<22).map { Time(seconds: Double($0) * 0.4) }), for: tone.mediaID)
+            })
+            model.selection = tone.id
+            model.player.seek(to: Time(seconds: 6))
+            return tone
+        }
+        let enabled = await MainActor.run { model.remixClip?.id == tone.id && model.canPerform(actionID: "audio.remix") }
+        XCTAssertTrue(enabled)
+        let plan = await model.remixMusic(to: MusicRemixEnd.playhead)
+        await MainActor.run {
+            defer { model.close() }
+            XCTAssertNotNil(plan)
+            XCTAssertEqual(model.undoName, "Remix music")
+            XCTAssertFalse(model.audioAnalysis.isRunning)
+            let pieces = model.project.audioTracks[0].clips
+            XCTAssertGreaterThan(pieces.count, 1)
+            XCTAssertEqual(pieces.last?.end.seconds ?? 0, 6, accuracy: 0.45)
+            XCTAssertEqual(model.project.problems(), [])
+            model.undo()
+            XCTAssertEqual(model.project.audioTracks[0].clips.map(\.id), [tone.id])
+        }
+    }
 }

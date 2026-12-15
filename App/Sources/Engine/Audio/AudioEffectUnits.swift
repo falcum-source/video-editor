@@ -29,10 +29,14 @@ final class AudioEffectUnit {
         case .delay: processor = DelayProcessor(format)
         case .pitch: processor = PitchProcessor(format)
         case .voiceEnhance: processor = VoiceEnhanceProcessor(format)
+        case .enhanceVoice: processor = SpeechCleanupProcessor(format, effect: effect)
         // Noise reduction, de-esser and hum removal: the core's DSP (AudioRepair.swift).
         case .denoise: processor = DenoiseProcessor(format, profile: effect.noiseProfile)
         case .deEss: processor = DeEssProcessor(format)
         case .deHum: processor = DeHumProcessor(format)
+        case .limiter: processor = LimiterProcessor(format)
+        // Sound moods: the core's chain (SoundMoods.swift, MoodDSP.swift).
+        case .mood: processor = SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
         }
     }
 
@@ -91,12 +95,12 @@ private final class EqualizerProcessor: AudioProcessor {
     override func reset() { low.reset(); mid.reset(); high.reset() }
 }
 
-/// High or low pass, 12 dB per octave. Setting: frequency.
+/// High or low pass, 12 dB per octave. Settings: frequency, resonance (the Q; 0.7071 flat).
 private final class FilterProcessor: AudioProcessor {
     let filter: Biquad
     let shape: BiquadCoefficients.Shape
     let sampleRate: Double
-    var last = Double.nan
+    var last = (Double.nan, Double.nan)
 
     init(_ format: AudioFormat, shape: BiquadCoefficients.Shape) {
         filter = Biquad(channels: format.channels)
@@ -105,9 +109,9 @@ private final class FilterProcessor: AudioProcessor {
     }
 
     override func configure(_ v: UnsafePointer<Double>) {
-        guard v[0] != last else { return }
-        last = v[0]
-        filter.coefficients = BiquadCoefficients(shape, frequency: v[0], sampleRate: sampleRate)
+        guard (v[0], v[1]) != last else { return }
+        last = (v[0], v[1])
+        filter.coefficients = BiquadCoefficients(shape, frequency: v[0], q: v[1], sampleRate: sampleRate)
     }
 
     override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
@@ -132,6 +136,23 @@ private final class CompressorProcessor: AudioProcessor {
     }
 
     override func reset() { compressor.reset() }
+}
+
+/// The core's no-delay peak limiter (MixRouting.swift). Settings: gain, ceiling, release.
+private final class LimiterProcessor: AudioProcessor {
+    let limiter: PeakLimiter
+
+    init(_ format: AudioFormat) { limiter = PeakLimiter(sampleRate: format.sampleRate) }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        limiter.set(ceiling: v[1], releaseMs: v[2], inputGain: v[0])
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        limiter.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { limiter.reset() }
 }
 
 /// Setting: threshold.

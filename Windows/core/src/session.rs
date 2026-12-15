@@ -1,11 +1,16 @@
 //! The same JSON requests as the Swift `EditorSession` (Core/Sources/EditorSession), answered by the Rust rules.
 //! Used by tests/agrees_with_swift.rs to send the same edits to both and compare what comes out.
 
+use crate::color::{ColorGrade, ColorMatch, LutReference};
+use crate::easing::Easing;
+use crate::keyframes::ClipProperty;
+use crate::masks::{BlendMode, Mask, MaskParameter, MaskShape};
 use crate::model::*;
 use crate::bins::{MediaFlag, MediaLabel};
 use crate::graphics::{GraphicParameter, ShapeKind};
 use crate::time::{Time, TimeRange};
-use crate::{ClipClipboard, Easing, GraphicContent, MediaFilter, MediaSort};
+use crate::title::TitleContent;
+use crate::{ClipClipboard, GraphicContent, MediaFilter, MediaSort};
 use crate::{EditError, EffectPreset, History, MulticamSync, PlaceMode, SourceEditMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -93,20 +98,35 @@ struct Request {
     range: Option<TimeRange>,
     ranges: Option<Vec<TimeRange>>,
     names: Option<Vec<String>>,
-    shape: Option<ShapeKind>,
+    shape_kind: Option<ShapeKind>,
     graphic: Option<GraphicContent>,
     #[serde(rename = "shapeID")]
     shape_id: Option<Id>,
-    parameter: Option<GraphicParameter>,
-    value: Option<f64>,
-    on: Option<bool>,
-    easing: Option<Easing>,
+    shape_parameter: Option<GraphicParameter>,
     alignment: Option<String>,
     linked_sound: Option<bool>,
     attributes: Option<crate::ClipAttributes>,
-    template: Option<crate::templates::GraphicTemplate>,
-    options: Option<crate::templates::TemplateOptions>,
-    nest: Option<bool>,
+    // A clip's look: effects, keyframes, masks, titles and colour.
+    #[serde(rename = "effectID")]
+    effect_id: Option<Id>,
+    #[serde(rename = "maskID")]
+    mask_id: Option<Id>,
+    effect_kind: Option<String>,
+    key: Option<String>,
+    value: Option<f64>,
+    index: Option<i64>,
+    enabled: Option<bool>,
+    on: Option<bool>,
+    easing: Option<Easing>,
+    property: Option<ClipProperty>,
+    parameter: Option<MaskParameter>,
+    shape: Option<MaskShape>,
+    blend_mode: Option<BlendMode>,
+    mask: Option<Mask>,
+    title: Option<TitleContent>,
+    lut: Option<LutReference>,
+    grade: Option<ColorGrade>,
+    color_match: Option<ColorMatch>,
 }
 
 pub struct Session {
@@ -429,6 +449,143 @@ impl Session {
                 edit(perform(h, open, preset.name, |p| p.apply_effect_preset(&preset, c, time)))?;
             }
 
+            // Effects (effects.rs).
+            "addEffect" => {
+                let (c, kind) = (need(r.clip_id)?, need(r.effect_kind)?);
+                out["effectID"] = json!(edit(perform(h, open, "Add effect", |p| p.add_effect(&kind, c)))?.id);
+            }
+            "removeEffect" => {
+                let (c, e) = (need(r.clip_id)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove effect", |p| p.remove_effect(e, c)))?;
+            }
+            "moveEffect" => {
+                let (c, e, i) = (need(r.clip_id)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move effect", |p| p.move_effect(e, c, i)))?;
+            }
+            "setEffectEnabled" => {
+                let (c, e, on) = (need(r.clip_id)?, need(r.effect_id)?, need(r.enabled)?);
+                edit(perform(h, open, if on { "Turn on effect" } else { "Turn off effect" }, |p| p.set_effect_enabled(e, c, on)))?;
+            }
+            "setEffectParameter" => {
+                let (c, e, key, v) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
+                edit(perform(h, open, "Effect setting", |p| p.set_effect_parameter(&key, e, c, v, r.time)))?;
+            }
+            "setEffectKeyframing" => {
+                let (c, e, key, on, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);
+                edit(perform(h, open, "Keyframes", |p| p.set_effect_keyframing(on, &key, e, c, t)))?;
+            }
+            "setEffectKeyframeEasing" => {
+                let (c, e, key, easing, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.easing)?, need(r.time)?);
+                edit(perform(h, open, "Keyframe easing", |p| p.set_effect_keyframe_easing(easing, &key, e, c, t)))?;
+            }
+            "removeEffectKeyframe" => {
+                let (c, e, key, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.time)?);
+                edit(perform(h, open, "Remove keyframe", |p| p.remove_effect_keyframe(&key, e, c, t)))?;
+            }
+
+            // A clip's own keyframes (keyframes.rs).
+            "setKeyframe" => {
+                let (c, prop, t, v) = (need(r.clip_id)?, need(r.property)?, need(r.time)?, need(r.value)?);
+                let easing = r.easing.unwrap_or(Easing::Linear);
+                edit(perform(h, open, "Keyframe", |p| p.set_keyframe(prop, c, t, v, easing)))?;
+            }
+            "setKeyframeEasing" => {
+                let (c, prop, t, easing) = (need(r.clip_id)?, need(r.property)?, need(r.time)?, need(r.easing)?);
+                edit(perform(h, open, "Keyframe easing", |p| p.set_keyframe_easing(prop, c, t, easing)))?;
+            }
+            "removeKeyframe" => {
+                let (c, prop, t) = (need(r.clip_id)?, need(r.property)?, need(r.time)?);
+                edit(perform(h, open, "Remove keyframe", |p| p.remove_keyframe(prop, c, t)))?;
+            }
+            "clearKeyframes" => {
+                let (c, prop) = (need(r.clip_id)?, need(r.property)?);
+                edit(perform(h, open, "Clear keyframes", |p| p.clear_keyframes(prop, c)))?;
+            }
+
+            // Blend modes and masks (masks.rs).
+            "setBlendMode" => {
+                let (c, mode) = (need(r.clip_id)?, need(r.blend_mode)?);
+                edit(perform(h, open, "Blend mode", |p| p.set_blend_mode(mode, c)))?;
+            }
+            "addMask" => {
+                let (c, shape) = (need(r.clip_id)?, need(r.shape)?);
+                out["maskID"] = json!(edit(perform(h, open, "Add mask", |p| p.add_mask(shape, c)))?.id);
+            }
+            "removeMask" => {
+                let (c, m) = (need(r.clip_id)?, need(r.mask_id)?);
+                edit(perform(h, open, "Remove mask", |p| p.remove_mask(m, c)))?;
+            }
+            "updateMask" => {
+                let (c, m, new) = (need(r.clip_id)?, need(r.mask_id)?, need(r.mask)?);
+                edit(perform(h, open, "Mask", |p| p.update_mask(m, c, |mask| *mask = new.clone())))?;
+            }
+            "setMaskParameter" => {
+                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.value)?);
+                edit(perform(h, open, "Mask", |p| p.set_mask_parameter(param, m, c, v, r.time)))?;
+            }
+            "setMaskKeyframe" => {
+                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.value)?);
+                let easing = r.easing.unwrap_or(Easing::Linear);
+                edit(perform(h, open, "Keyframe", |p| p.set_mask_keyframe(param, m, c, t, v, easing)))?;
+            }
+            "setMaskKeyframeEasing" => {
+                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.easing)?);
+                edit(perform(h, open, "Keyframe easing", |p| p.set_mask_keyframe_easing(easing, param, m, c, t)))?;
+            }
+            "removeMaskKeyframe" => {
+                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?);
+                edit(perform(h, open, "Remove keyframe", |p| p.remove_mask_keyframe(param, m, c, t)))?;
+            }
+            "clearMaskKeyframes" => {
+                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?);
+                edit(perform(h, open, "Clear keyframes", |p| p.clear_mask_keyframes(param, m, c)))?;
+            }
+
+            // Titles (title.rs).
+            "insertTitle" => {
+                let mode = place_mode(r.mode.as_deref())?;
+                let (track, time) = (need(r.track_id)?, need(r.time)?);
+                let content = r.title.unwrap_or_default();
+                let duration = r.duration.unwrap_or(Project::STILL_DURATION);
+                out["clipID"] = json!(edit(perform(h, open, "Add title", |p| p.insert_title(&content, track, time, duration, mode)))?.id);
+            }
+            "setTitle" => {
+                let (c, content) = (need(r.clip_id)?, need(r.title)?);
+                edit(perform(h, open, "Edit title", |p| p.set_title(c, &content)))?;
+            }
+
+            // Colour (color.rs).
+            "setLUT" => {
+                let c = need(r.clip_id)?;
+                let name = if r.lut.is_some() { "Look" } else { "Remove look" };
+                edit(perform(h, open, name, |p| p.set_lut(r.lut.as_ref(), c)))?;
+            }
+            "setLUTIntensity" => {
+                let (c, v) = (need(r.clip_id)?, need(r.value)?);
+                edit(perform(h, open, "Look intensity", |p| p.set_lut_intensity(v, c, r.time)))?;
+            }
+            "setLUTIntensityKeyframing" => {
+                let (c, on, t) = (need(r.clip_id)?, need(r.on)?, need(r.time)?);
+                edit(perform(h, open, "Keyframes", |p| p.set_lut_intensity_keyframing(on, c, t)))?;
+            }
+            "setLUTIntensityKeyframeEasing" => {
+                let (c, easing, t) = (need(r.clip_id)?, need(r.easing)?, need(r.time)?);
+                edit(perform(h, open, "Keyframe easing", |p| p.set_lut_intensity_keyframe_easing(easing, c, t)))?;
+            }
+            "removeLUTIntensityKeyframe" => {
+                let (c, t) = (need(r.clip_id)?, need(r.time)?);
+                edit(perform(h, open, "Remove keyframe", |p| p.remove_lut_intensity_keyframe(c, t)))?;
+            }
+            "setGrade" => {
+                let (c, grade) = (need(r.clip_id)?, need(r.grade)?);
+                edit(perform(h, open, "Grade", |p| p.set_grade(&grade, c)))?;
+            }
+            "setColorMatch" => {
+                let c = need(r.clip_id)?;
+                let name = if r.color_match.is_some() { "Match colour" } else { "Remove colour match" };
+                edit(perform(h, open, name, |p| p.set_color_match(r.color_match.as_ref(), c)))?;
+            }
+
             // The mixer (mixer.rs).
             "setTrackVolume" => {
                 let (t, v) = (need(r.track_id)?, need(r.volume)?);
@@ -624,16 +781,10 @@ impl Session {
                 out["itemIDs"] = json!(report.skipped);
             }
 
-            // Graphics (graphics.rs, templates.rs).
-            "addTemplate" => {
-                let (template, time) = (need(r.template)?, need(r.time)?);
-                let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));
-                let name = format!("Add {}", template.title().to_lowercase());
-                out["clipIDs"] = json!(edit(perform(h, open, &name, |p| p.add_template(template, options.as_ref(), time, duration, nest)))?);
-            }
+            // Graphics (graphics.rs).
             "insertGraphic" => {
                 let (t, time, mode) = (need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
-                let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape)?, Some(crate::graphics::Rgba::WHITE)) };
+                let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape_kind)?, Some(crate::graphics::Rgba::WHITE)) };
                 let duration = r.duration.unwrap_or(Project::STILL_DURATION);
                 out["clipID"] = json!(edit(perform(h, open, "Add graphic", |p| {
                     p.insert_graphic(&content, None, r.name.as_deref(), t, time, duration, mode)
@@ -644,19 +795,19 @@ impl Session {
                 perform_any(h, open, "Edit graphic", |p| p.set_graphic(c, r.graphic.as_ref()))?;
             }
             "setShapeParameter" => {
-                let (c, s, k, v) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.value)?);
+                let (c, s, k, v) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.value)?);
                 perform_any(h, open, "Shape", |p| p.set_shape_parameter(k, s, c, v, r.time))?;
             }
             "setShapeKeyframing" => {
-                let (c, s, k, on, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.on)?, need(r.time)?);
+                let (c, s, k, on, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.on)?, need(r.time)?);
                 perform_any(h, open, "Keyframes", |p| p.set_shape_keyframing(on, k, s, c, time))?;
             }
             "setShapeKeyframeEasing" => {
-                let (c, s, k, e, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.easing)?, need(r.time)?);
+                let (c, s, k, e, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.easing)?, need(r.time)?);
                 perform_any(h, open, "Keyframe easing", |p| p.set_shape_keyframe_easing(e, k, s, c, time))?;
             }
             "removeShapeKeyframe" => {
-                let (c, s, k, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.parameter)?, need(r.time)?);
+                let (c, s, k, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.time)?);
                 perform_any(h, open, "Remove keyframe", |p| p.remove_shape_keyframe(k, s, c, time))?;
             }
 

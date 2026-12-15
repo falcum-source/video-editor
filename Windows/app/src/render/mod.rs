@@ -29,6 +29,7 @@ pub mod blend;
 pub mod blur;
 pub mod color;
 pub mod effects;
+pub mod gpu;
 pub mod image;
 pub mod keyframes;
 pub mod look;

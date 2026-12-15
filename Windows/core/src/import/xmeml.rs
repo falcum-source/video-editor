@@ -171,7 +171,9 @@ impl<'a> Reader<'a> {
             if let Some(b) = &before {
                 let length = ImportTime::frames(b.end - b.start, self.rate);
                 let from_clip = is_clip_at(i.checked_sub(2));
-                if from_clip && !b.alignment.starts_with("start") { raw.transition_in = Some(transition(b.kind, length)); }
+                if b.alignment == "end-black" {
+                    // The clip before fades out to black, right before this one: not a way in to this one.
+                } else if from_clip && !b.alignment.starts_with("start") { raw.transition_in = Some(transition(b.kind, length)); }
                 else { raw.fade_in = length; }
             }
             if let Some(a) = &after {

@@ -88,5 +88,5 @@ pub fn decode(path: &Path, max_width: u32) -> Result<Frame> {
         rgba
     };
     let (rgba, width, height) = maths::orient_exif(rgba, dw, dh, o.orientation);
-    Ok(Frame { width, height, rgba, time: Time::ZERO })
+    Ok(Frame { width, height, rgba, card: None, time: Time::ZERO })
 }

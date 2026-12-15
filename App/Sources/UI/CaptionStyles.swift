@@ -39,16 +39,29 @@ extension RGBA {
     var captionColor: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha) }
 }
 
+private struct SampleWordBounds: PreferenceKey {
+    static let defaultValue: [Int: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 struct CaptionSample: View {
     let look: TitleContent
     let animate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let paused = !animate || reduceMotion || !look.isAnimated
-        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: paused)) { tick in
+        let paused = !animate || reduceMotion || !look.isAnimated || phase != .active
+        let title = TitleContent(text: "Let's go!").withLook(of: look)
+        let words = title.displayText.split(separator: " ").map(String.init)
+        TimelineView(.animation(paused: paused)) { tick in
             let cycle = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4)
-            sample(at: EditorCore.Time(seconds: paused ? 1.9 : cycle))
+            let time = EditorCore.Time(seconds: paused ? 1.9 : cycle)
+            let state = title.layout(at: time, clipDuration: EditorCore.Time(seconds: 2.4)).forDrawing(title)
+            sample(words, state: state)
         }
         .frame(maxWidth: .infinity, minHeight: 76)
         .background(LinearGradient(colors: [.indigo.opacity(0.65), .black], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -56,15 +69,25 @@ struct CaptionSample: View {
         .accessibilityHidden(true)
     }
 
-    private func sample(at time: EditorCore.Time) -> some View {
-        let title = TitleContent(text: "Let's go!").withLook(of: look)
-        let state = title.layout(at: time, clipDuration: EditorCore.Time(seconds: 2.4))
-        let words = title.displayText.split(separator: " ")
+    private func sample(_ words: [String], state: TitleFrameState) -> some View {
         let size = CGFloat(min(36, max(13, look.size * 255)))
         let radius: CGFloat = look.backgroundStyle == .pill ? 40 : 4
         return HStack(spacing: 5) {
             ForEach(state.words.indices, id: \.self) { i in
-                word(String(words[i]), state.words[i], size)
+                let label = word(words[i], state.words[i], size)
+                if look.highlightBackground != nil {
+                    label.anchorPreference(key: SampleWordBounds.self, value: .bounds) { [i: $0] }
+                } else {
+                    label
+                }
+            }
+        }
+        .backgroundPreferenceValue(SampleWordBounds.self) { bounds in
+            if let box = state.box, let color = look.highlightBackground, let target = bounds[box.to] {
+                GeometryReader { proxy in
+                    let from = box.from.flatMap { bounds[$0] }.map { proxy[$0] }
+                    highlight(box, from: from, to: proxy[target], words: state.words, color: color, size: size)
+                }
             }
         }
         .font(.custom(look.fontName, size: size))
@@ -80,22 +103,49 @@ struct CaptionSample: View {
         .offset(x: size * state.offsetX, y: size * state.offsetY)
     }
 
+    // Resolve both word bounds in this frame so the box follows the measured text
+    // without writing positions into view state on every display tick.
+    private func highlight(_ box: TitleHighlightBox, from: CGRect?, to: CGRect, words: [TitleWordState],
+                           color: RGBA, size: CGFloat) -> some View {
+        func opacity(_ index: Int) -> Double {
+            let word = words[index]
+            return word.opacity * (word.visibleCharacters == 0 ? word.nextCharacterOpacity : 1)
+        }
+        let start = from ?? to
+        let p = CGFloat(box.progress)
+        let growth: CGFloat = from == nil ? 0.7 + 0.3 * p : 1
+        let alpha = (box.from.map(opacity) ?? 0) * (1 - box.progress) + opacity(box.to) * box.progress
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
+        return RoundedRectangle(cornerRadius: size * 0.18 * growth)
+            .fill(color.captionColor)
+            .frame(width: (mix(start.width, to.width) + size * 0.25) * growth,
+                   height: (mix(start.height, to.height) + size * 0.08) * growth)
+            .position(x: mix(start.midX, to.midX), y: mix(start.midY, to.midY))
+            .opacity(alpha)
+    }
+
+    private func letters(_ text: String, _ state: TitleWordState) -> Text {
+        let base = state.emphasis ? look.emphasisColor ?? look.color : look.color
+        let color = base.mixed(with: look.highlight ?? base, amount: state.highlight).captionColor
+        guard let visible = state.visibleCharacters, visible < text.count else {
+            return Text(text).foregroundColor(color)
+        }
+        let prefix = Text(String(text.prefix(visible))).foregroundColor(color)
+        let next = String(text.dropFirst(visible).prefix(1))
+        return prefix + Text(next).foregroundColor(color.opacity(state.nextCharacterOpacity))
+    }
+
     private func word(_ text: String, _ state: TitleWordState, _ size: CGFloat) -> some View {
-        let tint = state.emphasis ? look.emphasisColor : nil
-        let color = tint ?? (state.highlighted ? look.highlight : nil) ?? look.color
         let outline = look.outline?.captionColor ?? .clear
         let width = size * look.outlineWidth * 0.5
         return Text(text).hidden().overlay(alignment: .leading) {
-            Text(String(text.prefix(state.visibleCharacters ?? text.count)))
-                .foregroundStyle(color.captionColor)
+            letters(text, state)
                 .shadow(color: outline, radius: 0, x: width)
                 .shadow(color: outline, radius: 0, x: -width)
                 .shadow(color: outline, radius: 0, y: width)
                 .shadow(color: outline, radius: 0, y: -width)
         }
         .padding(1)
-        .background(state.isCurrent ? look.highlightBackground?.captionColor ?? .clear : .clear,
-                    in: RoundedRectangle(cornerRadius: 3))
         .opacity(state.opacity)
         .scaleEffect(state.scale)
         .rotationEffect(.degrees(state.rotation))

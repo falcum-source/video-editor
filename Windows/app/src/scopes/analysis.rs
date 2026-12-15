@@ -28,7 +28,7 @@ pub fn hue_color(degrees: f64) -> [f64; 3] {
     let hh = h - 6.0 * (h / 6.0).floor();
     let ch = |n: f64| {
         let k = (n + hh) % 6.0;
-        1.0 - k.min(4.0 - k).min(1.0).max(0.0)
+        1.0 - k.min(4.0 - k).clamp(0.0, 1.0)
     };
     [ch(5.0), ch(3.0), ch(1.0)]
 }
@@ -38,6 +38,7 @@ pub mod lab {
     const WHITE: [f64; 3] = [0.95047, 1.0, 1.08883];
 
     fn linear(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }
+    #[cfg(test)]
     fn encoded(v: f64) -> f64 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } }
 
     pub fn from_rgb(c: [f64; 3]) -> [f64; 3] {
@@ -52,6 +53,7 @@ pub mod lab {
         [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
     }
 
+    #[cfg(test)]
     pub fn to_rgb(lab: [f64; 3]) -> [f64; 3] {
         let fy = (lab[0] + 16.0) / 116.0;
         let (fx, fz) = (fy + lab[1] / 500.0, fy - lab[2] / 200.0);

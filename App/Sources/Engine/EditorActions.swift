@@ -118,6 +118,11 @@ extension EditorAction {
                 return m.applyEffectPreset(preset, to: clip.id)
             }
         }
+        if let mood = id.dropPrefix("audio.mood.").flatMap(SoundMood.init(rawValue:)) {
+            return now({ m, a in m.targetClip(a).flatMap { m.soundClip(of: $0.id) } != nil }) { m, a in
+                m.addSoundMood(mood, to: m.targetClip(a)?.id)
+            }
+        }
         if let ramp = id.dropPrefix("speed.ramp.").flatMap(SpeedRampPreset.init(rawValue:)) {
             return now(selectedTimed) { m, _ in m.applySpeedRampPreset(ramp) }
         }
@@ -141,7 +146,7 @@ extension EditorAction {
 
         switch id {
         // File
-        case "file.export":
+        case "audio.autoCensor", "file.export", "file.exportFCPXML", "file.exportPremiereXML", "file.exportEDL":
             return now({ m, _ in m.project.duration > .zero }) { m, a in m.requestInterface(id, a) }
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }
@@ -319,10 +324,29 @@ extension EditorAction {
                 guard let clip = m.targetClip(a) else { return false }
                 return await m.detectScenes(in: clip.id, split: false, markers: true)
             }
+        case "markers.addHighlightMarkers":
+            return later({ m, a in
+                m.targetClip(a).map { !$0.freeze && m.highlightMedia(.id($0.mediaID)) != nil } ?? false
+                    && !m.highlightProgress.isRunning
+            }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.markHighlights(inClip: clip.id)
+            }
         case "markers.remove":
             return now({ m, a in m.markerTarget(a) != nil }) { m, a in
                 guard let marker = m.markerTarget(a) else { return false }
                 return m.changedProject { m.removeMarker(marker.id) }
+            }
+
+        case "media.highlightSubclips":
+            return later({ m, a in m.highlightMedia(a) != nil && !m.highlightProgress.isRunning }) { m, a in
+                guard let media = m.highlightMedia(a) else { return false }
+                return await m.makeHighlightSubclips(ofMedia: media)
+            }
+        case "sequence.assembleHighlights":
+            return later({ m, a in m.highlightMedia(a) != nil && !m.highlightProgress.isRunning }) { m, a in
+                guard let media = m.highlightMedia(a) else { return false }
+                return await m.assembleHighlights(ofMedia: media) != nil
             }
 
         // Clip
@@ -412,6 +436,18 @@ extension EditorAction {
             return later({ m, _ in m.project.duration > .zero && !m.captionProgress.isRunning }) { m, _ in
                 await m.generateCaptions()
             }
+        case "text.captionsFromTranscript":
+            return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
+                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: 64))
+            }
+        case "text.captionMode":
+            return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
+                guard let track = m.targetCaptionTrack,
+                      let mode = CaptionMode(rawValue: a?.text ?? CaptionMode.shortPhrases.rawValue) else { return false }
+                return m.resegmentCaptions(trackID: track, style: CaptionStyle().withMode(mode))
+            }
+        case "text.bleepMarkers":
+            return now({ m, _ in !m.project.captionTracks.isEmpty }) { m, _ in m.addBleepMarkers() > 0 }
 
         // Colour
         case "color.auto":
@@ -422,6 +458,15 @@ extension EditorAction {
             }
 
         // Audio
+        case "audio.enhanceVoice":
+            return now({ m, _ in m.selection.flatMap { m.soundClip(of: $0) } != nil }) { m, a in
+                guard let id = m.selection else { return false }
+                return m.enhanceVoice(clipID: id, strength: a?.number ?? VoiceEnhancer.defaultStrength)
+            }
+        case "audio.makeVoiceLevel":
+            return later({ m, _ in
+                !m.loudnessProgress.isMeasuring && !m.project.voiceClips(for: m.selectedIDs).isEmpty
+            }) { m, a in await m.makeVoiceLevel(target: a?.number ?? VoiceLevel.defaultTarget) }
         case "audio.normalizeClip":
             return later({ m, _ in m.selection.flatMap { m.soundClip(of: $0) } != nil }) { m, a in
                 guard let clip = m.selection else { return false }
@@ -450,6 +495,10 @@ extension EditorAction {
         case "audio.splitAtBeats":
             return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
                 m.splitAtBeats(every: a?.integer ?? 1)
+            }
+        case "audio.remix":
+            return later({ m, _ in m.remixClip != nil && !m.audioAnalysis.isRunning }) { m, a in
+                await m.remixMusic(to: MusicRemixEnd(rawValue: a?.text ?? "") ?? .videoEnd) != nil
             }
         case "audio.syncBySound":
             return later({ m, a in

@@ -600,8 +600,9 @@ final class PQCompositor: Compositor {
     override class var pipeline: ColorPipeline { .hdr(.pq) }
 }
 
-/// Still pictures decoded once, no larger than needed. Only as many as fit in an eighth of the device's memory are
-/// kept (a 12-megapixel photo is about 45 MB decoded); one that was dropped is decoded again when it comes back.
+/// Still pictures decoded once, no larger than needed. Only as many as fit in the device's budget for them are kept
+/// (`CacheBudget.stills`: 64–384 MB; a 12-megapixel photo is about 45 MB decoded); one that was dropped is decoded
+/// again when it comes back.
 final class StillCache {
     static let shared = StillCache()
 
@@ -616,7 +617,7 @@ final class StillCache {
     private let images = NSCache<NSURL, Entry>()
 
     init() {
-        images.totalCostLimit = Int(min(ProcessInfo.processInfo.physicalMemory / 8, 1 << 30))
+        images.totalCostLimit = CacheBudget.device.stills
     }
 
     func image(_ url: URL, maxSide: CGFloat) -> CIImage? {

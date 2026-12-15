@@ -1,8 +1,9 @@
 # The Windows app (all of Windows/). Three jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
-# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
-#   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves screenshots,
+#   an installer (Inno Setup), and the app kept as a download (Actions → Windows → a run → Artifacts →
+#   Destinova-Studio-Windows, and Destinova-Studio-Windows-Installer).
 # - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
 #   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
 #   kept.
@@ -104,11 +105,32 @@ jobs:
       - name: Test
         working-directory: Windows
         run: cargo test --locked --workspace --release
+      # The cutout's models on the graphics card: ONNX Runtime's DirectML build (MIT) and DirectML.dll (Microsoft's
+      # redistributable licence), from NuGet, then a tiny model through them (Windows/cutout/tests/runtime.rs). This
+      # machine has no graphics card, so it checks that the library loads and offers DirectML, not the speed.
+      - name: Cutout runtime with DirectML
+        working-directory: Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ort"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/ort.zip" https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg
+          curl -fsSL -o "$dir/dml.zip" https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg
+          7z e -y -bso0 "$dir/ort.zip" -o"$dir" runtimes/win-x64/native/onnxruntime.dll runtimes/win-x64/native/onnxruntime_providers_shared.dll
+          7z e -y -bso0 "$dir/dml.zip" -o"$dir" bin/x64-win/DirectML.dll
+          ls -l "$dir"
+          # Windows looks for DirectML.dll beside the program first; Windows' own copy is older.
+          cargo test --locked --release -p cutout --features onnx --test runtime --no-run
+          cp "$dir/DirectML.dll" target/release/deps/
+          CUTOUT_ORT="$dir/onnxruntime.dll" CUTOUT_EXPECT_DIRECTML=1 \
+            cargo test --locked --release -p cutout --features onnx --test runtime -- --nocapture
       - name: Build the app
         working-directory: Windows
         run: cargo build --locked --release -p destinova-studio
-      # Starts the app twice: the projects screen, then the demo project in the editor. Each run saves a picture of
-      # its window and quits. This machine has no graphics card, so the app draws with Windows' software one (WARP).
+      # Starts the app several times: the projects screen, then the demo project in the editor and some of its
+      # screens (DESTINOVA_DEMO_SCENE). Each run saves a picture of its window and quits. This machine has no graphics
+      # card, so the app draws with Windows' software one (WARP).
       - name: Start the app and take screenshots
         working-directory: Windows
         shell: pwsh
@@ -120,13 +142,18 @@ jobs:
           $runs = @(
             @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
             @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
-            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") },
+            @{ Name = 'mixer';    Scene = 'mixer';    Args = @('--demo', '--screenshot', "$shots\mixer.png") },
+            @{ Name = 'multicam'; Scene = 'multicam'; Args = @('--demo', '--screenshot', "$shots\multicam.png") },
+            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name
             $png = Join-Path $shots "$name.png"
             $out = Join-Path $shots "$name-output.log"
             $err = Join-Path $shots "$name-errors.log"
+            # A screen set up for the picture (demo_scene.rs); the app inherits this.
+            if ($run.Scene) { $env:DESTINOVA_DEMO_SCENE = $run.Scene } else { Remove-Item Env:DESTINOVA_DEMO_SCENE -ErrorAction SilentlyContinue }
             Write-Host "== ${name}: DestinovaStudio.exe $($run.Args -join ' ')"
             $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $shots `
               -RedirectStandardOutput $out -RedirectStandardError $err
@@ -178,11 +205,36 @@ jobs:
             "Build $(if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { 'dev' }), from commit $env:GITHUB_SHA."
           )
           Set-Content -Path "$dir/How to run.txt" -Value $lines -Encoding utf8
+      # An installer (Windows/installer/DestinovaStudio.iss, Inno Setup) of the same exe, for people who'd rather
+      # install: per user, with a Start menu shortcut and an uninstaller. Kept apart from dist, which is the zip.
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Host }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup couldn't be installed." }
+          # The workspace's version (Windows/Cargo.toml) and the build number, as Windows wants it: 0.1.0.123.
+          $toml = Get-Content Windows/Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $version) { $version = '0.0.0' }
+          $build = if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { '0' }
+          $out = (New-Item -ItemType Directory -Force -Path installer).FullName
+          & $iscc "/DAppVersion=$version.$build" "/DSourceDir=$((Resolve-Path 'dist/Destinova Studio').Path)" "/DOutputDir=$out" `
+            Windows/installer/DestinovaStudio.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer couldn't be made (ISCC exit code $LASTEXITCODE)." }
+          Get-ChildItem $out | Format-Table Name, Length
       - name: Keep the app
         uses: actions/upload-artifact@v4
         with:
           name: Destinova-Studio-Windows
           path: dist
+          if-no-files-found: error
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: installer/DestinovaStudio-Setup.exe
           if-no-files-found: error
       - name: Keep the screenshots
         if: always()
@@ -210,7 +262,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       BUILD: ${{ github.run_number }}
       TAG: windows-build-${{ github.run_number }}
-      ZIP: DestinovaStudio-windows-x64.zip
+      ZIP_NAME: DestinovaStudio-windows-x64.zip
+      SETUP: DestinovaStudio-Setup.exe
       KEEP: '10'
     steps:
       - uses: actions/checkout@v4
@@ -221,17 +274,21 @@ jobs:
         with:
           name: Destinova-Studio-Windows
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: .
       - name: Zip the app and describe it
         run: |
           set -euo pipefail
           test -f "dist/Destinova Studio/DestinovaStudio.exe"
-          (cd dist && zip -r -9 "../$ZIP" "Destinova Studio")
+          (cd dist && zip -r -9 "../$ZIP_NAME" "Destinova Studio")
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Windows/Cargo.toml | head -n1)
-          sha=$(sha256sum "$ZIP" | cut -d' ' -f1)
-          size=$(stat -c %s "$ZIP")
+          sha=$(sha256sum "$ZIP_NAME" | cut -d' ' -f1)
+          size=$(stat -c %s "$ZIP_NAME")
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           jq -n --argjson build "$BUILD" --arg version "${version:-0.0.0}" --arg sha256 "$sha" --argjson size "$size" \
-            --arg date "$date" --arg zip "$ZIP" --arg commit "$GITHUB_SHA" \
+            --arg date "$date" --arg zip "$ZIP_NAME" --arg commit "$GITHUB_SHA" \
             '{build: $build, version: $version, sha256: $sha256, size: $size, date: $date, zip: $zip, commit: $commit}' \
             > update.json
           cat update.json
@@ -256,7 +313,8 @@ jobs:
             echo
             if [ -n "$changes" ]; then echo "$intro"; echo; echo "$changes"; else echo "Small fixes and improvements."; fi
             echo
-            echo "To install: download $ZIP below, unzip it and double-click DestinovaStudio.exe."
+            echo "To install: download $SETUP below and run it (no administrator needed), or download $ZIP_NAME,"
+            echo "unzip it and double-click DestinovaStudio.exe."
             echo "If you already have it, the app offers this update by itself."
           } > notes.md
           cat notes.md
@@ -265,9 +323,9 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A re-run of the same workflow run: replace the files.
-            gh release upload "$TAG" "$ZIP" update.json --clobber
+            gh release upload "$TAG" "$ZIP_NAME" "$SETUP" update.json --clobber
           else
-            gh release create "$TAG" "$ZIP" update.json --target "$GITHUB_SHA" \
+            gh release create "$TAG" "$ZIP_NAME" "$SETUP" update.json --target "$GITHUB_SHA" \
               --title "Destinova Studio for Windows, build $BUILD" --notes-file notes.md --latest
           fi
       - name: Keep only the newest releases

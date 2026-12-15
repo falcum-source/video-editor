@@ -1,29 +1,44 @@
 //! The editor's model and edit rules for the Windows app: a copy of the Swift core (Core/Sources/EditorCore), kept
-//! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and putting an
-//! effect preset on a clip; most settings of effects, masks, keyframes, colour, titles' look and stabilising are kept
-//! as read (the iPad edits them).
+//! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and those of a
+//! clip's look: effects, keyframes, masks, colour and titles. Stabilising is kept as read (the iPad does it).
 
+pub mod archive;
 pub mod attributes;
+pub mod audio_sync;
+pub mod beats;
 pub mod bins;
 pub mod clipboard;
+pub mod color;
 pub mod easing;
 pub mod edits;
 pub mod effects;
+pub mod export_settings;
+pub mod fft;
 pub mod graphics;
 pub mod groups;
+pub mod hdr;
 pub mod history;
 pub mod import;
+pub mod key_shortcuts;
+pub mod keyframes;
+pub mod layouts;
 pub mod marks;
+pub mod masks;
 pub mod mixer;
 pub mod model;
 pub mod multicam;
 pub mod nesting;
 pub mod placing;
 pub mod remap;
+pub mod render_cache;
 pub mod replace;
+pub mod scenes;
 pub mod session;
+pub mod sha256;
+pub mod silence;
 pub mod still;
-pub mod templates;
+pub mod still_export;
+pub mod subtitles;
 pub mod time;
 pub mod title;
 pub mod transcript;
@@ -35,8 +50,12 @@ pub use bins::{BinError, MediaFilter, MediaSort, ProjectPanel};
 pub use clipboard::ClipClipboard;
 pub use easing::Easing;
 pub use edits::{EditError, PlaceMode};
-pub use effects::EffectPreset;
 pub use graphics::{GraphicContent, GraphicError};
+pub use color::{ColorAdjustment, ColorGrade, LutReference};
+pub use effects::{Effect, EffectPreset};
+pub use keyframes::{Animatable, ClipKeyframes, ClipProperty, Keyframe};
+pub use masks::{BlendMode, Mask, MaskParameter, MaskShape};
+pub use title::{Rgba, TitleAnimation, TitleContent};
 pub use marks::SourceEditMode;
 pub use multicam::MulticamSync;
 pub use nesting::ContentIds;

@@ -91,7 +91,8 @@ enum ProjectArchiver {
                 guard files.fileExists(atPath: source.path) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
                 if let cut = await MediaTrimmer.trim(source, kind: item.kind, range: range, mustReach: reach,
-                                                     into: scratch, baseName: id.uuidString + "-trim") {
+                                                     into: scratch, baseName: id.uuidString + "-trim",
+                                                     audioTracks: item.audioStreamCount) {
                     trims[id] = MediaTrim(range: TimeRange(start: range.start, duration: cut.duration),
                                           fileName: cut.url.lastPathComponent)
                     trimmedFiles[id] = cut.url

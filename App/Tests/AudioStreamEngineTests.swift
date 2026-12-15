@@ -1,0 +1,208 @@
+import AVFoundation
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// Files with several sound tracks (a game recording's game and microphone): import, the timeline built from them,
+/// the optimised copy and captions' listening (AudioStreams.swift, CaptionListening.swift).
+final class AudioStreamEngineTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-streams-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Made-up media
+
+    /// A two-second QuickTime movie with a picture and two sound tracks: a 440 Hz "Game" track and a 1 kHz "Mic"
+    /// track, written with AVAssetWriter (each track copied as it is from files of its own).
+    private func gameRecording() async throws -> URL {
+        let video = root.appendingPathComponent("picture.mov")
+        let game = root.appendingPathComponent("game.m4a"), mic = root.appendingPathComponent("mic.m4a")
+        try await SampleMedia.makeVideo(at: video, width: 160, height: 90, seconds: 2, color: SampleMedia.demoRed)
+        try SampleMedia.makeTone(at: game, seconds: 2, frequency: 440)
+        try SampleMedia.makeTone(at: mic, seconds: 2, frequency: 1000)
+        let out = root.appendingPathComponent("match.mov")
+        try? FileManager.default.removeItem(at: out)
+        let writer = try AVAssetWriter(outputURL: out, fileType: .mov)
+
+        var readers: [AVAssetReader] = []
+        var pairs: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
+        let sources: [(URL, AVMediaType, String?)] = [(video, .video, nil), (game, .audio, "Game"), (mic, .audio, "Mic")]
+        for (url, type, name) in sources {
+            let asset = AVURLAsset(url: url)
+            let found = try await asset.loadTracks(withMediaType: type)
+            let track = try XCTUnwrap(found.first)
+            let format = try await track.load(.formatDescriptions).first
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            reader.add(output)
+            let input = AVAssetWriterInput(mediaType: type, outputSettings: nil, sourceFormatHint: format)
+            input.expectsMediaDataInRealTime = false
+            if let name {
+                let item = AVMutableMetadataItem()
+                item.identifier = .quickTimeUserDataTrackName
+                item.value = name as NSString
+                input.metadata = [item]
+            }
+            XCTAssertTrue(writer.canAdd(input))
+            writer.add(input)
+            readers.append(reader)
+            pairs.append((output, input))
+        }
+        for reader in readers { XCTAssertTrue(reader.startReading()) }
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        // Each track on a queue of its own: the writer interleaves them and waits for the slowest.
+        let group = DispatchGroup()
+        for (n, (output, input)) in pairs.enumerated() {
+            group.enter()
+            input.requestMediaDataWhenReady(on: DispatchQueue(label: "test.write.\(n)")) {
+                while input.isReadyForMoreMediaData {
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        input.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    input.append(sample)
+                }
+            }
+        }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            group.notify(queue: .global()) { done.resume() }
+        }
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
+        return out
+    }
+
+    private func importGame() async throws -> (Project, MediaLibrary, MediaItem) {
+        let source = try await gameRecording()
+        var project = Project(name: "Game")
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
+        let item = try await library.importFile(at: source, name: "Match")
+        project.media.append(item)
+        await library.open(project.media)
+        return (project, library, item)
+    }
+
+    // MARK: Tests
+
+    func testImportNotesEverySoundTrack() async throws {
+        let (_, library, item) = try await importGame()
+        XCTAssertEqual(item.kind, .video)
+        XCTAssertTrue(item.hasAudio)
+        let streams = try XCTUnwrap(item.audioStreams)
+        XCTAssertEqual(streams.map(\.index), [0, 1])
+        XCTAssertEqual(streams.map(\.channels), [1, 1])
+        XCTAssertTrue(streams.allSatisfy { $0.duration > Time(seconds: 1.5) })
+        XCTAssertNotEqual(streams[0].trackID, streams[1].trackID)
+        // Track names, where AVFoundation hands them back.
+        if let name = streams[1].name { XCTAssertEqual(name, "Mic") }
+        if streams[1].name == "Mic" { XCTAssertEqual(item.likelyVoiceStreams, [1]) }
+
+        let entry = try XCTUnwrap(library.entry(item.id))
+        XCTAssertEqual(entry.streams.count, 2)
+        XCTAssertEqual(entry.audio(stream: 1).map { Int($0.trackID) }, streams[1].trackID)
+        XCTAssertNil(entry.audio(stream: 2))
+    }
+
+    func testEachStreamPlaysOnItsOwnTrack() async throws {
+        var (project, library, item) = try await importGame()
+        let picture = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)
+        let sounds = project.linkedClips(of: picture.id).filter { $0.id != picture.id }
+        XCTAssertEqual(sounds.map(\.audioStreamIndex).sorted(), [0, 1])
+
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+        let tracks = built.composition.tracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 2)
+        let entry = try XCTUnwrap(library.entry(item.id))
+        let sources = Set(tracks.flatMap { $0.segments.filter { !$0.isEmpty }.map(\.sourceTrackID) })
+        XCTAssertEqual(sources, Set(entry.streams.map(\.trackID)), "both of the file's sound tracks are heard")
+        XCTAssertEqual(built.audioMix.inputParameters.count, 2)
+
+        // Merged: one clip, still both tracks heard.
+        var merged = Project(name: "Merged")
+        merged.media = project.media
+        _ = try merged.insert(media: item.id, inTrack: merged.tracks[0].id, at: .zero, streams: .merged)
+        let one = try XCTUnwrap(CompositionBuilder.build(merged, library: library, filler: nil))
+        XCTAssertEqual(Set(one.composition.tracks(withMediaType: .audio).flatMap { $0.segments.map(\.sourceTrackID) }),
+                       Set(entry.streams.map(\.trackID)))
+
+        // Only the second stream: one track, the microphone's.
+        let first = try XCTUnwrap(sounds.first { $0.audioStreamIndex == 0 })
+        try project.unlink(first.id)
+        try project.remove(first.id)
+        let alone = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+        XCTAssertEqual(alone.composition.tracks(withMediaType: .audio).flatMap { $0.segments.map(\.sourceTrackID) },
+                       [entry.streams[1].trackID])
+    }
+
+    func testOptimisedCopyKeepsEverySoundTrack() async throws {
+        let (_, library, item) = try await importGame()
+        let entry = try XCTUnwrap(library.entry(item.id))
+        let video = try XCTUnwrap(entry.video)
+        let read = await ProxyMaker.traits(of: video)
+        let traits = try XCTUnwrap(read)
+        let (transform, range, formats) = try await video.load(.preferredTransform, .timeRange, .formatDescriptions)
+        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
+        for track in entry.streams { audio.append((track, try await track.load(.formatDescriptions).first)) }
+        let out = root.appendingPathComponent("optimised.mov")
+        let asset = entry.asset
+        try await Task.detached {
+            try MediaOptimizer.makeConstantRate(asset: asset, video: video, videoFormat: formats.first, audio: audio,
+                                                traits: traits, transform: transform, range: range, rate: .fps30,
+                                                to: out, flag: JobFlag()) { _ in }
+        }.value
+        let copy = AVURLAsset(url: out)
+        let tracks = try await copy.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 2)
+    }
+
+    func testCaptionListeningBuildsTheVoiceOnly() async throws {
+        var (project, library, item) = try await importGame()
+        // Named as a recorder would: game in stereo, microphone on its own (the names are what count here).
+        let m = try XCTUnwrap(project.media.firstIndex { $0.id == item.id })
+        project.media[m].audioStreams?[0].name = "Game"
+        project.media[m].audioStreams?[1].name = "Mic"
+        _ = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)
+        let listening = project.captionListening(.automatic)
+        let built = try XCTUnwrap(CompositionBuilder.build(listening, library: library, filler: nil))
+        let entry = try XCTUnwrap(library.entry(item.id))
+        XCTAssertEqual(built.composition.tracks(withMediaType: .audio).flatMap { $0.segments.map(\.sourceTrackID) },
+                       [entry.streams[1].trackID], "only the microphone")
+    }
+
+    func testWaveformPerStream() async throws {
+        let (_, library, item) = try await importGame()
+        let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
+        func wave(_ stream: Int) async -> Waveform? {
+            await withCheckedContinuation { done in
+                if let ready = cache.waveform(for: item, stream: stream, completion: { done.resume(returning: $0) }) {
+                    done.resume(returning: ready)
+                }
+            }
+        }
+        let first = await wave(0), second = await wave(1)
+        XCTAssertNotNil(first)
+        XCTAssertNotNil(second)
+        var all = Clip(mediaID: item.id, start: .zero, duration: Time(seconds: 2))
+        all.audioStream = Clip.allAudioStreams
+        let both: Waveform? = await withCheckedContinuation { done in
+            if let ready = cache.waveform(for: all, of: item, completion: { done.resume(returning: $0) }) {
+                done.resume(returning: ready)
+            }
+        }
+        XCTAssertNotNil(both)
+        XCTAssertEqual(both, Waveform.combined([first, second].compactMap { $0 }))
+        XCTAssertEqual(cache.waveform(for: item, streams: [0]) { _ in XCTFail() }, first)
+        XCTAssertEqual(cache.waveform(for: item, streams: [1]) { _ in XCTFail() }, second)
+        XCTAssertEqual(cache.waveform(for: item, streams: [0, 1]) { _ in XCTFail() }, both)
+    }
+}

@@ -1,6 +1,7 @@
 import Combine
 import EditorCore
 import Foundation
+import os
 
 /// One project's saved versions: copies of its project file in `<project>/Versions/` (EditorCore's Versions.swift
 /// has the format). The list is read and changed on the main thread; files are written on a queue of their own, so

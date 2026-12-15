@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod color;
+mod curve_editor;
 mod editor_screen;
 mod demo_scene;
 mod effects;
@@ -15,16 +16,21 @@ mod markers;
 mod layout;
 mod look_worker;
 mod media_bin;
+mod detect; mod mixer; mod multi_select; mod recent; mod multicam; mod nesting;
 mod menu;
 mod preview;
+mod program;
+mod render_cache_ui;
 mod project_import;
 mod projects;
 mod shortcuts;
 mod theme;
 mod timeline;
 mod titles;
+mod value_graph;
 mod voice_over;
 mod widgets;
+mod analysis_jobs; mod analysis_panels; mod captions; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -108,13 +114,17 @@ impl StudioApp {
             keys: Default::default(),
             importer: Default::default(),
         };
+        // Full preview frames are drawn on the window's own graphics device and shown from there.
+        program::set_render_state(cc.wgpu_render_state.clone());
+        // Decoded video stays on the graphics card, where the card renderer takes it without a copy.
+        program::enable_cards(&app.frames);
         // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
         let ctx = cc.egui_ctx.clone();
         app.frames.set_waker(Box::new(move || ctx.request_repaint()));
         let ctx = cc.egui_ctx.clone();
         app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
         if args.demo {
-            match store::create_demo() {
+            match if args.large { store::create_large_demo() } else { store::create_demo() } {
                 Ok((folder, project)) => {
                     app.open_project(folder, Some(project));
                     if let Screen::Editor(e) = &mut app.screen {
@@ -204,7 +214,8 @@ impl StudioApp {
 }
 
 impl eframe::App for StudioApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        timeline::note_whole_frame(frame.info().cpu_usage);
         self.screenshot_step(ctx);
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);

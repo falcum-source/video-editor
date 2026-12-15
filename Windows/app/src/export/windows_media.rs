@@ -6,8 +6,10 @@ use super::picture::{self, Picture};
 use super::plan;
 use super::sound::{self, SoundSource};
 use super::title::{Align, Backdrop, TitleLook};
+use crate::media::{CardFrame, CardShare};
 use editor_core::Time;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -62,12 +64,14 @@ pub(super) struct MfMedia {
     d2d: Option<ID2D1Factory>,
     dwrite: Option<IDWriteFactory>,
     fonts: Option<IDWriteFontCollection>,
+    /// Set by `use_card`: video decoded on the graphics chip is handed to the renderer's device as it is.
+    card: Option<Arc<CardShare>>,
     _mf: MfThread,
 }
 
 impl MfMedia {
     pub(super) fn new() -> Result<MfMedia, String> {
-        Ok(MfMedia { wic: None, d2d: None, dwrite: None, fonts: None, _mf: MfThread::new()? })
+        Ok(MfMedia { wic: None, d2d: None, dwrite: None, fonts: None, card: None, _mf: MfThread::new()? })
     }
 
     fn wic(&mut self) -> windows::core::Result<IWICImagingFactory> {
@@ -80,7 +84,15 @@ impl MfMedia {
 
 impl Media for MfMedia {
     fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
+        if let Some(share) = &self.card {
+            if let Ok(v) = CardVideo::open(path, from, share.clone()) { return Ok(Box::new(v)); }
+        }
         MfVideo::open(path, from).map(|v| Box::new(v) as Box<dyn VideoSource>).map_err(|e| e.message())
+    }
+
+    fn use_card(&mut self, device: &wgpu::Device) -> bool {
+        self.card = CardShare::new(device).map(Arc::new);
+        self.card.is_some()
     }
 
     fn still(&mut self, path: &Path, max_side: u32) -> Result<Picture, String> {
@@ -185,6 +197,12 @@ fn video_format(reader: &IMFSourceReader) -> windows::core::Result<VideoFormat> 
     }
 }
 
+/// Frame times come rounded: to 100 ns by Media Foundation (frame 2 of 30 fps video is stamped 666 667, a hair
+/// after 2/30 s) or to the file's own time scale, which can be as coarse as a millisecond. Without this slack a
+/// frame stamped just after the time asked was taken as not showing yet, and every third frame of 30 fps video was
+/// exported as a repeat of the one before.
+const STAMP_SLACK: Time = Time(Time::PER_SECOND / 1000);
+
 struct MfVideo {
     reader: IMFSourceReader,
     format: VideoFormat,
@@ -276,7 +294,7 @@ impl VideoSource for MfVideo {
             if self.next.is_none() { self.next = self.read(); }
             // The next frame is due, or there is nothing to show yet (a seek that landed a little late).
             let due = match &self.next {
-                Some((_, t)) => *t <= source_time || (!self.has_frame && self.pending.is_none()),
+                Some((_, t)) => *t <= source_time + STAMP_SLACK || (!self.has_frame && self.pending.is_none()),
                 None => false,
             };
             if !due { break; }
@@ -289,6 +307,86 @@ impl VideoSource for MfVideo {
     }
 
     fn picture(&self) -> Option<&Picture> { self.has_frame.then_some(&self.picture) }
+}
+
+/// A video decoded on the graphics chip whose pictures stay there (zero-copy), handed to the renderer as NV12
+/// textures. Turned pictures, and a file whose pictures can't be shared, are read as BGRA (`MfVideo`) instead.
+struct CardVideo {
+    path: PathBuf,
+    reader: IMFSourceReader,
+    share: Arc<CardShare>,
+    format: VideoFormat,
+    next: Option<(IMFSample, Time)>,
+    pending: Option<IMFSample>,
+    shown: Option<CardFrame>,
+    ended: bool,
+    /// Sharing failed: read in memory from here on.
+    fallback: Option<MfVideo>,
+}
+
+impl CardVideo {
+    fn open(path: &Path, from: Time, share: Arc<CardShare>) -> windows::core::Result<CardVideo> {
+        let reader = share.open_reader(path)?;
+        let degrees = unsafe { reader.GetNativeMediaType(VIDEO_STREAM, 0).and_then(|t| t.GetUINT32(&MF_MT_VIDEO_ROTATION)) }.unwrap_or(0);
+        if degrees % 360 != 0 { return Err(windows::core::Error::empty()); }
+        let format = video_format(&reader)?;
+        seek(&reader, plan::to_100ns(from))?;
+        Ok(CardVideo { path: path.to_path_buf(), reader, share, format, next: None, pending: None, shown: None, ended: false,
+                       fallback: None })
+    }
+
+    fn read(&mut self) -> Option<(IMFSample, Time)> {
+        if self.ended { return None; }
+        let mut changed = false;
+        let got = read_sample(&self.reader, VIDEO_STREAM, &mut changed);
+        if changed {
+            match video_format(&self.reader) { Ok(f) => self.format = f, Err(_) => self.ended = true }
+        }
+        match got {
+            Some((s, t, ended)) => {
+                self.ended |= ended;
+                Some((s, plan::from_100ns(t)))
+            }
+            None => {
+                self.ended = true;
+                None
+            }
+        }
+    }
+}
+
+impl VideoSource for CardVideo {
+    fn advance(&mut self, source_time: Time) {
+        if let Some(f) = &mut self.fallback { return f.advance(source_time); }
+        loop {
+            if self.next.is_none() { self.next = self.read(); }
+            let due = match &self.next {
+                Some((_, t)) => *t <= source_time + STAMP_SLACK || (self.shown.is_none() && self.pending.is_none()),
+                None => false,
+            };
+            if !due { break; }
+            self.pending = self.next.take().map(|(s, _)| s);
+        }
+        if let Some(sample) = self.pending.take() {
+            let (x, y, w, h) = self.format.crop;
+            let crop = crate::media::Crop { x: x as u32, y: y as u32, w: w as u32, h: h as u32 };
+            match self.share.share(&sample, crop) {
+                Some(c) => self.shown = Some(c),
+                None => {
+                    // Not shareable after all: the same file, read into memory, from here.
+                    self.shown = None;
+                    if let Ok(mut f) = MfVideo::open(&self.path, source_time) {
+                        f.advance(source_time);
+                        self.fallback = Some(f);
+                    }
+                }
+            }
+        }
+    }
+
+    fn picture(&self) -> Option<&Picture> { self.fallback.as_ref().and_then(|f| f.picture()) }
+
+    fn card(&self) -> Option<&CardFrame> { if self.fallback.is_some() { None } else { self.shown.as_ref() } }
 }
 
 struct MfSound {

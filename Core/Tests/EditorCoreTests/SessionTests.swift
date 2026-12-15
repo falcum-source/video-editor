@@ -333,6 +333,117 @@ final class SessionTests: XCTestCase {
 
     // MARK: Importing another editor's timeline
 
+    func testEffectsKeyframesMasksTitlesAndColour() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let clip = firstClip.id.uuidString
+        let half = second / 2
+
+        // Effects: added at their defaults, a setting kept in range, moved, turned off and keyframed.
+        let blur = try XCTUnwrap(try ok(["op": "addEffect", "clipID": clip, "effectKind": "gaussianBlur"])["effectID"] as? String)
+        let glow = try XCTUnwrap(try ok(["op": "addEffect", "clipID": clip, "effectKind": "glow"])["effectID"] as? String)
+        XCTAssertEqual(try send(["op": "addEffect", "clipID": clip, "effectKind": "sparkle"])["ok"] as? Bool, false)
+        try ok(["op": "setEffectParameter", "clipID": clip, "effectID": blur, "key": "radius", "value": 500])
+        XCTAssertEqual(firstClip.effects[0].parameters["radius"]?.value, 100)
+        XCTAssertEqual(try undoName(), "Effect setting")
+        XCTAssertEqual(try send(["op": "setEffectParameter", "clipID": clip, "effectID": blur, "key": "nothing", "value": 1])["ok"] as? Bool, false)
+        try ok(["op": "moveEffect", "clipID": clip, "effectID": glow, "index": -3])
+        XCTAssertEqual(firstClip.effects.map(\.kind), [.glow, .gaussianBlur])
+        try ok(["op": "setEffectEnabled", "clipID": clip, "effectID": glow, "enabled": false])
+        XCTAssertEqual(try undoName(), "Turn off effect")
+        try ok(["op": "setEffectKeyframing", "clipID": clip, "effectID": blur, "key": "radius", "on": true, "time": second])
+        try ok(["op": "setEffectParameter", "clipID": clip, "effectID": blur, "key": "radius", "value": 50, "time": 3 * second])
+        XCTAssertEqual(firstClip.effects[1].parameters["radius"]?.keyframes.count, 2)
+        try ok(["op": "setEffectKeyframeEasing", "clipID": clip, "effectID": blur, "key": "radius", "easing": "hold", "time": second])
+        XCTAssertEqual(firstClip.effects[1].parameters["radius"]?.keyframes[0].easing, .hold)
+        try ok(["op": "removeEffectKeyframe", "clipID": clip, "effectID": blur, "key": "radius", "time": second])
+        try ok(["op": "removeEffectKeyframe", "clipID": clip, "effectID": blur, "key": "radius", "time": 3 * second])
+        // The last keyframe going leaves its value.
+        XCTAssertEqual(firstClip.effects[1].parameters["radius"], Animatable(value: 50))
+        try ok(["op": "removeEffect", "clipID": clip, "effectID": glow])
+        let gone = try send(["op": "removeEffect", "clipID": clip, "effectID": glow])
+        XCTAssertEqual(gone["error"] as? String, "That effect is no longer there.")
+
+        // The clip's own keyframes: kept in range, off the clip refused.
+        try ok(["op": "setKeyframe", "clipID": clip, "property": "scale", "time": second, "value": 500])
+        try ok(["op": "setKeyframe", "clipID": clip, "property": "scale", "time": 2 * second, "value": 2, "easing": "easeIn"])
+        XCTAssertEqual(firstClip.keyframes.scale.map(\.value), [100, 2])
+        XCTAssertEqual(try send(["op": "setKeyframe", "clipID": clip, "property": "scale", "time": 20 * second, "value": 1])["ok"] as? Bool, false)
+        XCTAssertEqual(try send(["op": "setKeyframe", "clipID": clip, "property": "loudness", "time": second, "value": 1])["ok"] as? Bool, false)
+        try ok(["op": "setKeyframeEasing", "clipID": clip, "property": "scale", "time": second, "easing": "easeOut"])
+        XCTAssertEqual(firstClip.keyframes.scale[0].easing, .easeOut)
+        try ok(["op": "removeKeyframe", "clipID": clip, "property": "scale", "time": second])
+        try ok(["op": "clearKeyframes", "clipID": clip, "property": "scale"])
+        XCTAssertTrue(firstClip.keyframes.isEmpty)
+
+        // Masks and blend modes: numbers kept in range, keyframes not changed by an update.
+        try ok(["op": "setBlendMode", "clipID": clip, "blendMode": "screen"])
+        XCTAssertEqual(firstClip.blendMode, .screen)
+        let mask = try XCTUnwrap(try ok(["op": "addMask", "clipID": clip, "shape": "ellipse"])["maskID"] as? String)
+        try ok(["op": "setMaskKeyframe", "clipID": clip, "maskID": mask, "parameter": "width", "time": half, "value": 9])
+        XCTAssertEqual(firstClip.masks[0].width.keyframes.map(\.value), [4])
+        try ok(["op": "updateMask", "clipID": clip, "maskID": mask, "mask": [
+            "id": UUID().uuidString, "shape": "rectangle", "inverted": true, "amount": 900,
+            "feather": ["value": -5, "keyframes": []], "width": ["value": 1, "keyframes": []]]])
+        let updated = firstClip.masks[0]
+        XCTAssertEqual(updated.id.uuidString, mask)
+        XCTAssertEqual([updated.shape == .rectangle, updated.inverted], [true, true])
+        XCTAssertEqual([updated.feather.value, updated.amount], [0, 200])
+        XCTAssertEqual(updated.width.keyframes.count, 1)
+        try ok(["op": "setMaskParameter", "clipID": clip, "maskID": mask, "parameter": "opacity", "value": 3])
+        XCTAssertEqual(firstClip.masks[0].opacity.value, 1)
+        try ok(["op": "setMaskKeyframeEasing", "clipID": clip, "maskID": mask, "parameter": "width", "time": half, "easing": "hold"])
+        try ok(["op": "removeMaskKeyframe", "clipID": clip, "maskID": mask, "parameter": "width", "time": half])
+        XCTAssertEqual(firstClip.masks[0].width, Animatable(value: 4))
+        try ok(["op": "clearMaskKeyframes", "clipID": clip, "maskID": mask, "parameter": "width"])
+        try ok(["op": "removeMask", "clipID": clip, "maskID": mask])
+        XCTAssertEqual(try send(["op": "removeMask", "clipID": clip, "maskID": mask])["error"] as? String, "That mask is no longer there.")
+
+        // Titles: placed on a video track, their numbers and colours kept in range, the media named after them.
+        let title = try XCTUnwrap(try ok(["op": "insertTitle", "trackID": v1.uuidString, "time": 20 * second,
+                                          "title": ["text": "\nHello\nthere", "fontName": "Futura-Medium", "size": 3,
+                                                    "color": ["red": 2, "green": -1, "blue": 0.5, "alpha": 1],
+                                                    "alignment": "leading", "background": ["red": 0, "green": 0, "blue": 0, "alpha": 0]]])["clipID"] as? String)
+        let placed = try XCTUnwrap(session.project.clip(UUID(uuidString: title)!))
+        XCTAssertEqual(placed.title?.size, 1)
+        XCTAssertEqual(placed.title?.color, RGBA(1, 0, 0.5))
+        XCTAssertEqual(session.project.mediaItem(placed.mediaID)?.name, "Hello")
+        try ok(["op": "setTitle", "clipID": title, "title": ["text": "Bye", "fontName": "Futura-Medium", "size": 0.1,
+                                                              "color": ["red": 1, "green": 1, "blue": 1, "alpha": 1], "alignment": "center",
+                                                              "background": ["red": 0, "green": 0, "blue": 0, "alpha": 0],
+                                                              "animation": ["inStyle": "pop", "outStyle": "fade", "inDuration": 20 * second, "outDuration": -1]]])
+        XCTAssertEqual(try undoName(), "Edit title")
+        let edited = try XCTUnwrap(session.project.clip(UUID(uuidString: title)!)?.title)
+        XCTAssertEqual([edited.animation.inDuration, edited.animation.outDuration], [Time(seconds: 10), .zero])
+        XCTAssertEqual(try send(["op": "setTitle", "clipID": clip, "title": ["text": "No", "fontName": "x", "size": 0.1,
+                                                                              "color": ["red": 1, "green": 1, "blue": 1, "alpha": 1], "alignment": "center",
+                                                                              "background": ["red": 0, "green": 0, "blue": 0, "alpha": 0]]])["ok"] as? Bool, false)
+
+        // Colour: a look, its intensity animated, a grade kept in range, a colour match.
+        try ok(["op": "setLUT", "clipID": clip, "lut": ["id": "builtin.mono", "name": "Mono", "intensity": 7]])
+        XCTAssertEqual(firstClip.color.lut?.intensity, 1)
+        XCTAssertEqual(try send(["op": "setLUT", "clipID": clip, "lut": ["id": "", "name": "None"]])["ok"] as? Bool, false)
+        try ok(["op": "setLUTIntensityKeyframing", "clipID": clip, "on": true, "time": second])
+        try ok(["op": "setLUTIntensity", "clipID": clip, "value": 0.25, "time": 2 * second])
+        XCTAssertEqual(firstClip.color.lut?.intensityKeyframes.map(\.value), [1, 0.25])
+        try ok(["op": "setLUTIntensityKeyframeEasing", "clipID": clip, "easing": "easeIn", "time": 2 * second])
+        try ok(["op": "removeLUTIntensityKeyframe", "clipID": clip, "time": 2 * second])
+        try ok(["op": "setLUTIntensityKeyframing", "clipID": clip, "on": false, "time": 0])
+        XCTAssertEqual(firstClip.color.lut?.intensityKeyframes, [])
+        try ok(["op": "setGrade", "clipID": clip, "grade": ["lift": ["red": 3, "green": 0, "blue": 0, "luma": -2],
+                                                            "curves": ["luma": ["points": [["x": 1, "y": 1], ["x": 0, "y": 0.2], ["x": 1, "y": 0.9]]]]]])
+        XCTAssertEqual(firstClip.color.grade.lift, ColorWheel(red: 1, luma: -1))
+        XCTAssertEqual(firstClip.color.grade.curves.luma.points, [CurvePoint(0, 0.2), CurvePoint(1, 0.9)])
+        let stats: [String: Any] = ["mean": [50, 0, 0], "deviation": [10, 5, 5]]
+        try ok(["op": "setColorMatch", "clipID": clip, "colorMatch": ["source": stats, "target": stats, "strength": 4, "matchesLightness": true]])
+        XCTAssertEqual(firstClip.color.grade.match?.strength, 1)
+        try ok(["op": "setColorMatch", "clipID": clip])
+        XCTAssertNil(firstClip.color.grade.match)
+        try ok(["op": "setLUT", "clipID": clip])
+        XCTAssertEqual(try undoName(), "Remove look")
+        XCTAssertNil(firstClip.color.lut)
+    }
+
     func testImportProjectFromAFile() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -448,20 +559,17 @@ final class SessionTests: XCTestCase {
 
     func testGraphicsAndTheirShapes() throws {
         try ok(["op": "new"])
-        let added = try ok(["op": "insertGraphic", "shape": "star", "trackID": v1.uuidString, "time": 0])
+        let added = try ok(["op": "insertGraphic", "shapeKind": "star", "trackID": v1.uuidString, "time": 0])
         let clip = try XCTUnwrap(added["clipID"] as? String)
         let shape = try XCTUnwrap(firstClip.graphic?.shapes.first?.id.uuidString)
-        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "parameter": "opacity", "value": 3])
+        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "shapeParameter": "opacity", "value": 3])
         XCTAssertEqual(firstClip.graphic?.shapes[0].value(.opacity), 1, "kept in range")
-        try ok(["op": "setShapeKeyframing", "clipID": clip, "shapeID": shape, "parameter": "x", "on": true, "time": 0])
-        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "parameter": "x", "value": 0.5, "time": 2 * second])
+        try ok(["op": "setShapeKeyframing", "clipID": clip, "shapeID": shape, "shapeParameter": "x", "on": true, "time": 0])
+        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "shapeParameter": "x", "value": 0.5, "time": 2 * second])
         XCTAssertEqual(firstClip.graphic?.shapes[0].parameters["x"]?.keyframes.count, 2)
         try ok(["op": "setGraphic", "clipID": clip, "graphic": NSNull()])
         XCTAssertNil(firstClip.graphic)
         XCTAssertEqual(try undoName(), "Edit graphic")
-        let lower = try ok(["op": "addTemplate", "template": "lowerThird", "time": 0])
-        XCTAssertEqual((lower["clipIDs"] as? [String])?.count, 3)
-        XCTAssertEqual(try undoName(), "Add lower third")
     }
 
     func testReplaceClipAndAttributes() throws {

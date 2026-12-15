@@ -22,7 +22,11 @@ final class TransitionTests: XCTestCase {
         cut.tap()
         let apply = app.buttons["Apply"]
         XCTAssertTrue(apply.waitForExistence(timeout: 3))
-        app.descendants(matching: .any)["Wipe left"].firstMatch.tap()
+        let wipe = app.buttons["Wipe left"]
+        XCTAssertTrue(wipe.isHittable)
+        wipe.tap()
+        XCTAssertTrue(wipe.isSelected)
+        XCTAssertTrue(app.sliders["Transition length"].isHittable)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Transition length and style"
         shot.lifetime = .keepAlways
@@ -32,7 +36,11 @@ final class TransitionTests: XCTestCase {
                                                 object: cut)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed)
         cut.tap()
-        app.buttons["Remove transition"].tap()
+        let remove = app.buttons["Remove transition"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 3))
+        XCTAssertTrue(remove.isHittable)
+        XCTAssertTrue(wipe.isSelected)
+        remove.tap()
         XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 4))
         app.buttons["Undo"].tap()
         XCTAssertTrue((cut.value as? String)?.hasPrefix("Wipe left") == true)

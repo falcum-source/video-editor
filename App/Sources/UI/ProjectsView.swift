@@ -2,39 +2,60 @@ import EditorCore
 import SwiftUI
 
 struct ProjectsView: View {
-    @ObservedObject var model: EditorModel
-    let open: (Project) -> Void
-    @State private var projects: [Project] = []
+    @ObservedObject var session: AppSession
+    @State private var recovering: ProjectRecovery?
+    @ObservedObject private var store: ProjectStore
+    @StateObject private var library: EditorModel
     @State private var creating = false
+    @State private var transferring = false
     @State private var importRequest: ProjectImportRequest?
-    @State private var renaming: Project?
-    @State private var deleting: Project?
+    @State private var archiving: ProjectSummary?
+    @State private var renaming: ProjectSummary?
+    @State private var deleting: ProjectSummary?
     @State private var name = ""
     @State private var problem: String?
     @State private var copying: UUID?
 
+    init(session: AppSession) {
+        self.session = session
+        self.store = session.store
+        // Covers and import previews share one model without opening or saving a project.
+        _library = StateObject(wrappedValue: EditorModel(project: Project(name: "Library"), store: session.store))
+    }
+
     var body: some View {
+        let lastID = session.lastProjectID
         NavigationStack {
             ScrollView {
+                ForEach(session.recoveries) { item in
+                    ProjectRecoveryCard(item: item, recover: { recovering = item },
+                                        dismiss: { session.dismissRecovery(item) })
+                        .padding(.horizontal)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
-                    ForEach(projects) { project in
-                        card(project)
+                    ForEach(store.summaries) { project in
+                        card(project, lastOpened: project.id == lastID)
                     }
                 }
                 .padding()
             }
             .overlay {
-                if copying != nil {
-                    ProgressView("Duplicating project…")
+                if copying != nil || recovering != nil {
+                    ProgressView(recovering == nil ? "Duplicating project…" : "Checking recovery…")
                         .padding(24)
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                } else if projects.isEmpty {
+                } else if store.summaries.isEmpty && session.recoveries.isEmpty {
                     ContentUnavailableView("No projects", systemImage: "film",
                                            description: Text("Use New Project to start editing."))
                 }
             }
             .navigationTitle("Projects")
             .toolbar {
+                Button { transferring = true } label: {
+                    Label("Nearby transfer", systemImage: "antenna.radiowaves.left.and.right")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                OpenArchiveButton(session: session)
                 Button { importRequest = ProjectImportRequest() } label: {
                     Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
                 }
@@ -45,25 +66,53 @@ struct ProjectsView: View {
                 .accessibilityLabel("New Project")
             }
         }
-        .onReceive(model.store.$projects) { projects = $0 }
+        .sheet(isPresented: $transferring) { NearbySheet() }
         .sheet(item: $importRequest) { request in
-            ProjectImportView(model: model, resuming: request.project) { project in
+            ProjectImportView(model: library, resuming: request.project) { project in
                 importRequest = nil
-                open(project)
+                open(project.id)
             }
+        }
+        .sheet(item: $archiving) { project in
+            ArchiveExportSheet(session: session, project: project)
         }
         .sheet(isPresented: $creating) {
             NewProjectView { name, settings in
-                let project = try model.store.create(name: name, settings: settings)
+                try session.newProject(name: name, settings: settings)
                 creating = false
-                open(project)
             }
         }
-        .disabled(copying != nil)
+        #if DEBUG
+        .onAppear { ProjectRecoveryCard.previewIfRequested(in: session) }
+        #endif
+        .disabled(copying != nil || recovering != nil)
+        .task(id: recovering) {
+            guard let item = recovering else { return }
+            defer { recovering = nil }
+            // Another window may have repaired the project since launch. Check again in
+            // a separate session so this window's dismissed notices stay dismissed.
+            let check = AppSession(store: session.store)
+            await check.checkForRecoveries()
+            guard !Task.isCancelled, session.current == nil, session.recoveries.contains(item) else { return }
+            guard check.recoveries.contains(item) else {
+                session.dismissRecovery(item)
+                problem = "This project changed since launch. Reopen the app to check it again."
+                return
+            }
+            // NEEDS ENGINE: recover(_:) must also reject files repaired after this scan.
+            do { open(try session.recover(item)) }
+            catch { problem = error.localizedDescription }
+        }
+        .task(id: copying) {
+            guard let copying else { return }
+            defer { self.copying = nil }
+            do { try session.duplicateProject(copying) }
+            catch { problem = error.localizedDescription }
+        }
         .alert("Rename project", isPresented: presented($renaming), presenting: renaming) { project in
             TextField("Project name", text: $name)
             Button("Rename") {
-                do { try model.store.rename(project.id, to: name) }
+                do { try session.renameProject(project.id, to: name) }
                 catch { problem = error.localizedDescription }
             }
             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -71,10 +120,7 @@ struct ProjectsView: View {
         }
         .alert("Delete project?", isPresented: presented($deleting), presenting: deleting) { project in
             Button("Delete", role: .destructive) {
-                model.store.delete(project.id)
-                if model.store.projects.contains(where: { $0.id == project.id }) {
-                    problem = "Couldn't delete this project."
-                }
+                if !session.deleteProject(project.id) { problem = "Couldn't delete this project." }
             }
             Button("Cancel", role: .cancel) {}
         } message: { project in
@@ -89,15 +135,42 @@ struct ProjectsView: View {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
-    private func card(_ project: Project) -> some View {
+    private func open(_ id: UUID) {
+        do { try session.openProject(id) }
+        catch { problem = error.localizedDescription }
+    }
+
+    private func relink(_ id: UUID) {
+        // Summaries omit the media list. Read only the project the user chose.
+        do {
+            let project = try store.open(id)
+            guard !project.unlinkedMedia.isEmpty else {
+                problem = "There are no missing media files in this project."
+                return
+            }
+            importRequest = ProjectImportRequest(project: project)
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func card(_ project: ProjectSummary, lastOpened: Bool) -> some View {
         let settings = project.settings
         let duration = settings.frameRate.timecode(project.duration)
-        let modified = model.projectModifiedDate(project.id)?.formatted(date: .abbreviated, time: .omitted)
+        let modified = project.modified.formatted(date: .abbreviated, time: .omitted)
+        let rate = settings.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))
+        let clips = project.clipCount == 1 ? "1 clip" : "\(project.clipCount) clips"
+        let details: [String?] = [lastOpened ? "Last opened" : nil, duration, modified, clips,
+                                  "\(settings.width) by \(settings.height)", "\(rate) fps"]
         return VStack(spacing: 0) {
-            Button { open(project) } label: {
+            Button { open(project.id) } label: {
                 VStack(alignment: .leading, spacing: 8) {
-                    ProjectCover(model: model, project: project)
+                    ProjectCover(model: library, project: project)
                         .frame(height: 110)
+                        .overlay(alignment: .topLeading) {
+                            if lastOpened {
+                                Text("Last opened").font(.caption2.weight(.semibold))
+                                    .padding(5).background(.black.opacity(0.75))
+                            }
+                        }
                         .overlay(alignment: .bottomTrailing) {
                             Text(duration).font(.caption.monospacedDigit())
                                 .padding(5).background(.black.opacity(0.75))
@@ -108,32 +181,24 @@ struct ProjectsView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open \(project.name)")
-            .accessibilityValue([duration, modified].compactMap { $0 }.joined(separator: ", "))
-            HStack {
+            .accessibilityValue(details.compactMap { $0 }.joined(separator: ", "))
+            HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let modified { Text(modified) }
+                    Text(modified)
                     Text("\(settings.width) × \(settings.height)")
+                    Text("\(rate) fps · \(clips)")
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityHidden(true)
                 Spacer(minLength: 0)
                 Menu {
-                    if !project.unlinkedMedia.isEmpty {
-                        Button("Relink media", systemImage: "link") {
-                            importRequest = ProjectImportRequest(project: project)
-                        }
-                    }
+                    Button("Relink media", systemImage: "link") { relink(project.id) }
                     Button("Rename", systemImage: "pencil") {
                         name = project.name
                         renaming = project
                     }
-                    Button("Duplicate", systemImage: "plus.square.on.square") {
-                        copying = project.id
-                        Task { @MainActor in
-                            defer { copying = nil }
-                            do { _ = try await model.duplicateProject(project.id) }
-                            catch { problem = error.localizedDescription }
-                        }
-                    }
+                    Button("Export archive", systemImage: "archivebox") { archiving = project }
+                    Button("Duplicate", systemImage: "plus.square.on.square") { copying = project.id }
                     Button("Delete", systemImage: "trash", role: .destructive) { deleting = project }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
@@ -141,6 +206,7 @@ struct ProjectsView: View {
                 .accessibilityLabel("Options for \(project.name)")
             }
             .padding(.leading, 10)
+            .padding(.vertical, 6)
         }
         .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 12))
         .clipShape(.rect(cornerRadius: 12))
