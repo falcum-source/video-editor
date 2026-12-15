@@ -3114,3 +3114,21 @@ or `model.makeSubclips(...)`.
 - **Drag and drop:** items and bins onto a bin row (`moveToBin`), onto the timeline (`placeItem` with the drop's
   time and track); multi-select with Edit mode or ⌘/⇧-click on iPad.
 - **Source viewer:** opens a subclip at its `sourceRange`, its marks passed as `marks` to `sourceEditItem`.
+
+## Auto censor
+
+Open **Transcript → Auto censor** or run `audio.autoCensor`. Transcribe first. Review the timeline or selected
+sound clip, audition hits, and choose Bleep, Mute or Skip per word. Enter additional words and exceptions separated
+by commas. The pitch in Hz and linear level apply to bleeps. Mask keeps the first letter. Hide replaces every
+letter with a star. Only matching timed captions are updated.
+
+`Project.censorHits(_:cleanup:clipID:)` uses the project's transcript mapping and caption dictionaries. Multi-stream
+files use likely voice streams only, skipping uncertain layouts. `EditorModel.autoCensor(_:cleanup:pitch:level:blur:)`
+commits the reviewed changes together. Each optional `Clip.censors` entry stores a source range in flicks, stream
+index, sound (bleep or mute), pitch and level. The audio tap fades over 3 ms at each edge before clip effects.
+Mouth blur requires one visible face and linked picture. Vision outer-lip landmarks drive standard tracked blur
+masks, gated by source time. An ambiguous face or missing path stops the edit. Review the result before sharing,
+especially after stream changes or when several microphones are recorded.
+
+The review refreshes when transcripts change. Applied edits are snapshots. Undo before reapplying a corrected
+transcript. Reverse and custom replacement sounds are pending.

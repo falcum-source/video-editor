@@ -9,6 +9,7 @@ struct TranscriptPanel: View {
     @State private var source: UUID?
     @State private var language = Locale.current.identifier
     @State private var cleanup = false
+    @State private var censor = false
     @State private var confirmReplacement = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
@@ -76,6 +77,20 @@ struct TranscriptPanel: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.disabled(progress.isRunning)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        model.player.pause()
+                        censor = true
+                    } label: {
+                        Image(systemName: "speaker.slash").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Auto censor")
+                    .disabled(progress.isRunning)
+                    .popover(isPresented: $censor) {
+                        AutoCensorPanel(model: model, store: store)
+                            .presentationCompactAdaptation(.popover)
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {

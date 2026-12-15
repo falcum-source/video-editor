@@ -11,6 +11,7 @@ struct EditorView: View {
     @Environment(\.scenePhase) private var phase
 
     @State private var showTranscript = false
+    @State private var showCensor = false
     @State private var reviewCuts = false
     @State private var showVoiceOver = false
     @State private var showProjectSettings = false
@@ -182,6 +183,14 @@ struct EditorView: View {
         .onReceive(model.interfaceRequests) { request in
             if request.actionID == "transcript.removeFillers" { reviewCuts = true }
             if request.actionID == "transcript.transcribe" { showTranscript = true }
+            if request.actionID == "audio.autoCensor" {
+                model.player.pause()
+                showCensor = true
+            }
+        }
+        .popover(isPresented: $showCensor) {
+            AutoCensorPanel(model: model, store: model.transcripts)
+                .presentationCompactAdaptation(.popover)
         }
         .sheet(isPresented: $reviewCuts) {
             TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")

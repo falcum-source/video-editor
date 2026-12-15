@@ -339,6 +339,8 @@ extension ActionSpec {
                                               maximum: LoudnessTarget.customRange.upperBound, defaultValue: .number(-14))
 
     static let audio: [ActionSpec] = [
+        ActionSpec("audio.autoCensor", "Auto Censor…", .audio, symbol: "speaker.slash", effect: .interface,
+                   summary: "Review words to bleep or mute and mask in timed captions."),
         ActionSpec("audio.normalizeClip", "Normalise Clip Loudness", .audio, symbol: "speaker.wave.2", effect: .background,
                    parameter: lufs, summary: "Brings the selected clip's sound to a loudness."),
         ActionSpec("audio.normalizeMix", "Normalise Mix Loudness", .audio, symbol: "speaker.wave.3", effect: .background,
