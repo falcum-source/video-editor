@@ -568,6 +568,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             if rng.chance(50) { request["binName"] = json!("Scenes"); }
             (request, vec![("mediaID", Target::Media(rng.below(6)))])
         }
+        18 if rng.chance(15) => (json!({"op": "removeUnusedMedia"}), vec![]),
         18 => if rng.chance(60) {
             (json!({"op": "setSubclipRange", "range": range(rng, 10)}), vec![("itemID", Target::Subclip(rng.below(4)))])
         } else {

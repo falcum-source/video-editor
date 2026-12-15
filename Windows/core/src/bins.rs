@@ -828,6 +828,26 @@ impl Project {
         Ok(gone)
     }
 
+    /// The media items no clip uses on any timeline (nested sequences and multicam included), in the project's
+    /// order (Proxies.swift). Call it on the whole project: a view of a nested sequence lacks the main timeline.
+    pub fn unused_media(&self) -> Vec<MediaItem> {
+        let used = self.media_used_on_any_timeline();
+        self.media.iter().filter(|m| !used.contains(&m.id) && Some(m.id) != self.focused_sequence).cloned().collect()
+    }
+
+    /// Takes every media item no clip uses out of the project (with its source marks, a nested sequence with its
+    /// item, and what the panel kept of them) and gives them back: their files are the app's to remove.
+    pub fn remove_unused_media(&mut self) -> Vec<MediaItem> {
+        let unused = self.unused_media();
+        if unused.is_empty() { return unused; }
+        let gone: HashSet<Id> = unused.iter().map(|m| m.id).collect();
+        self.media.retain(|m| !gone.contains(&m.id));
+        self.source_marks.retain(|m| !gone.contains(&m.media_id));
+        self.nested.retain(|s| !gone.contains(&s.id));
+        self.prune_panel();
+        unused
+    }
+
     /// Drops what the panel keeps for media that is gone: their subclips, and entries of items that are no more.
     /// Entries in bins that are gone go to the top; bins and smart bins in such a bin too.
     pub fn prune_panel(&mut self) {

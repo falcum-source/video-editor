@@ -556,6 +556,10 @@ impl Session {
                 let (b, filter) = (need(r.bin_id)?, need(r.filter)?);
                 perform_any(h, None, "Smart bin", |p| p.update_smart_bin(b, filter, r.sort))?;
             }
+            "removeUnusedMedia" => {
+                let gone = h.perform("Remove unused media", |p| Ok::<_, EditError>(p.remove_unused_media())).unwrap_or_default();
+                out["itemIDs"] = json!(gone.iter().map(|m| m.id).collect::<Vec<_>>());
+            }
             "insertItem" => {
                 let (id, t, time, mode) = (need(r.item_id)?, need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
                 out["clipID"] = json!(perform_any(h, open, "Add clip", |p| p.insert_item(id, t, time, mode, true))?.id);

@@ -576,6 +576,8 @@ public final class EditorSession {
         case "updateSmartBin":
             let id = try need(r.binID), filter = try need(r.filter)
             try history.perform("Smart bin") { try $0.updateSmartBin(id, filter: filter, sort: r.sort) }
+        case "removeUnusedMedia":
+            out.itemIDs = history.perform("Remove unused media") { $0.removeUnusedMedia().map(\.id) }
         case "insertItem":
             let id = try need(r.itemID), track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
             out.clipID = try perform("Add clip") { try $0.insert(item: id, inTrack: track, at: time, mode: mode).id }
