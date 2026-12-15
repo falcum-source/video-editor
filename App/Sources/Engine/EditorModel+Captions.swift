@@ -17,10 +17,10 @@ extension EditorModel {
     /// need Apple's servers is refused instead (privacy).
     @MainActor
     func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
-                          listenTo choice: CaptionAudioChoice = .automatic, onDeviceOnly: Bool = false,
+                          listenTo choice: CaptionAudioChoice = .automatic,
+                          onDeviceOnly: Bool = CaptionSpeechPrivacy.localOnly(),
                           hiding previous: [Track] = []) async -> Bool {
         var style = style
-        if style.cleanup.language.isEmpty { style.cleanup.language = locale.identifier }
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -51,6 +51,9 @@ extension EditorModel {
             progress.attach(job)
             do {
                 let outcome = try await job.value
+                if style.cleanup.language.isEmpty && !outcome.words.isEmpty {
+                    style.cleanup.language = outcome.locale.identifier
+                }
                 words = outcome.words
                 failure = TimelineTranscriber.explain(outcome)
             } catch is CancellationError {
@@ -144,8 +147,9 @@ extension EditorModel {
             return false
         }
         var style = style
-        if style.cleanup.language.isEmpty, let first = transcripts.all.values.first?.locale {
-            style.cleanup.language = first
+        if style.cleanup.language.isEmpty, let first = spoken.first,
+           let locale = transcripts.all[first.mediaID]?.locale {
+            style.cleanup.language = locale
         }
         let captions = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
         guard !captions.isEmpty else {
@@ -254,7 +258,29 @@ extension EditorModel {
     }
 }
 
+/// Auto captions can also run from a command without showing the sheet.
+enum CaptionSpeechPrivacy {
+    static let key = "captions.onDeviceOnly"
+    static let initial = true
+
+    static func localOnly(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? initial
+    }
+}
+
 enum CaptionGenerationReview {
+    /// Resolve region spelling without silently switching to a different spoken language.
+    static func language(for id: String, available: [RecognitionLanguage]) -> RecognitionLanguage? {
+        func key(_ value: String) -> String {
+            value.replacingOccurrences(of: "_", with: "-").lowercased()
+        }
+        let target = key(id)
+        if let match = available.first(where: { key($0.id) == target }) { return match }
+        guard let base = target.split(separator: "-").first else { return nil }
+        let same = available.filter { key($0.id).split(separator: "-").first == base }
+        return same.first(where: { $0.onDevice }) ?? same.first
+    }
+
     static func canHide(_ track: Track) -> Bool {
         track.isCaptions && !track.locked && !track.hidden &&
             track.clips.allSatisfy { $0.title != nil && $0.graphic == nil }
@@ -270,7 +296,10 @@ enum CaptionGenerationReview {
         }
         let text = normalized(captions.map(\.text).joined(separator: " "))
         let tolerance = Time(seconds: 0.35).flicks
-        return project.captionTracks.first { track in
+        // Prefer visible matches so a hidden copy cannot block consolidating duplicate tracks.
+        let tracks = project.captionTracks
+        let ordered = tracks.filter { !$0.hidden } + tracks.filter(\.hidden)
+        return ordered.first { track in
             let titles = track.clips.filter { $0.title != nil }
             guard let start = titles.first?.start, let end = titles.last?.end,
                   abs((start - first.range.start).flicks) <= tolerance,
@@ -281,9 +310,10 @@ enum CaptionGenerationReview {
 
     /// Short speech or long silence can be intentional. Ask before trusting a partial cached recording.
     static func warning(in project: Project, transcripts: [UUID: Transcript]) -> String? {
-        var missing = false, found = false
+        var missing = false, found = false, saved = false
         for (clip, trackID) in project.transcribedClips() {
             guard let file = transcripts[clip.mediaID] else { missing = true; continue }
+            saved = true
             let words = clip.timelineWords(file, trackID: trackID)
             guard let first = words.first, let last = words.last else { missing = true; continue }
             found = true
@@ -291,6 +321,7 @@ enum CaptionGenerationReview {
                 return "Saved words cover only a short part of a recording. The rest may be silent or missing."
             }
         }
+        if saved && !found { return "The saved transcripts contain no words in the current edit. Choose Timeline audio to listen again." }
         if missing && found { return "Some clips have no saved words. They won’t be captioned." }
         return nil
     }
