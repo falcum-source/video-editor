@@ -48,11 +48,11 @@ workflows:
     max_build_duration: 90
     environment:
       xcode: latest
-      # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "app_store":
+      # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "apple":
       # APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY (the same values
       # as GitHub's APPSTORE_* secrets).
       groups:
-        - app_store
+        - apple
       vars:
         BUNDLE_ID: com.destinovacall.editor
     scripts:
