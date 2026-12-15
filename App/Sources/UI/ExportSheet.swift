@@ -15,7 +15,7 @@ struct ExportSheet: View {
     @State private var subtitleTrack: UUID?
     @State private var embedChapters = false
 
-    init(model: EditorModel) {
+    init(model: EditorModel, exporter _: Exporter) {
         self.model = model
         _draft = State(initialValue: ExportDraft(project: model.rootProject.settings))
     }
