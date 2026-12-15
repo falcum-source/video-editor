@@ -343,6 +343,9 @@ mod more;
 #[cfg(windows)]
 #[path = "self_test_extra.rs"]
 mod extra;
+#[cfg(windows)]
+#[path = "self_test_playback.rs"]
+mod playback;
 
 #[cfg(windows)]
 mod win {
@@ -491,6 +494,7 @@ mod win {
         report.step("playback", |r| { playback_check(r, &project, &media); Ok(()) });
 
         super::more::run_checks(folder, report, &super::more::Made { media, files, video: vp, still: sp, project });
+        super::playback::run_checks(folder, report);
     }
 
     // MARK: Writing the test video

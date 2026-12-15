@@ -42,7 +42,7 @@ const NEAR_BEHIND: Time = Time(Time::PER_SECOND / 10);
 const BUSY: Duration = Duration::from_millis(150);
 /// After a file fails to decode, wait this long before trying it again.
 pub const RETRY: Duration = Duration::from_secs(5);
-/// When scrubbing lands far after a key frame, the picture this many frames in is shown meanwhile.
+/// When scrubbing lands more than this many frames after a key frame, the key frame is shown meanwhile.
 const STAND_IN_AFTER: u32 = 12;
 
 /// What the screen asked of a file.
@@ -587,8 +587,10 @@ impl<O: Open> FileDecoder<O> {
             // Pictures before the asked time are passed over without being copied out (the expensive part)…
             if !sample.covers(req.t) {
                 skipped += 1;
-                // …except that a long way from a key frame, one is shown meanwhile so scrubbing answers at once.
-                if skipped == STAND_IN_AFTER && !req.playing && !req.prefetch {
+                // …except that a long way from a key frame, the first one (the key frame just sought to) is shown
+                // meanwhile, so scrubbing answers at once instead of after decoding up to the asked picture.
+                let far = req.t - sample.time() > Time(frame_len.0 * STAND_IN_AFTER as i64);
+                if skipped == 1 && far && !req.playing && !req.prefetch {
                     if let Ok(f) = dec.picture(&sample) {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                         stats.ready.fetch_add(1, Ordering::Relaxed);
@@ -831,11 +833,11 @@ mod tests {
         r.serve(scrub(250));
         // The stand-in and the asked picture.
         assert_eq!(r.n(&r.log.pictures), 2);
-        assert!(r.cached(STAND_IN_AFTER as i64 - 1) && r.cached(250));
+        assert!(r.cached(0) && r.cached(250));
         // Not while playing.
         let mut r = rig(300, true);
         r.serve(play(250));
-        assert!(!r.cached(STAND_IN_AFTER as i64 - 1));
+        assert!(!r.cached(0));
     }
 
     #[test]

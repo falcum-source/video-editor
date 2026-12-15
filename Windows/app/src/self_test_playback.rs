@@ -1,0 +1,199 @@
+//! The self-test's playback measurements (see self_test.rs): 4K H.264 and HEVC videos made here, then how long a
+//! scrub takes to show a picture, how many frames come late while playing at 30 fps, and how far the sound card's
+//! clock (which playback follows) drifts from real time. They are numbers for the report: each passes as long as
+//! it could be measured; the detail says how it compares with its target.
+
+use super::win::{pack, wait_for, write};
+use super::*;
+use crate::media::{self, FrameServer};
+use editor_core::Time;
+use std::sync::Arc;
+use std::time::Duration;
+use windows::core::{GUID, HSTRING};
+use windows::Win32::Media::MediaFoundation::*;
+
+const W: u32 = 3840;
+const H: u32 = 2160;
+const FPS: u32 = 30;
+const FRAMES: u32 = 4 * FPS;
+/// The preview's usual width: decoders scale 4K down to it.
+const PREVIEW_WIDTH: u32 = 1920;
+/// Scrubbing should show a picture this fast.
+const SCRUB_TARGET_MS: f64 = 50.0;
+
+fn frame_time(n: u32) -> Time { Time(Time::PER_SECOND * n as i64 / FPS as i64) }
+
+pub fn run_checks(folder: &Path, report: &mut Report) {
+    let media = folder.join("media");
+    let _ = std::fs::create_dir_all(&media);
+    for (name, codec) in [("4k-h264.mp4", MFVideoFormat_H264), ("4k-hevc.mp4", MFVideoFormat_HEVC)] {
+        report.group(&format!("playback: {name}"));
+        let path = media.join(name);
+        let made = report.step(&format!("write {name}"), |r| {
+            let t = Instant::now();
+            // SAFETY: Media Foundation calls on objects made here, on this thread (COM is up from `run_checks`).
+            match unsafe { write_4k(&path, &codec) } {
+                Ok(()) => {
+                    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    r.check(&format!("write {name}"), len > 10_000, format!("{W}×{H}, {len} bytes in {:.1} s", t.elapsed().as_secs_f64()));
+                    Ok(len > 10_000)
+                }
+                // Not every Windows has an HEVC encoder (it comes from the Store's HEVC extension).
+                Err(e) if codec == MFVideoFormat_HEVC => { r.skip(&format!("write {name}"), format!("no HEVC encoder here ({e})")); Ok(false) }
+                Err(e) => Err(format!("{e}")),
+            }
+        }) == Some(true);
+        if !made { continue; }
+        report.step("scrub", |r| { scrub_check(r, &path); Ok(()) });
+        report.step("play", |r| { play_check(r, &path); Ok(()) });
+    }
+    report.group("playback: clock");
+    report.step("sound clock drift", |r| { drift_check(r); Ok(()) });
+}
+
+/// A frame of moving bars, NV12, `W`×`H`: every frame differs, so the encoder can't skip any.
+fn bars_nv12(n: u32) -> Vec<u8> {
+    let (w, h) = (W as usize, H as usize);
+    let mut out = vec![128u8; w * h * 3 / 2];
+    let shift = n as usize * 24;
+    for y in 0..h {
+        let row = &mut out[y * w..(y + 1) * w];
+        for (x, v) in row.iter_mut().enumerate() { *v = if ((x + shift) / 240 + y / 270).is_multiple_of(2) { 200 } else { 40 }; }
+    }
+    out
+}
+
+/// `FRAMES` frames of 4K at `FPS`, picture only, in `codec`.
+unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut attributes = None;
+    MFCreateAttributes(&mut attributes, 1)?;
+    let attributes = attributes.ok_or_else(windows::core::Error::empty)?;
+    attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+    let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attributes)?;
+    let video_type = |subtype: &GUID| -> windows::core::Result<IMFMediaType> {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, pack(W, H))?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, pack(FPS, 1))?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        Ok(t)
+    };
+    let out = video_type(codec)?;
+    out.SetUINT32(&MF_MT_AVG_BITRATE, 40_000_000)?;
+    let stream = sink.AddStream(&out)?;
+    let input = video_type(&MFVideoFormat_NV12)?;
+    input.SetUINT32(&MF_MT_DEFAULT_STRIDE, W)?;
+    sink.SetInputMediaType(stream, &input, None)?;
+    sink.BeginWriting()?;
+    let hns = |n: u32| (n as u64 * 10_000_000 / FPS as u64) as i64;
+    for n in 0..FRAMES { write(&sink, stream, &bars_nv12(n), hns(n), hns(n + 1) - hns(n))?; }
+    sink.Finalize()
+}
+
+/// The median and the worst of some times in ms.
+fn spread(mut ms: Vec<f64>) -> (f64, f64) {
+    if ms.is_empty() { return (f64::NAN, f64::NAN); }
+    ms.sort_by(f64::total_cmp);
+    (ms[ms.len() / 2], ms[ms.len() - 1])
+}
+
+/// Jumps around the file while paused: how long until a picture changes on screen (the nearest key frame,
+/// shown at once) and until the exact frame asked for is there.
+fn scrub_check(r: &mut Report, path: &Path) {
+    let server = FrameServer::new();
+    // The decoder opened first (opening a file is a one-off, not part of scrubbing).
+    let opened = Instant::now();
+    if wait_for(Duration::from_secs(30), || server.frame(path, Time::ZERO, false, PREVIEW_WIDTH).filter(|f| f.time == Time::ZERO)).is_none() {
+        r.check("scrub", false, "the first frame never came");
+        return;
+    }
+    let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
+    let (mut first, mut exact) = (vec![], vec![]);
+    for n in [102u32, 27, 78, 51, 117, 9, 66] {
+        let want = frame_time(n);
+        let before = server.frame(path, want, false, PREVIEW_WIDTH).map(|f| Arc::as_ptr(&f) as usize);
+        let start = Instant::now();
+        let mut shown = None;
+        loop {
+            let f = server.frame(path, want, false, PREVIEW_WIDTH);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            if shown.is_none() && f.as_ref().is_some_and(|f| Some(Arc::as_ptr(f) as usize) != before) { shown = Some(ms); }
+            if f.as_ref().is_some_and(|f| f.time == want) {
+                first.push(shown.unwrap_or(ms));
+                exact.push(ms);
+                break;
+            }
+            if ms > 10_000.0 { break; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let (f_med, f_max) = spread(first);
+    let (e_med, e_max) = spread(exact);
+    let m = media::stats();
+    r.check("scrub: first picture", f_med.is_finite(),
+            format!("median {f_med:.0} ms, worst {f_max:.0} ms (target under {SCRUB_TARGET_MS:.0} ms{})",
+                    if f_med <= SCRUB_TARGET_MS { ", met" } else { ", NOT met" }));
+    r.check("scrub: exact frame", e_med.is_finite(),
+            format!("median {e_med:.0} ms, worst {e_max:.0} ms; opening the file took {open_ms:.0} ms; {} on the graphics chip, {} on the processor",
+                    m.gpu_decoders, m.cpu_decoders));
+}
+
+/// Plays the file for its length as the preview does (asking each screen refresh for the frame the clock is in):
+/// how many frames' own pictures never came while the clock was in them.
+fn play_check(r: &mut Report, path: &Path) {
+    let server = FrameServer::new();
+    if wait_for(Duration::from_secs(30), || server.frame(path, Time::ZERO, true, PREVIEW_WIDTH).filter(|f| f.time == Time::ZERO)).is_none() {
+        r.check("play", false, "the first frame never came");
+        return;
+    }
+    let before = media::stats();
+    let start = Instant::now();
+    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u32::MAX, false);
+    let length = FRAMES as f64 / FPS as f64;
+    while start.elapsed().as_secs_f64() < length - 0.1 {
+        let n = (start.elapsed().as_secs_f64() * FPS as f64) as u32;
+        let want = frame_time(n);
+        let on_time = server.frame(path, want, true, PREVIEW_WIDTH).is_some_and(|f| f.time == want);
+        if n != current {
+            if current != u32::MAX { frames += 1; if !got { late += 1; } }
+            current = n;
+            got = on_time;
+        } else {
+            got |= on_time;
+        }
+        // About a 240 Hz screen: frequent enough not to miss a frame's window.
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let m = media::stats();
+    let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
+    let share = if frames > 0 { late as f64 * 100.0 / frames as f64 } else { 100.0 };
+    r.check("play at 30 fps", frames > 0,
+            format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} on the graphics chip, {} on the processor",
+                    decoded as f64 / start.elapsed().as_secs_f64(), m.gpu_decoders, m.cpu_decoders));
+}
+
+/// Playback follows the sound card's clock (the picture is the frame the sound is in), so picture and sound can't
+/// drift apart; what can drift is that clock against real time. Measured over 20 s and given per 10 minutes.
+fn drift_check(r: &mut Report) {
+    if let Err(e) = super::win::has_output_device() {
+        r.skip("sound clock drift", format!("this computer has no sound output, so the clock is the system's own ({e})"));
+        return;
+    }
+    let mut player = media::AudioPlayer::new();
+    player.play(vec![], Time::ZERO);
+    // Past the start-up (the device's first buffer).
+    std::thread::sleep(Duration::from_millis(500));
+    let (Some(p0), t0) = (player.position(), Instant::now()) else { r.check("sound clock drift", false, "the player didn't start"); return };
+    std::thread::sleep(Duration::from_secs(20));
+    let (p1, t1) = (player.position(), t0.elapsed());
+    player.stop();
+    let Some(p1) = p1 else { r.check("sound clock drift", false, "the player stopped"); return };
+    let clock = (p1 - p0).as_seconds();
+    let real = t1.as_secs_f64();
+    let per_10_min = (clock - real) / real * 600.0 * 1000.0;
+    r.check("sound clock drift", true,
+            format!("{clock:.4} s of sound in {real:.4} s: {per_10_min:+.1} ms per 10 minutes (the picture follows the sound, so it stays in step)"));
+}
