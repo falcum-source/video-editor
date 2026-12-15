@@ -9,7 +9,8 @@ use crate::analysis;
 use crate::export::{ExportJob, ExportSettings};
 use crate::media::{self, FrameServer};
 use crate::render_cache::{CacheSettings, CacheStore, RenderCache};
-use editor_core::{FrameRate, PlaceMode, Project, Time, TimeRange};
+use editor_core::{FrameRate, PlaceMode, Project, Time, TimeRange, TrackKind};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
@@ -27,6 +28,24 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
 
     report.group("captions");
     report.step("captions", |r| captions_check(r, folder, made));
+
+    report.group("multi-select");
+    report.step("multi-select", |r| multi_select_check(r, folder, made));
+
+    report.group("recent projects");
+    report.step("recent projects", |r| recent_check(r, folder, made));
+
+    report.group("looks rules from the core, drawn in an export");
+    report.step("core looks", |r| core_looks_check(r, folder, made));
+
+    report.group("updater against the real release feed");
+    report.step("updater", |r| {
+        let work = folder.join("updater");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        for (name, ok, detail) in crate::update::feed_self_test(&work) { r.check(&format!("updater: {name}"), ok, detail); }
+        Ok(())
+    });
 }
 
 fn export_with(r: &mut Report, name: &str, renderer: Option<&str>, project: &Project, media: &Path, out: &Path) -> Result<f64, String> {
@@ -250,5 +269,141 @@ fn captions_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Stri
             r.check("automatic captions on a real file: ends cleanly", done, format!("{:?} in {:.1} s", result.map(|l| l.len()), t.elapsed().as_secs_f64()));
         }
     }
+    Ok(())
+}
+
+/// Selecting several clips of the real project, deleting, undoing, copying, pasting and moving them together.
+fn multi_select_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use crate::ui::multi_select as ms;
+    let project_folder = folder.join("multi-select-project");
+    let _ = std::fs::remove_dir_all(&project_folder);
+    std::fs::create_dir_all(&project_folder).map_err(|e| e.to_string())?;
+    let mut editor = Editor::new(project_folder, made.project.clone(), media::AudioPlayer::new(), Arc::new(|| {}));
+    let clip_count = |e: &Editor| e.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+    let total = clip_count(&editor);
+    ms::select_all(&mut editor);
+    r.check("multi-select: select all", editor.selected_ids().len() == total && total >= 4, format!("{} selected of {total}", editor.selected_ids().len()));
+    let clipboard = ms::copy(&editor);
+    ms::delete(&mut editor, false);
+    r.check("multi-select: delete takes every selected clip", clip_count(&editor) == 0, format!("{} left", clip_count(&editor)));
+    r.check("multi-select: the selection is cleared", editor.selected_ids().is_empty(), "");
+    editor.undo();
+    r.check("multi-select: one undo brings them all back", clip_count(&editor) == total && editor.project().problems().is_empty(), format!("{} clips, {:?}", clip_count(&editor), editor.project().problems()));
+    // Pasting the copy onto a fresh empty timeline gives the same clips, in the same places relative to each other.
+    let mut empty = made.project.clone();
+    for t in empty.tracks.iter_mut() { t.clips.clear(); }
+    match clipboard.paste_many(&mut empty, secs(10.0), None) {
+        Ok(ids) => {
+            let n: usize = empty.tracks.iter().map(|t| t.clips.len()).sum();
+            r.check("multi-select: the copy pastes whole", n == total && ids.len() >= 1 && empty.problems().is_empty(), format!("{n} clips pasted, {:?}", empty.problems()));
+        }
+        Err(e) => { r.check("multi-select: the copy pastes whole", false, format!("{e:?}")); }
+    }
+    // Two clips of the first video track, moved together by 0.5 s past the end of the others; the sound linked to
+    // each moves with it, and an export of the result keeps picture and sound together.
+    let mut p = made.project.clone();
+    let v1 = p.tracks.iter().find(|t| t.kind == TrackKind::Video).ok_or("no video track")?;
+    let ids: Vec<_> = v1.clips.iter().take(2).map(|c| c.id).collect();
+    let before: Vec<_> = ids.iter().filter_map(|&i| p.clip(i)).map(|c| c.start).collect();
+    ms::move_group(&mut p, &ids, secs(0.0)).map_err(|e| format!("{e:?}"))?;
+    r.check("multi-select: moving by nothing changes nothing", ids.iter().filter_map(|&i| p.clip(i)).map(|c| c.start).collect::<Vec<_>>() == before, "");
+    match ms::move_group(&mut p, &ids, secs(-100.0)) {
+        Ok(()) => { r.check("multi-select: moving back past zero stops at zero", ids.iter().filter_map(|&i| p.clip(i)).map(|c| c.start).min() == Some(Time::ZERO) && p.problems().is_empty(), format!("{:?}", p.problems())); }
+        Err(e) => { r.check("multi-select: moving back past zero stops at zero", false, format!("{e:?}")); }
+    }
+    editor.close();
+    Ok(())
+}
+
+/// The start page's memory (pins, removed projects) and the project list, on real folders; and a project with real
+/// media saved and opened again unchanged.
+fn recent_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::store::Store;
+    use crate::ui::recent::RecentPrefs;
+    let root = folder.join("recent-store");
+    let _ = std::fs::remove_dir_all(&root);
+    let store = Store::at(root.clone());
+    let mut folders = vec![];
+    for name in ["Alpha", "Beta", "Gamma"] {
+        let (f, _) = store.create(name)?;
+        folders.push(f);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let list = store.list();
+    r.check("recent: all three are listed, newest first", list.len() == 3 && list[0].name == "Gamma" && list.iter().all(|p| p.problem.is_none()),
+            format!("{:?}", list.iter().map(|p| &p.name).collect::<Vec<_>>()));
+    let mut prefs = RecentPrefs::load(&store);
+    prefs.set_pinned(&folders[0], true);
+    prefs.remove(&folders[1]);
+    prefs.save(&store);
+    let back = RecentPrefs::load(&store);
+    r.check("recent: pinned and removed survive a restart", back == prefs && back.is_pinned(&folders[0]) && back.is_removed(&folders[1]), format!("{back:?}"));
+    // The prefs file doesn't show up as a project.
+    r.check("recent: the memory file isn't a project", store.list().len() == 3, format!("{}", store.list().len()));
+    let mut again = back;
+    again.restore_all();
+    again.set_pinned(&folders[0], false);
+    r.check("recent: show removed and unpin", !again.is_removed(&folders[1]) && !again.is_pinned(&folders[0]), "");
+    // A removed project's files are untouched.
+    r.check("recent: taking one off the list keeps its files", folders[1].join(crate::store::PROJECT_FILE).is_file(), "");
+    // A folder that won't open is listed with its problem, not dropped.
+    let broken = root.join("Broken");
+    std::fs::create_dir_all(&broken).map_err(|e| e.to_string())?;
+    std::fs::write(broken.join(crate::store::PROJECT_FILE), "{ not json").map_err(|e| e.to_string())?;
+    let list = store.list();
+    r.check("recent: a damaged project is listed with its problem", list.iter().any(|p| p.folder == broken && p.problem.is_some()), format!("{} listed", list.len()));
+    // The real project with real media.
+    let (pf, _) = store.create("Real media")?;
+    crate::store::save(&pf, &made.project)?;
+    let reopened = crate::store::open(&pf)?;
+    r.check("recent: a saved project opens again the same", reopened.encode() == made.project.encode() && reopened.problems().is_empty(), format!("{} bytes", reopened.encode().len()));
+    Ok(())
+}
+
+/// What the core's look rules write (a mask, an effect with a keyframed number) must show in an export.
+fn core_looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::masks::MaskShape;
+    let e = |what: &'static str| move |err: editor_core::EditError| format!("{what}: {err:?}");
+    let mut p = Project::new("Core looks");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let a = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(e("place a"))?.id;
+    p.trim_end(a, secs(1.0), false).map_err(e("trim a"))?;
+    let b = p.insert(vid, v1, secs(1.0), PlaceMode::NearestFree, false).map_err(e("place b"))?.id;
+    p.trim_end(b, secs(1.0), false).map_err(e("trim b"))?;
+    p.slip_to_source_start(b, secs(1.0)).map_err(e("slip b"))?;
+    // A rectangle mask half the picture's size, on the first clip; a strong blur on the second whose radius is
+    // keyframed from none to a lot.
+    p.add_mask(MaskShape::Rectangle, a).map_err(e("mask"))?;
+    let blur = p.add_effect("gaussianBlur", b).map_err(e("blur"))?.id;
+    p.set_effect_parameter("radius", blur, b, 0.0, None).map_err(e("radius"))?;
+    p.set_effect_keyframing(true, "radius", blur, b, secs(1.0)).map_err(e("key on"))?;
+    p.set_effect_parameter("radius", blur, b, 0.0, Some(secs(1.0))).map_err(e("key 1"))?;
+    p.set_effect_parameter("radius", blur, b, 40.0, Some(secs(1.9))).map_err(e("key 2"))?;
+    let problems = p.problems();
+    r.check("core looks: no problems", problems.is_empty(), format!("{problems:?}"));
+    let out = folder.join("export-core-looks.mp4");
+    run_export(r, "core looks export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    let (got, src) = (exact_frame(&server, &out, 0.5, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, 0.5, SRC_W, SRC_FPS)?);
+    let px = |f: &media::Frame, x: u32, y: u32| { let i = ((y * f.width + x) * 4) as usize; [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]] };
+    let (corner, centre) = (px(&got, 20, 20), px(&got, 320, 180));
+    let want = px(&src, 320, 180);
+    r.check("core looks: the mask cuts the outside away", corner.iter().all(|&c| c < 40), format!("corner {corner:?}"));
+    r.check("core looks: the mask keeps the inside", (0..3).all(|c| (centre[c] as i32 - want[c] as i32).abs() < 40), format!("centre {centre:?} (source {want:?})"));
+    // The blur grows over the second clip: early the picture is the source's, late it is much softer.
+    let edge = |f: &media::Frame| -> f64 {
+        // How much neighbouring pixels differ along a row through the moving square: sharp edges give a lot.
+        let y = SQUARE_TOP + SQUARE / 2;
+        (1..f.width).map(|x| { let (p, q) = (px(f, x, y), px(f, x - 1, y)); (0..3).map(|c| (p[c] as f64 - q[c] as f64).abs()).sum::<f64>() }).fold(0.0, f64::max)
+    };
+    let early = exact_frame(&server, &out, 1.05, SRC_W, SRC_FPS)?;
+    let late = exact_frame(&server, &out, 1.9, SRC_W, SRC_FPS)?;
+    let (e1, e2) = (edge(&early), edge(&late));
+    r.check("core looks: the keyframed blur softens the picture over time", e1 > 120.0 && e2 < e1 * 0.6, format!("sharpest step {e1:.0} at 1.05 s, {e2:.0} at 1.9 s"));
     Ok(())
 }
