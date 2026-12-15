@@ -1,5 +1,6 @@
 import EditorCore
 import SwiftUI
+import UIKit
 
 struct ArchiveExportSheet: View {
     let session: AppSession
@@ -7,9 +8,8 @@ struct ArchiveExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mode = ArchiveMediaMode.all
     @State private var seconds = 1
-    @State private var cloudAvailable = false
+    @State private var savingCopy = false
     @State private var archive: ArchiveExport?
-    @State private var savedName: String?
     @State private var omitted = 0
     @State private var issue: String?
     @State private var operation: UUID?
@@ -37,12 +37,6 @@ struct ArchiveExportSheet: View {
                         }
                     } else if let archive {
                         ready(archive)
-                    } else if let savedName {
-                        Label("Saved to iCloud Drive", systemImage: "checkmark.icloud")
-                            .foregroundStyle(Self.sky)
-                        Text("Destinova Studio / \(savedName)")
-                        Text("iCloud handles the upload. Your live project stays on this device.")
-                            .foregroundStyle(.secondary)
                     } else {
                         options
                     }
@@ -65,10 +59,6 @@ struct ArchiveExportSheet: View {
         .interactiveDismissDisabled(operation != nil)
         .preferredColorScheme(.dark)
         .tint(Self.sky)
-        .task {
-            guard !ProcessInfo.processInfo.arguments.contains("-demo") else { return }
-            cloudAvailable = await session.cloudArchivesAvailable()
-        }
     }
 
     private var options: some View {
@@ -114,15 +104,8 @@ struct ArchiveExportSheet: View {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
-            Button { start(cloud: false) } label: {
+            Button { start() } label: {
                 action("Prepare for sharing", symbol: "archivebox")
-            }
-            if cloudAvailable {
-                Button { start(cloud: true) } label: {
-                    action("Save to iCloud Drive", symbol: "icloud.and.arrow.up")
-                }
-                Text("To review missing files and trim warnings before saving, choose Prepare for sharing.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -130,10 +113,17 @@ struct ArchiveExportSheet: View {
     private func ready(_ result: ArchiveExport) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(result.url.lastPathComponent, systemImage: "doc.zipper").foregroundStyle(Self.sky)
-            Text("Save a copy before closing. The next export replaces this temporary file.")
+            Text("Save this temporary archive in Files before closing. Choose iCloud Drive there if available.")
                 .foregroundStyle(.secondary)
+            // NEEDS ENGINE: a direct iCloud save must refuse overwrites atomically and return the export notes.
+            Button { savingCopy = true } label: {
+                action("Save a copy", symbol: "folder")
+            }
+            .sheet(isPresented: $savingCopy) {
+                ArchiveCopyPicker(url: result.url, isPresented: $savingCopy)
+            }
             ShareLink(item: result.url) {
-                action("Share or save to Files", symbol: "square.and.arrow.up")
+                action("Share archive", symbol: "square.and.arrow.up")
             }
             if mode == .none {
                 Text("Media will need to be relinked.").foregroundStyle(.secondary)
@@ -155,7 +145,7 @@ struct ArchiveExportSheet: View {
             .contentShape(Rectangle())
     }
 
-    @MainActor private func start(cloud: Bool) {
+    @MainActor private func start() {
         guard operation == nil else { return }
         guard Self.active == nil else {
             issue = "Finish sharing the archive in the other window first."
@@ -177,30 +167,43 @@ struct ArchiveExportSheet: View {
                 if archive == nil { Self.active = nil }
             }
             do {
-                if cloud {
-                    // NEEDS ENGINE: an atomic, no-overwrite save that also returns the export notes.
-                    let name = ProjectArchive.fileName(for: project.name)
-                    let existing = await session.cloudArchives()
-                    guard session.store.summary(project.id)?.name == project.name else {
-                        issue = "This project changed. Close this sheet and select it again."
-                        return
-                    }
-                    if existing.contains(where: { $0.url.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame }) {
-                        issue = "An archive with this name exists in iCloud Drive. Prepare for sharing, then save to Files under a new name."
-                        return
-                    }
-                    let url = try await session.saveArchiveToCloud(project.id, options: options, progress: progress)
-                    savedName = url.lastPathComponent
-                } else {
-                    let result = try await session.exportArchive(project.id, options: options, progress: progress)
-                    omitted = result.manifest.media.reduce(0) { $1.isIncluded ? $0 : $0 + 1 }
-                    archive = result
-                }
+                let result = try await session.exportArchive(project.id, options: options, progress: progress)
+                omitted = result.manifest.media.reduce(0) { $1.isIncluded ? $0 : $0 + 1 }
+                archive = result
             } catch is CancellationError {
                 issue = "Export cancelled. You can try again."
             } catch {
                 issue = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct ArchiveCopyPicker: UIViewControllerRepresentable {
+    let url: URL
+    @Binding var isPresented: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(isPresented: $isPresented) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let isPresented: Binding<Bool>
+
+        init(isPresented: Binding<Bool>) { self.isPresented = isPresented }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            isPresented.wrappedValue = false
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            isPresented.wrappedValue = false
         }
     }
 }
