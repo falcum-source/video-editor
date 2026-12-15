@@ -2,12 +2,38 @@ import SwiftUI
 
 struct PhotoBrowser: View {
     @ObservedObject var model: EditorModel
+
+    var body: some View {
+        GalleryContent(model: model).equatable()
+    }
+}
+
+// Meter readings, scope images and timeline edits don't change what the Photos grid displays.
+// Compare snapshots, since both views refer to the same live model during an edit.
+private struct GalleryContent: View, Equatable {
+    private let model: EditorModel
+    private let modelID: ObjectIdentifier
+    private let isOpen: Bool
+    private let isImporting: Bool
+
+    init(model: EditorModel) {
+        self.model = model
+        modelID = ObjectIdentifier(model)
+        isOpen = model.isOpen
+        isImporting = model.isImporting
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.modelID == rhs.modelID && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
+    }
+
     @ObservedObject private var gallery = PhotoGallery.shared
     @Environment(\.scenePhase) private var phase
     @State private var choosing = false
-    @State private var selected: [String] = []
+    @State private var selection = GallerySelection()
     // Keep automated screenshots free of system prompts and personal photos.
-    @State private var requested = !ProcessInfo.processInfo.arguments.contains("-demo")
+    private static let requestOnOpen = !ProcessInfo.processInfo.arguments.contains("-demo")
+    @State private var requested = GalleryContent.requestOnOpen
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +52,7 @@ struct PhotoBrowser: View {
         .onChange(of: gallery.authorization) { _, access in
             if !access.canRead { cancelSelection() }
         }
-        .onChange(of: model.isImporting) { _, importing in
+        .onChange(of: isImporting) { _, importing in
             if importing { cancelSelection() }
         }
         .onDisappear { gallery.stopCachingAll() }
@@ -101,10 +127,10 @@ struct PhotoBrowser: View {
                         Image(systemName: "xmark").frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Cancel selection")
-                    Button { add(selected) } label: {
-                        Text("Add \(selected.count)").frame(minWidth: 44, minHeight: 44)
+                    Button { add(selection.ids) } label: {
+                        Text("Add \(selection.ids.count)").frame(minWidth: 44, minHeight: 44)
                     }
-                    .disabled(selected.isEmpty)
+                    .disabled(selection.ids.isEmpty)
                 } else {
                     Button { choosing = true } label: {
                         Text("Select").frame(minWidth: 44, minHeight: 44)
@@ -113,7 +139,7 @@ struct PhotoBrowser: View {
             }
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 10)
-            .disabled(model.isImporting)
+            .disabled(isImporting)
 
             ScrollView {
                 if gallery.authorization == .limited {
@@ -129,7 +155,7 @@ struct PhotoBrowser: View {
                 } else {
                     grid(gallery.items)
                         .id(gallery.album?.id)
-                        .disabled(!model.isOpen || model.isImporting)
+                        .disabled(!isOpen || isImporting)
                 }
             }
         }
@@ -140,11 +166,10 @@ struct PhotoBrowser: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 156), spacing: 4)], spacing: 4) {
             ForEach(0..<items.count, id: \.self) { index in
                 let item = items.item(at: index)
-                let order = selected.firstIndex(of: item.id)
+                let order = selection.positions[item.id]
                 Button {
                     if !choosing { add([item.id]) }
-                    else if let order { selected.remove(at: order) }
-                    else { selected.append(item.id) }
+                    else { selection.toggle(item.id) }
                 } label: {
                     GalleryTile(item: item, index: index, items: items, choosing: choosing, order: order)
                 }
@@ -153,7 +178,7 @@ struct PhotoBrowser: View {
                 .accessibilityLabel(GalleryTile.description(of: item))
                 .accessibilityValue(order.map { "Selected, number \($0 + 1)" } ?? "")
                 .accessibilityHint(choosing ? "Toggle selection" : "Add at playhead or drag to the timeline")
-                .onDrag { GalleryTransfer.provider(for: order == nil ? [item.id] : selected) }
+                .onDrag { GalleryTransfer.provider(for: order == nil ? [item.id] : selection.ids) }
             }
         }
         .padding(.horizontal, 6)
@@ -161,7 +186,7 @@ struct PhotoBrowser: View {
     }
 
     private func cancelSelection() {
-        selected.removeAll()
+        selection = GallerySelection()
         choosing = false
     }
 
@@ -169,6 +194,22 @@ struct PhotoBrowser: View {
         guard model.isOpen, !model.isImporting, !ids.isEmpty else { return }
         model.player.pause()
         Task { await model.importFromGallery(ids) }
+    }
+}
+
+// Keep import and drag order stable without scanning the selection for every visible tile.
+private struct GallerySelection {
+    private(set) var ids: [String] = []
+    private(set) var positions: [String: Int] = [:]
+
+    mutating func toggle(_ id: String) {
+        if let index = positions.removeValue(forKey: id) {
+            ids.remove(at: index)
+            for i in index..<ids.count { positions[ids[i]] = i }
+        } else {
+            positions[id] = ids.count
+            ids.append(id)
+        }
     }
 }
 
