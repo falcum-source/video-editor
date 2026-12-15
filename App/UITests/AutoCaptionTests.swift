@@ -30,6 +30,7 @@ final class AutoCaptionTests: XCTestCase {
         let language = app.buttons["Spoken language"]
         let generate = app.buttons["Generate captions"]
         XCTAssertEqual(source.value as? String, "Timeline audio")
+        XCTAssertEqual(listen.value as? String, "Automatic")
         XCTAssertTrue(language.exists)
         XCTAssertTrue(generate.isEnabled)
         listen.tap()
