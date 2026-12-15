@@ -20,6 +20,10 @@ pub enum EditError {
     NoEditPoint,
     /// Lift, extract and fit to fill need in and out marks on the timeline (marks.rs).
     NoMarks,
+    /// `group` needs clips of at least two different clips (a clip and the clips linked to it count as one).
+    NotGroupable,
+    /// A paste was given a clipboard without clips (clipboard.rs).
+    NothingToPaste,
 }
 
 impl fmt::Display for EditError {
@@ -44,6 +48,8 @@ impl fmt::Display for EditError {
             EditError::NoRoom => "There's no room to go further that way.",
             EditError::NoEditPoint => "A roll needs a clip that touches the next one.",
             EditError::NoMarks => "Set in and out marks on the timeline first.",
+            EditError::NotGroupable => "Choose at least two clips to group.",
+            EditError::NothingToPaste => "There are no clips to paste.",
         })
     }
 }
@@ -318,6 +324,7 @@ impl Project {
             clip.title = self.tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == media_id)
                 .and_then(|c| c.title.clone())
                 .or_else(|| Some(crate::title::default_title(&item.name)));
+            clip.graphic = self.placed_graphic(media_id);
         }
         let sounding = (item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio;
         if !(link_sound && self.tracks[t].kind == TrackKind::Video && sounding) {
@@ -379,6 +386,7 @@ impl Project {
                 copy.start = copy.end();
                 copy.transition_in = None;
                 copy.link_id = link;
+                copy.group_id = None;   // a copy isn't in the original's group
                 (copy, t)
             }).collect();
             Ok(p.place_together(items, PlaceMode::Ripple)?.remove(0))
@@ -595,6 +603,7 @@ impl Project {
         clip.effects = old.effects.clone(); clip.keyframes = old.keyframes.clone(); clip.audio_effects = old.audio_effects.clone();
         clip.blend_mode = old.blend_mode.clone(); clip.masks = old.masks.clone();
         clip.link_id = old.link_id;
+        clip.group_id = old.group_id;   // groups change through group and ungroup
         // Time remapping goes through its own edits (remap.rs); stabilising is done on the iPad.
         clip.speed_ramp = old.speed_ramp.clone(); clip.reversed = old.reversed; clip.freeze = old.freeze;
         clip.slow_motion_quality = old.slow_motion_quality;
@@ -707,7 +716,7 @@ impl Project {
     /// Whether a clip's own sound is played: it has sound and no linked sound clip plays it instead.
     pub fn plays_own_sound(&self, clip: &Clip) -> bool { self.has_sound(clip) && self.linked_sound(clip).is_none() }
 
-    fn dissolve_link(&mut self, link: Id) {
+    pub(crate) fn dissolve_link(&mut self, link: Id) {
         let members = self.link_locations(link);
         let sounds: HashSet<Id> = members.iter().filter(|a| self.tracks[a.0].kind == TrackKind::Audio)
             .map(|a| self.tracks[a.0].clips[a.1].media_id).collect();
@@ -828,6 +837,8 @@ impl Project {
         out.extend(self.mixer_problems());
         if let (Some(i), Some(o)) = (self.in_point, self.out_point) { if o <= i { out.push("out mark at or before the in mark".into()) } }
         out.extend(self.nested_problems());
+        out.extend(self.graphic_problems());
+        out.extend(self.panel_problems());
         out
     }
 }

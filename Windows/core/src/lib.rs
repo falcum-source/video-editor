@@ -3,9 +3,13 @@
 //! effect preset on a clip; most settings of effects, masks, keyframes, colour, titles' look and stabilising are kept
 //! as read (the iPad edits them).
 
+pub mod bins;
+pub mod clipboard;
 pub mod easing;
 pub mod edits;
 pub mod effects;
+pub mod graphics;
+pub mod groups;
 pub mod history;
 pub mod import;
 pub mod marks;
@@ -16,14 +20,19 @@ pub mod nesting;
 pub mod placing;
 pub mod remap;
 pub mod session;
+pub mod still;
 pub mod time;
 pub mod title;
+pub mod transcript;
 pub mod transitions;
 pub mod trim_tools;
 
+pub use bins::{BinError, MediaFilter, MediaSort, ProjectPanel};
+pub use clipboard::ClipClipboard;
 pub use easing::Easing;
 pub use edits::{EditError, PlaceMode};
 pub use effects::EffectPreset;
+pub use graphics::{GraphicContent, GraphicError};
 pub use marks::SourceEditMode;
 pub use multicam::MulticamSync;
 pub use nesting::ContentIds;
