@@ -405,12 +405,14 @@ extension Project {
     public func flattenedForPlayback() -> Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
+        var hosts: [(child: UUID, host: UUID)] = []
         func walk(_ timeline: [Track], depth: Int) {
             guard depth < 32 else { return }   // a cycle (never made by the edits) can't hang playing
             for track in timeline {
                 for clip in track.clips where isCompoundClip(clip) {
                     let inner = expandedTracks(of: clip, on: track, among: timeline)
                     for t in inner { if t.kind == .video { video.append(t) } else { audio.append(t) } }
+                    hosts += inner.map { ($0.id, track.id) }   // routing and effects of the host (MixRouting.swift)
                     walk(inner, depth: depth + 1)
                 }
             }
@@ -420,6 +422,7 @@ extension Project {
         let firstAudio = out.tracks.firstIndex { $0.kind == .audio } ?? out.tracks.count
         out.tracks.insert(contentsOf: video, at: firstAudio)
         out.tracks.append(contentsOf: audio)
+        out.inheritMix(hosts)
         return out
     }
 
