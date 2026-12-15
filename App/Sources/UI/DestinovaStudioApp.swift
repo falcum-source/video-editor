@@ -12,6 +12,7 @@ struct DestinovaStudioApp: App {
 
 private struct EditorRoot: View {
     @State private var session: AppSession?
+    @State private var archives = ArchiveInbox()
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -22,12 +23,16 @@ private struct EditorRoot: View {
                 ProgressView("Loading projects…")
             }
         }
+        .environmentObject(archives)
+        .safeAreaInset(edge: .top, spacing: 0) { ArchiveStatus(inbox: archives) }
+        .onOpenURL { archives.receive($0) }
         .task {
             guard session == nil else { return }
             let arguments = ProcessInfo.processInfo.arguments
             let launched = await AppSession.launch(demo: arguments.contains("-demo"))
             if arguments.contains("-projects") { launched.closeProject() }
             session = launched
+            archives.connect(launched)
         }
         .onChange(of: phase) { _, value in
             if value == .background { session?.appDidEnterBackground() }

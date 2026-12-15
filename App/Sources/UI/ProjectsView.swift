@@ -43,6 +43,7 @@ struct ProjectsView: View {
             }
             .navigationTitle("Projects")
             .toolbar {
+                OpenArchiveButton(session: session)
                 Button { importRequest = ProjectImportRequest() } label: {
                     Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
                 }
