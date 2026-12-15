@@ -3,28 +3,33 @@ import XCTest
 
 final class PanelWorkspaceTests: XCTestCase {
     @MainActor
-    func testArrangeGroupFloatAndRestore() throws {
+    private func openWorkspace(tab: String) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .landscapeLeft
-        defer { XCUIDevice.shared.orientation = .portrait }
         app.launchArguments = ["-demo"]
         app.launch()
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
                                               object: app.buttons["editor.play"])
-        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
-            return XCTFail("No playable demo project")
-        }
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed, "No playable demo project")
         let layout = app.buttons["Layout"]
         layout.tap()
         app.buttons["Restore layout"].tap()
         let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(clip.waitForExistence(timeout: 5))
         if !clip.isSelected { clip.tap() }
-        app.buttons["Effects"].tap()
+        app.buttons[tab].tap()
         layout.tap()
         app.buttons["Arrange panels"].tap()
+        XCTAssertTrue(app.buttons["Project"].waitForExistence(timeout: 4))
+        return app
+    }
 
+    @MainActor
+    func testArrangeGroupFloatAndRestore() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = try openWorkspace(tab: "Effects")
         let controls = app.buttons["Effect Controls"]
         let effects = app.buttons["Effects"]
         XCTAssertTrue(controls.waitForExistence(timeout: 4))
@@ -51,6 +56,64 @@ final class PanelWorkspaceTests: XCTestCase {
         app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Restore layout"].tap()
         XCTAssertFalse(app.buttons["Project panel menu"].exists)
-        XCTAssertTrue(layout.exists)
+        XCTAssertTrue(app.buttons["Layout"].exists)
+    }
+
+    @MainActor
+    func testMoveAndResizeTwoPanelsThenGroupTheirTabs() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = try openWorkspace(tab: "Project")
+        let elements = app.descendants(matching: .any)
+        let centre = CGVector(dx: 0.5, dy: 0.5)
+        func drag(_ label: String, dx: CGFloat, dy: CGFloat) {
+            let grip = elements[label].firstMatch
+            XCTAssertTrue(grip.waitForExistence(timeout: 3), label)
+            let start = grip.coordinate(withNormalizedOffset: centre)
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)))
+        }
+
+        app.buttons["Project panel menu"].tap()
+        app.buttons["Float Project"].tap()
+        let project = app.buttons["Dock Project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        let original = project.frame
+        drag("Move floating Project", dx: 36, dy: 80)
+        XCTAssertGreaterThan(project.frame.midY, original.midY + 40)
+        let corner = elements["Resize floating Project"].firstMatch
+        let previous = corner.frame
+        drag("Resize floating Project", dx: -42, dy: -60)
+        XCTAssertLessThan(corner.frame.midX, previous.midX - 20)
+        XCTAssertLessThan(corner.frame.midY, previous.midY - 30)
+
+        app.buttons["Effect Controls panel menu"].tap()
+        app.buttons["Float Effect Controls"].tap()
+        let controls = app.buttons["Dock Effect Controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 3))
+        let before = controls.frame
+        let stationary = project.frame
+        drag("Move floating Effect Controls", dx: -44, dy: 66)
+        XCTAssertLessThan(controls.frame.midX, before.midX - 20)
+        XCTAssertEqual(project.frame, stationary)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Project and Effect Controls floating independently"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        controls.tap()
+        XCTAssertTrue(project.exists)
+        project.tap()
+        let tab = app.buttons["Effect Controls"]
+        let target = app.buttons["Project"]
+        XCTAssertTrue(target.waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(tab.frame.minX, app.windows.firstMatch.frame.midX)
+        tab.coordinate(withNormalizedOffset: centre).press(
+            forDuration: 0.1, thenDragTo: target.coordinate(withNormalizedOffset: centre),
+            withVelocity: .slow, thenHoldForDuration: 0.3
+        )
+        let menu = app.buttons["Effect Controls panel menu"]
+        XCTAssertTrue(tab.isSelected)
+        XCTAssertLessThan(menu.frame.maxX, app.windows.firstMatch.frame.midX)
+        menu.tap()
+        app.buttons["Restore layout"].tap()
     }
 }

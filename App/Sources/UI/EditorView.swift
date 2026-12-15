@@ -93,13 +93,19 @@ struct EditorView: View {
             .allowsHitTesting(!showVoiceOver)
             .accessibilityHidden(showVoiceOver)
 
+            let canvas = PanelLayout(size: size, rowFraction: CGFloat(monitorPercent) / 100,
+                                     sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
             Group {
                 if docked && !dockData.isEmpty && !showVoiceOver {
-                    workspace
+                    workspace(canvas)
                 } else {
                     standard
                 }
             }
+            .modifier(PanelDragSurface(enabled: docked && !showVoiceOver, layout: canvas,
+                                       initial: startingPanels(separate: separate),
+                                       standardWidth: dockData.isEmpty ? (separate ? sideWidth : browserWidth) : nil,
+                                       commit: { arrangement = $0 }))
             .overlay {
                 // Leave the preview playing and keep the timeline's scroll and zoom underneath.
                 if showVoiceOver {
@@ -123,10 +129,6 @@ struct EditorView: View {
         .onChange(of: browserRight) { _, right in
             guard !dockData.isEmpty else { return }
             arrangement.move(.project, to: right ? .right : .left, swap: true)
-        }
-        .onChange(of: timelineFirst) { _, first in
-            guard !dockData.isEmpty else { return }
-            arrangement.move(.sequence, to: first ? .centre : .bottom, swap: true)
         }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
@@ -160,17 +162,30 @@ struct EditorView: View {
         nonmutating set { dockData = (try? JSONEncoder().encode(newValue)) ?? Data() }
     }
 
+    private func startingPanels(separate: Bool) -> PanelArrangement {
+        guard dockData.isEmpty else { return arrangement }
+        var panels = PanelArrangement()
+        let browser: PanelDock = browserRight ? .right : .left
+        if browserRight {
+            panels.move(.controls, to: .left)
+            panels.move(.project, to: .right)
+            panels.move(.effects, to: .right)
+        }
+        if !separate { panels.move(.controls, to: browser) }
+        if tab == .controls && !separate { panels.reveal(.controls) }
+        else { panels.reveal(tab == .effects || tab == .controls ? .effects : .project) }
+        return panels
+    }
+
     private func startDocking(floating: Bool) {
-        var panels = arrangement
-        if dockData.isEmpty { panels.reveal(tab == .project ? .project : .effects) }
-        if floating { panels.floatControls() }
+        var panels = startingPanels(separate: true)
+        if floating { panels.float(.controls) }
         arrangement = panels
     }
 
-    private var workspace: some View {
+    private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, rowFraction: CGFloat(monitorPercent) / 100,
-                              sideFraction: CGFloat(browserPercent) / 168, restore: restorePanels) { pane in
+        return PanelWorkspace(arrangement: binding, layout: canvas, restore: restorePanels) { pane in
             switch pane {
             case .project:
                 mediaList
@@ -184,7 +199,7 @@ struct EditorView: View {
             case .sequence:
                 sequence(docked: true, compact: false, horizontal: true)
             case .effects, .controls:
-                let separate = arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
+                let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
                     arrangement.reveal(.controls)
                 }
@@ -207,13 +222,6 @@ struct EditorView: View {
     }
 
     private func move(_ items: [String], to destination: Panel) -> Bool {
-        if let pane = EditorPane.dragged(items), items[0] == pane.transfer {
-            var panels = PanelArrangement()
-            let target: PanelDock = destination == .browser ? .left : (destination == .monitor ? .centre : .bottom)
-            panels.move(pane, to: target, swap: destination != .browser)
-            arrangement = panels
-            return true
-        }
         guard items.count == 1, let source = Panel(rawValue: items[0]), source != destination else { return false }
         if source == .sequence || destination == .sequence {
             timelineFirst.toggle()
@@ -229,7 +237,7 @@ struct EditorView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .draggable(panel.rawValue)
+                .modifier(PanelTabDrag(pane: panel == .monitor ? .program : .sequence, fallback: panel.rawValue))
                 .accessibilityLabel("Move \(title)")
                 .accessibilityHint("Drag onto another panel or use the Layout menu.")
             if panel == .monitor {
@@ -278,20 +286,12 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
-            .draggable(EditorPane.controls.transfer)
+            .modifier(PanelTabDrag(pane: .controls))
             .padding(.leading, 12)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
             effectsPanel(controls: true)
         }
         .frame(width: width)
-        .dropDestination(for: String.self) { items, location in
-            guard let pane = EditorPane.dragged(items), pane != .controls else { return false }
-            var panels = PanelArrangement()
-            panels.reveal(.effects)
-            panels.move(pane, to: .right, swap: location.y >= 44)
-            arrangement = panels
-            return true
-        }
     }
 
     private var mobileEffects: some View {
@@ -393,9 +393,16 @@ struct EditorView: View {
                     Button("Arrange panels", systemImage: "square.grid.2x2") { startDocking(floating: false) }
                 } else {
                     Button("Use standard panels") { restorePanels() }
+                    if !arrangement.windows.isEmpty {
+                        Button("Dock all panels") {
+                            var panels = arrangement
+                            for window in panels.windows { panels.dock(window) }
+                            arrangement = panels
+                        }
+                    }
                 }
                 if !dockData.isEmpty && arrangement.floating {
-                    Button("Dock Effect Controls") { arrangement.dockControls() }
+                    Button("Dock Effect Controls") { arrangement.dock(.controls) }
                 } else {
                     Button("Float Effect Controls", systemImage: "rectangle.on.rectangle") { startDocking(floating: true) }
                 }
@@ -472,7 +479,7 @@ struct EditorView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
-                    .draggable(Panel.browser.rawValue)
+                    .modifier(PanelTabDrag(pane: .project, fallback: Panel.browser.rawValue))
                     .accessibilityLabel("Move media browser")
                 ForEach([true, false], id: \.self) { photos in
                     Button { browsePhotos = photos } label: {
