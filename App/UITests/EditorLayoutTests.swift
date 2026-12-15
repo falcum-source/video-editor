@@ -38,7 +38,7 @@ final class EditorLayoutTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.height, 44, name)
             }
             let docked = landscape && UIDevice.current.userInterfaceIdiom == .pad
-            XCTAssertEqual(app.staticTexts["Project media"].exists, docked)
+            XCTAssertEqual(app.buttons["Project media"].exists, docked)
             XCTAssertTrue(app.buttons["Layout"].exists)
             XCTAssertTrue(app.buttons["Effects"].exists)
             XCTAssertTrue(app.buttons["Effect Controls"].exists)

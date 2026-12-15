@@ -1,0 +1,267 @@
+import SwiftUI
+
+struct PhotoBrowser: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var gallery = PhotoGallery.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var choosing = false
+    @State private var selected: [String] = []
+    // Keep automated screenshots free of system prompts and personal photos.
+    @State private var requested = !ProcessInfo.processInfo.arguments.contains("-demo")
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if requested && gallery.authorization.canRead {
+                library
+            } else {
+                access
+            }
+        }
+        .task(id: requested) {
+            if requested { await gallery.requestAccess() }
+        }
+        .onChange(of: phase) { _, value in
+            if requested && value == .active { gallery.refreshAccess() }
+        }
+        .onChange(of: gallery.authorization) { _, access in
+            if !access.canRead { cancelSelection() }
+        }
+        .onChange(of: model.isImporting) { _, importing in
+            if importing { cancelSelection() }
+        }
+        .onDisappear { gallery.stopCachingAll() }
+    }
+
+    private var access: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Image(systemName: "photo.on.rectangle.angled").font(.title2).accessibilityHidden(true)
+                if !requested {
+                    Button("Browse Photos") { requested = true }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .accessibilityIdentifier("gallery.request")
+                } else if gallery.authorization == .denied {
+                    Text("To browse your library, allow Photos access in Settings.")
+                    Button("Open Settings") { gallery.openSettings() }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                } else if gallery.authorization == .restricted {
+                    Text("Photo library access is restricted on this device.")
+                } else {
+                    Text("Waiting for Photos access…")
+                }
+                Text("You can also choose Photos or Files from the Media menu.")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding()
+        }
+    }
+
+    private var library: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Menu {
+                    ForEach(gallery.albums) { album in
+                        Button {
+                            gallery.show(album)
+                        } label: {
+                            let name = "\(album.title) (\(album.count))"
+                            if gallery.album?.id == album.id { Label(name, systemImage: "checkmark") }
+                            else { Text(name) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(gallery.album?.title ?? "Albums").lineLimit(1)
+                        Image(systemName: "chevron.down")
+                    }
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .accessibilityLabel("Choose album")
+                .accessibilityValue(gallery.album?.title ?? "Albums")
+                Menu {
+                    Picker("Show", selection: $gallery.filter) {
+                        Text("All").tag(GalleryFilter.all)
+                        Text("Videos").tag(GalleryFilter.videos)
+                        Text("Photos").tag(GalleryFilter.photos)
+                    }
+                } label: {
+                    Image(systemName: gallery.filter == .all ? "line.3.horizontal.decrease.circle" :
+                            "line.3.horizontal.decrease.circle.fill")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Filter gallery")
+                .accessibilityValue(gallery.filter == .all ? "All" : (gallery.filter == .videos ? "Videos" : "Photos"))
+                if choosing {
+                    Button {
+                        cancelSelection()
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Cancel selection")
+                    Button { add(selected) } label: {
+                        Text("Add \(selected.count)").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(selected.isEmpty)
+                } else {
+                    Button { choosing = true } label: {
+                        Text("Select").frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 10)
+            .disabled(model.isImporting)
+
+            ScrollView {
+                if gallery.authorization == .limited {
+                    Button {
+                        gallery.chooseMoreItems()
+                    } label: {
+                        Label("Select more photos", systemImage: "plus.circle").frame(minHeight: 44)
+                    }
+                    .font(.footnote)
+                }
+                if gallery.items.isEmpty {
+                    Text("No matching items").font(.footnote).foregroundStyle(.secondary).padding()
+                } else {
+                    grid(gallery.items)
+                        .id(gallery.album?.id)
+                        .disabled(!model.isOpen || model.isImporting)
+                }
+            }
+        }
+    }
+
+    // Capture one fetch result for both count and lookup, even if the library changes during a scroll.
+    private func grid(_ items: GalleryItems) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 156), spacing: 4)], spacing: 4) {
+            ForEach(0..<items.count, id: \.self) { index in
+                let item = items.item(at: index)
+                let order = selected.firstIndex(of: item.id)
+                Button {
+                    if !choosing { add([item.id]) }
+                    else if let order { selected.remove(at: order) }
+                    else { selected.append(item.id) }
+                } label: {
+                    GalleryTile(item: item, index: index, items: items, choosing: choosing, order: order)
+                }
+                .buttonStyle(.plain)
+                .id(item.id)
+                .accessibilityLabel(GalleryTile.description(of: item))
+                .accessibilityValue(order.map { "Selected, number \($0 + 1)" } ?? "")
+                .accessibilityHint(choosing ? "Toggle selection" : "Add at playhead or drag to the timeline")
+                .onDrag { GalleryTransfer.provider(for: order == nil ? [item.id] : selected) }
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.bottom, 8)
+    }
+
+    private func cancelSelection() {
+        selected.removeAll()
+        choosing = false
+    }
+
+    private func add(_ ids: [String]) {
+        guard model.isOpen, !model.isImporting, !ids.isEmpty else { return }
+        model.player.pause()
+        Task { await model.importFromGallery(ids) }
+    }
+}
+
+private struct GalleryTile: View {
+    let item: GalleryItem
+    let index: Int
+    let items: GalleryItems
+    let choosing: Bool
+    let order: Int?
+    @Environment(\.displayScale) private var displayScale
+    @State private var thumbnail: UIImage?
+    @State private var cancel: (() -> Void)?
+
+    var body: some View {
+        Color.black
+            .aspectRatio(4.0 / 3, contentMode: .fit)
+            .overlay {
+                if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                else { Image(systemName: item.isVideo ? "video" : "photo").foregroundStyle(.secondary) }
+            }
+            .clipped()
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 4) {
+                    if item.isFavorite { Image(systemName: "heart.fill") }
+                    Spacer(minLength: 0)
+                    if item.isSlowMotion { Image(systemName: "slowmo") }
+                    if item.isVideo { Text(Self.duration(item)).monospacedDigit() }
+                }
+                .foregroundStyle(.white)
+                .font(.caption2.weight(.semibold))
+                .padding(4)
+                .background(.linearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+            }
+            .overlay(alignment: .topTrailing) {
+                if choosing {
+                    if let order {
+                        Text("\(order + 1)").font(.caption.bold()).padding(6)
+                            .background(Color.accentColor, in: Capsule()).padding(4)
+                    } else {
+                        Image(systemName: "circle").shadow(radius: 2).padding(5)
+                    }
+                }
+            }
+            .overlay { if order != nil { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+            .contentShape(Rectangle())
+            .onAppear {
+                let gallery = PhotoGallery.shared
+                let size = CGSize(width: 156 * displayScale, height: 117 * displayScale)
+                // Prefetch one block ahead, releasing it when its anchor scrolls away.
+                let next = (index + 8)..<(index + 16)
+                if index.isMultiple(of: 8) { gallery.startCaching(items, range: next, size: size) }
+                let request = gallery.thumbnail(for: item, size: size) { image in
+                    if let image { thumbnail = image }
+                }
+                cancel = {
+                    gallery.cancelThumbnail(request)
+                    if index.isMultiple(of: 8) { gallery.stopCaching(items, range: next, size: size) }
+                }
+            }
+            .onDisappear {
+                cancel?()
+                cancel = nil
+                thumbnail = nil
+            }
+    }
+
+    private static func duration(_ item: GalleryItem) -> String {
+        let seconds = Int(item.duration.rounded())
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    static func description(of item: GalleryItem) -> String {
+        var label = item.isVideo ? "Video, \(duration(item))" : "Photo"
+        if item.isSlowMotion { label += ", slow motion" }
+        if item.isFavorite { label += ", favorite" }
+        if let date = item.creationDate { label += ", " + date.formatted() }
+        return label
+    }
+}
+
+struct MediaImportProgress: View {
+    @ObservedObject var progress: GalleryImportProgress
+
+    var body: some View {
+        if progress.isRunning {
+            ProgressView(value: progress.fraction) {
+                Text("Importing \(progress.current) of \(progress.total)")
+                    .font(.footnote.monospacedDigit())
+            }
+            .frame(maxWidth: 180)
+            .padding(10)
+        } else {
+            ProgressView("Importing…").padding(10)
+        }
+    }
+}

@@ -20,6 +20,13 @@ struct EditorView: View {
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
+    @State private var browsePhotos = true
+    @State private var compactBrowser: Bool?
+
+    private var showBrowser: Bool {
+        (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
@@ -52,10 +59,14 @@ struct EditorView: View {
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
                                     VStack(spacing: 0) {
-                                        if !sideBySide {
-                                            panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                        if !docked && showBrowser {
+                                            mediaList
+                                        } else {
+                                            if !sideBySide {
+                                                panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                            }
+                                            preview
                                         }
-                                        preview
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
                                     }
@@ -70,6 +81,17 @@ struct EditorView: View {
             .background(Color(uiColor: .secondarySystemBackground))
         }
         .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            if model.isImporting {
+                MediaImportProgress(progress: model.galleryImport)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onReceive(model.player.$isPlaying) { playing in
+            if playing { compactBrowser = false }
+        }
         .preferredColorScheme(.dark)
         .task { await model.open() }
         .onDisappear { model.close() }
@@ -165,6 +187,16 @@ struct EditorView: View {
                 } else {
                     tabs(first: .timeline)
                 }
+                if !docked {
+                    Button {
+                        compactBrowser = !showBrowser
+                        tab = .timeline
+                    } label: {
+                        Image(systemName: showBrowser ? "play.rectangle" : "photo.on.rectangle")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
+                }
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {
@@ -221,34 +253,54 @@ struct EditorView: View {
             }
         }
         .clipped()
-        .overlay(alignment: .topTrailing) {
-            if model.isImporting {
-                ProgressView("Importing…")
-                    .padding(10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .padding(8)
-            }
-        }
     }
 
     private var mediaList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            panelHeader("Project media", note: String(model.project.media.count), panel: .browser)
-            Divider()
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
-                    ForEach(model.project.media) { item in
-                        Button { model.place(item.id) } label: {
-                            MediaTile(model: model, item: item)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add \(item.name) at playhead")
-                        .disabled(!model.isOpen)
+            HStack(spacing: 0) {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .draggable(Panel.browser.rawValue)
+                    .accessibilityLabel("Move media browser")
+                ForEach([true, false], id: \.self) { photos in
+                    Button { browsePhotos = photos } label: {
+                        Text(photos ? "Gallery" : "Project media")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                            .background(browsePhotos == photos ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
                 }
-                .padding(10)
+            }
+            Divider()
+            if browsePhotos {
+                PhotoBrowser(model: model)
+            } else {
+                projectGrid
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private var projectGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
+                ForEach(model.project.media) { item in
+                    Button { model.place(item.id) } label: {
+                        MediaTile(model: model, item: item)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add \(item.name) at playhead")
+                    .disabled(!model.isOpen)
+                }
+            }
+            .padding(10)
+        }
     }
 }

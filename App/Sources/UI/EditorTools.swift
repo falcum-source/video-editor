@@ -59,7 +59,7 @@ struct EditorTools: View {
         .tint(.primary)
         .disabled(!model.isOpen)
         .photosPicker(isPresented: $showPhotos, selection: $picked, selectionBehavior: .ordered,
-                      matching: .any(of: [.videos, .images]))
+                      matching: .any(of: [.videos, .images]), preferredItemEncoding: .current)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
