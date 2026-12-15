@@ -132,6 +132,20 @@ impl Image {
         Image::from_bytes(width, height, rgba, [0, 1, 2], false)
     }
 
+    /// From opaque 16-bit RGBA in Rec. 709's curve (an HDR video's frame read in 10 bits, export/p010.rs; its HDR
+    /// coding is read by render/hdr.rs as for 8-bit pictures).
+    pub fn from_rgba16(width: usize, height: usize, rgba: &[u16]) -> Image {
+        let mut out = Image::new(width, height);
+        if width == 0 || rgba.len() < width * height * 4 { return out; }
+        out.px.par_chunks_mut(width * ROWS).zip(rgba.par_chunks(width * 4 * ROWS)).for_each(|(dst, src)| {
+            for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                let lin = |v: u16| super::color::to_linear_fast(v as f32 / 65535.0);
+                *d = [lin(s[0]), lin(s[1]), lin(s[2]), 1.0];
+            }
+        });
+        out
+    }
+
     fn from_bytes(width: usize, height: usize, bytes: &[u8], order: [usize; 3], premultiplied: bool) -> Image {
         let table = linear_table();
         let mut out = Image::new(width, height);
