@@ -3,17 +3,20 @@ import XCTest
 
 final class PreviewQualityTests: XCTestCase {
     @MainActor
-    func testQualityPersistsAndStatsFollowTheViewer() {
+    func testQualityPersistsAndStatsFollowTheViewer() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
+        let originalOrientation = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .portrait
-        defer { XCUIDevice.shared.orientation = .portrait }
+        defer { XCUIDevice.shared.orientation = originalOrientation }
         app.launch()
         let preview = app.buttons["Preview quality"].firstMatch
         guard preview.waitForExistence(timeout: 30) else {
             return XCTFail("No preview quality menu")
         }
-        let original = preview.value as? String ?? "Automatic"
+        guard let original = preview.value as? String, !original.isEmpty else {
+            return XCTFail("Could not read the current preview quality")
+        }
         let choice = original == "Half" ? "Quarter" : "Half"
         preview.tap()
         let option = app.buttons[choice].firstMatch
@@ -33,6 +36,15 @@ final class PreviewQualityTests: XCTestCase {
         app.launch()
         XCTAssertTrue(preview.waitForExistence(timeout: 30))
         XCTAssertEqual(preview.value as? String, choice)
+
+        // Restore the existing preference while the Program header is guaranteed to be visible.
+        preview.tap()
+        let restore = app.buttons[original].firstMatch
+        guard restore.waitForExistence(timeout: 4) else { return XCTFail("No original quality option") }
+        restore.tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", original),
+                                                 object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 4), .completed)
         preview.tap()
         let stats = app.buttons["Show playback stats"].firstMatch
         XCTAssertTrue(stats.waitForExistence(timeout: 4))
@@ -59,19 +71,24 @@ final class PreviewQualityTests: XCTestCase {
         }
         let rotated = XCTNSPredicateExpectation(predicate: landscape, object: app.windows.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 5), .completed)
+        // Selecting another tab in a saved workspace would change the user's layout.
+        let program = app.buttons["Program"].firstMatch
+        try XCTSkipIf(program.exists && !program.isSelected && !overlay.exists,
+                      "Program is behind another tab in the saved iPad workspace.")
         let stillMeasured = XCTNSPredicateExpectation(predicate: reading, object: overlay)
         XCTAssertEqual(XCTWaiter.wait(for: [stillMeasured], timeout: 5), .completed)
         let wide = XCTAttachment(screenshot: app.screenshot())
         wide.name = "Playback stats in landscape"
         wide.lifetime = .keepAlways
         add(wide)
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        // Narrow landscape windows can keep the header instead of using the side-by-side layout.
+        if !preview.exists {
             app.buttons["Layout"].tap()
         }
         XCTAssertTrue(preview.waitForExistence(timeout: 4))
         preview.tap()
-        let restore = app.buttons[original].firstMatch
-        XCTAssertTrue(restore.waitForExistence(timeout: 4))
-        restore.tap()
+        XCTAssertTrue(stats.waitForExistence(timeout: 4))
+        stats.tap()
+        XCTAssertTrue(overlay.waitForNonExistence(timeout: 4))
     }
 }
