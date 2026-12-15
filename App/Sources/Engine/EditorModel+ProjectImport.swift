@@ -25,6 +25,7 @@ extension EditorModel {
     func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String] {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        snapshotBefore("Relink media")
         let found = try await Task.detached(priority: .userInitiated) {
             try FolderIndex(folder)
         }.value

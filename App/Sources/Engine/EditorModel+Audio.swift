@@ -83,6 +83,7 @@ extension EditorModel {
             return false
         }
         defer { loudnessProgress.end(nil) }
+        snapshotBefore("Normalise loudness")
         let progress = loudnessProgress
 
         switch scope {
