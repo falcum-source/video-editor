@@ -16,6 +16,9 @@ struct ExportAdvancedOptions: View {
                 Button("Done") { editing = nil }.frame(minHeight: 44)
             }
         }
+        Picker("Dynamic range", selection: $draft.dynamicRange) {
+            ForEach(ExportDynamicRange.allCases) { Text($0.title).tag($0) }
+        }.frame(minHeight: 44)
         Picker("Resolution", selection: $draft.resolution) {
             ForEach(ExportResolution.named, id: \.self) { Text($0.title).tag(Optional($0)) }
             Text("Custom").tag(nil as ExportResolution?)
@@ -31,6 +34,12 @@ struct ExportAdvancedOptions: View {
         }
         .frame(minHeight: 44)
         if draft.codec.hasBitrate {
+            Toggle("Limit file size", isOn: $draft.capEnabled).frame(minHeight: 44)
+            if draft.capEnabled {
+                numericField("Target MB", value: $draft.capMB, decimal: true)
+                Toggle("Lower resolution if needed", isOn: $draft.lowerResolution).frame(minHeight: 44)
+                note("The estimate uses the selected duration. Add to queue for a second pass if the first file is too large.")
+            }
             Picker("Bitrate", selection: $draft.quality) {
                 ForEach(ExportQuality.allCases) { Text("Auto · \($0.title)").tag(Optional($0)) }
                 Text("Custom").tag(nil as ExportQuality?)
@@ -55,6 +64,12 @@ struct ExportAdvancedOptions: View {
             Text(ExportAudio.pcm.title).tag(ExportAudio.pcm)
         }
         .frame(minHeight: 44)
+        if draft.audio != .none {
+            Picker("Loudness", selection: $draft.loudness) {
+                Text("As mixed").tag(nil as LoudnessTarget?)
+                ForEach(LoudnessTarget.presets, id: \.self) { Text($0.title).tag(Optional($0)) }
+            }.frame(minHeight: 44)
+        }
         if draft.needsMOV {
             LabeledContent("File type", value: ExportFileType.mov.title)
             note("This codec or audio format requires MOV.")

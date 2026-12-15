@@ -882,6 +882,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
         let modifiers = event?.modifierFlags ?? []
         let extend = extendingSelection || modifiers.contains(.shift) || modifiers.contains(.command)
+        if !extend, event?.touches(for: sender)?.first?.tapCount == 2,
+           model.isOpen, !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
+           model.isCompoundClip(id) {
+            model.player.pause()
+            model.openSequence(id)
+            return
+        }
         let clear = !extend && model.selection == id && model.selectedClipIDs.count <= 1
         model.select(clear ? nil : id, extending: extend)
     }

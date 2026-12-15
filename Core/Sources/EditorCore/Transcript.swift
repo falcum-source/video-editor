@@ -21,6 +21,8 @@ public struct TranscriptWord: Hashable, Codable, Sendable {
     public var confidence: Double
     /// Who says it: an index into `Transcript.speakers`; nil when not known (Apple's recogniser doesn't tell).
     public var speaker: Int?
+    /// A word explicitly left unassigned must stay unassigned during automatic grouping.
+    public var speakerCleared: Bool? = nil
 
     public init(text: String, start: Time, duration: Time, confidence: Double = 1, speaker: Int? = nil) {
         self.text = text; self.start = start; self.duration = max(.zero, duration)
@@ -31,7 +33,7 @@ public struct TranscriptWord: Hashable, Codable, Sendable {
     public var end: Time { start + duration }
     public var range: TimeRange { TimeRange(start: start, duration: duration) }
 
-    private enum CodingKeys: String, CodingKey { case text, start, duration, confidence, speaker }
+    private enum CodingKeys: String, CodingKey { case text, start, duration, confidence, speaker, speakerCleared }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -40,6 +42,7 @@ public struct TranscriptWord: Hashable, Codable, Sendable {
                   duration: try c.decodeIfPresent(Time.self, forKey: .duration) ?? .zero,
                   confidence: try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0,
                   speaker: try c.decodeIfPresent(Int.self, forKey: .speaker))
+        speakerCleared = try c.decodeIfPresent(Bool.self, forKey: .speakerCleared)
     }
 }
 

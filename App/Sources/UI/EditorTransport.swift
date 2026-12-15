@@ -92,6 +92,9 @@ private struct TransportButtons: View {
             }
             .disabled(!model.isOpen || model.project.isEmpty)
             Spacer(minLength: 0)
+            if model.project.nested.contains(where: { $0.multicam != nil }) {
+                MulticamSwitch(model: model)
+            }
             control("Undo", "arrow.uturn.backward", action: model.undo)
                 .disabled(!model.canUndo)
             control("Redo", "arrow.uturn.forward", action: model.redo)

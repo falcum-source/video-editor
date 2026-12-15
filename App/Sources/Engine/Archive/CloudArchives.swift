@@ -1,3 +1,4 @@
+import Darwin
 import EditorCore
 import Foundation
 
@@ -19,12 +20,13 @@ enum CloudArchives {
     }
 
     enum Failure: LocalizedError {
-        case unavailable, downloadTimedOut
+        case unavailable, downloadTimedOut, alreadyExists
 
         var errorDescription: String? {
             switch self {
             case .unavailable: return "iCloud Drive isn't available. Check that you're signed in to iCloud and iCloud Drive is on."
             case .downloadTimedOut: return "The file couldn't be downloaded from iCloud. Try again with a better connection."
+            case .alreadyExists: return "An archive with this name already exists in iCloud Drive. Save a copy with another name in Files."
             }
         }
     }
@@ -44,25 +46,69 @@ enum CloudArchives {
 
     static var isAvailable: Bool { FileManager.default.ubiquityIdentityToken != nil }
 
-    /// Copies an archive into the iCloud folder (replacing one of the same name); gives its place there. iCloud
-    /// uploads it by itself.
+    /// Copy an already prepared archive without consuming the file being shared.
     static func save(_ archive: URL) async throws -> URL {
         guard let folder = await folder() else { throw Failure.unavailable }
-        let target = folder.appendingPathComponent(archive.lastPathComponent, isDirectory: false)
-        try await Task.detached(priority: .userInitiated) {
-            var coordinationError: NSError?
-            var copyError: Error?
-            NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { url in
-                do {
-                    try? FileManager.default.removeItem(at: url)
-                    try FileManager.default.copyItem(at: archive, to: url)
-                } catch {
-                    copyError = error
+        return try save(archive, in: folder)
+    }
+
+    static func save(_ archive: URL, in folder: URL) throws -> URL {
+        let scratch = try stagingFolder(for: folder, name: archive.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let staged = scratch.appendingPathComponent(archive.lastPathComponent)
+        try FileManager.default.copyItem(at: archive, to: staged)
+        return try publish(staged, in: folder)
+    }
+
+    static func save(_ project: Project, from source: URL, in folder: URL, options: ArchiveOptions,
+                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExport {
+        // The Files picker may still be sharing its own temporary archive in another window.
+        let name = ProjectArchive.fileName(for: project.name)
+        let scratch = try stagingFolder(for: folder, name: name)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let staged = scratch.appendingPathComponent(name)
+        let made = try await ProjectArchiver.export(project, from: source, to: staged, options: options, progress: progress)
+        let saved = try publish(made.url, in: folder)
+        return ArchiveExport(url: saved, manifest: made.manifest, notes: made.notes)
+    }
+
+    private static func stagingFolder(for folder: URL, name: String) throws -> URL {
+        try Task.checkCancellation()
+        // Avoid packing gigabytes or initiating an iCloud download for a known duplicate.
+        try checkName(folder.appendingPathComponent(name, isDirectory: false))
+        // A private directory on the destination volume allows a single rename even for large archives.
+        return try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                           appropriateFor: folder, create: true)
+    }
+
+    private static func checkName(_ target: URL) throws {
+        // An evicted archive may have only its hidden iCloud placeholder on this device.
+        let placeholder = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).icloud")
+        if FileManager.default.fileExists(atPath: target.path) || FileManager.default.fileExists(atPath: placeholder.path) {
+            throw Failure.alreadyExists
+        }
+    }
+
+    private static func publish(_ staged: URL, in folder: URL) throws -> URL {
+        try Task.checkCancellation()
+        let target = folder.appendingPathComponent(staged.lastPathComponent, isDirectory: false)
+        var coordinationError: NSError?
+        var outcome: Result<URL, Error> = .failure(Failure.unavailable)
+        NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { url in
+            outcome = Result {
+                try Task.checkCancellation()
+                try checkName(url)
+                // A competing writer can arrive after a file-exists check. Let the filesystem arbitrate.
+                guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                    let code = errno
+                    if code == EEXIST { throw Failure.alreadyExists }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
                 }
+                return url
             }
-            if let error = (coordinationError as Error?) ?? copyError { throw error }
-        }.value
-        return target
+        }
+        if let coordinationError { throw coordinationError }
+        return try outcome.get()
     }
 
     /// The archives in the iCloud folder, newest first (also those not downloaded yet). Empty when iCloud isn't

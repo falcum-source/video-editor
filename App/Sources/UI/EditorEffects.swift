@@ -27,6 +27,16 @@ struct EditorEffects: View {
                         Text(words.isEmpty ? name : words)
                             .font(.footnote.weight(.semibold)).lineLimit(1)
                     }
+                    if controls, model.selectedClipIsHDR {
+                        Picker("HDR to SDR", selection: Binding(
+                            get: { clip.toneMapping },
+                            set: { model.setToneMapping($0, for: clip.id) }
+                        )) {
+                            ForEach(HDRToneMapping.allCases) { Text($0.title).tag($0) }
+                        }
+                        .frame(minHeight: 44)
+                        .disabled(track.locked)
+                    }
                     effectPanels(clip, on: track)
                     if controls, clip.title != nil, !track.locked {
                         Button {
@@ -158,7 +168,7 @@ struct EditorEffects: View {
         if tool.wrappedValue == .clip {
             clipActions(clip)
         }
-        if tool.wrappedValue == .timing && item.kind != .image && item.kind != .title {
+        if tool.wrappedValue == .timing && !item.hasNoLength {
             Menu {
                 ForEach([0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 12, 16, 20], id: \.self) { speed in
                     Button("\(speed.formatted())×") { model.setSpeed(speed) }

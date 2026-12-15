@@ -31,6 +31,7 @@ struct EditorView: View {
     @State private var showRenderSettings = false
     @State private var tab = Tab.project
     @State private var showVersions = false
+    @State private var showMixer = false
     @State private var cut: TransitionCut?
     @State private var duckingTrack: Track?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
@@ -565,6 +566,8 @@ struct EditorView: View {
             }
             .disabled(cannotLeaveProject)
             Divider()
+            Button("Audio mixer", systemImage: "slider.vertical.3") { showMixer = true }
+                .disabled(cannotLeaveProject || model.isDragging)
             Button("Render cache", systemImage: "film.stack") {
                 model.player.pause()
                 showRenderSettings = true
@@ -631,6 +634,11 @@ struct EditorView: View {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
         .accessibilityLabel("Layout")
+        .sheet(isPresented: $showMixer) {
+            TrackMixerPanel(model: model)
+                .presentationDetents([.height(492), .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showVersions) {
             ProjectVersions(model: model, keeper: model.versionKeeper)
         }

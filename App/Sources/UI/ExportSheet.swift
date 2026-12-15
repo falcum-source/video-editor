@@ -9,6 +9,9 @@ struct ExportSheet: View {
     @State private var sound = AudioExportFormat.m4a(.kbps256)
     @State private var range = ExportRange.whole
     @State private var showAdvanced = false
+    @State private var platform: PlatformPreset?
+    @State private var showQueue = false
+    @State private var queueError: String?
     @State private var job: ExportJob?
     @State private var burnIn = true
     @State private var embedSubtitles = false
@@ -44,10 +47,14 @@ struct ExportSheet: View {
                             .frame(minHeight: 44)
                         } else {
                             presets
+                            platformMenu
                         }
                         rangePicker
                     }
                     if !audioOnly {
+                        if let platform, case .success(let output) = videoOutput {
+                            PlatformChecks(model: model, preset: platform, settings: output.settings)
+                        }
                         advanced
                         textTracks
                     }
@@ -56,9 +63,23 @@ struct ExportSheet: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { exportBar }
                 .scrollDismissesKeyboard(.interactively)
+                .navigationDestination(isPresented: $showQueue) {
+                    ExportQueueScreen(runner: model.exportQueue)
+                }
+                .alert("Couldn’t add export", isPresented: Binding(get: { queueError != nil },
+                    set: { if !$0 { queueError = nil } })) {
+                    Button("OK") {}
+                } message: { Text(queueError ?? "") }
                 .navigationTitle("Export")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { showQueue = true } label: {
+                            Label("Export queue", systemImage: "list.bullet.rectangle")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Export queue")
+                    }
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }.frame(minHeight: 44)
                     }
@@ -173,15 +194,43 @@ struct ExportSheet: View {
         }
     }
 
+    private var platformMenu: some View {
+        let options = model.platformPresets
+        return Menu {
+            if platform != nil {
+                Button("Keep settings without site checks") { platform = nil }
+            }
+            ForEach(SocialPlatform.allCases) { site in
+                let choices = options.filter { $0.platform == site }
+                if !choices.isEmpty {
+                    Section(site.title) {
+                        ForEach(choices) { preset in
+                            Button(preset.title) {
+                                draft = ExportDraft(preset.settings, project: model.rootProject.settings)
+                                platform = preset
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            LabeledContent("Publish to", value: platform?.title ?? "Choose a site")
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Platform preset")
+        .accessibilityValue(platform?.title ?? "Choose a site")
+    }
+
     private var presets: some View {
         let presets = model.exportPresets
         let settings = try? draft.settings()
         let current = presets.first { $0.settings == settings }
         let title = settings == ExportSettings() ? "Match project" : current?.title ?? "Custom"
         return Menu {
-            Button("Match project") { draft = ExportDraft(project: model.rootProject.settings) }
+            Button("Match project") { platform = nil; draft = ExportDraft(project: model.rootProject.settings) }
             ForEach(presets) { preset in
                 Button(preset.title) {
+                    platform = nil
                     draft = ExportDraft(preset.settings, project: model.rootProject.settings)
                 }
             }
@@ -213,6 +262,7 @@ struct ExportSheet: View {
                 let rate = Double(video.videoBitsPerSecond) / 1_000_000
                 let mbps = rate.formatted(.number.precision(.fractionLength(0...2)))
                 LabeledContent("Video", value: "\(video.codec.title) · \(mbps) Mbps")
+                LabeledContent("Dynamic range", value: video.dynamicRange.title)
                 LabeledContent("Audio", value: video.audio.title)
                 LabeledContent("File", value: video.fileType.title)
             }
@@ -232,7 +282,14 @@ struct ExportSheet: View {
             } else {
                 switch videoOutput {
                 case .success(let output):
-                    start(bytes: output.video.estimatedFileSize) { model.export(settings: output.settings) }
+                    if let platform, let warning = model.platformWarnings(platform, settings: output.settings).first(where: { $0.isBlocking }) {
+                        Text(warning.message).font(.footnote).foregroundStyle(.orange)
+                        Button("Export without site checks") { self.platform = nil }.frame(minHeight: 44)
+                    } else {
+                        start(bytes: output.video.estimatedFileSize, queued: output.settings) {
+                            model.export(settings: output.settings)
+                        }
+                    }
                 case .failure(let error):
                     Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -259,7 +316,7 @@ struct ExportSheet: View {
         }
     }
 
-    private func start(bytes: Int64, action: @escaping @MainActor () -> ExportJob) -> some View {
+    private func start(bytes: Int64, queued: ExportSettings? = nil, action: @escaping @MainActor () -> ExportJob) -> some View {
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         return Group {
             LabeledContent("Estimated size", value: size)
@@ -268,14 +325,30 @@ struct ExportSheet: View {
                 .accessibilityLabel("Estimated size")
                 .accessibilityValue(size)
                 .accessibilityIdentifier("Export estimate")
-            Button {
-                guard job == nil else { return }
-                job = action()
-            } label: {
-                Label("Start export", systemImage: audioOnly ? "waveform" : "film")
-                    .frame(maxWidth: .infinity, minHeight: 44)
+            HStack(spacing: 10) {
+                if let queued {
+                    Button {
+                        guard job == nil, !showQueue else { return }
+                        do {
+                            let name = platform?.title ?? queued.codec.title
+                            try model.queueExport(settings: queued, title: name, presetID: platform?.id)
+                            showQueue = true
+                        } catch { queueError = error.localizedDescription }
+                    } label: {
+                        Label("Add to queue", systemImage: "text.badge.plus")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button {
+                    guard job == nil else { return }
+                    job = action()
+                } label: {
+                    Label("Start export", systemImage: audioOnly ? "waveform" : "film")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
             .disabled(model.rootProject.isEmpty || model.isImporting)
         }
     }
