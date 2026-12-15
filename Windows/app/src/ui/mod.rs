@@ -3,6 +3,8 @@
 
 mod archive_dialog;
 mod clipboard;
+mod exchange_dialog;
+mod stills_dialog;
 mod command_palette;
 mod color;
 mod curve_editor;
@@ -11,6 +13,7 @@ mod demo_scene;
 mod dock;
 mod effects;
 mod export_dialog;
+mod history_panel;
 mod icons;
 mod inspector;
 mod keyframes;

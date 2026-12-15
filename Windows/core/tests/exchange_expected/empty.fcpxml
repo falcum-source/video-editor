@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.10">
+    <resources>
+        <format id="r1" frameDuration="1/30s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+    </resources>
+    <library>
+        <event name="Empty &quot;quoted&quot; &amp; co">
+            <project name="Empty &quot;quoted&quot; &amp; co">
+                <sequence format="r1" duration="61/30s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                    <spine>
+                        <gap name="Gap" offset="0s" start="0s" duration="61/30s">
+                            <marker start="2s" duration="1/30s" value="A &lt;b&gt; &amp; &quot;c&quot;"/>
+                        </gap>
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>

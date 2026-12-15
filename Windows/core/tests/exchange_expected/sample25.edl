@@ -1,0 +1,39 @@
+TITLE: Trip & <Friends>
+FCM: NON-DROP FRAME
+
+001  BEACH    V     C        00:00:01:05 00:00:06:15 01:00:00:00 01:00:05:10
+* FROM CLIP NAME: Beach
+* SOURCE FILE: Beach.mov
+
+002  BEACH    A     C        00:00:01:05 00:00:06:15 01:00:00:00 01:00:05:10
+* FROM CLIP NAME: Beach
+* SOURCE FILE: Beach.mov
+
+003  BL       A2    C        00:00:00:00 00:00:00:00 01:00:01:05 01:00:01:05
+003  SONG     A2    D    015 00:00:00:00 00:00:04:20 01:00:01:05 01:00:06:00
+* TO CLIP NAME: song
+* SOURCE FILE: song.m4a
+* LOC: 01:00:01:20 BLUE    Wave
+* LOC: 01:00:03:15 YELLOW  Chapter
+
+004  BEACH    V     C        00:00:06:15 00:00:06:15 01:00:05:10 01:00:05:10
+004  CITY     V     D    030 00:00:11:10 00:00:15:15 01:00:05:10 01:00:09:15
+* FROM CLIP NAME: Beach
+* TO CLIP NAME: City.mov
+* SOURCE FILE: City.mov
+
+005  BEACH    A     C        00:00:06:15 00:00:06:15 01:00:05:10 01:00:05:10
+005  CITY     A     D    030 00:00:11:10 00:00:15:15 01:00:05:10 01:00:09:15
+* FROM CLIP NAME: Beach
+* TO CLIP NAME: City.mov
+* SOURCE FILE: City.mov
+
+006  BEACH    V     C        00:00:24:00 00:00:28:20 01:00:12:00 01:00:14:10
+* FROM CLIP NAME: Beach
+* SOURCE FILE: Beach.mov
+M2   BEACH    050.0                00:00:24:00
+
+007  BEACH    A     C        00:00:24:00 00:00:28:20 01:00:12:00 01:00:14:10
+* FROM CLIP NAME: Beach
+* SOURCE FILE: Beach.mov
+M2   BEACH    050.0                00:00:24:00

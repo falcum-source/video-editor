@@ -1,0 +1,6 @@
+Transitions other than dissolves and wipes are written as dissolves (“City.mov”).
+An EDL holds only the first video track; clips on others aren't in it (“logo”, “Look”, “Hello world”).
+An EDL holds only cuts, dissolves and speed: titles, effects, volume, opacity and positions aren't in it.
+0A1.mov Beach.mov
+0B2.mov City.mov
+0C3.m4a song.m4a

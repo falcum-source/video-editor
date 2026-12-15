@@ -1,0 +1,9 @@
+Colour adjustments aren't in the file (“Beach”).
+Changes over time to size aren't in the file (“Beach”).
+Keyframe curves are written as straight lines (“City.mov”).
+Transitions other than cross dissolves are written as cross dissolves (named as before) (“City.mov”).
+Adjustment layers aren't in the file (“Look”).
+0A1.mov Beach.mov
+0B2.mov City.mov
+0D4.png logo.png
+0C3.m4a song.m4a
