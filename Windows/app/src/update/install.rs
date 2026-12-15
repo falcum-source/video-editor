@@ -81,7 +81,7 @@ pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("The zip couldn't be read ({e})."))?;
         let Some(rel) = entry.enclosed_name() else {
-            return Err(format!("The zip has an unsafe file name: {}", entry.name()));
+            return Err(format!("The zip has an unsafe file name: {}", entry.name().unwrap_or_default()));
         };
         let out = dest.join(rel);
         if entry.is_dir() {
