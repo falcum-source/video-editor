@@ -324,6 +324,7 @@ pub fn text(action: Action) -> String {
 }
 
 /// Every key of an action, as "Ctrl+Shift+Z, Ctrl+Y".
+#[cfg(test)]
 pub fn all_text(action: Action) -> String {
     current().iter().filter(|b| b.action == action).map(|b| b.keys.text()).collect::<Vec<_>>().join(", ")
 }

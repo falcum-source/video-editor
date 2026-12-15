@@ -13,6 +13,7 @@ mod keyframes;
 mod keys_window;
 mod markers;
 mod layout;
+mod look_worker;
 mod media_bin;
 mod menu;
 mod preview;

@@ -403,7 +403,7 @@ impl EditorScreen {
                         "Import videos, sounds and pictures (Ctrl+I), or drop them on the window."
                     } else {
                         match self.timeline.tool {
-                            Tool::Select => "Space plays. Drag clips to move them, their edges to trim; Alt+drag an end to ripple. Right-click for more.",
+                            Tool::Select => "Space plays, J K L shuttle. Drag clips to move them (Alt+drag copies), their edges to trim. Right-click for more.",
                             t => t.hint(),
                         }
                     };
