@@ -6,7 +6,10 @@ enum EditorPane: String, Codable, CaseIterable {
 }
 
 enum PanelDock: String, Codable, CaseIterable {
-    case left = "Left", centre = "Centre", right = "Right", bottom = "Bottom"
+    case left = "Left", innerLeft = "Inner left", centre = "Centre", innerRight = "Inner right", right = "Right"
+    case middle = "Middle row", bottom = "Bottom"
+
+    static let columns: [PanelDock] = [.left, .innerLeft, .centre, .innerRight, .right]
 }
 
 struct PanelArrangement: Codable {
@@ -66,6 +69,46 @@ struct PanelArrangement: Codable {
             groups[target, default: []].append(pane)
         }
         reveal(pane)
+    }
+
+    var columns: [PanelDock] { PanelDock.columns.filter { active($0) != nil } }
+
+    // The boundary belongs to the layout before the drag. Removing a singleton
+    // column to its left shifts that boundary back one place.
+    mutating func insertColumn(_ pane: EditorPane, at boundary: Int) -> PanelDock? {
+        let old = columns
+        guard let source = dock(of: pane), (0...old.count).contains(boundary) else { return nil }
+        var index = boundary
+        if let position = old.firstIndex(of: source), groups[source] == [pane] {
+            guard boundary != position && boundary != position + 1 else { return nil }
+            if position < boundary { index -= 1 }
+        }
+        groups[source]?.removeAll { $0 == pane }
+        let remaining = columns
+        let slots: [PanelDock]
+        switch remaining.count {
+        case 0: slots = [.centre]
+        case 1: slots = [.left, .right]
+        case 2: slots = [.left, .centre, .right]
+        case 3: slots = [.left, .innerLeft, .centre, .right]
+        default: slots = PanelDock.columns
+        }
+        let previous = self
+        for dock in old {
+            groups[dock] = nil
+            selected[dock] = nil
+        }
+        let target = slots[index]
+        groups[target] = [pane]
+        selected[target] = pane
+        for (from, to) in zip(remaining, slots.filter({ $0 != target })) {
+            groups[to] = previous.groups[from]
+            selected[to] = previous.active(from)
+            for window in previous.windows where previous.origins?[window] == from {
+                origins?[window] = to
+            }
+        }
+        return target
     }
 
     mutating func float(_ pane: EditorPane) {

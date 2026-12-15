@@ -106,8 +106,21 @@ private struct PanelGuide: View {
             let landing = context.landing(drag.pane, at: drag.point)
             let tint = floating ? Color.mint : Color.accentColor
             ZStack(alignment: .topLeading) {
+                let plans = layout.insertions(drag.pane, in: context.initial, standardWidth: context.standardWidth)
+                ForEach(plans, id: \.label) { plan in
+                    if let line = plan.divider {
+                        Rectangle().fill(Color.accentColor.opacity(0.45))
+                            .frame(width: line.width, height: line.height)
+                            .position(x: line.midX, y: line.midY)
+                    }
+                }
                 if let landing {
                     let rect = landing.frame.insetBy(dx: 2, dy: 2)
+                    if let line = landing.divider {
+                        Rectangle().fill(tint)
+                            .frame(width: line.width, height: line.height)
+                            .position(x: line.midX, y: line.midY)
+                    }
                     RoundedRectangle(cornerRadius: 6)
                         .fill(tint.opacity(0.20))
                         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(tint, lineWidth: 2) }
@@ -125,6 +138,7 @@ private struct PanelGuide: View {
                     Text(drag.pane.rawValue)
                     Text(landing?.label ?? "Move to a panel or Float")
                         .font(.caption).foregroundStyle(tint)
+                        .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
                 }
                 .frame(width: 200, height: 54)
                 .background(Color(white: 0.09), in: .rect(cornerRadius: 7))

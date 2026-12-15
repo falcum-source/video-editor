@@ -60,6 +60,49 @@ final class PanelWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testInsertEffectsBetweenColumnsAndRows() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = try openWorkspace(tab: "Effects")
+        let effects = app.buttons["Effects"]
+        let menu = app.buttons["Effects panel menu"]
+        let controls = app.buttons["Effect Controls panel menu"]
+        let sequence = app.buttons["Sequence panel menu"]
+        func dragEffects(to destination: XCUICoordinate) {
+            let start = effects.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+
+        // Aim at the gap itself, clear of the header where a drop would group tabs.
+        let edge = menu.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+        dragEffects(to: edge.withOffset(CGVector(dx: 1, dy: 100)))
+        let project = app.buttons["Project panel menu"]
+        let program = app.buttons["Program panel menu"]
+        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        XCTAssertLessThan(project.frame.maxX, effects.frame.minX)
+        XCTAssertLessThan(menu.frame.maxX, program.frame.minX)
+        XCTAssertLessThan(program.frame.maxX, controls.frame.minX)
+        XCTAssertEqual(effects.frame.midY, controls.frame.midY, accuracy: 3)
+        capture("Effects between Project and Program")
+
+        let window = app.windows.firstMatch
+        let top = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        dragEffects(to: top.withOffset(CGVector(dx: 0, dy: sequence.frame.minY - window.frame.minY - 1)))
+        XCTAssertGreaterThan(menu.frame.minY, controls.frame.maxY)
+        XCTAssertLessThan(menu.frame.maxY, sequence.frame.minY)
+        XCTAssertGreaterThan(controls.frame.minX, program.frame.maxX)
+        XCTAssertEqual(menu.frame.maxX, controls.frame.maxX, accuracy: 3)
+        capture("Effects in a separate row above Sequence")
+        menu.tap()
+        app.buttons["Restore layout"].tap()
+    }
+
+    @MainActor
     func testMoveAndResizeTwoPanelsThenGroupTheirTabs() throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = try openWorkspace(tab: "Project")

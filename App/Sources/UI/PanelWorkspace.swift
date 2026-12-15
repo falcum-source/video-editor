@@ -68,7 +68,7 @@ struct PanelWorkspace<Content: View>: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(item == pane ? .isSelected : [])
-                        .accessibilityHint("Drag onto a tab bar to group or a panel to swap.")
+                        .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
                         .modifier(PanelTabDrag(pane: item))
                     }
                 }
@@ -79,7 +79,15 @@ struct PanelWorkspace<Content: View>: View {
     }
 
     private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
-        Menu {
+        let options = layout.insertions(pane, in: arrangement)
+        return Menu {
+            if !options.isEmpty {
+                Menu("Insert") {
+                    ForEach(options, id: \.label) { plan in
+                        Button(plan.label) { arrangement = plan.result }
+                    }
+                }
+            }
             ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
                 Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
             }

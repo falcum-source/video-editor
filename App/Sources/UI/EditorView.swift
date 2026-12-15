@@ -192,6 +192,7 @@ struct EditorView: View {
             case .program:
                 VStack(spacing: 0) {
                     panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                        .modifier(PanelToolbar(scroll: true))
                         .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
