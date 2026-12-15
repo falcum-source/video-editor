@@ -51,6 +51,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .secondarySystemBackground
+        addInteraction(UIDropInteraction(delegate: self))
         scroll.delegate = self
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.bounces = false
@@ -572,6 +573,34 @@ private final class TimelineRuler: UIView {
             ])
             UIColor.secondaryLabel.setFill()
             UIRectFill(CGRect(x: x, y: 19, width: 1, height: 6))
+        }
+    }
+}
+
+extension TimelineSurface: UIDropInteractionDelegate {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [GalleryTransfer.type])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        let ready = model?.isOpen == true && model?.isImporting == false
+        return UIDropProposal(operation: ready && session.location(in: self).x >= scroll.frame.minX ? .copy : .cancel)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard let model, model.isOpen, !model.isImporting, let provider = session.items.first?.itemProvider else { return }
+        let target = scale.time(scroll.contentOffset.x + session.location(in: self).x - scroll.frame.midX)
+        provider.loadDataRepresentation(forTypeIdentifier: GalleryTransfer.type) { [weak self, weak model] data, _ in
+            Task { @MainActor in
+                guard let model, self?.model === model, model.isOpen, !model.isImporting else { return }
+                guard let data, let ids = try? JSONDecoder().decode([String].self, from: data), !ids.isEmpty else {
+                    model.message = "Couldn’t read this selection. Try dragging it again."
+                    return
+                }
+                model.player.pause()
+                model.editorSeek(target)
+                await model.importFromGallery(ids)
+            }
         }
     }
 }
