@@ -58,7 +58,7 @@ final class ArchiveInbox: ObservableObject {
                     result = try await session.importCloudArchive(item, progress: update)
                 }
                 var lines = ["Added “\(result.name)” to Projects."] + result.notes
-                if !result.unlinked.isEmpty { lines.append("Choose the project’s ••• menu → Relink media.") }
+                if !result.unlinked.isEmpty { lines.append("Open the project menu and choose Relink media.") }
                 notices.append(lines.joined(separator: " "))
             } catch {
                 notices.append("Couldn’t open archive. " + error.localizedDescription)
@@ -74,14 +74,25 @@ struct ArchiveStatus: View {
     @ObservedObject var inbox: ArchiveInbox
 
     var body: some View {
-        if let message = inbox.notices.first {
-            HStack(spacing: 8) {
-                ScrollView {
-                    Text(message).frame(maxWidth: .infinity, alignment: .leading)
+        if let percent = inbox.percent {
+            HStack {
+                Text("Opening archive").font(.footnote.weight(.medium))
+                if percent == 0 { ProgressView() }
+                else {
+                    ProgressView(value: Double(percent), total: 100)
+                        .accessibilityLabel("Archive progress")
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 88)
-                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, 12)
+            .background(.regularMaterial)
+        } else if let message = inbox.notices.first {
+            HStack(spacing: 8) {
+                ViewThatFits(in: .vertical) {
+                    Text(message).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { Text(message).frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: 88, alignment: .leading)
                 Button { inbox.dismissNotice() } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
@@ -90,15 +101,6 @@ struct ArchiveStatus: View {
             .font(.footnote)
             .padding(.leading, 14)
             .background(Color(red: 0.13, green: 0.16, blue: 0.21))
-        } else if let percent = inbox.percent {
-            HStack {
-                Text("Opening archive").font(.footnote.weight(.medium))
-                if percent == 0 { ProgressView() }
-                else { ProgressView(value: Double(percent), total: 100).accessibilityLabel("Archive progress") }
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.horizontal, 12)
-            .background(.regularMaterial)
         }
     }
 }
