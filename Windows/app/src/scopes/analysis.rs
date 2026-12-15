@@ -68,12 +68,9 @@ pub mod lab {
     }
 }
 
-/// The colour of a picture in Lab: each channel's mean and standard deviation (LabStats).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LabStats {
-    pub mean: [f64; 3],
-    pub deviation: [f64; 3],
-}
+/// The colour of a picture in Lab: each channel's mean and standard deviation (the core's `LabStats`, which
+/// "Match to" keeps in the clip's colour).
+pub use editor_core::color::LabStats;
 
 /// The Lab mean and standard deviation of a frame (for "Match to").
 pub fn lab_stats(pixels: &FramePixels) -> LabStats {
