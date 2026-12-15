@@ -4,6 +4,8 @@
 
 #[path = "windows/capture.rs"]
 mod capture;
+#[path = "windows/card.rs"]
+mod card;
 #[path = "windows/com.rs"]
 mod com;
 #[path = "windows/frames.rs"]

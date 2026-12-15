@@ -26,6 +26,9 @@ pub trait VideoSource {
     fn advance(&mut self, source_time: Time);
     /// The current frame, upright. None before anything could be decoded.
     fn picture(&self) -> Option<&Picture>;
+    /// The current frame when it stays on the graphics card (zero-copy decoding): drawn by the GPU renderer in
+    /// preference to `picture`, which may then be None.
+    fn card(&self) -> Option<&crate::media::CardFrame> { None }
 }
 
 /// Opens what the export reads.
@@ -330,6 +333,7 @@ impl<'a> Drawer<'a> {
         match self.visuals.get_mut(&clip.id)? {
             Visual::Video(v) => {
                 v.advance(clip.source_time(t));
+                if let Some(c) = v.card() { return Some((GpuPicture::Video(clip.id), (c.texture.width(), c.texture.height()))); }
                 let p = v.picture()?;
                 Some((GpuPicture::Video(clip.id), (p.width, p.height)))
             }
@@ -360,8 +364,12 @@ impl<'a> Drawer<'a> {
             let source = match &p.picture {
                 GpuPicture::Video(id) => match self.visuals.get(id) {
                     Some(Visual::Video(v)) => {
-                        let pic = v.picture()?;
-                        LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                        if let Some(c) = v.card() {
+                            LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
+                        } else {
+                            let pic = v.picture()?;
+                            LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                        }
                     }
                     _ => return None,
                 },
@@ -444,6 +452,8 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
             shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
+    // 10 bits need the float picture, which only the processor's path keeps.
+    if deep { gpu = None; }
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);

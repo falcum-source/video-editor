@@ -95,7 +95,7 @@ impl Drop for Variant {
 /// is made for use from many threads (each decoder locks the device while it uses it).
 struct Gpu {
     manager: IMFDXGIDeviceManager,
-    _device: ID3D11Device,
+    device: ID3D11Device,
 }
 
 // SAFETY: the device is switched to multithread protection and the DXGI device manager is free-threaded; both are
@@ -134,11 +134,17 @@ pub fn gpu_manager() -> Option<IMFDXGIDeviceManager> {
             MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
             let manager = manager?;
             manager.ResetDevice(&device, token).ok()?;
-            Some(Gpu { manager, _device: device })
+            Some(Gpu { manager, device })
         }
     })
     .as_ref()
     .map(|g| g.manager.clone())
+}
+
+/// The decoders' Direct3D 11 device (for sharing their pictures with the app's graphics device, card.rs).
+pub fn gpu_device() -> Option<ID3D11Device> {
+    gpu_manager()?;
+    GPU.get().and_then(|g| g.as_ref()).map(|g| g.device.clone())
 }
 
 /// Opens a file with Media Foundation's source reader. `video` asks for colour conversion and scaling to be done
