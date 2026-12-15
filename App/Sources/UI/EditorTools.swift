@@ -13,6 +13,7 @@ struct EditorTools: View {
     @State private var showFiles = false
     @State private var showExport = false
     @State private var showTitle = false
+    @State private var showTemplates = false
 
     var body: some View {
         GeometryReader { area in
@@ -31,6 +32,10 @@ struct EditorTools: View {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
                 Button("Files", systemImage: "folder") { showFiles = true }
+                Button("Graphic templates", systemImage: "rectangle.3.group") {
+                    model.player.pause()
+                    showTemplates = true
+                }
                 Divider()
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                                select: model.setDefaultFit)
@@ -39,6 +44,9 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
+            .sheet(isPresented: $showTemplates) {
+                GraphicTemplateBrowser(model: model)
+            }
 
             Button {
                 model.player.pause()
