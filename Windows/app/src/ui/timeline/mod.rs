@@ -740,6 +740,22 @@ impl Timeline {
                 [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
         }
+        if response.dnd_hover_payload::<super::effect_presets::PresetDrag>().is_some() && areas.lanes.contains(pos) {
+            if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                    ui.painter().with_clip_rect(areas.lanes).rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::effect_presets::PresetDrag>() {
+            if areas.lanes.contains(pos) {
+                if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                    multi_select::select_only(editor, id);
+                    super::effect_presets::apply_drag(editor, id, &drag);
+                }
+            }
+        }
         if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
             if areas.lanes.contains(pos) {
                 let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);

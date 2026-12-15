@@ -306,6 +306,7 @@ fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool)
         return;
     }
     let count = list.len();
+    ui.horizontal(|ui| { super::effect_presets::save_button(ui, clip); });
     for (index, effect) in list.into_iter().enumerate() {
         match effect {
             Some(effect) if effect.info().is_some() => effect_card(ui, editor, clip, index, count, &effect, locked),
