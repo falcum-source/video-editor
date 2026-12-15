@@ -7,6 +7,48 @@ final class TimelineClip: UIControl {
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
     private var title = ""
+    private let slopes = CAShapeLayer()
+    private let transitions = CAShapeLayer()
+    private(set) var cutTime = Time.zero
+
+    func showTransitions(_ windows: [TimeRange], scale: TimelineScale, left: CGFloat) {
+        if transitions.superlayer == nil {
+            transitions.fillColor = UIColor.systemOrange.withAlphaComponent(0.38).cgColor
+            transitions.strokeColor = UIColor.systemOrange.cgColor
+            transitions.lineWidth = 1.5
+            layer.addSublayer(transitions)
+        }
+        let path = UIBezierPath()
+        for window in windows {
+            let frame = CGRect(x: scale.x(window.start) - left, y: 1,
+                               width: max(1, scale.x(window.duration)), height: bounds.height - 2)
+            path.append(UIBezierPath(rect: frame))
+            path.move(to: CGPoint(x: frame.minX, y: frame.maxY))
+            path.addLine(to: CGPoint(x: frame.maxX, y: frame.minY))
+        }
+        transitions.path = path.cgPath
+    }
+
+    // The visible view can be just a slice of a long clip. Keep the slopes in source timeline coordinates.
+    func showFades(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+        if slopes.superlayer == nil {
+            slopes.fillColor = UIColor.black.withAlphaComponent(0.42).cgColor
+            slopes.strokeColor = UIColor.white.cgColor
+            slopes.lineWidth = 1.5
+            layer.addSublayer(slopes)
+        }
+        let path = UIBezierPath()
+        func slope(from edge: Time, to tip: Time) {
+            let x = scale.x(edge) - left
+            path.move(to: CGPoint(x: x, y: 1))
+            path.addLine(to: CGPoint(x: x, y: bounds.height - 1))
+            path.addLine(to: CGPoint(x: scale.x(tip) - left, y: 1))
+        }
+        if clip.fadeIn > .zero { slope(from: clip.start, to: clip.start + clip.fadeIn) }
+        if clip.fadeOut > .zero { slope(from: clip.end, to: clip.end - clip.fadeOut) }
+        slopes.path = path.cgPath
+    }
+
     private var audioOnly = false
     private var hasSound = false
 
@@ -26,6 +68,7 @@ final class TimelineClip: UIControl {
         let token = request
         images.removeAll()
         peaks = nil
+        cutTime = clip.start
         title = item.name
         audioOnly = track.kind == .audio
         hasSound = item.hasAudio
