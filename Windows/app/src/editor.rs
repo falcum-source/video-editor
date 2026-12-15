@@ -29,6 +29,8 @@ pub struct Message {
 struct ImportResult {
     items: Vec<MediaItem>,
     failures: Vec<String>,
+    /// Where to put them: a track and a time (None: where `add_media` puts media, at the playhead).
+    place: Option<(Option<Id>, Time)>,
 }
 
 pub struct Editor {
@@ -53,7 +55,7 @@ pub struct Editor {
     importing: usize,
     /// Media that finished importing during a drag: placed when the drag ends, as a drag takes every change into
     /// its own undo step.
-    waiting_media: Vec<Vec<MediaItem>>,
+    waiting_media: Vec<(Vec<MediaItem>, Option<(Option<Id>, Time)>)>,
     /// The project as it was when the drag going on began.
     drag_origin: Option<Project>,
     waker: Waker,
@@ -190,7 +192,7 @@ impl Editor {
         self.drag_origin = None;
         self.history.end_drag(name);
         self.changed();
-        for items in std::mem::take(&mut self.waiting_media) { self.add_media(items); }
+        for (items, place) in std::mem::take(&mut self.waiting_media) { self.add_media(items, place); }
     }
 
     pub fn cancel_drag(&mut self) {
@@ -374,7 +376,11 @@ impl Editor {
 
     /// Copies the files into the project's media folder and reads them, in the background; then they go into the
     /// project and onto the timeline at the playhead as one "Add media" step.
-    pub fn import(&mut self, files: Vec<PathBuf>) {
+    pub fn import(&mut self, files: Vec<PathBuf>) { self.import_at(files, None); }
+
+    /// As `import`, putting the media at a time (on a track when it fits there) instead of at the playhead: for
+    /// files dragged onto the timeline from the Library.
+    pub fn import_at(&mut self, files: Vec<PathBuf>, place: Option<(Option<Id>, Time)>) {
         let files: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
         if files.is_empty() { return; }
         self.importing += files.len();
@@ -382,7 +388,7 @@ impl Editor {
         let tx = self.imports_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let mut result = ImportResult { items: vec![], failures: vec![] };
+            let mut result = ImportResult { items: vec![], failures: vec![], place };
             for file in files {
                 match import_one(&file, &media) {
                     Ok(item) => result.items.push(item),
@@ -394,15 +400,19 @@ impl Editor {
         });
     }
 
-    fn add_media(&mut self, items: Vec<MediaItem>) {
+    fn add_media(&mut self, items: Vec<MediaItem>, place: Option<(Option<Id>, Time)>) {
         if items.is_empty() { return; }
-        if self.history.is_dragging() { self.waiting_media.push(items); return; }
-        let playhead = self.playhead;
+        if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
+        let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
-            left_out = p.place_all(&items, playhead);
+            let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
+            left_out = match wanted {
+                Some(track) => match p.insert(items[0].id, track, playhead, PlaceMode::NearestFree, true) { Ok(_) => vec![], Err(_) => vec![items[0].id] },
+                None => p.place_all(&items, playhead),
+            };
             let new: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).filter(|id| !before.contains(id)).collect();
             fit_stills(p, &new);
             Ok(())
@@ -466,7 +476,7 @@ impl Editor {
                 let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
                 self.show_message(text);
             }
-            self.add_media(result.items);
+            self.add_media(result.items, result.place);
         }
         if let Some(e) = self.saver.take_error() { self.show_message(e); }
 

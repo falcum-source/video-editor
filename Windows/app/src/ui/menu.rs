@@ -109,7 +109,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             // The panels, as Premiere lists them; ticked when they show in front.
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
-                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
+                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
         });
         ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });

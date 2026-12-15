@@ -32,6 +32,7 @@ pub enum Panel {
     Proxies,
     Transcript,
     Templates,
+    Library,
 }
 
 impl Panel {
@@ -51,6 +52,7 @@ impl Panel {
             Panel::Proxies => "Proxies",
             Panel::Transcript => "Transcript",
             Panel::Templates => "Templates",
+            Panel::Library => "Library",
         }
     }
 }
@@ -76,7 +78,7 @@ impl BuiltIn {
             // Controls and its neighbours at the right, the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers, Templates]);
+                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers, Templates, Library]);
                 let [program, _] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies, Transcript]);
                 // As Premiere: the Source monitor left of the Program monitor.
                 s.split_left(program, 0.5, vec![Source]);
@@ -339,7 +341,7 @@ mod tests {
             assert_eq!(tabs.len(), unique.len(), "a panel shows twice in {}", b.name());
         }
         let editing = BuiltIn::Editing.layout();
-        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::Source, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies, Panel::Transcript, Panel::Templates] {
+        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::Source, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies, Panel::Transcript, Panel::Templates, Panel::Library] {
             assert!(editing.find_tab(&p).is_some(), "{p:?}");
         }
         assert!(BuiltIn::Color.layout().find_tab(&Panel::Scopes).is_some());

@@ -54,6 +54,8 @@ pub struct Prefs {
     pub snap: bool,
     /// Looks for a new build once a day by itself.
     pub check_updates: bool,
+    /// The Library panel's folder of music and sound effects; None: `Documents\Destinova Studio\Library`.
+    pub library_folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
@@ -61,7 +63,7 @@ impl Default for Prefs {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
-            still_seconds: 5.0, snap: true, check_updates: true,
+            still_seconds: 5.0, snap: true, check_updates: true, library_folder: None,
         }
     }
 }
@@ -83,6 +85,7 @@ impl Prefs {
         self.transition_seconds = fit(self.transition_seconds, Self::TRANSITION_SECONDS, d.transition_seconds);
         self.still_seconds = fit(self.still_seconds, Self::STILL_SECONDS, d.still_seconds);
         if self.cache_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.cache_folder = None; }
+        if self.library_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.library_folder = None; }
         self
     }
 
@@ -151,6 +154,13 @@ pub fn renderer_is_processor() -> bool {
 }
 
 /// The render cache's folder.
+/// The Library panel's folder: the chosen one, else `Documents\Destinova Studio\Library`.
+pub fn library_folder() -> PathBuf { library_folder_of(&get()) }
+
+pub fn library_folder_of(p: &Prefs) -> PathBuf {
+    p.library_folder.clone().unwrap_or_else(|| dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Destinova Studio").join("Library"))
+}
+
 pub fn cache_folder() -> PathBuf { get().cache_folder.unwrap_or_else(crate::render_cache::CacheStore::default_folder) }
 
 /// The render cache's size limit in bytes.
