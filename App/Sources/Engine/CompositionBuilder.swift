@@ -11,8 +11,11 @@ struct BuiltTimeline {
 
 enum CompositionBuilder {
     /// Turns a project into a composition. Fast (no file is read: the media is already open in the library), so it
-    /// runs after every edit.
-    static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?) -> BuiltTimeline? {
+    /// runs after every edit. `media`: which file to read for each item (`MediaResolver`); nil, the originals, as
+    /// export always reads.
+    static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
+                      media resolver: MediaResolver? = nil) -> BuiltTimeline? {
+        let resolver = resolver ?? .originals(library)
         let duration = project.duration
         guard duration > .zero else { return nil }
         let composition = AVMutableComposition()
@@ -41,7 +44,7 @@ enum CompositionBuilder {
                 let into = incoming[clip.id], outOf = outgoing[clip.id]
                 if into != nil { lane ^= 1 }
                 guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
-                      let media = library.entry(item.id) else { continue }
+                      let media = resolver.entry(item.id) else { continue }
                 // How far the clip plays past its edges for its transitions.
                 let before = into.map { clip.start - $0.window.start } ?? .zero
                 let after = outOf.map { $0.window.end - clip.end } ?? .zero
@@ -123,7 +126,7 @@ enum CompositionBuilder {
                     guard let title = clip.title else { return nil }
                     source = .title(title)
                 case .video:
-                    guard let id = laneOf[clip.id], let media = library.entry(item.id) else { return nil }
+                    guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
                     source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
                 case .audio: return nil
                 }
