@@ -15,6 +15,7 @@ mod export;
 mod import_project;
 mod media;
 mod render;
+mod render_cache;
 mod scopes;
 mod self_test;
 mod store;
