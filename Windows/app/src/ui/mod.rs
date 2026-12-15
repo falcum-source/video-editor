@@ -22,7 +22,7 @@ mod titles;
 mod widgets;
 
 use crate::editor::{Editor, Waker};
-use crate::media::{AudioPlayer, FrameServer, Waveforms};
+use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
 use crate::store::{self, Store};
 use crate::Args;
 use editor_screen::EditorScreen;

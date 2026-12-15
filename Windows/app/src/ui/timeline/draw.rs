@@ -5,7 +5,7 @@ use super::geometry::{self, Row, View};
 use super::thumbs::Thumbs;
 use super::Areas;
 use crate::editor::Editor;
-use crate::media::{FrameServer, Waveforms};
+use crate::media::{waveform::Waveforms, FrameServer};
 use crate::ui::{icons, theme, widgets};
 use editor_core::{Clip, MarkerColor, MediaKind, Project, Time, TimeRange, Track, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind};

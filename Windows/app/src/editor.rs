@@ -87,6 +87,10 @@ impl Editor {
     pub fn can_undo(&self) -> bool { self.history.can_undo() }
     pub fn can_redo(&self) -> bool { self.history.can_redo() }
     pub fn levels(&self) -> (f32, f32) { if self.playing { self.audio.levels() } else { (0.0, 0.0) } }
+    /// The sound meters (dBFS per channel, loudness, each track): silent while stopped.
+    pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
+    /// Where the project's media files are kept (a voice-over is recorded straight into it).
+    pub fn media_folder(&self) -> PathBuf { store::media_folder(&self.folder) }
     pub fn selected_clip(&self) -> Option<&editor_core::Clip> { self.selection.and_then(|id| self.project().clip(id)) }
     pub fn media_path(&self, item: &MediaItem) -> PathBuf { store::media_folder(&self.folder).join(&item.file_name) }
 
@@ -253,6 +257,21 @@ impl Editor {
             self.selection = made;
         } else {
             self.show_message("Couldn't add a title here.");
+        }
+    }
+
+    /// A finished voice-over onto the timeline where recording began, as the iPad's: a new sound item named
+    /// "Voice-over N", on the first unlocked audio track that is free there (a new one when none is), one undo
+    /// step. If it can't be placed its file is deleted. Gives whether it was placed.
+    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
+        let placed = self.history.perform("Record voice-over", |p| place_voice_over(p, recording, start));
+        match placed {
+            Ok(_) => { self.changed(); true }
+            Err(_) => {
+                let _ = std::fs::remove_file(&recording.path);
+                self.show_message("Couldn't put the voice-over on the timeline.");
+                false
+            }
         }
     }
 
@@ -1089,6 +1108,26 @@ pub mod looks {
             "outDuration": get("outDuration").unwrap_or(json!(Time::seconds(OUT_DURATION))),
         })
     }
+}
+
+/// The voice-over's media item and clip, in one change of the project (see `Editor::place_voice_over`). Gives the clip.
+fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time) -> Result<Id, EditError> {
+    let prefix = "Voice-over ";
+    let highest = project.media.iter().filter_map(|m| m.name.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
+    let item = MediaItem {
+        id: recording.id, name: format!("{prefix}{}", highest + 1), kind: MediaKind::Audio, file_name: recording.file_name.clone(),
+        duration: recording.duration, width: 0, height: 0, frame_rate: None, has_audio: true, extra: Default::default(),
+    };
+    project.media.push(item);
+    let rate = project.settings.frame_rate;
+    let start = start.max(Time::ZERO);
+    let range = editor_core::TimeRange::new(start, rate.frame().max(rate.floor(recording.duration)));
+    let free = project.tracks.iter()
+        .find(|t| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range)))
+        .map(|t| t.id);
+    let track = match free { Some(t) => t, None => project.add_track(TrackKind::Audio) };
+    // The track is free there, so nothing is cut: it lands exactly where it was recorded.
+    Ok(project.insert(recording.id, track, start, PlaceMode::Overwrite, false)?.id)
 }
 
 fn locked_message(kind: MediaKind) -> String {

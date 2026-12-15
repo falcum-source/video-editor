@@ -16,7 +16,7 @@ use super::shortcuts::{self, Action};
 use super::timeline::{Timeline, Tool};
 use super::{effects, icons, theme, widgets, Go};
 use crate::editor::{Editor, Waker};
-use crate::media::{AudioPlayer, FrameServer, Waveforms};
+use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
 use crossbeam_channel::Receiver;
 use editor_core::{EditDirection, Project, Time, TrackKind, Transition, TransitionKind};
 use egui::{Margin, RichText};

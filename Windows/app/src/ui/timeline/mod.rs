@@ -184,7 +184,7 @@ impl Timeline {
         areas.lanes.contains(pos).then(|| project.settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO))
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, waveforms: &crate::media::Waveforms) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, waveforms: &crate::media::waveform::Waveforms) {
         let whole = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(whole, Sense::click_and_drag());
         let areas = Areas::of(whole);
