@@ -136,6 +136,7 @@ struct EditorView: View {
                 }
             }
         }
+        .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
         .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showRenderSettings) { RenderSettings(model: model) }
         .overlay(alignment: .topTrailing) {
