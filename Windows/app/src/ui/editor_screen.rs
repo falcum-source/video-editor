@@ -466,6 +466,7 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(program.painter(), frame, self.shuttle);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -477,10 +478,12 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(program.painter(), frame, self.shuttle);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            shuttle_badge(child.painter(), frame, self.shuttle);
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -1191,4 +1194,16 @@ impl egui_dock::TabViewer for Viewer<'_> {
 /// The name of the file open in the Source monitor.
 fn s_name(s: &EditorScreen) -> Option<String> {
     s.source.media().and_then(|m| s.editor.project().media_item(m)).map(|m| m.name.clone())
+}
+
+/// While J or L shuttles: its direction and speed in the Program monitor's top right corner ("◀◀ 4×"), as
+/// Premiere shows it.
+fn shuttle_badge(painter: &egui::Painter, frame: egui::Rect, shuttle: f64) {
+    if shuttle == 0.0 || !frame.is_positive() { return; }
+    let text = format!("{} {:.0}×", if shuttle < 0.0 { "◀◀" } else { "▶▶" }, shuttle.abs());
+    let galley = painter.layout_no_wrap(text, theme::bold(14.0), egui::Color32::WHITE);
+    let size = galley.size() + egui::vec2(16.0, 8.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(frame.right() - size.x - 10.0, frame.top() + 10.0), size);
+    painter.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(170));
+    painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, egui::Color32::WHITE);
 }

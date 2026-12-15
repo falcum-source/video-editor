@@ -551,6 +551,8 @@ impl Timeline {
                     }
                     return;
                 }
+                // How far it moved, by the pointer (as Premiere's "+00:00:01:02").
+                self.readout = Some(format!("Move {}", signed_timecode(rate, rate.snap(start) - *from)));
                 if !group.is_empty() {
                     let ids = group.clone();
                     let delta = start - *from;
@@ -576,7 +578,8 @@ impl Timeline {
                 };
                 if let Some(c) = editor.project().clip(clip) {
                     let edge = if *part == Part::Start { c.start } else { c.end() };
-                    self.readout = Some(self.edge_readout(rate, edge));
+                    let tool = if ripple { "Ripple " } else { "" };
+                    self.readout = Some(format!("{tool}{}", self.edge_readout(rate, edge)));
                 }
             }
             Drag::Roll { left, points } => {
@@ -585,7 +588,7 @@ impl Timeline {
                 let t = rate.snap(s.unwrap_or(at).max(Time::ZERO));
                 let left = *left;
                 let _ = editor.drag_update(|p| p.roll(left, t).map(|_| ()));
-                if let Some(c) = editor.project().clip(left) { self.readout = Some(self.edge_readout(rate, c.end())); }
+                if let Some(c) = editor.project().clip(left) { self.readout = Some(format!("Roll {}", self.edge_readout(rate, c.end()))); }
             }
             Drag::Slip { clip, origin } => {
                 // The media is dragged under the clip: right shows earlier frames, as in Premiere.
@@ -598,6 +601,7 @@ impl Timeline {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
+                self.readout = Some(format!("Slide {}", signed_timecode(rate, offset)));
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -606,6 +610,7 @@ impl Timeline {
                 let fade = if out { c.end() - t } else { t - c.start };
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
+                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, rate.timecode(fade)));
             }
             Drag::Key { clip, property, at, easing } => {
                 if let Some(rect) = self.clip_rect(editor.project(), rows, areas, *clip) {
