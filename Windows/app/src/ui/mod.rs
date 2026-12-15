@@ -12,6 +12,7 @@ mod keyframes;
 mod markers;
 mod layout;
 mod media_bin;
+mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
 mod projects;
