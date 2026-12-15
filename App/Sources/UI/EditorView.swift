@@ -7,6 +7,7 @@ struct EditorView: View {
     @Environment(\.scenePhase) private var phase
 
     @State private var showVoiceOver = false
+    @State private var showProjectSettings = false
 
     private enum Tab: String {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
@@ -115,13 +116,15 @@ struct EditorView: View {
             if playing { compactBrowser = false }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showProjectSettings) {
+            ProjectSettingsSheet(model: model)
+        }
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
         }
         .environment(\.editingMask, $activeMask)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
-        .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
             if value == .background {
                 showVoiceOver = false
@@ -312,6 +315,11 @@ struct EditorView: View {
         Menu {
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(cannotLeaveProject)
+            Button("Project settings", systemImage: "slider.horizontal.3") {
+                model.player.pause()
+                showProjectSettings = true
+            }
+            .disabled(cannotLeaveProject)
             Divider()
             Toggle("Show both effects panels", isOn: Binding(
                 get: { splitEffects },
