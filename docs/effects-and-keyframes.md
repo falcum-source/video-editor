@@ -1262,6 +1262,12 @@ model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Doubl
   Rec. 709, every frame at its original time (same frame rate, variable or not, same start), ending where the
   original's picture ends. It holds no sound: the preview plays the original's sound track with it, so the sound
   is the very same.
+- HDR files (HLG or PQ, `VideoTraits.transfer` / `isHDR`) get an HDR proxy instead: HEVC Main10, tagged with the
+  file's own transfer function, primaries and matrix, holding the same HLG / PQ values only scaled (no colour
+  conversion), so in an HDR project (or with tone mapping) a proxied HDR clip looks as the original does. Named
+  apart (`ProxyCacheKey.fileName(hdr: true)`, `…-v1-hdr-1280.mov`): 8-bit proxies made of HDR files before are
+  made anew and removed once the new one is done. Where HEVC can't be written the HDR proxy fails and the preview
+  plays the original.
 - One proxy is made at a time, in the background; progress per item in `proxyStatuses`. Removing a media item
   from the project (or changing its file) cancels its proxy.
 - Cache: `Library/Caches/Proxies/` for the whole app, never in the project's folder, so `ProjectStore.duplicate`
