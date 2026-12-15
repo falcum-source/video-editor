@@ -98,8 +98,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard gesture == nil, fading == nil else { return }
         let changed = self.model !== model
         if changed {
-            self.model = model
             renderStrip.observe(model)
+            self.model = model
             subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.followPlayer()
             }
