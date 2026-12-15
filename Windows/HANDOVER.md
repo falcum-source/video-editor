@@ -14,28 +14,32 @@ EditorService` first). `windows-e2e.yml` runs a real-media self-test on Windows 
 The lead's working branch is `claude/focused-hypatia-2pwj6m`; it is merged into main when it builds and its tests pass.
 
 ## Branches still being worked on (each a separate session; merge into the lead branch when finished)
-| Branch | Job |
+Already merged into the lead branch: the Program monitor drawing every layer (`ui/program.rs`), the export dialog
+(codecs, 10-bit, ranges, `export_smoke`), the mixer, multicam split view and compound clips, and the captions,
+proxies, stabilise and tracking panels (`ui/analysis_panels.rs`). A branch below may have newer commits.
+
+| Branch | Job now |
 |---|---|
-| `claude/win-gpu-render` | the picture renderer on the GPU (wgpu), same pixels as `src/render/` |
-| `claude/win-gpu-decode` | the Program monitor drawing every layer like the export (blend modes, titles, transitions) |
-| `claude/win-hw-export` | the export dialog's new options (codecs, AV1, 10-bit, sound-only, loudness) |
-| `claude/win-mixer-nesting-ui` | mixer tab, multicam viewer, compound clips put into the menus and panels |
-| `claude/win-analysis-ui` | captions, proxies, stabilise, tracking panels put into the menus and panels |
-| `claude/win-curves` | keyframe curve editor (Bézier handles) and value graph; one easing function everywhere |
-| `claude/win-looks-core` | effects/keyframes/titles/masks/colour rules moved into `Windows/core`, compared with Swift |
-| `claude/win-core-edits` | Swift's new rules: clipboard, multi-select, groups, bins, transcripts, graphics |
-| `claude/win-core-analysis` | Swift's new algorithms: beat/scene/silence detection, audio sync, HDR, archives, subtitles |
+| `claude/win-gpu-render` | the picture renderer on the GPU (wgpu); hook it in at `program::render()` (`// GPU RENDERER GOES HERE`) |
+| `claude/win-gpu-decode` | timeline speed with 500 clips (a 500-clip demo flag) |
+| `claude/win-hw-export` | render cache in `app/src/render_cache/` (plan, store, background renderer) |
+| `claude/win-mixer-nesting-ui` | app icon (`.ico` built in), then an Inno Setup per-user installer in the workflow |
+| `claude/win-analysis-ui` | multi-select: `selection` stays the primary clip, plus `extra_selection: Vec<Id>` on Editor |
+| `claude/win-curves` | keyframe curve editor, then keyframe lines drawn on the clips in the timeline |
+| `claude/win-looks-core` | changing a project's frame rate/size with clips in it; re-linking clips |
+| `claude/win-core-edits` | Swift's new rules in Rust: clipboard, groups, bins, transcripts, graphics |
+| `claude/win-core-analysis` | paused: HDR on Windows |
+| `claude/win-e2e` | real-media self-test on Windows for every new feature, and fixing what it finds |
 
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
-## Next jobs (backlog)
-1. Windows installer (Inno Setup or WiX) with a Start-menu shortcut and an app icon (`Windows/app/assets/icon.ico`).
-2. Render cache ("render in to out"), following `Core/Sources/EditorCore/RenderCachePlan.swift`.
-3. Timeline speed with 500 clips and 12 tracks: draw only visible clips, under 4 ms a frame.
-4. Screens for multi-select, bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
-5. HDR on Windows; project archives and versions screen.
-6. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
-   the updater's swap, and that a hardware encoder doesn't put B-frames back (picture 67 ms behind sound).
+## Next jobs (backlog), after the ones above
+1. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
+2. "Recent projects" on the start screen, with thumbnails, pinning and "Open containing folder".
+3. The GPU picture straight from the decoder (NV12 texture shared with wgpu), as `ui/program.rs` notes.
+4. HDR on Windows; project archives and versions screen.
+5. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
+   the updater's swap, 10-bit HEVC export, and that a hardware encoder doesn't put B-frames back.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).
