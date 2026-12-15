@@ -6,6 +6,8 @@
 - Before pushing a change to `Core/` or `Windows/`, also run `cd Windows && cargo test` with the Swift helper built
   (`cd Core && swift build --product EditorService`), so the Rust rules are compared with the Swift ones; after the
   push, read the `Windows` workflow's result.
+- Never cancel a build that has started (the owner asked for this, Dec 15, 2026): the workflows keep
+  `cancel-in-progress: false`, and a second run isn't started on the same branch while one is going.
 - The app can't be compiled in a cloud session: the `App` workflow builds it on a GitHub Mac and runs it in the
   simulator. Read its result after each push that touches `App/`.
 - **At the start of every piece of work** (the owner asked for this, Dec 15, 2026): list all open pull requests,

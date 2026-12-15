@@ -1,0 +1,970 @@
+//! How the preview's pictures get decoded: which decoding thread serves a request, when to seek and when to decode
+//! on, how far to read ahead while playing, which requests are stale, and the numbers for the playback readout.
+//!
+//! The decoder itself sits behind `Decode` / `Open`, so this is built and tested on every machine with a pretend
+//! decoder; on Windows, frames.rs plugs in Media Foundation.
+//!
+//! Each file can have a few decoding threads ("lanes"), each with its own decoder at its own place in the file:
+//! the one following the playhead, and one getting the next clip ready before the playhead reaches it (often the same
+//! file, cut up). A request goes to the lane that reaches it by decoding on; otherwise to a lane that isn't busy
+//! playing.
+
+use crate::media::maths::{self, FrameCache};
+use crate::media::{Frame, MediaStats};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use editor_core::Time;
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them.
+pub const CACHE_BYTES: usize = 300 << 20;
+/// At most this many decoding threads (over all files) at once; the least recently used is closed first.
+const MAX_OPEN: usize = 12;
+/// At most this many decoding threads for one file.
+const LANES: usize = 3;
+/// A thread not asked anything for this long is closed.
+const IDLE: Duration = Duration::from_secs(20);
+/// While playing, pictures are decoded this far ahead of the one being shown…
+const AHEAD: Time = Time(Time::PER_SECOND * 3 / 4);
+/// …using at most this much memory.
+const AHEAD_BYTES: usize = 128 << 20;
+/// Asked times this far past where the decoder is are reached by decoding on rather than seeking (seeking lands on
+/// a key frame and decodes on from there anyway).
+const SCRUB_REACH: Time = Time(Time::PER_SECOND * 3 / 2);
+const PLAY_REACH: Time = Time(Time::PER_SECOND * 3);
+/// A lane still counts as near a time this far before its last request (the picture there is usually cached).
+const NEAR_BEHIND: Time = Time(Time::PER_SECOND / 10);
+/// A lane asked for a playing picture this recently is following the playhead and isn't given other work.
+const BUSY: Duration = Duration::from_millis(150);
+/// After a file fails to decode, wait this long before trying it again.
+pub const RETRY: Duration = Duration::from_secs(5);
+/// When scrubbing lands far after a key frame, the picture this many frames in is shown meanwhile.
+const STAND_IN_AFTER: u32 = 12;
+
+/// What the screen asked of a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Request {
+    pub t: Time,
+    pub playing: bool,
+    pub max_width: u32,
+    /// Getting a clip ready before the playhead reaches it: never takes a lane from playback.
+    pub prefetch: bool,
+}
+
+/// A decoded picture not yet copied out of the decoder (most aren't: skipping them is what makes seeking quick).
+pub trait Sample {
+    fn time(&self) -> Time;
+    fn duration(&self) -> Time;
+    /// True when this is the picture showing at `t`, or a later one.
+    fn covers(&self, t: Time) -> bool { t < self.time() + self.duration() }
+}
+
+/// One open video file.
+pub trait Decode {
+    type Sample: Sample;
+    fn max_width(&self) -> u32;
+    fn frame_len(&self) -> Time;
+    /// Bytes of one picture as handed out.
+    fn frame_bytes(&self) -> usize;
+    /// Where the next sample starts (about).
+    fn position(&self) -> Option<Time>;
+    /// To the key frame at or before `t`.
+    fn seek(&mut self, t: Time) -> Result<(), ()>;
+    /// The next picture, None at the end of the file.
+    fn read(&mut self) -> Result<Option<Self::Sample>, ()>;
+    fn picture(&self, s: &Self::Sample) -> Result<Frame, ()>;
+    /// Decoding on the graphics chip.
+    fn hardware(&self) -> bool;
+}
+
+/// Opens files; shared by every decoding thread.
+pub trait Open: Send + Sync + 'static {
+    type Decoder: Decode;
+    /// Run first on each new decoding thread.
+    fn thread_start(&self) {}
+    /// With `gpu`, decoding runs on the graphics chip, or the call fails.
+    fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<Self::Decoder>;
+    fn picture(&self, path: &Path, max_width: u32) -> Option<Frame>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Numbers for the readout
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Counters the decoding threads add to; `snapshot` turns them into rates.
+pub struct Stats {
+    decoded: AtomicU64,
+    ready: AtomicU64,
+    dropped: AtomicU64,
+    seeks: AtomicU64,
+    hardware: AtomicUsize,
+    software: AtomicUsize,
+    buffered: AtomicUsize,
+    rate: Mutex<Rate>,
+}
+
+struct Rate {
+    at: Instant,
+    decoded: u64,
+    ready: u64,
+    decode_fps: f64,
+    ready_fps: f64,
+}
+
+impl Default for Stats {
+    fn default() -> Stats { Stats::new() }
+}
+
+/// Rates are worked out over at least this long, so they don't jump about.
+const RATE_WINDOW: Duration = Duration::from_millis(500);
+
+impl Stats {
+    pub fn new() -> Stats {
+        Stats {
+            decoded: AtomicU64::new(0),
+            ready: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            seeks: AtomicU64::new(0),
+            hardware: AtomicUsize::new(0),
+            software: AtomicUsize::new(0),
+            buffered: AtomicUsize::new(0),
+            rate: Mutex::new(Rate { at: Instant::now(), decoded: 0, ready: 0, decode_fps: 0.0, ready_fps: 0.0 }),
+        }
+    }
+
+    /// The app's own (`media::stats`).
+    pub fn global() -> Arc<Stats> {
+        static GLOBAL: OnceLock<Arc<Stats>> = OnceLock::new();
+        GLOBAL.get_or_init(|| Arc::new(Stats::new())).clone()
+    }
+
+    pub fn snapshot(&self) -> MediaStats {
+        let decoded = self.decoded.load(Ordering::Relaxed);
+        let ready = self.ready.load(Ordering::Relaxed);
+        let mut r = self.rate.lock();
+        let dt = r.at.elapsed();
+        if dt >= RATE_WINDOW {
+            let secs = dt.as_secs_f64();
+            r.decode_fps = (decoded - r.decoded) as f64 / secs;
+            r.ready_fps = (ready - r.ready) as f64 / secs;
+            *r = Rate { at: Instant::now(), decoded, ready, ..*r };
+        }
+        MediaStats {
+            decode_fps: r.decode_fps,
+            ready_fps: r.ready_fps,
+            frames_decoded: decoded,
+            frames_dropped: self.dropped.load(Ordering::Relaxed),
+            seeks: self.seeks.load(Ordering::Relaxed),
+            buffered: self.buffered.load(Ordering::Relaxed),
+            gpu_decoders: self.hardware.load(Ordering::Relaxed),
+            cpu_decoders: self.software.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// An open decoder, counted in the stats while it is open.
+struct Counted<D: Decode> {
+    d: D,
+    hardware: bool,
+    stats: Arc<Stats>,
+}
+
+impl<D: Decode> Counted<D> {
+    fn new(d: D, stats: Arc<Stats>) -> Counted<D> {
+        let hardware = d.hardware();
+        let n = if hardware { &stats.hardware } else { &stats.software };
+        n.fetch_add(1, Ordering::Relaxed);
+        Counted { d, hardware, stats }
+    }
+}
+
+impl<D: Decode> Drop for Counted<D> {
+    fn drop(&mut self) {
+        let n = if self.hardware { &self.stats.hardware } else { &self.stats.software };
+        n.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The cache and waking the screen
+// ---------------------------------------------------------------------------------------------------------------
+
+pub struct Shared {
+    pub cache: Mutex<FrameCache>,
+    news: AtomicBool,
+    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub stats: Arc<Stats>,
+}
+
+impl Shared {
+    pub fn new(stats: Arc<Stats>) -> Shared {
+        Shared { cache: Mutex::new(FrameCache::new(CACHE_BYTES)), news: AtomicBool::new(false), waker: Mutex::new(None), stats }
+    }
+
+    /// Something new was decoded: flag it and wake the app.
+    pub fn tell(&self) {
+        self.news.store(true, Ordering::Release);
+        let waker = self.waker.lock().clone();
+        if let Some(w) = waker { w(); }
+    }
+
+    pub fn take_news(&self) -> bool { self.news.swap(false, Ordering::AcqRel) }
+
+    pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { *self.waker.lock() = Some(Arc::from(waker)); }
+}
+
+/// How many pictures in a row, from `t` on, are cached (stopping at `limit`).
+fn ready_from(cache: &mut FrameCache, path: &Path, t: Time, size: u32, frame_len: Time, limit: usize) -> usize {
+    let mut n = 0;
+    let mut at = t;
+    while n < limit {
+        let Some(f) = cache.exact(path, at, size) else { break };
+        n += 1;
+        let next = f.time + frame_len;
+        at = if next > at { next } else { at + frame_len };
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Choosing a lane
+// ---------------------------------------------------------------------------------------------------------------
+
+/// What the server knows of one decoding thread.
+#[derive(Clone, Copy, Debug)]
+pub struct LaneInfo {
+    pub last: Option<Request>,
+    pub used: Instant,
+    /// When it was last asked for a picture while playing.
+    pub played: Option<Instant>,
+}
+
+impl LaneInfo {
+    fn busy(&self, now: Instant) -> bool { self.played.is_some_and(|p| now.duration_since(p) < BUSY) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Lane(usize),
+    New,
+    /// Nothing to do (a prefetch that playback reaches anyway, or no lane to spare).
+    Skip,
+}
+
+pub fn pick_lane(lanes: &[LaneInfo], req: &Request, now: Instant) -> Pick {
+    let reach = if req.playing { PLAY_REACH } else { SCRUB_REACH };
+    // How far a lane's decoder has to decode on to get there, if it reaches it that way.
+    let distance = |l: &LaneInfo, reach: Time| {
+        let last = l.last.filter(|last| last.max_width == req.max_width)?;
+        let d = req.t - last.t;
+        (d >= -NEAR_BEHIND && d <= reach).then_some(d.0.abs())
+    };
+    if req.prefetch && lanes.iter().any(|l| l.busy(now) && distance(l, PLAY_REACH).is_some()) {
+        // Playback reads ahead into it anyway.
+        return Pick::Skip;
+    }
+    let near = lanes
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !(req.prefetch && l.busy(now)))
+        .filter_map(|(i, l)| distance(l, reach).map(|d| (d, i)))
+        .min();
+    if let Some((_, i)) = near { return Pick::Lane(i); }
+    let idle = lanes.iter().enumerate().filter(|(_, l)| !l.busy(now)).min_by_key(|(_, l)| l.used).map(|(i, _)| i);
+    if let Some(i) = idle { return Pick::Lane(i); }
+    if lanes.len() < LANES { return Pick::New; }
+    if req.prefetch { return Pick::Skip; }
+    // Every lane is playing and there's no room: the playhead jumped; take the one used longest ago.
+    match lanes.iter().enumerate().min_by_key(|(_, l)| l.used) {
+        Some((i, _)) => Pick::Lane(i),
+        None => Pick::New,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------------------------------------------------
+
+struct Lane {
+    tx: Sender<Request>,
+    info: LaneInfo,
+}
+
+/// The preview's decoding threads and their shared cache.
+pub struct Previews<O: Open> {
+    pub shared: Arc<Shared>,
+    opener: Arc<O>,
+    files: Mutex<HashMap<PathBuf, Vec<Lane>>>,
+}
+
+impl<O: Open> Previews<O> {
+    pub fn new(opener: O, stats: Arc<Stats>) -> Previews<O> {
+        Previews { shared: Arc::new(Shared::new(stats)), opener: Arc::new(opener), files: Mutex::new(HashMap::new()) }
+    }
+
+    fn normalise(path: &Path, t: Time, max_width: u32) -> (Time, u32) {
+        let max_width = maths::width_step(max_width.clamp(16, 8192));
+        let t = if maths::is_picture_path(path) { Time::ZERO } else { t.max(Time::ZERO) };
+        (t, max_width)
+    }
+
+    pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
+        let (t, max_width) = Self::normalise(path, t, max_width);
+        let (found, exact) = {
+            let mut cache = self.shared.cache.lock();
+            match cache.exact(path, t, max_width) {
+                Some(f) => (Some(f), true),
+                None => (cache.nearest(path, t, max_width), false),
+            }
+        };
+        // Nothing to do when the picture is there and nothing needs reading ahead.
+        if !exact || playing { self.ask(path, Request { t, playing, max_width, prefetch: false }); }
+        found
+    }
+
+    /// Gets the picture at `t` decoded before it is needed (the next clip while playing), on a thread of its own
+    /// so playback isn't disturbed.
+    pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {
+        let (t, max_width) = Self::normalise(path, t, max_width);
+        if self.shared.cache.lock().exact(path, t, max_width).is_some() { return; }
+        self.ask(path, Request { t, playing: false, max_width, prefetch: true });
+    }
+
+    fn ask(&self, path: &Path, req: Request) {
+        let now = Instant::now();
+        let mut files = self.files.lock();
+        // Close threads that haven't been asked anything in a while (dropping the sender ends the thread).
+        for lanes in files.values_mut() { lanes.retain(|l| now.duration_since(l.info.used) < IDLE); }
+        files.retain(|_, lanes| !lanes.is_empty());
+        let infos: Vec<LaneInfo> = files.get(path).map(|ls| ls.iter().map(|l| l.info).collect()).unwrap_or_default();
+        let i = match pick_lane(&infos, &req, now) {
+            Pick::Skip => return,
+            Pick::Lane(i) => i,
+            Pick::New => {
+                if files.values().map(Vec::len).sum::<usize>() >= MAX_OPEN {
+                    let oldest = files
+                        .iter()
+                        .flat_map(|(p, ls)| ls.iter().enumerate().map(move |(i, l)| (l.info.used, p, i)))
+                        .min_by_key(|(used, _, _)| *used)
+                        .map(|(_, p, i)| (p.clone(), i));
+                    if let Some((p, i)) = oldest {
+                        if let Some(ls) = files.get_mut(&p) { ls.remove(i); }
+                    }
+                }
+                let (tx, rx) = crossbeam_channel::unbounded();
+                let (p, shared, opener) = (path.to_path_buf(), self.shared.clone(), self.opener.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("decoder".into())
+                    .spawn(move || FileDecoder::new(p, shared, opener).run(rx));
+                if spawned.is_err() { return; }
+                let lanes = files.entry(path.to_path_buf()).or_default();
+                lanes.push(Lane { tx, info: LaneInfo { last: None, used: now, played: None } });
+                lanes.len() - 1
+            }
+        };
+        let Some(lanes) = files.get_mut(path) else { return };
+        let Some(lane) = lanes.get_mut(i) else { return };
+        lane.info.used = now;
+        if req.playing { lane.info.played = Some(now); }
+        if lane.info.last != Some(req) {
+            if lane.tx.send(req).is_err() {
+                lanes.remove(i);
+                return;
+            }
+            lane.info.last = Some(req);
+        }
+    }
+
+    /// Decoding threads open now (for tests and the readout).
+    #[cfg(test)]
+    fn lanes(&self, path: &Path) -> usize { self.files.lock().get(path).map_or(0, Vec::len) }
+}
+
+impl<O: Open> Drop for Previews<O> {
+    fn drop(&mut self) {
+        // The threads end when their senders go.
+        self.files.lock().clear();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One decoding thread
+// ---------------------------------------------------------------------------------------------------------------
+
+/// What came of serving a request.
+enum Step {
+    Done,
+    /// A newer request arrived that the current decoding can't serve on the way.
+    Newer(Request),
+    /// The server went away.
+    Closed,
+}
+
+/// The newest of the waiting requests (only the latest asked time matters), or None. Err when the server is gone.
+fn newest(rx: &Receiver<Request>) -> Result<Option<Request>, ()> {
+    let mut latest = None;
+    loop {
+        match rx.try_recv() {
+            Ok(r) => latest = Some(r),
+            Err(TryRecvError::Empty) => return Ok(latest),
+            Err(TryRecvError::Disconnected) => return if latest.is_some() { Ok(latest) } else { Err(()) },
+        }
+    }
+}
+
+/// Counts a playing request whose picture wasn't ready in time, once per picture.
+fn note_late(late_until: &mut Time, shared: &Shared, path: &Path, req: &Request, frame_len: Time) {
+    if !req.playing || req.t < *late_until { return; }
+    if shared.cache.lock().exact(path, req.t, req.max_width).is_some() { return; }
+    shared.stats.dropped.fetch_add(1, Ordering::Relaxed);
+    *late_until = req.t + frame_len;
+}
+
+struct FileDecoder<O: Open> {
+    path: PathBuf,
+    shared: Arc<Shared>,
+    opener: Arc<O>,
+    picture: bool,
+    decoder: Option<Counted<O::Decoder>>,
+    gpu: bool,
+    failed_at: Option<(Instant, u32)>,
+    late_until: Time,
+}
+
+impl<O: Open> FileDecoder<O> {
+    fn new(path: PathBuf, shared: Arc<Shared>, opener: Arc<O>) -> FileDecoder<O> {
+        let picture = maths::is_picture_path(&path);
+        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO }
+    }
+
+    fn run(mut self, rx: Receiver<Request>) {
+        self.opener.thread_start();
+        let mut next: Option<Request> = None;
+        loop {
+            let req = match next.take() {
+                Some(r) => r,
+                None => match rx.recv() {
+                    Ok(r) => r,
+                    Err(_) => return,
+                },
+            };
+            let req = match newest(&rx) {
+                Ok(n) => n.unwrap_or(req),
+                Err(()) => return,
+            };
+            match self.serve(req, &rx) {
+                Step::Done => {}
+                Step::Newer(r) => next = Some(r),
+                Step::Closed => return,
+            }
+        }
+    }
+
+    fn cached(&self, t: Time, max_width: u32) -> bool { self.shared.cache.lock().exact(&self.path, t, max_width).is_some() }
+
+    fn publish(&self, frame: Frame, duration: Time, max_width: u32) {
+        self.shared.cache.lock().insert(&self.path, max_width, Arc::new(frame), duration);
+        self.shared.stats.ready.fetch_add(1, Ordering::Relaxed);
+        self.shared.tell();
+    }
+
+    fn serve(&mut self, req: Request, rx: &Receiver<Request>) -> Step {
+        if let Some((at, w)) = self.failed_at {
+            if w == req.max_width && at.elapsed() < RETRY { return Step::Done; }
+        }
+        if self.picture {
+            if !self.cached(Time::ZERO, req.max_width) {
+                match self.opener.picture(&self.path, req.max_width) {
+                    // A still picture shows for ever.
+                    Some(f) => self.publish(f, Time(i64::MAX / 4), req.max_width),
+                    None => self.failed_at = Some((Instant::now(), req.max_width)),
+                }
+            }
+            return Step::Done;
+        }
+        if !req.playing && self.cached(req.t, req.max_width) { return Step::Done; }
+        if self.decoder.as_ref().is_none_or(|d| d.d.max_width() != req.max_width) {
+            self.decoder = None;
+            let opened = if self.gpu { self.opener.video(&self.path, req.max_width, true) } else { None };
+            let opened = opened.or_else(|| {
+                self.gpu = false;
+                self.opener.video(&self.path, req.max_width, false)
+            });
+            match opened {
+                Some(d) => self.decoder = Some(Counted::new(d, self.shared.stats.clone())),
+                None => {
+                    self.failed_at = Some((Instant::now(), req.max_width));
+                    return Step::Done;
+                }
+            }
+        }
+        self.failed_at = None;
+        self.decode(req, rx)
+    }
+
+    /// Decodes on (seeking first when that's quicker) until the picture at the asked time is there, and while
+    /// playing, a little further.
+    fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
+        let Some(counted) = self.decoder.as_mut() else { return Step::Done };
+        let dec = &mut counted.d;
+        let path = self.path.as_path();
+        let shared = &*self.shared;
+        let stats = &shared.stats;
+        let frame_len = dec.frame_len().max(Time(1));
+        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
+        let ready = |req: &Request| {
+            let n = ready_from(&mut shared.cache.lock(), path, req.t, req.max_width, frame_len, ahead_frames);
+            if req.playing { stats.buffered.store(n, Ordering::Relaxed); }
+            n
+        };
+        note_late(&mut self.late_until, shared, path, &req, frame_len);
+        let reach = if req.playing { PLAY_REACH } else { SCRUB_REACH };
+        let have = ready(&req);
+        if req.playing && have >= ahead_frames { return Step::Done; }
+        // The first picture that's missing: decode on to it unless the decoder is past it or far before it.
+        let want = req.t + Time(frame_len.0 * have as i64);
+        let p = dec.position().unwrap_or(Time::ZERO);
+        let mut seek_tries = 0u32;
+        let mut just_sought = false;
+        if want < p || want > p + reach {
+            if dec.seek(want).is_err() { return self.lost(req); }
+            stats.seeks.fetch_add(1, Ordering::Relaxed);
+            just_sought = true;
+        }
+        let mut last: Option<<O::Decoder as Decode>::Sample> = None;
+        let mut skipped = 0u32;
+        loop {
+            // Follow the newest request if decoding on reaches it; otherwise start again from it.
+            match newest(rx) {
+                Err(()) => return Step::Closed,
+                Ok(Some(n)) => {
+                    let p = dec.position().unwrap_or(req.t);
+                    let behind = if n.playing { n.t < req.t } else { n.t + frame_len < p };
+                    if n.max_width != req.max_width || n.playing != req.playing || behind || n.t > p + reach {
+                        return Step::Newer(n);
+                    }
+                    note_late(&mut self.late_until, shared, path, &n, frame_len);
+                    req = n;
+                }
+                Ok(None) => {}
+            }
+            let sample = match dec.read() {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    // Asked past the last picture: show the last one there is.
+                    if let Some(s) = last.take() {
+                        if let Ok(f) = dec.picture(&s) {
+                            let d = (req.t - s.time()).max(s.duration()) + frame_len;
+                            shared.cache.lock().insert(path, req.max_width, Arc::new(f), d);
+                            stats.ready.fetch_add(1, Ordering::Relaxed);
+                            shared.tell();
+                        }
+                    }
+                    return Step::Done;
+                }
+                Err(()) => return self.lost(req),
+            };
+            stats.decoded.fetch_add(1, Ordering::Relaxed);
+            // Some files seek to the key frame after the asked time: go back further and try again.
+            if just_sought && sample.time() > want + frame_len && want > Time::ZERO && seek_tries < 3 {
+                let back = [1.0, 4.0, 15.0][seek_tries as usize];
+                seek_tries += 1;
+                if dec.seek(want - Time::seconds(back)).is_err() { return self.lost(req); }
+                stats.seeks.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            just_sought = false;
+            // Pictures before the asked time are passed over without being copied out (the expensive part)…
+            if !sample.covers(req.t) {
+                skipped += 1;
+                // …except that a long way from a key frame, one is shown meanwhile so scrubbing answers at once.
+                if skipped == STAND_IN_AFTER && !req.playing && !req.prefetch {
+                    if let Ok(f) = dec.picture(&sample) {
+                        shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
+                        stats.ready.fetch_add(1, Ordering::Relaxed);
+                        shared.tell();
+                    }
+                }
+                last = Some(sample);
+                continue;
+            }
+            let have = shared.cache.lock().exact(path, sample.time(), req.max_width).is_some();
+            if !have {
+                match dec.picture(&sample) {
+                    Ok(f) => {
+                        shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
+                        stats.ready.fetch_add(1, Ordering::Relaxed);
+                        shared.tell();
+                    }
+                    Err(()) => return self.lost(req),
+                }
+            }
+            if !req.playing || ready(&req) >= ahead_frames { return Step::Done; }
+            last = Some(sample);
+        }
+    }
+
+    /// The decoder stopped working (a graphics driver reset, a file that went away): close it and try once more
+    /// without the graphics chip.
+    fn lost(&mut self, req: Request) -> Step {
+        self.decoder = None;
+        if self.gpu {
+            self.gpu = false;
+            Step::Newer(req)
+        } else {
+            self.failed_at = Some((Instant::now(), req.max_width));
+            Step::Done
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const FPS: i64 = 30;
+    const FL: Time = Time(Time::PER_SECOND / FPS);
+
+    fn at(frame: i64) -> Time { Time(FL.0 * frame) }
+
+    #[derive(Default)]
+    struct Log {
+        opens: AtomicUsize,
+        seeks: AtomicUsize,
+        reads: AtomicUsize,
+        pictures: AtomicUsize,
+    }
+
+    struct FakeSample(i64);
+    impl Sample for FakeSample {
+        fn time(&self) -> Time { at(self.0) }
+        fn duration(&self) -> Time { FL }
+    }
+
+    /// A pretend video: `len` frames, a key frame every `gop`.
+    struct Fake {
+        len: i64,
+        gop: i64,
+        next: i64,
+        width: u32,
+        hardware: bool,
+        log: Arc<Log>,
+    }
+
+    impl Decode for Fake {
+        type Sample = FakeSample;
+        fn max_width(&self) -> u32 { self.width }
+        fn frame_len(&self) -> Time { FL }
+        fn frame_bytes(&self) -> usize { 8 }
+        fn position(&self) -> Option<Time> { Some(at(self.next)) }
+        fn seek(&mut self, t: Time) -> Result<(), ()> {
+            self.log.seeks.fetch_add(1, Ordering::Relaxed);
+            let k = (t.0.max(0) / FL.0).min(self.len - 1);
+            self.next = k / self.gop * self.gop;
+            Ok(())
+        }
+        fn read(&mut self) -> Result<Option<FakeSample>, ()> {
+            if self.next >= self.len { return Ok(None); }
+            self.log.reads.fetch_add(1, Ordering::Relaxed);
+            self.next += 1;
+            Ok(Some(FakeSample(self.next - 1)))
+        }
+        fn picture(&self, s: &FakeSample) -> Result<Frame, ()> {
+            self.log.pictures.fetch_add(1, Ordering::Relaxed);
+            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], time: s.time() })
+        }
+        fn hardware(&self) -> bool { self.hardware }
+    }
+
+    struct FakeOpener {
+        len: i64,
+        gop: i64,
+        gpu_works: bool,
+        log: Arc<Log>,
+    }
+
+    impl Open for FakeOpener {
+        type Decoder = Fake;
+        fn video(&self, _: &Path, max_width: u32, gpu: bool) -> Option<Fake> {
+            if gpu && !self.gpu_works { return None; }
+            self.log.opens.fetch_add(1, Ordering::Relaxed);
+            Some(Fake { len: self.len, gop: self.gop, next: 0, width: max_width, hardware: gpu, log: self.log.clone() })
+        }
+        fn picture(&self, _: &Path, _: u32) -> Option<Frame> { None }
+    }
+
+    struct Rig {
+        log: Arc<Log>,
+        shared: Arc<Shared>,
+        dec: FileDecoder<FakeOpener>,
+        tx: Sender<Request>,
+        rx: Receiver<Request>,
+    }
+
+    fn rig(gop: i64, gpu_works: bool) -> Rig {
+        let log = Arc::new(Log::default());
+        let shared = Arc::new(Shared::new(Arc::new(Stats::new())));
+        let opener = Arc::new(FakeOpener { len: 3000, gop, gpu_works, log: log.clone() });
+        let dec = FileDecoder::new(PathBuf::from("clip.mp4"), shared.clone(), opener);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Rig { log, shared, dec, tx, rx }
+    }
+
+    fn scrub(frame: i64) -> Request { Request { t: at(frame), playing: false, max_width: 640, prefetch: false } }
+    fn play(frame: i64) -> Request { Request { playing: true, ..scrub(frame) } }
+
+    impl Rig {
+        fn serve(&mut self, r: Request) {
+            let mut r = r;
+            loop {
+                match self.dec.serve(r, &self.rx) {
+                    Step::Newer(n) => r = n,
+                    _ => return,
+                }
+            }
+        }
+        fn cached(&self, frame: i64) -> bool { self.shared.cache.lock().exact(Path::new("clip.mp4"), at(frame), 640).is_some() }
+        fn n(&self, c: &AtomicUsize) -> usize { c.load(Ordering::Relaxed) }
+    }
+
+    #[test]
+    fn scrubbing_seeks_to_the_key_frame_and_copies_out_only_the_asked_picture() {
+        let mut r = rig(15, true);
+        r.serve(scrub(100));
+        assert_eq!(r.n(&r.log.seeks), 1);
+        // From the key frame at 90 to 100.
+        assert_eq!(r.n(&r.log.reads), 11);
+        assert_eq!(r.n(&r.log.pictures), 1);
+        assert!(r.cached(100) && !r.cached(99) && !r.cached(101));
+        // Asked again: already there, nothing decoded.
+        r.serve(scrub(100));
+        assert_eq!(r.n(&r.log.reads), 11);
+        // A little later: decodes on without seeking.
+        r.serve(scrub(105));
+        assert_eq!((r.n(&r.log.seeks), r.n(&r.log.reads), r.n(&r.log.pictures)), (1, 16, 2));
+        // Back before where the decoder is: seeks again.
+        r.serve(scrub(95));
+        assert_eq!(r.n(&r.log.seeks), 2);
+        assert!(r.cached(95));
+    }
+
+    #[test]
+    fn stale_requests_are_dropped() {
+        let r = rig(15, true);
+        // Ten requests are waiting by the time the thread looks: only the newest is decoded.
+        for f in (100..=190).step_by(10) { r.tx.send(scrub(f)).unwrap(); }
+        let Rig { dec, rx, tx, log, shared } = r;
+        let thread = std::thread::spawn(move || dec.run(rx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.cache.lock().exact(Path::new("clip.mp4"), at(190), 640).is_none() {
+            assert!(Instant::now() < deadline, "picture never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(tx);
+        thread.join().unwrap();
+        assert_eq!(log.pictures.load(Ordering::Relaxed), 1);
+        let mut cache = shared.cache.lock();
+        assert!(cache.exact(Path::new("clip.mp4"), at(190), 640).is_some());
+        assert!(cache.exact(Path::new("clip.mp4"), at(100), 640).is_none());
+    }
+
+    #[test]
+    fn a_newer_request_far_away_interrupts_decoding() {
+        let mut r = rig(300, true);
+        // The decoder has to decode 250 pictures to reach 250; a newer request waits behind it.
+        r.tx.send(scrub(2900)).unwrap();
+        match r.dec.serve(scrub(250), &r.rx) {
+            Step::Newer(n) => assert_eq!(n.t, at(2900)),
+            _ => panic!("should have given way to the newer request"),
+        }
+        assert!(r.n(&r.log.reads) <= 1);
+    }
+
+    #[test]
+    fn playing_reads_ahead_and_keeps_going_without_seeking() {
+        let mut r = rig(15, true);
+        r.serve(play(100));
+        let ahead = AHEAD.0 / FL.0;
+        assert!((100..100 + ahead).all(|f| r.cached(f)));
+        assert_eq!(r.n(&r.log.seeks), 1);
+        // Everything up to `ahead` was copied out: nothing skipped after the key frame's run-up.
+        assert_eq!(r.n(&r.log.pictures) as i64, ahead);
+        // The playhead moves on: reads further ahead from where it is.
+        r.serve(play(110));
+        assert!((110..110 + ahead).all(|f| r.cached(f)));
+        assert_eq!(r.n(&r.log.seeks), 1);
+        assert_eq!(r.n(&r.log.pictures) as i64, ahead + 10);
+        assert!(r.shared.stats.snapshot().buffered >= ahead as usize);
+    }
+
+    #[test]
+    fn playing_counts_each_late_picture_once() {
+        let mut r = rig(15, true);
+        r.serve(play(100));
+        assert_eq!(r.shared.stats.snapshot().frames_dropped, 1);
+        // The same picture asked again (a faster screen), then later ones that were read ahead: not late.
+        r.serve(play(100));
+        r.serve(play(101));
+        assert_eq!(r.shared.stats.snapshot().frames_dropped, 1);
+        // A jump: late again.
+        r.serve(play(1000));
+        let s = r.shared.stats.snapshot();
+        assert_eq!(s.frames_dropped, 2);
+        assert_eq!(s.seeks, 2);
+        assert!(s.frames_decoded >= (AHEAD.0 / FL.0) as u64 * 2);
+    }
+
+    #[test]
+    fn scrubbing_far_from_a_key_frame_shows_a_stand_in_first() {
+        let mut r = rig(300, true);
+        r.serve(scrub(250));
+        // The stand-in and the asked picture.
+        assert_eq!(r.n(&r.log.pictures), 2);
+        assert!(r.cached(STAND_IN_AFTER as i64 - 1) && r.cached(250));
+        // Not while playing.
+        let mut r = rig(300, true);
+        r.serve(play(250));
+        assert!(!r.cached(STAND_IN_AFTER as i64 - 1));
+    }
+
+    #[test]
+    fn without_the_graphics_chip_it_decodes_on_the_processor() {
+        let mut r = rig(15, false);
+        r.serve(scrub(10));
+        let s = r.shared.stats.snapshot();
+        assert_eq!((s.gpu_decoders, s.cpu_decoders), (0, 1));
+        assert!(r.cached(10));
+        let mut g = rig(15, true);
+        g.serve(scrub(10));
+        assert_eq!(g.shared.stats.snapshot().gpu_decoders, 1);
+        drop(g.dec);
+        assert_eq!(g.shared.stats.snapshot().gpu_decoders, 0);
+    }
+
+    #[test]
+    fn a_new_size_opens_a_new_decoder() {
+        let mut r = rig(15, true);
+        r.serve(scrub(10));
+        r.serve(Request { max_width: 1280, ..scrub(10) });
+        assert_eq!(r.n(&r.log.opens), 2);
+        assert_eq!(r.shared.stats.snapshot().gpu_decoders, 1);
+    }
+
+    #[test]
+    fn asking_past_the_end_shows_the_last_picture() {
+        let mut r = rig(15, true);
+        r.serve(scrub(5000));
+        assert!(r.cached(2999));
+        let f = r.shared.cache.lock().exact(Path::new("clip.mp4"), at(5000), 640).unwrap();
+        assert_eq!(f.time, at(2999));
+    }
+
+    fn lane(last: Option<Request>, used_ago: u64, played_ago: Option<u64>, now: Instant) -> LaneInfo {
+        let ago = |ms: u64| now - Duration::from_millis(ms);
+        LaneInfo { last, used: ago(used_ago), played: played_ago.map(ago) }
+    }
+
+    #[test]
+    fn requests_go_to_the_lane_that_reaches_them() {
+        let now = Instant::now();
+        // Nothing open yet.
+        assert_eq!(pick_lane(&[], &scrub(10), now), Pick::New);
+        let lanes = [lane(Some(scrub(10)), 0, None, now), lane(Some(scrub(500)), 0, None, now)];
+        assert_eq!(pick_lane(&lanes, &scrub(20), now), Pick::Lane(0));
+        assert_eq!(pick_lane(&lanes, &scrub(505), now), Pick::Lane(1));
+        // Slightly behind still counts as near.
+        assert_eq!(pick_lane(&lanes, &scrub(499), now), Pick::Lane(1));
+        // Far from both: the least recently used idle one.
+        let lanes = [lane(Some(scrub(10)), 50, None, now), lane(Some(scrub(500)), 900, None, now)];
+        assert_eq!(pick_lane(&lanes, &scrub(2000), now), Pick::Lane(1));
+        // Another size isn't near.
+        assert_eq!(pick_lane(&lanes, &Request { max_width: 1280, ..scrub(11) }, now), Pick::Lane(1));
+    }
+
+    #[test]
+    fn prefetching_never_takes_the_lane_that_is_playing() {
+        let now = Instant::now();
+        let playing = [lane(Some(play(100)), 10, Some(10), now)];
+        let pre = |f| Request { prefetch: true, ..scrub(f) };
+        // The next clip from the same file, far away: a thread of its own.
+        assert_eq!(pick_lane(&playing, &pre(2000), now), Pick::New);
+        // Close ahead: playback reads into it anyway.
+        assert_eq!(pick_lane(&playing, &pre(120), now), Pick::Skip);
+        // No room for another thread: left alone.
+        let full = [
+            lane(Some(play(100)), 10, Some(10), now),
+            lane(Some(play(900)), 10, Some(10), now),
+            lane(Some(play(1500)), 10, Some(10), now),
+        ];
+        assert_eq!(pick_lane(&full, &pre(2000), now), Pick::Skip);
+        // Once the prefetched lane is there, playback reaching that time goes to it.
+        let both = [lane(Some(play(1990)), 10, Some(10), now), lane(Some(pre(2000)), 500, None, now)];
+        assert_eq!(pick_lane(&both, &play(2000), now), Pick::Lane(1));
+        // A lane that stopped playing a while ago is free for prefetching.
+        let stopped = [lane(Some(play(100)), 2000, Some(2000), now)];
+        assert_eq!(pick_lane(&stopped, &pre(2000), now), Pick::Lane(0));
+    }
+
+    #[test]
+    fn a_playhead_jump_while_playing_opens_or_reuses_a_lane() {
+        let now = Instant::now();
+        let playing = [lane(Some(play(100)), 10, Some(10), now)];
+        assert_eq!(pick_lane(&playing, &play(2000), now), Pick::New);
+        let full = [
+            lane(Some(play(100)), 30, Some(30), now),
+            lane(Some(play(900)), 10, Some(10), now),
+            lane(Some(play(1500)), 20, Some(20), now),
+        ];
+        assert_eq!(pick_lane(&full, &play(2500), now), Pick::Lane(0));
+        // Playing on goes to the lane that's there.
+        assert_eq!(pick_lane(&full, &play(905), now), Pick::Lane(1));
+    }
+
+    #[test]
+    fn rates_are_worked_out_over_a_window() {
+        let s = Stats::new();
+        s.decoded.fetch_add(30, Ordering::Relaxed);
+        s.rate.lock().at = Instant::now() - Duration::from_secs(1);
+        let snap = s.snapshot();
+        assert!((snap.decode_fps - 30.0).abs() < 2.0, "{}", snap.decode_fps);
+        // Asked again at once: the rate stays.
+        assert_eq!(s.snapshot().decode_fps, snap.decode_fps);
+    }
+
+    #[test]
+    fn the_server_decodes_on_its_threads_and_wakes_the_screen() {
+        let log = Arc::new(Log::default());
+        let previews = Previews::new(FakeOpener { len: 3000, gop: 15, gpu_works: true, log: log.clone() }, Arc::new(Stats::new()));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let w = woken.clone();
+        previews.shared.set_waker(Box::new(move || { w.fetch_add(1, Ordering::Relaxed); }));
+        let path = Path::new("clip.mp4");
+        let wait_for = |t: Time, playing: bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(f) = previews.frame(path, t, playing, 640) {
+                    if f.time == t { return; }
+                }
+                assert!(Instant::now() < deadline, "picture never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        wait_for(at(100), false);
+        assert!(woken.load(Ordering::Relaxed) >= 1);
+        assert!(previews.shared.take_news());
+        // Playing, then getting another part of the same file ready: a second thread.
+        wait_for(at(200), true);
+        previews.prefetch(path, at(2000), 640);
+        assert_eq!(previews.lanes(path), 2);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while previews.shared.cache.lock().exact(path, at(2000), 640).is_none() {
+            assert!(Instant::now() < deadline, "prefetch never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
