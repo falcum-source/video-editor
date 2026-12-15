@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod color;
+mod curve_editor;
 mod editor_screen;
 mod demo_scene;
 mod effects;
@@ -23,6 +24,7 @@ mod shortcuts;
 mod theme;
 mod timeline;
 mod titles;
+mod value_graph;
 mod voice_over;
 mod widgets;
 

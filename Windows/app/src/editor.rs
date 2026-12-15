@@ -932,9 +932,8 @@ pub mod looks {
         Ok(())
     }
 
-    /// Every timeline time a clip has a keyframe at (its settings, effects and masks), for the diamonds drawn on
-    /// it, in order.
-    pub fn keyframe_times(clip: &Clip) -> Vec<Time> {
+    /// Every keyframe of a clip: its settings', its effects' and its masks' (for the marks drawn on it).
+    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
         let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip_keys(clip, p)).collect();
         for effect in effects(clip).into_iter().flatten() {
             keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
@@ -948,7 +947,13 @@ pub mod looks {
                 }
             }
         }
-        let mut times: Vec<Time> = keys.iter().filter_map(|k| key_position(k, clip)).collect();
+        keys
+    }
+
+    /// Every timeline time a clip has a keyframe at, in order (the timeline draws `ui::keyframes::timeline_marks`).
+    #[cfg(test)]
+    pub fn keyframe_times(clip: &Clip) -> Vec<Time> {
+        let mut times: Vec<Time> = all_keyframes(clip).iter().filter_map(|k| key_position(k, clip)).collect();
         times.sort();
         times.dedup();
         times

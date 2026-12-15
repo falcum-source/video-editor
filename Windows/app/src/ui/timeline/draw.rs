@@ -293,14 +293,14 @@ fn fade_handles(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
     }
 }
 
-/// The selected clip's keyframes (of its settings, effects and masks): small diamonds along its bottom edge.
+/// The selected clip's keyframes (of its settings, effects and masks) along its bottom edge, each drawn by its
+/// easing (a diamond, a held or eased shape, or a circle for a custom curve).
 fn keyframe_marks(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
     let y = rect.max.y - 7.0;
-    for t in crate::editor::looks::keyframe_times(clip) {
+    for (t, shape) in crate::ui::keyframes::timeline_marks(clip) {
         let x = s.view.x(t).clamp(rect.min.x + 4.0, rect.max.x - 4.0);
         if x < p.clip_rect().min.x - 6.0 || x > p.clip_rect().max.x + 6.0 { continue; }
-        let points = crate::ui::keyframes::diamond_points(egui::pos2(x, y), 4.5);
-        p.add(egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190))));
+        crate::ui::keyframes::paint_key(p, egui::pos2(x, y), 4.5, shape, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190)));
     }
 }
 
