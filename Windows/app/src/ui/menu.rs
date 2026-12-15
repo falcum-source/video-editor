@@ -58,7 +58,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
             Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
-            Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect)], o));
+            Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
@@ -73,7 +73,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();
-            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(CloseCompound)], o);
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleControlsPanel), Some(ShowCaptions), Some(ShowProxies),

@@ -4,7 +4,7 @@
 use super::{icons, theme, widgets};
 use crate::editor::looks::{self, EffectKind};
 use crate::editor::Editor;
-use editor_core::{Time, TrackKind, Transition, TransitionKind};
+use editor_core::{TrackKind, Transition, TransitionKind};
 use egui::{Align2, Color32, FontId, Rect, Sense};
 
 const BLUE: Color32 = Color32::from_rgb(140, 200, 255);
@@ -95,7 +95,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             ui.add_space(gap - ui.spacing().item_spacing.y);
         }
         if let (Some(kind), Some(clip)) = (chosen, target) {
-            let duration = clip.transition_in.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
+            let rate = editor.project().settings.frame_rate;
+            let duration = clip.transition_in.map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
             editor.set_transition(clip.id, Some(Transition::new(kind, duration)));
         }
         if target.is_none() {

@@ -11,7 +11,7 @@
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use editor_core::{EditError, EffectPreset, Id, MediaKind, PlaceMode, Project, Time, TrackKind};
+use editor_core::{EditError, EffectPreset, Id, MediaKind, PlaceMode, Time, TrackKind};
 use egui::{RichText, Ui};
 
 // MARK: The path bar
@@ -107,7 +107,8 @@ pub fn add_adjustment_layer(editor: &mut Editor) -> bool {
     let done = editor.edit("Add adjustment layer", |p| {
         let above_lowest = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).skip(1).filter(|t| !t.locked).last().map(|t| t.id);
         let track = match above_lowest { Some(t) => t, None => p.add_track(TrackKind::Video) };
-        p.insert_adjustment_layer(time, Project::STILL_DURATION, track, PlaceMode::NearestFree).map(|c| made = Some(c.id))
+        let length = crate::prefs::still_length(p.settings.frame_rate);
+        p.insert_adjustment_layer(time, length, track, PlaceMode::NearestFree).map(|c| made = Some(c.id))
     });
     if done { editor.selection = made; }
     done
@@ -196,7 +197,7 @@ pub fn set_up_demo(editor: &mut Editor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::{Clip, MediaItem};
+    use editor_core::{Clip, MediaItem, Project};
 
     fn project_with_compound() -> (Project, Id, Id) {
         let mut p = Project::new("Test");
