@@ -9,6 +9,7 @@ use editor_core::{FrameRate, MediaKind, Time};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod maths;
 #[cfg(windows)]

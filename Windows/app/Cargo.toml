@@ -25,6 +25,8 @@ crossbeam-channel = "0.5"
 parking_lot = "0.12"
 # Writing the PNG of `--screenshot`.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Drawing a clip's colour, effects and masks on all the processor's cores (src/render).
+rayon = "1"
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]
