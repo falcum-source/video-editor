@@ -41,6 +41,8 @@ final class AppSession: ObservableObject {
             let session = AppSession()
             // In the background: it reads every project file, and the list shouldn't wait for that.
             Task { @MainActor in await session.checkForRecoveries() }
+            // Exports left waiting when the app last ended go on (ExportQueueRunner.swift).
+            ExportQueueRunner.shared.startIfNeeded()
             return session
         }
         let root = FileManager.default.temporaryDirectory

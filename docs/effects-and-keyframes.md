@@ -961,7 +961,9 @@ public struct ExportSettings {          // Codable, Hashable; init has defaults 
     var audio: ExportAudio              // .none, .aac(AACBitrate: .kbps128/.kbps192/.kbps256/.kbps320), .pcm (.mov only); .title
     var range: ExportRange              // .whole, .range(TimeRange), .clip(UUID)
     var fileType: ExportFileType        // .mp4, .mov; ProRes, HEVC alpha and PCM always write .mov (`effectiveFileType`)
-    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge (readable)
+    var sizeTarget: ExportSizeTarget?   // at most this many bytes (below); nil: the bitrate as set
+    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge,
+                                        // .hdrNeedsCodec, .targetSizeTooSmall(target:minimum:) (all readable)
     func estimatedFileSize(duration: Time, project: ProjectSettings) -> Int64
 }
 ResolvedExport: width, height, frameRate, videoBitsPerSecond, keyframeIntervalFrames, range, fileType,
@@ -995,6 +997,110 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+`model.export(settings:to:)` takes a destination URL (the queue uses it); without one the file goes to the temporary
+Export folder as before.
+
+### Target file size (Core: ExportSizeTarget.swift)
+```swift
+ExportSizeTarget(bytes:, lowerResolutionIfNeeded: true, headroom: 0.05, correction: 1)
+ExportSizeTarget.megabytes(10)          // decimal MB (10 000 000 bytes), a little under limits counted in MiB
+settings.sizeTarget = .megabytes(10)    // any export; ignored for ProRes (fixed data rate)
+target.plan(codec:width:height:fps:audio:duration:normalVideoBitsPerSecond:) throws -> ExportSizePlan
+    // width, height, videoBitsPerSecond, audio, loweredResolution, loweredAudio, estimatedBytes
+target.minimumBytes(audio:duration:) -> Int64       // the smallest target that works for this length
+target.corrected(actualBytes:) -> ExportSizeTarget? // the second pass's budget when the file came out too large
+```
+Video bitrate = (bytes × (1 − headroom) × correction × 8 / 1.01 container) / seconds − the sound's bitrate. When
+the sound would take more than an eighth of a tight budget, AAC goes down to 128 kbit/s. Below 150 kbit/s for the
+picture it throws `.targetSizeTooSmall` with the minimum. With `lowerResolutionIfNeeded` the size steps down, keeping
+its shape (4K, 1440p, 1080p, 720p, 540p, 480p, 360p boxes), while the bits per pixel per frame are under 0.035
+(H.264) / 0.021 (HEVC). The target is a ceiling: a short export keeps the settings' own bitrate. "Two pass": the
+encoder can't hit a size exactly, so the queue measures the file and, when it is over, exports once more with the
+budget scaled by target ÷ actual × 0.97 (`ExportQueue.needsSecondPass`). `estimatedFileSize` follows the plan.
+
+### Presets for each site (Core: PlatformPresets.swift)
+```swift
+SocialPlatform: .tikTok, .youTubeShorts, .instagramReels, .youTube, .twitch, .discord, .x   // .title, .isVertical
+PlatformPreset: id, platform, title, settings, maxDuration: Time?, minDuration: Time?, maxFileBytes: Int64?,
+    shape (.vertical/.landscape/.any), note (one line about the site's limits), exportPreset
+PlatformPreset.all / .presets(for: platform) / .preset(id)
+preset.warnings(for: project, settings: nil) -> [PlatformWarning]   // .message, .isBlocking
+model.platformPresets: [PlatformPreset]                // those this device can make
+model.platformWarnings(preset, settings: nil) -> [PlatformWarning]
+```
+| Preset | Size | fps | Video | Sound | Limits warned about |
+|---|---|---|---|---|---|
+| TikTok | 1080×1920 | 60 | H.264 16 Mbit/s | AAC 256 | 3 s – 10 min, 4 GB |
+| YouTube Shorts | 1080×1920 | 60 | H.264 16 | AAC 320 | 3 min |
+| Instagram Reels | 1080×1920 | 30 | H.264 12 | AAC 256 | 3 s – 3 min, 4 GB |
+| YouTube 1080p / 1080p60 | 1080p | 30 / 60 | H.264 10 / 15 | AAC 320 | 12 h |
+| YouTube 4K / 4K60 | 4K | 30 / 60 | HEVC 45 / 68 | AAC 320 | 12 h |
+| Twitch clip | 1080p | 60 | H.264 8 | AAC 192 | 60 s, 10 GB |
+| Discord 10 / 50 / 500 MB | 720p / 1080p / 1080p | 30 / 60 / 60 | H.264 ≤ 12, from the length | AAC 192 (128 when tight) | the target size |
+| X | 1080p | 60 | H.264 12 (≤ 512 MB) | AAC 192 | 0.5 s – 2:20, 512 MB |
+
+The sizes named "1080p"/"4K" keep the project's shape; the tall ones are 1080 × 1920 whatever the project (clips
+laid out again by their fit mode: warned as `.reframed`). Warnings: `.tooLong`, `.fileTooLarge`,
+`.sizeTargetTooSmall`, `.emptyRange` are blocking (the site refuses it); `.tooShort`, `.notVertical`,
+`.notLandscape`, `.reframed`, `.resolutionLowered` are advice. The sites change their limits now and then: the
+numbers are in one place to update.
+
+### Safe zones (Core: SafeZones.swift)
+For the preview to draw over the picture, in fractions of the frame from its top-left corner (y down):
+```swift
+NormalizedRect(x:y:width:height:)       // intersection, union, contains, coveredFraction(by:), area
+model.safeZones(for: platform?, settings: nil) -> SafeZones
+    .covered: [CoveredArea]             // id ("top", "buttons", "bottom"), title (what is there), rect
+    .titleSafe / .actionSafe            // 90% / 93% of the frame (5% / 3.5% in from each side)
+    .clearArea: NormalizedRect?         // the space between the bands, a guide for where text goes
+model.safeZoneWarnings(for: platform?, settings:) -> [SafeZoneWarning]   // .message, .item.clipID, .kind
+Project.textItems(in:width:height:includeCaptions:) -> [SafeZoneItem]    // where each title and caption is drawn
+SafeZones.check(_ items: [SafeZoneItem], tolerance: 0.02) -> [SafeZoneWarning]
+```
+Covered areas exist for TikTok, Shorts and Reels on a tall export only (approximate, from the sites' creator guides
+and common templates; the apps move things now and then). For the others, and wide exports, only title-safe applies.
+A title warns when more than 2% of it is under a covered area (`.covered(platform:areas:)`), else when it pokes out
+of title-safe (`.outsideTitleSafe`). Where a title sits is estimated in the core as the title renderer lays it out
+(centred, wrapped in 88% of the width, letters about 0.55 of their height wide, the clip's position, scale and turn;
+keyframed values use their resting value), so treat it as a close guide.
+
+### Export queue (Core: ExportQueue.swift; engine: Export/ExportQueueRunner.swift, Export/ExportBackgroundTime.swift,
+EditorModel+ExportQueue.swift)
+```swift
+model.queueExport(settings:, title:, presetID: nil) throws -> ExportQueueItem   // range in settings: .whole,
+    // .range(markedRange) for in to out, .clip(id); a snapshot of the project now: later edits don't change it
+model.queueExport(preset: PlatformPreset, range: .whole) throws -> ExportQueueItem
+model.queueExport(projectID:, settings:, title:) throws -> ExportQueueItem    // another project, as saved
+model.exportQueue: ExportQueueRunner    // ObservableObject, the app's one queue
+    .queue: ExportQueue                 // .items (in order), .running, .waiting, .isPaused, .overallProgress
+    .job: ExportJob?                    // the running export: progress, secondsLeft, isPaused…
+    .overallProgress                    // 0…1 over the exports queued together, weighted by length
+    .cancel(id), .remove(id, deleteFile:), .removeDone(), .move(fromOffsets:toOffset:) (for onMove),
+    .retry(id), .pause(), .resume(), .fileURL(for: item) -> URL?   // the finished file, for sharing
+ExportQueueItem: id, projectName, title, presetID, settings, duration, status, progress (0…1), attempts, pass,
+    added, ended
+ExportQueueStatus: .waiting, .running, .finished(fileName:), .failed(String), .cancelled   // isPending, isDone
+```
+One export at a time, in list order. Each renders from its snapshot with a model of its own made only for exporting
+(`EditorModel(project:store:exportOnly: true)`: never saves, no preview, leaves proxies and media alone), so the user
+can go on editing meanwhile. Files go to Documents/Exports ("<project> - <preset>.mp4", numbered when taken), which
+the Files app shows, and stay until the user deletes them. The queue is saved (Application Support/ExportQueue/
+queue.json) after every change and read back at launch: an export that was running when the app ended starts again
+from the beginning (a half-written file can't be continued; its file is removed); after 3 starts it is marked
+failed. It notifies "Export finished / failed" when the app isn't in front (permission asked when the first export
+is queued).
+
+In the background: a UIKit background task covers about half a minute (the gap between exports included). On iOS 26
+and later the queue also asks for a continued-processing task (`BGContinuedProcessingTask`, started from the user's
+tap, strategy `.fail`): the system shows its progress and keeps the app running until the queue is done. Drawing
+needs the graphics chip, which apps may only use in the background with that task's GPU access
+(`BGTaskScheduler.supportedResources.contains(.gpu)`); until the owner turns on the "Background GPU Access"
+capability for the app id and the `com.apple.developer.background-tasks.continued-processing.gpu` entitlement is added
+to App/project.yml, exports pause in the background and go on when the app is back. If the system stops the task, or
+suspends the app and the export fails after it, the export goes back to waiting and starts again. Info.plist:
+`BGTaskSchedulerPermittedIdentifiers` = `com.destinovacall.editor.export.*` (App/project.yml). The continued-processing
+code only builds with Xcode 26; should Apple's names differ, the `DISABLE_CONTINUED_PROCESSING` compilation condition
+switches it off.
 
 ### Pro captions: cutting rules, languages, speakers, clean-up (Core: CaptionRules.swift, CaptionTracks.swift; engine: Captions.swift, CaptionTranslation.swift, EditorModel+Captions.swift)
 ```swift
