@@ -25,6 +25,9 @@ final class TimelineTests: XCTestCase {
         let grip = fade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(fade.frame.midX, start + 20)
+        XCTAssertTrue(play.isEnabled)
+        XCTAssertTrue(app.buttons["Trim tool"].isEnabled)
+        XCTAssertTrue(app.buttons["Undo"].isEnabled)
         let faded = XCTAttachment(screenshot: app.screenshot())
         faded.name = "Fade in"
         faded.lifetime = .keepAlways

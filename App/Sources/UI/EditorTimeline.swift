@@ -72,7 +72,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
-    private weak var activeRecognizer: UIGestureRecognizer?
+    private weak var activeRecognizer: UIGestureRecognizer? {
+        didSet {
+            // The trim and fade handles sit outside the scroll view. Keep a second finger
+            // from scrubbing or pinching under them. Clip long presses need the scroll view.
+            scroll.isUserInteractionEnabled = !(activeRecognizer is UIPanGestureRecognizer)
+            headers.isUserInteractionEnabled = activeRecognizer == nil
+            markers.isUserInteractionEnabled = activeRecognizer == nil
+            trimMenu.isEnabled = activeRecognizer == nil
+        }
+    }
     private lazy var startHandle = makeHandle(true)
     private lazy var endHandle = makeHandle(false)
     private lazy var fadeIn = makeFadeHandle(true)
@@ -121,7 +130,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         addMarker.accessibilityLabel = "Add marker"
         addMarker.accessibilityHint = "Marks the current frame. Tap the marker to name or recolour it."
         addMarker.addAction(UIAction { [weak self] _ in
-            guard let self, let marker = self.model?.addMarker() else { return }
+            guard let self, let model = self.model, !model.isDragging, let marker = model.addMarker() else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             let code = self.scale.rate.timecode(marker.time)
             UIAccessibility.post(notification: .announcement, argument: "Marker added at \(code)")
@@ -256,7 +265,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         func toggle(_ name: String, _ key: WritableKeyPath<Track, Bool>) -> UIAction {
             let id = track.id
             return UIAction(title: name, state: track[keyPath: key] ? .on : .off) { [weak self] _ in
-                self?.model?.edit(name) { project in
+                guard let model = self?.model, !model.isDragging else { return }
+                model.edit(name) { project in
                     guard let index = project.tracks.firstIndex(where: { $0.id == id }) else { return }
                     project.tracks[index][keyPath: key].toggle()
                 }
@@ -267,7 +277,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if track.kind == .audio {
             let id = track.id
             actions.append(UIAction(title: "Auto duck", image: UIImage(systemName: "waveform")) { [weak self] _ in
-                guard let self, let model = self.model, model.isOpen, let current = model.project.track(id) else { return }
+                guard let self, let model = self.model, model.isOpen, !model.isDragging,
+                      let current = model.project.track(id) else { return }
                 model.player.pause()
                 self.duckingTrack?.wrappedValue = current
             })
@@ -280,7 +291,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let offset = track.kind == .video ? -direction : direction
                 let id = track.id
                 actions.append(UIAction(title: name) { [weak self] _ in
-                    self?.model?.edit(name) { try $0.moveTrack(id, by: offset) }
+                    guard let model = self?.model, !model.isDragging else { return }
+                    model.edit(name) { try $0.moveTrack(id, by: offset) }
                 })
             }
         }
@@ -478,7 +490,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             button.accessibilityValue = (audio ? "Crossfade" : current.kind.title) + ", " + scale.rate.timecode(current.duration)
         }
         button.addAction(UIAction { [weak self] _ in
-            guard let self, let model = self.model, model.canHaveTransition(id) else { return }
+            guard let self, let model = self.model, !model.isDragging, model.canHaveTransition(id) else { return }
             model.player.pause()
             self.openCut?(id)
         }, for: .touchUpInside)
@@ -581,8 +593,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard let model else { return }
         switch pan.state {
         case .began:
-            guard gesture == nil, fading == nil, model.isOpen, let clip = model.selectedClip,
-                  visible[clip.id]?.isEnabled == true else { return }
+            guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil, !model.isDragging,
+                  model.isOpen, let clip = model.selectedClip, visible[clip.id]?.isEnabled == true else { return }
             model.player.pause()
             fading = (clip, pan.view === fadeIn)
             activeRecognizer = pan
@@ -590,7 +602,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === pan, let (clip, incoming) = fading else { return }
-            guard model.selection == clip.id else { finishFade(cancel: true); return }
+            guard model.isDragging, model.selection == clip.id else { finishFade(cancel: true); return }
             let delta = scale.rate.snap(Time(seconds: Double(pan.translation(in: self).x / scale.pointsPerSecond)))
             model.adjustSelection("Fade") {
                 if incoming {
@@ -681,7 +693,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let point = sender.location(in: self)
         switch sender.state {
         case .began:
-            guard gesture == nil, fading == nil, !model.isDragging, model.isOpen, zoomStart == nil else { return }
+            guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
+                  !model.isDragging, model.isOpen else { return }
             let mode: TimelineDrag.Mode
             let id: UUID?
             if let pan = sender as? UIPanGestureRecognizer {
@@ -866,7 +879,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     @objc private func selectClip(_ sender: TimelineClip, event: UIEvent?) {
-        guard let model, let id = visible.first(where: { $0.value === sender })?.key else { return }
+        guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
         let modifiers = event?.modifierFlags ?? []
         let extend = extendingSelection || modifiers.contains(.shift) || modifiers.contains(.command)
         let clear = !extend && model.selection == id && model.selectedClipIDs.count <= 1
