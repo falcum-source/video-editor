@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -15,7 +16,7 @@ extension EditorModel {
 
     /// Every transcribed word on the timeline being edited, in the order heard, with its clip and its time on the
     /// timeline: for a scrolling text view. Media not transcribed yet gives no words (`untranscribedMedia`).
-    var timelineTranscript: [TimelineWord] { project.timelineWords(transcripts.all) }
+    var timelineTranscript: [TimelineWord] { TimelineSpeech.words(project, files: transcripts.all) }
 
     /// The files on the timeline with sound that have no transcript yet.
     var untranscribedMedia: [UUID] { project.untranscribedMedia(transcripts.all) }
@@ -26,23 +27,35 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func transcribe(mediaID: UUID, locale: Locale = .current) async -> Bool {
-        await transcribeAll([mediaID], locale: locale)
+        await transcribe(transcriptRequest(source: mediaID, locale: locale))
     }
 
     /// Transcribes every file on the timeline that has no transcript yet, one after the other, on one bar.
     @MainActor
     @discardableResult
     func transcribeTimeline(locale: Locale = .current) async -> Bool {
-        let ids = untranscribedMedia
-        guard !ids.isEmpty else { return true }
-        return await transcribeAll(ids, locale: locale)
+        await transcribe(transcriptRequest(source: nil, locale: locale))
     }
 
     /// Stops transcribing; the files already done keep their transcripts.
     func cancelTranscription() { transcriptProgress.cancel() }
 
     @MainActor
-    private func transcribeAll(_ ids: [UUID], locale: Locale) async -> Bool {
+    func transcriptRequest(source: UUID?, locale: Locale, localOnly: Bool = false) -> TranscriptRequest {
+        TranscriptRequest(source: source, locale: locale, localOnly: localOnly || CaptionSpeechPrivacy.localOnly(),
+                          project: project, files: transcripts.all, streams: transcripts.sourceStreams)
+    }
+
+    @MainActor
+    @discardableResult
+    func transcribe(_ request: TranscriptRequest) async -> Bool {
+        let ids = request.ids
+        guard !ids.isEmpty else { return true }
+        func current(_ id: UUID) -> Bool {
+            request.matches(id, in: project, transcript: transcripts.transcript(id), streams: transcripts.sourceStreams(id))
+        }
+        let changed = "The recording or transcript changed. Check the source and try again."
+        guard ids.allSatisfy(current) else { message = changed; return false }
         let progress = transcriptProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -51,28 +64,48 @@ extension EditorModel {
             return false
         }
         await open()
+        await fillAudioStreams()
         let report = progress.reporter()
         var made = 0
         for (k, id) in ids.enumerated() {
-            guard !progress.isCancelled else { return false }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            guard current(id) else { message = changed; return false }
+            do { try transcripts.checkCurrent([id]) }
+            catch { message = error.localizedDescription; return false }
             guard let item = rootProject.mediaItem(id), item.kind == .video || item.kind == .audio, item.hasAudio,
-                  let entry = library.entry(id) else {
+                  let entry = library.entry(id),
+                  entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                 if ids.count == 1 { message = TimelineTranscriber.Failure.noSound.errorDescription }
                 continue
             }
             let share = 1 / Double(ids.count), done = Double(k) * share
             // A game recording's microphone alone where the file has one (AudioStreams.swift), else all its sound.
-            let voice = item.likelyVoiceStreams
+            let recorded = request.savedStreams(id)
+            let voice = recorded.isEmpty ? item.likelyVoiceStreams : recorded
+            let indices = voice.isEmpty ? Array(entry.streams.indices) : voice
             let job = Task {
-                try await MediaTranscriber.transcribe(entry, locale: locale, streams: voice.isEmpty ? nil : voice) {
+                let local = request.requiresDevice(id, currentPreference: CaptionSpeechPrivacy.localOnly())
+                return try await MediaTranscriber.listen(entry, locale: request.locale, streams: indices,
+                                                         onDeviceOnly: local, watchPrivacy: true) {
                     report(done + share * $0)
                 }
             }
             progress.attach(job)
             do {
-                let words = try await job.value
-                guard !progress.isCancelled else { return false }
-                try transcripts.save(Transcript(mediaID: id, locale: locale.identifier, heard: words))
+                let outcome = try await withTaskCancellationHandler {
+                    try await job.value
+                } onCancel: { job.cancel() }
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                guard current(id) else {
+                    message = "The recording or transcript changed. Nothing was replaced for this file."
+                    return false
+                }
+                let result = Transcript(mediaID: id, locale: outcome.locale.identifier, heard: outcome.words)
+                guard !result.words.isEmpty else { throw TimelineTranscriber.Failure.silent }
+                try transcripts.save(result, streams: indices)
+                if let gap = outcome.firstPossibleGap {
+                    message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."
+                }
                 made += 1
             } catch is CancellationError {
                 return false
@@ -92,7 +125,8 @@ extension EditorModel {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         t.words[index].text = cleaned
-        try? transcripts.save(t)
+        do { try transcripts.save(t) }
+        catch { message = error.localizedDescription }
     }
 
     /// Names a speaker of a file's transcript (`TranscriptWord.speaker` is an index into its names).
@@ -100,38 +134,68 @@ extension EditorModel {
         guard var t = transcripts.transcript(mediaID), speaker >= 0, speaker < 64 else { return }
         while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
         t.speakers[speaker] = name
-        try? transcripts.save(t)
+        do { try transcripts.save(t) }
+        catch { message = error.localizedDescription }
     }
 
     /// Says who speaks a run of words in a file's transcript (indices into its `Transcript.words`; nil: not
     /// known), as Premiere's speaker labels: captions made from the transcript then take that speaker's look. Not
     /// an undo step. A new speaker index gets a name ("Speaker 2") to rename later.
-    func assignTranscriptSpeaker(mediaID: UUID, words: ClosedRange<Int>, speaker: Int?) {
-        labelSpeaker(mediaID: mediaID, indices: Array(words), speaker: speaker)
+    @discardableResult
+    func assignTranscriptSpeaker(mediaID: UUID, words: ClosedRange<Int>, speaker: Int?,
+                                 name: String? = nil) -> Bool {
+        guard let file = transcripts.transcript(mediaID), words.lowerBound >= 0,
+              words.upperBound < file.words.count else { return speakerSelectionChanged() }
+        return labelSpeaker([mediaID: Set(words)], speaker: speaker, name: name,
+                            naming: name == nil ? [] : [mediaID])
     }
 
-    /// The same for a run of the timeline's words (`timelineTranscript` indices): each word is labelled in its own
-    /// file's transcript.
-    func assignTimelineSpeaker(_ selection: ClosedRange<Int>, speaker: Int?) {
+    /// The same source word can appear in several timeline clips. Apply it only once,
+    /// together with any names required by the selected files.
+    @discardableResult
+    func assignTimelineSpeaker(_ selection: ClosedRange<Int>, speaker: Int?,
+                               name: String? = nil, naming: Set<UUID> = []) -> Bool {
         let words = timelineTranscript
-        guard selection.lowerBound >= 0, selection.upperBound < words.count else { return }
-        var byMedia: [UUID: [Int]] = [:]
-        for w in words[selection] { byMedia[w.mediaID, default: []].append(w.index) }
-        for (media, indices) in byMedia { labelSpeaker(mediaID: media, indices: indices, speaker: speaker) }
+        guard selection.lowerBound >= 0, selection.upperBound < words.count else { return speakerSelectionChanged() }
+        var byMedia: [UUID: Set<Int>] = [:]
+        for word in words[selection] { byMedia[word.mediaID, default: []].insert(word.index) }
+        return labelSpeaker(byMedia, speaker: speaker, name: name, naming: naming)
     }
 
-    private func labelSpeaker(mediaID: UUID, indices: [Int], speaker: Int?) {
-        guard var t = transcripts.transcript(mediaID), !indices.isEmpty,
-              indices.allSatisfy({ t.words.indices.contains($0) }) else { return }
-        if let speaker {
-            guard speaker >= 0, speaker < 64 else { return }
-            while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
+    private func speakerSelectionChanged() -> Bool {
+        message = "Check the selected words and speaker, then try again."
+        return false
+    }
+
+    private func labelSpeaker(_ byMedia: [UUID: Set<Int>], speaker: Int?,
+                              name: String?, naming: Set<UUID>) -> Bool {
+        if let speaker, !(0..<64).contains(speaker) { return speakerSelectionChanged() }
+        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !byMedia.isEmpty, naming.isSubset(of: byMedia.keys),
+              naming.isEmpty || (speaker != nil && !clean.isEmpty) else { return speakerSelectionChanged() }
+        var changes: [UUID: Transcript] = [:]
+        for (id, indices) in byMedia {
+            guard var file = transcripts.transcript(id), !indices.isEmpty,
+                  indices.allSatisfy({ file.words.indices.contains($0) }) else { return speakerSelectionChanged() }
+            if let speaker {
+                while file.speakers.count <= speaker { file.speakers.append("Speaker \(file.speakers.count + 1)") }
+                if naming.contains(id) { file.speakers[speaker] = clean }
+            }
+            for index in indices {
+                file.words[index].speaker = speaker
+                file.words[index].speakerCleared = speaker == nil ? true : nil
+            }
+            changes[id] = file
         }
-        for i in indices {
-            t.words[i].speaker = speaker
-            t.words[i].speakerCleared = speaker == nil ? true : nil
+        do {
+            // The batch checks every original before installing any replacement and
+            // publishes once. A stale recording must not leave the others relabelled.
+            try transcripts.saveDetected(changes)
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
         }
-        try? transcripts.save(t)
     }
 
     /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
@@ -170,6 +234,39 @@ extension EditorModel {
         let words = timelineTranscript
         let ranges = selections.compactMap { project.timelineRange(of: words, $0) }
         return cutTimeline(ranges, name: "Delete words", ripple: true, tracks: tracks)
+    }
+
+    /// The same snapshot must still be on screen. Never retarget old search indices after another edit.
+    func removeReviewedWords(_ preview: TranscriptRemoval, selected: Set<Int>, ripple: Bool) -> Bool {
+        guard isOpen, !isDragging, !transcriptProgress.isRunning, !selected.isEmpty,
+              preview.isCurrent(project: project, path: timelinePath, files: transcripts.all) else {
+            message = "The timeline or transcript changed. Review the matches again."
+            return false
+        }
+        let matches = preview.matches()
+        let chosen = matches.filter { selected.contains($0.id) }
+        let unlocked = Set(project.tracks.filter { !$0.locked }.map(\.id))
+        guard chosen.count == selected.count,
+              chosen.allSatisfy({ match in
+                  preview.words[match.run].allSatisfy { unlocked.contains($0.trackID) }
+              }) else {
+            message = "Check that the spoken clips are on unlocked tracks."
+            return false
+        }
+        do {
+            try transcripts.checkCurrent(Set(chosen.flatMap { preview.words[$0.run].map(\.mediaID) }))
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+        let cuts = preview.cuts(matches, selected: selected)
+        guard !matches.contains(where: { match in
+            !selected.contains(match.id) && cuts.contains(where: { $0.overlaps(match.span) })
+        }) else {
+            message = "A selected cut overlaps an unchecked match. Review both before cutting."
+            return false
+        }
+        return cutTimeline(cuts, name: ripple ? "Delete words" : "Lift words", ripple: ripple, tracks: nil)
     }
 
     /// Lifts a run of words: the timeline there is cleared and a gap is left (one undo step, "Lift words").

@@ -27,6 +27,37 @@ final class PanelWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testDividerSurvivesVoiceOverSetupAndHome() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = try openWorkspace(tab: "Project")
+        let grip = app.descendants(matching: .any)["Resize preview"].firstMatch
+        XCTAssertTrue(grip.waitForExistence(timeout: 4))
+        let home = app.buttons["Back to projects"]
+        let original = home.frame
+        let sequence = app.buttons["Sequence panel menu"]
+        let before = sequence.frame.minY
+        let point = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 0, dy: 44)))
+        let resized = sequence.frame.minY
+        XCTAssertGreaterThan(resized, before + 20)
+        XCTAssertEqual(home.frame, original)
+        app.buttons["Voice-over"].tap()
+        XCTAssertTrue(app.buttons["Record"].waitForExistence(timeout: 3))
+        XCTAssertTrue(home.isEnabled && home.isHittable)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(sequence.waitForExistence(timeout: 4))
+        XCTAssertEqual(sequence.frame.minY, resized, accuracy: 1)
+        home.tap()
+        let demo = app.buttons["Open Demo"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        demo.tap()
+        XCTAssertTrue(sequence.waitForExistence(timeout: 5))
+        XCTAssertEqual(sequence.frame.minY, resized, accuracy: 1)
+        app.buttons["Layout"].tap()
+        app.buttons["Restore layout"].tap()
+    }
+
+    @MainActor
     func testArrangeGroupFloatAndRestore() throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = try openWorkspace(tab: "Effects")

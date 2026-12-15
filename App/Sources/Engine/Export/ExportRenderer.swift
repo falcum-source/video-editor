@@ -111,6 +111,9 @@ final class ExportRenderer: @unchecked Sendable {
             ])
             output.videoComposition = composition
             output.alwaysCopiesSampleData = false
+            // Reject unsupported combinations (for example 10-bit HEVC at this size) before
+            // constructing an input, which can raise an Objective-C exception for invalid settings.
+            guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw Failure.cannotAdd(.video) }
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             input.expectsMediaDataInRealTime = false
             guard reader.canAdd(output) else { throw Failure.cannotAdd(.video) }
@@ -130,6 +133,7 @@ final class ExportRenderer: @unchecked Sendable {
                 // Speed changes and ramps keep the sound's pitch, as in the preview.
                 output.audioTimePitchAlgorithm = .spectral
                 output.alwaysCopiesSampleData = false
+                guard writer.canApply(outputSettings: settings, forMediaType: .audio) else { throw Failure.cannotAdd(.audio) }
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
                 input.expectsMediaDataInRealTime = false
                 guard reader.canAdd(output) else { throw Failure.cannotAdd(.audio) }
@@ -230,6 +234,10 @@ final class ExportRenderer: @unchecked Sendable {
                 }
             }
         }
+
+        // Cancellation may have run before the input completion handlers were installed. A writer
+        // with no more capacity may never invoke its callbacks to drain the group.
+        if isCancelled { endAll() }
 
         group.notify(queue: .global(qos: .userInitiated)) { [self] in
             let url = request.url

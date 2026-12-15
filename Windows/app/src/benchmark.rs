@@ -46,7 +46,8 @@ pub fn run(folder: Option<PathBuf>) -> String {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     out.push(format!("Processor: {threads} threads"));
     // The renderer alone.
-    match gpu::headless(false) {
+    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("it failed the safety check (a test drawing in a separate copy of the app)".to_string()) };
+    match card {
         Ok(mut r) => {
             if let Some(a) = &r.adapter { out.push(format!("Graphics card: {} ({:?}, {:?})", a.name, a.device_type, a.backend)); }
             out.push(String::new());
@@ -114,16 +115,20 @@ fn preview(project: &editor_core::Project, folder: &Path) -> Vec<String> {
     };
     match export::system_media() {
         Ok(mut media) => {
-            let ms = time(&mut || { export::draw_frame(project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media); });
+            // Pictures and titles kept between frames, as the preview keeps them.
+            let mut kept = export::Kept::default();
+            let ms = time(&mut || { export::draw_frame(project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media, &mut kept); });
             lines.push(format!("Processor: {ms:.1} ms a frame ({:.0} frames a second)", 1000.0 / ms.max(1e-6)));
         }
         Err(e) => lines.push(format!("Processor: {e}")),
     }
-    match (gpu::headless(false), export::system_media()) {
+    let card = if gpu::probe::usable() { gpu::headless(false) } else { Err("failed the safety check".to_string()) };
+    match (card, export::system_media()) {
         (Ok(mut g), Ok(mut media)) => {
             let mut rgba = vec![];
+            let mut kept = export::Kept::default();
             let ms = time(&mut || {
-                let tex = export::draw_frame_gpu(&mut g, project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media);
+                let tex = export::draw_frame_gpu(&mut g, project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media, &mut kept);
                 g.read_rgba(&tex, &mut rgba);
             });
             lines.push(format!("Graphics card: {ms:.1} ms a frame ({:.0} frames a second), read back included", 1000.0 / ms.max(1e-6)));

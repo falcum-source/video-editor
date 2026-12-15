@@ -7,14 +7,13 @@ import os
 /// Copies a photo library item to a temporary file the importer can read, downloading it from iCloud if needed.
 enum GalleryFetch {
     enum Failure: LocalizedError {
-        case notFound, noFile, notAVideoFile, cancelled
+        case notFound, noFile, notAVideoFile
 
         var errorDescription: String? {
             switch self {
             case .notFound: return "it is no longer in the photo library"
-            case .noFile: return "the photo library didn't give its file"
+            case .noFile: return PhotoImportIssue.unavailable
             case .notAVideoFile: return "this kind of video can't be copied"
-            case .cancelled: return "it was cancelled"
             }
         }
     }
@@ -85,7 +84,11 @@ enum GalleryFetch {
                 return File(url: file, name: shownName(file.lastPathComponent))
             } catch {
                 try? FileManager.default.removeItem(at: folder)
-                importLog.error("Video resource copy failed, trying the AVAsset: \(String(describing: error), privacy: .public)")
+                try Task.checkCancellation()
+                if let failure = error as? PhotoMovieWriter.WriteFailure { throw failure.underlying }
+                if PhotoImportIssue.cancelled(error) || PhotoImportIssue.needsDownload(error)
+                    || (error as? CocoaError)?.code == .fileWriteOutOfSpace { throw error }
+                importLog.error("Video resource copy failed, trying the AVAsset: \(String(describing: error), privacy: .private)")
             }
         }
         return try await videoThroughAVAsset(asset, name: name, slowMotion: isSlowMotion, progress: progress)
@@ -96,11 +99,25 @@ enum GalleryFetch {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         options.progressHandler = { progress($0) }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options) { error in
-                if let error { done.resume(throwing: error) } else { done.resume() }
-            }
+        let writer = try PhotoMovieWriter(url: file)
+        defer { try? writer.close() }
+        try await PhotoRequest<Void>.runStream { reply, abort in
+            let manager = PHAssetResourceManager.default()
+            let id = manager.requestData(for: resource, options: options, dataReceivedHandler: { data in
+                do { try writer.append(data) }
+                catch { abort(error) }
+            }, completionHandler: { error in
+                if let error { reply(.failure(error)) } else { reply(.success(())) }
+            })
+            return { manager.cancelDataRequest(id) }
         }
+        try writer.close()
+    }
+
+    private static func missing(_ info: [AnyHashable: Any]?) -> Error {
+        if info?[PHImageCancelledKey] as? Bool == true { return CancellationError() }
+        if info?[PHImageResultIsInCloudKey] as? Bool == true { return Failure.noFile }
+        return info?[PHImageErrorKey] as? Error ?? Failure.noFile
     }
 
     /// The fallback: asks Photos for the video to play and copies its file.
@@ -112,19 +129,16 @@ enum GalleryFetch {
         // The current version of a slow-motion video is a composition, which has no file to copy.
         options.version = slowMotion ? .original : .current
         options.progressHandler = { value, _, _, _ in progress(value) }
-        let source: URL = try await withCheckedThrowingContinuation { done in
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
-                if let url = (avAsset as? AVURLAsset)?.url {
-                    done.resume(returning: url)
-                } else if let error = info?[PHImageErrorKey] as? Error {
-                    done.resume(throwing: error)
-                } else if (info?[PHImageCancelledKey] as? Bool) == true {
-                    done.resume(throwing: Failure.cancelled)
-                } else {
-                    done.resume(throwing: avAsset == nil ? Failure.noFile : Failure.notAVideoFile)
-                }
+        let source = try await PhotoRequest<URL>.run { reply in
+            let manager = PHImageManager.default()
+            let id = manager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
+                if let url = (avAsset as? AVURLAsset)?.url { reply(.success(url)) }
+                else if avAsset != nil { reply(.failure(Failure.notAVideoFile)) }
+                else { reply(.failure(missing(info))) }
             }
+            return { manager.cancelImageRequest(id) }
         }
+        try Task.checkCancellation()
         let folder = try newFolder()
         let file = folder.appendingPathComponent(fileName(name ?? source.lastPathComponent, type: nil,
                                                           fallback: source.pathExtension.isEmpty ? "mov" : source.pathExtension))
@@ -146,19 +160,15 @@ enum GalleryFetch {
         options.version = .current
         options.progressHandler = { value, _, _, _ in progress(value) }
         // The file's own bytes (HEIC or JPEG, with its orientation inside): nothing is re-encoded.
-        let (data, type): (Data, String?) = try await withCheckedThrowingContinuation { done in
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, uti, _, info in
-                if let data {
-                    done.resume(returning: (data, uti))
-                } else if let error = info?[PHImageErrorKey] as? Error {
-                    done.resume(throwing: error)
-                } else if (info?[PHImageCancelledKey] as? Bool) == true {
-                    done.resume(throwing: Failure.cancelled)
-                } else {
-                    done.resume(throwing: Failure.noFile)
-                }
+        let (data, type) = try await PhotoRequest<(Data, String?)>.run { reply in
+            let manager = PHImageManager.default()
+            let id = manager.requestImageDataAndOrientation(for: asset, options: options) { data, uti, _, info in
+                if let data { reply(.success((data, uti))) }
+                else { reply(.failure(missing(info))) }
             }
+            return { manager.cancelImageRequest(id) }
         }
+        try Task.checkCancellation()
         let resources = PHAssetResource.assetResources(for: asset)
         let original = resources.first { $0.type == .photo } ?? resources.first
         let name = fileName(original?.originalFilename, type: type, fallback: "jpg")

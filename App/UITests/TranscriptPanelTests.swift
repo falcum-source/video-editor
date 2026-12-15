@@ -3,6 +3,36 @@ import XCTest
 
 final class TranscriptPanelTests: XCTestCase {
     @MainActor
+    func testSpeechPrivacyFollowsSourceAndAutoCaptionsWithoutListening() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo"])
+        let privacy = app.switches["transcript.onDeviceOnly"]
+        let guidance = app.staticTexts["transcript.privacy"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        let original = privacy.value as? String
+        if original == "0" { privacy.tap() }
+        let local = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'stays on this device'"),
+                                               object: guidance)
+        XCTAssertEqual(XCTWaiter.wait(for: [local], timeout: 5), .completed)
+        app.buttons["Transcript source"].tap()
+        app.buttons["Tone"].tap()
+        XCTAssertTrue(app.staticTexts["Choose a passage to insert"].waitForExistence(timeout: 5))
+        XCTAssertEqual(privacy.value as? String, "1")
+        XCTAssertTrue(app.buttons["Speech language"].exists)
+        capture(app, "On-device transcription choices")
+        privacy.tap()
+        let server = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'on its servers'"),
+                                                object: guidance)
+        XCTAssertEqual(XCTWaiter.wait(for: [server], timeout: 5), .completed)
+        app.buttons["Close"].firstMatch.tap()
+        app.buttons["Auto captions"].tap()
+        let shared = app.switches["captions.onDeviceOnly"]
+        XCTAssertTrue(shared.waitForExistence(timeout: 5))
+        XCTAssertEqual(shared.value as? String, "0")
+        if original == "1" { shared.tap() }
+    }
+
+    @MainActor
     func testTranscriptAndPauseSettingsBeforeSpeechAccess() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
@@ -32,6 +62,69 @@ final class TranscriptPanelTests: XCTestCase {
     }
 
     #if DEBUG
+    @MainActor
+    func testReviewPhraseWithoutDeletingUncheckedWords() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let search = app.textFields["Find words"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("you hear\n")
+        let review = app.buttons["Review matches"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        let hit = app.buttons["transcript.match.1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete selected"].isEnabled)
+        hit.tap()
+        XCTAssertTrue(app.buttons["Delete selected"].isEnabled)
+        app.buttons["Leave gaps"].tap()
+        XCTAssertTrue(app.buttons["Lift selected"].exists)
+        capture(app, "Review phrase cuts and timing")
+        hit.tap()
+        XCTAssertFalse(app.buttons["Lift selected"].isEnabled)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["2 selected"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testReviewAndRestoreUnlabelledSpeaker() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let review = app.buttons["Review speakers"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        app.buttons["Next speaker passage"].tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
+        app.buttons["Play speaker passage"].tap()
+        // The entire reply can play while XCTest waits for the app to become idle.
+        // A manual stop or failed play must not satisfy this completion check.
+        let finished = NSPredicate(format: "label == 'Play speaker passage' AND value == 'Passage finished'")
+        XCTAssertTrue(app.buttons.matching(finished).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Assign speaker"].tap()
+        app.buttons["Clear speaker"].tap()
+        app.alerts["Clear speaker?"].buttons["Clear"].tap()
+        let filter = app.buttons["Review unlabelled passages"]
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                                 object: filter)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        app.buttons["Previous speaker passage"].tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        filter.tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
+        capture(app, "Review unlabelled speaker passage")
+        app.buttons["Assign speaker"].tap()
+        app.buttons["Speaker 2"].tap()
+        app.alerts["Assign Speaker 2?"].buttons["Assign"].tap()
+        let restored = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == false AND value == '0 unlabelled'"),
+            object: filter)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+        app.buttons["Close speaker review"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+    }
+
     @MainActor
     func testCorrectSpeakerForSelectedParagraph() {
         continueAfterFailure = false

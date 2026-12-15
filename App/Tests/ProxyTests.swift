@@ -26,6 +26,31 @@ final class ProxyEngineTests: XCTestCase {
         XCTAssertEqual(ProxyMode.saved, .off)
     }
 
+    @MainActor
+    func testCanceledWriterAllowsReplacementWithSameMediaIDToQueue() async throws {
+        let source = root.appendingPathComponent("source.mov")
+        try await SampleMedia.makeVideo(at: source, width: 320, height: 180, seconds: 1, color: SampleMedia.demoRed)
+        let library = MediaLibrary(folder: root.appendingPathComponent("media"))
+        let first = try await library.importFile(at: source)
+        var next = try await library.importFile(at: source)
+        next.id = first.id
+        await library.open([first])
+        let replacement = await library.prepare(next)
+        let manager = MediaManager(library: library, projectFolder: root, cacheFolder: root.appendingPathComponent("cache"))
+        manager.projectOpened([first])
+        // No suspension after starting A. The canceled writer still owns its
+        // scratch path when B requests the same ID.
+        manager.make([first.id])
+        XCTAssertEqual(manager.status(first.id), .making(progress: 0))
+        manager.deleteProxies()
+        library.install(replacement, for: next.id)
+        manager.projectOpened([next])
+        manager.make([next.id])
+        XCTAssertEqual(manager.status(next.id), .queued)
+        XCTAssertEqual(manager.previewResolver(.always).entry(next.id)?.asset.url, library.url(next))
+        manager.deleteProxies()
+    }
+
     func testProxyKeepsTimingAndIsSmaller() async throws {
         let source = root.appendingPathComponent("big.mov")
         try await SampleMedia.makeVideo(at: source, width: 2560, height: 1440, seconds: 2, fps: 30, color: SampleMedia.demoRed)

@@ -9,6 +9,44 @@ struct SpeechPass {
         Project.transcriptionChunks(duration: duration, maxLength: Time(seconds: 15), overlap: Time(seconds: 2))
     }
 
+    /// A recognition task may only report the last phrase. Retry earlier unrecognised
+    /// audio in shorter local requests, retaining every word of the original response.
+    static func recoveryChunks(duration: Time, words: [TranscribedWord]) -> [TranscriptionChunk] {
+        let missing = min(words.first?.start ?? duration, duration)
+        guard duration > Time(seconds: 6), missing >= Time(seconds: 4) else { return [] }
+        return Project.transcriptionChunks(duration: missing, maxLength: Time(seconds: 6),
+                                           overlap: Time(seconds: 1)).filter { $0.range.duration < duration }
+    }
+
+    /// Keep a lone word from an adjacent chunk's overlap from masking a longer gap.
+    static func possibleGaps(_ samples: [Float], sampleRate: Double, offset: Time) -> [TimeRange] {
+        let half = samples.count / 2
+        let spans = samples.count >= Int(sampleRate * 4) ? [0..<half, half..<samples.count] : [0..<samples.count]
+        return spans.compactMap { span in
+            guard SpeechPresence.analyze(Array(samples[span]), sampleRate: sampleRate).mayHaveSpeech else { return nil }
+            return TimeRange(start: offset + Time(seconds: Double(span.lowerBound) / sampleRate),
+                             duration: Time(seconds: Double(span.count) / sampleRate))
+        }
+    }
+
+    static func recovered(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
+                          before original: [TranscribedWord], duration: Time) -> [TranscribedWord] {
+        let limit = min(original.first?.start ?? duration, duration)
+        let prefix: [TranscribedWord] = join(pieces).compactMap { candidate in
+            var word = candidate
+            guard word.start >= .zero, word.start < limit else { return nil }
+            if let next = original.first, next.start - word.start <= Time(seconds: 0.15),
+               token(next) == token(word) { return nil }
+            if word.end > limit {
+                guard word.end - limit <= Time(seconds: 0.15),
+                      word.duration.scaled(by: 0.5) <= limit - word.start else { return nil }
+                word.duration = limit - word.start
+            }
+            return word
+        }
+        return prefix + original
+    }
+
     private(set) var words: [TranscribedWord] = []
 
     mutating func receive(_ hypothesis: [TranscribedWord]) {

@@ -13,6 +13,8 @@ final class RenderUnitJob: @unchecked Sendable {
     private let renderer: ExportRenderer
     private let partial: URL
     private let final: URL
+    private let publication = NSLock()
+    private var cancelled = false
 
     /// `built`: the project built for export (`CompositionBuilder.build` with no resolver).
     init(unit: RenderUnit, built: BuiltTimeline, settings: RenderCacheSettings, frameRate: FrameRate, store: RenderCacheStore) throws {
@@ -21,7 +23,8 @@ final class RenderUnitJob: @unchecked Sendable {
         }
         composition.renderSize = CGSize(width: settings.width, height: settings.height)
         self.unit = unit
-        partial = store.partialURL(for: unit.hash)
+        // A cancelled writer can still be draining when the same unit is requested again.
+        partial = store.partialURL(for: unit.hash + "-" + UUID().uuidString)
         final = store.url(for: unit.hash)
         try FileManager.default.createDirectory(at: store.folder, withIntermediateDirectories: true)
         renderer = ExportRenderer(ExportRequest(
@@ -42,19 +45,23 @@ final class RenderUnitJob: @unchecked Sendable {
 
     /// Renders, then puts the file in its place. Throws `CancellationError` when cancelled (nothing is left).
     func run() async throws {
-        do {
-            try await renderer.run()
-        } catch {
-            try? FileManager.default.removeItem(at: partial)
-            throw error
+        defer { try? FileManager.default.removeItem(at: partial) }
+        try await renderer.run()
+        try publication.withLock {
+            guard !cancelled, !Task.isCancelled else { throw CancellationError() }
+            // Another writer may already have published this exact content.
+            if !FileManager.default.fileExists(atPath: final.path) {
+                try FileManager.default.moveItem(at: partial, to: final)
+            }
         }
-        try? FileManager.default.removeItem(at: final)
-        try FileManager.default.moveItem(at: partial, to: final)
     }
 
     /// While paused no more frames are asked for (a drag, a heavy stretch playing, the app in the background).
     func setPaused(_ paused: Bool) { renderer.setPaused(paused) }
-    func cancel() { renderer.cancel() }
+    func cancel() {
+        publication.withLock { cancelled = true }
+        renderer.cancel()
+    }
 
     /// HEVC (H.264 where it can't be written) at about 0.15 bits per pixel per frame: the files are only ever played
     /// in the preview, at most its size. An HDR project's units are HEVC Main10 tagged as the project (BT.2020 HLG

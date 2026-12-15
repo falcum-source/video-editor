@@ -31,6 +31,20 @@ struct AutoCaptionButton: View {
 struct AutoCaptionSheet: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: CaptionProgress
+    @ObservedObject private var transcripts: TranscriptStore
+    @State private var microphoneChoices = CaptionMicrophoneChoices()
+    @State private var unreadable: [MediaItem] = []
+
+    private var pendingRecordings: [MediaItem] {
+        detecting ? CaptionMicrophoneChoices.pending(in: model.project) : []
+    }
+
+    init(model: EditorModel, progress: CaptionProgress) {
+        self.model = model
+        self.progress = progress
+        self.transcripts = model.transcripts
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     private enum Source: String {
@@ -47,7 +61,10 @@ struct AutoCaptionSheet: View {
     @State private var selected = "clean"
     @State private var custom: TitleContent?
     @State private var editingStyle = false
-    @State private var language = Locale.current.identifier
+    @AppStorage(CaptionSpeechPrivacy.key) private var onDeviceOnly = CaptionSpeechPrivacy.initial
+    @State private var language = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+    @State private var languages: [RecognitionLanguage] = []
+    @State private var loadedLanguages = false
     @State private var submitting = false
     @State private var cancelling = false
     @State private var error: String?
@@ -57,6 +74,9 @@ struct AutoCaptionSheet: View {
         let project: Project
         let tracks: [Track]
         let warning: String?
+        let files: [UUID: Transcript]?
+        let localOnly: Bool
+        let listening: CaptionAudioChoice
 
         var summary: String {
             var parts: [String] = []
@@ -72,11 +92,21 @@ struct AutoCaptionSheet: View {
         }
     }
 
-    private var languages: [String] {
-        let options = ["en-US", "en-GB", "es-ES", "es-MX", "de-DE", "fr-FR", "it-IT", "pt-BR",
-                       "nl-NL", "ar-SA", "hi-IN", "zh-CN", "ja-JP", "ko-KR"]
-        let current = Locale.current.identifier
-        return [current] + options.filter { $0 != current.replacingOccurrences(of: "_", with: "-") }
+    private var needsSpeech: Bool {
+        trackID == nil && (source == .audio || (detecting && !model.untranscribedMedia.isEmpty))
+    }
+
+    private var privateSpeech: Bool { detecting || onDeviceOnly }
+
+    private var selectedLanguage: RecognitionLanguage? {
+        languages.first { $0.id == language }
+    }
+
+    private var languageProblem: String? {
+        guard needsSpeech, loadedLanguages else { return nil }
+        guard let selectedLanguage else { return "Choose a supported spoken language." }
+        guard privateSpeech && !selectedLanguage.onDevice else { return nil }
+        return "Choose a language marked On device. This language needs Apple’s servers."
     }
 
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
@@ -127,6 +157,18 @@ struct AutoCaptionSheet: View {
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(432), .large])
         .presentationCornerRadius(18)
         .interactiveDismissDisabled(busy)
+        .task {
+            guard !loadedLanguages else { return }
+            let available = await Task.detached(priority: .userInitiated) {
+                EditorModel.captionLanguages()
+            }.value
+            guard !Task.isCancelled else { return }
+            languages = available
+            if let closest = CaptionGenerationReview.language(for: language, available: available) {
+                language = closest.id
+            }
+            loadedLanguages = true
+        }
         .onDisappear(perform: cancelDetection)
         .alert("Captions unavailable", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
@@ -196,6 +238,10 @@ struct AutoCaptionSheet: View {
                 }
                 .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
                 if !detecting { presets }
+                if let languageProblem {
+                    Text(languageProblem).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(guidance)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -214,12 +260,15 @@ struct AutoCaptionSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(sky, in: .rect(cornerRadius: 10))
             }
-            .disabled(!model.isOpen || model.isImporting)
+            .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
             .confirmationDialog("Review caption generation", isPresented: Binding(
                 get: { review != nil }, set: { if !$0 { review = nil } }
             ), titleVisibility: .visible, presenting: review) { checked in
                 if checked.warning != nil {
-                    Button("Switch to Timeline audio") { source = .audio }
+                    Button("Switch to Timeline audio") {
+                        onDeviceOnly = true
+                        source = .audio
+                    }
                 }
                 if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
                     Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
@@ -251,20 +300,121 @@ struct AutoCaptionSheet: View {
         .accessibilityLabel("Source")
         .accessibilityValue(source.rawValue)
         .accessibilityIdentifier("captions.source")
-        if source == .audio { listeningOptions }
-        if source != .transcript {
+        if source == .audio {
+            listeningOptions
+            Toggle(isOn: $onDeviceOnly) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("On-device only")
+                    Text(onDeviceOnly ? "Shared with Transcript" : "Apple may process speech online. Also applies to Transcript.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch).controlSize(.small)
+            .padding(.horizontal, 10).frame(minHeight: 44)
+            .accessibilityIdentifier("captions.onDeviceOnly")
+            .accessibilityHint("Also changes Transcript. When off, Apple may process speech on its servers.")
+        }
+        if detecting {
+            let pending = pendingRecordings
+            if pending.isEmpty {
+                let recordings = CaptionMicrophoneChoices.recordings(in: model.project)
+                if !recordings.isEmpty { microphoneMenu(recordings) }
+            } else if pending == unreadable {
+                Button { unreadable = [] } label: {
+                    Label("Couldn’t read microphones. Retry", systemImage: "arrow.clockwise")
+                        .foregroundStyle(sky).padding(.horizontal, 10).frame(minHeight: 44)
+                }
+            } else {
+                ProgressView("Checking microphones…")
+                    .controlSize(.small).padding(.horizontal, 10).frame(minHeight: 44)
+                    .task(id: pending) {
+                        // Discover legacy source tracks before the review snapshot and the speech prompt.
+                        await model.fillAudioStreams(for: pending)
+                        guard !Task.isCancelled, pending == pendingRecordings else { return }
+                        unreadable = pending
+                    }
+            }
+        }
+        if needsSpeech {
             Menu {
-                Picker("Spoken language", selection: $language) {
-                    ForEach(languages, id: \.self) { id in
-                        Text(languageName(id)).tag(id)
+                ForEach(languages) { option in
+                    Button {
+                        language = option.id
+                    } label: {
+                        let name = option.name + (option.onDevice ? " · On device" : " · Server")
+                        if option.id == language { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                    .disabled(privateSpeech && !option.onDevice)
+                }
+            } label: {
+                field("Spoken language", value: selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
+            }
+            .disabled(!loadedLanguages || languages.isEmpty)
+            .accessibilityLabel("Spoken language")
+            .accessibilityValue(selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
+        }
+    }
+
+    private func microphoneMenu(_ recordings: [MediaItem]) -> some View {
+        let editable = recordings.filter { transcripts.transcript($0.id) == nil }
+        let custom = editable.compactMap { microphoneChoices.selection($0) }
+        let summary = editable.isEmpty ? "Saved" : custom.isEmpty ? "Automatic"
+            : editable.count == 1 ? "\(custom[0].count) selected" : "\(custom.count) custom"
+        return VStack(alignment: .leading, spacing: 0) {
+            Menu {
+                ForEach(recordings) { item in
+                    Section(item.name) {
+                        if transcripts.transcript(item.id) != nil {
+                            if let indices = transcripts.sourceStreams(item.id) {
+                                ForEach(indices, id: \.self) { index in
+                                    let name = item.audioStream(index).map(streamName) ?? "Unavailable track"
+                                    Label("Saved · " + name, systemImage: "lock")
+                                }
+                            } else {
+                                Label("Saved · Automatic", systemImage: "lock")
+                            }
+                        } else {
+                            microphoneOptions(item)
+                        }
                     }
                 }
-                .pickerStyle(.inline)
             } label: {
-                field("Spoken language", value: languageName(language))
+                field("Microphones", value: summary)
             }
-            .accessibilityLabel("Spoken language")
-            .accessibilityValue(languageName(language))
+            .accessibilityLabel("Microphones")
+            .accessibilityValue(summary)
+            .accessibilityIdentifier("captions.microphones")
+            Text("Saved transcripts keep their words and microphone choices.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).padding(.bottom, 6)
+        }
+    }
+
+    private func streamName(_ stream: MediaAudioStream) -> String {
+        guard let name = stream.name, !name.isEmpty else { return stream.label }
+        return "\(stream.index + 1) · " + name
+    }
+
+    @ViewBuilder private func microphoneOptions(_ item: MediaItem) -> some View {
+        let automatic = model.automaticSpeakerMicrophones(for: item)
+        let explicit = microphoneChoices.selection(item)
+        let current = explicit ?? automatic
+        Button { microphoneChoices.reset(item.id) } label: {
+            if explicit == nil { Label("Automatic", systemImage: "checkmark") }
+            else { Text("Automatic") }
+        }
+        ForEach(model.audioStreams(of: item.id), id: \.index) { stream in
+            let selected = current.contains(stream.index)
+            Button {
+                microphoneChoices.toggle(stream.index, for: item, automatic: automatic)
+            } label: {
+                if selected { Label(streamName(stream), systemImage: "checkmark") }
+                else { Text(streamName(stream)) }
+            }
+            .disabled(selected && current.count == 1)
         }
     }
 
@@ -322,13 +472,16 @@ struct AutoCaptionSheet: View {
             return "Update the style and position of all titles on this track. Words, timing and speaker colours stay the same."
         }
         if source == .detect {
-            return "Experimental · Speech stays on this device. Similar voices may be grouped together. Unclear words stay unlabelled. Review speakers in Transcript. Existing labels and manual clears are kept."
+            let scope = needsSpeech ? "Language applies only to recordings without saved words." : "Uses saved words."
+            return "Experimental · Speech stays on this device. " + scope
+                + " Similar voices may be grouped together. Labels and manual clears stay. Review unlabelled passages in Transcript."
         }
         let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
         if source == .transcript {
             return "Uses saved words and speaker colours. Choose Timeline audio to listen again. Assign speakers in Layout → Transcript." + availability
         }
-        let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
+        let privacy = onDeviceOnly ? "Speech stays on this device. No server fallback."
+            : "Apple may process audio on its servers, including when on-device recognition fails."
         if source == .audio, case .tracks = listen {
             return "Selected tracks are heard even when muted. " + privacy + availability
         }
@@ -341,10 +494,6 @@ struct AutoCaptionSheet: View {
         }
         let track = model.project.tracks[index]
         return "\(index + 1) · \(track.name)\(track.locked ? " (locked)" : "")"
-    }
-
-    private func languageName(_ id: String) -> String {
-        Locale.current.localizedString(forIdentifier: id) ?? id
     }
 
     private func field(_ name: String, value: String) -> some View {
@@ -430,20 +579,40 @@ struct AutoCaptionSheet: View {
     }
 
     private func reviewGeneration() {
-        guard !busy else { return }
+        guard !busy, pendingRecordings.isEmpty else { return }
         let visible = trackID == nil ? model.project.captionTracks.filter { !$0.hidden } : []
-        let warning = trackID == nil && source != .audio ? model.captionTranscriptWarning : nil
-        let checked = GenerationReview(project: model.project, tracks: visible, warning: warning)
+        let saved = trackID == nil && source != .audio
+        // Detection transcribes missing files. Only review coverage once those words have arrived.
+        let warning = saved && !(detecting && needsSpeech) ? model.captionTranscriptWarning : nil
+        if let warning, model.timelineTranscript.isEmpty {
+            error = warning
+            return
+        }
+        let checked = GenerationReview(project: model.project, tracks: visible, warning: warning,
+                                       files: saved ? model.transcripts.all : nil,
+                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen)
         if !visible.isEmpty || warning != nil { review = checked }
         else { submit(checked) }
     }
 
     private func submit(_ checked: GenerationReview, hiding previous: [Track] = []) {
         guard !busy else { return }
-        guard model.project == checked.project else {
-            error = "The timeline changed. Review the tracks again."
+        guard CaptionInputs.match(model.project, checked.project), checked.files == nil || checked.files == model.transcripts.all else {
+            error = "The timeline or transcript changed. Review the tracks again."
             return
         }
+        if needsSpeech {
+            guard loadedLanguages else {
+                error = "Still checking speech languages. Try again in a moment."
+                return
+            }
+            if let languageProblem {
+                error = languageProblem
+                return
+            }
+        }
+        let locale = Locale(identifier: language)
+        let localOnly = checked.localOnly || privateSpeech || CaptionSpeechPrivacy.localOnly()
         error = nil
         cancelling = false
         let style = self.style
@@ -465,7 +634,7 @@ struct AutoCaptionSheet: View {
         }
         switch source {
         case .audio:
-            if case .tracks(let ids) = listen {
+            if case .tracks(let ids) = checked.listening {
                 let available = Set(model.captionAudioSources.map(\.id))
                 guard !ids.isEmpty && ids.allSatisfy(available.contains) else {
                     error = "An audio track changed. Choose what to listen to again."
@@ -475,7 +644,8 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             Task { @MainActor in
-                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style, listenTo: listen, hiding: previous)
+                let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
+                                                         onDeviceOnly: localOnly, hiding: previous)
                 finish(added)
             }
         case .transcript:
@@ -489,6 +659,11 @@ struct AutoCaptionSheet: View {
                 error = "Wait for transcription to finish before detecting speakers."
                 return
             }
+            guard let microphones = microphoneChoices.resolved(in: model.project, missing: Set(model.untranscribedMedia)) else {
+                microphoneChoices = CaptionMicrophoneChoices()
+                error = "A recording changed. Check the microphone choices again."
+                return
+            }
             submitting = true
             detection = Task { @MainActor in
                 // Keep the controls locked until the engine has stopped, even if it finishes after Cancel.
@@ -498,10 +673,20 @@ struct AutoCaptionSheet: View {
                     cancelling = false
                 }
                 guard !Task.isCancelled else { return }
-                let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: language))
+                let detected = await model.detectTimelineSpeakers(locale: locale, microphones: microphones)
                 guard !Task.isCancelled, !cancelling else { return }
                 guard detected, model.isOpen else {
                     finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
+                    return
+                }
+                guard CaptionInputs.match(model.project, checked.project) else {
+                    error = "The timeline changed. Review the tracks again."
+                    return
+                }
+                if let warning = model.captionTranscriptWarning, checked.warning != warning {
+                    // Show the newly saved words for review without running detection again.
+                    source = .transcript
+                    error = warning + " Review the saved transcript or switch to Timeline audio to listen again."
                     return
                 }
                 addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)

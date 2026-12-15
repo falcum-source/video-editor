@@ -153,10 +153,6 @@ struct ProjectsView: View {
         // Summaries omit the media list. Read only the project the user chose.
         do {
             let project = try store.open(id)
-            guard !project.unlinkedMedia.isEmpty else {
-                problem = "There are no missing media files in this project."
-                return
-            }
             importRequest = ProjectImportRequest(project: project)
         } catch { problem = error.localizedDescription }
     }

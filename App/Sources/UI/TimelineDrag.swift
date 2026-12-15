@@ -86,13 +86,14 @@ struct TimelineDrag {
     // audio beats must not attract the selection back to its starting position.
     mutating func prepare(in project: Project, selected: [UUID], playhead: Time, beats: Bool) -> Set<UUID> {
         guard tool == .select else { return Set(project.linkedClips(of: clip.id).map(\.id)) }
-        let own = clip.groupID == nil ? project.linkedClips(of: clip.id) : project.groupedClips(of: clip.id)
         let affected: Set<UUID>
         switch mode {
         case .move:
-            if selected.contains(clip.id), selected.count > own.count { moving = selected }
-            affected = Set(moving.isEmpty ? own.map(\.id) : moving)
+            let ids = selected.contains(clip.id) ? selected : project.selectionClosure([clip.id])
+            if ids.count > 1 { moving = ids }
+            affected = Set(ids)
         case .start, .end:
+            let own = clip.groupID == nil ? project.linkedClips(of: clip.id) : project.groupedClips(of: clip.id)
             let edge: KeyPath<Clip, Time> = mode == .start ? \.start : \.end
             let times = own.map { $0[keyPath: edge] }
             let outer = mode == .start ? times.min() : times.max()

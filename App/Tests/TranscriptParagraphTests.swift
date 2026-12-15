@@ -24,6 +24,18 @@ final class TranscriptParagraphTests: XCTestCase {
         XCTAssertNil(document([]).tapSelection(at: 0))
     }
 
+    func testUnlabelledNavigationSkipsKnownVoicesAndWrapsFromPartialSelections() {
+        let doc = document([0, nil, nil, 1, nil, nil, 0])
+        XCTAssertEqual(doc.unlabelled, [1...2, 4...5])
+        XCTAssertEqual(doc.speakerPassage(from: nil, forward: true, missingOnly: true), 1...2)
+        XCTAssertEqual(doc.speakerPassage(from: 1...1, forward: true, missingOnly: true), 4...5)
+        XCTAssertEqual(doc.speakerPassage(from: 4...5, forward: true, missingOnly: true), 1...2)
+        XCTAssertEqual(doc.speakerPassage(from: 2...2, forward: false, missingOnly: true), 4...5)
+        XCTAssertEqual(doc.speakerPassage(from: 4...5, forward: false, missingOnly: false), 3...3)
+        XCTAssertNil(document([0]).speakerPassage(from: nil, forward: true, missingOnly: true))
+        XCTAssertNil(document([]).speakerPassage(from: nil, forward: true, missingOnly: false))
+    }
+
     func testExpandingNeverShrinksASelectionOrCrossesAHeading() {
         let doc = document(Array(repeating: 0, count: 48) + [1])
         XCTAssertEqual(doc.paragraph(containing: 23...32), 0...44)

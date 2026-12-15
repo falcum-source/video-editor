@@ -13,6 +13,89 @@ use serde_json::{Map, Value};
 
 fn c(v: f64, low: f64, high: f64, normal: f64) -> f64 { if v.is_finite() { clamp(v, low, high) } else { normal } }
 
+// MARK: Colour maths (ColorGrade.swift)
+
+/// Rec. 709 luma of a colour 0…1.
+#[inline]
+pub fn luma(c: [f64; 3]) -> f64 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+
+/// Hue in degrees 0..<360, saturation and value 0…1 (HSV).
+pub fn hsv_of(c: [f64; 3]) -> (f64, f64, f64) {
+    let hi = c[0].max(c[1]).max(c[2]);
+    let lo = c[0].min(c[1]).min(c[2]);
+    let delta = hi - lo;
+    let mut h = 0.0;
+    if delta > 0.0 {
+        // Swift's truncatingRemainder is Rust's %.
+        h = if hi == c[0] { ((c[1] - c[2]) / delta) % 6.0 } else if hi == c[1] { (c[2] - c[0]) / delta + 2.0 } else { (c[0] - c[1]) / delta + 4.0 };
+        h *= 60.0;
+        if h < 0.0 { h += 360.0; }
+    }
+    (h, if hi > 0.0 { delta / hi } else { 0.0 }, hi)
+}
+
+/// The fully saturated, full-brightness colour of a hue (degrees).
+pub fn hue_color(degrees: f64) -> [f64; 3] {
+    let h = if degrees.is_finite() { degrees } else { 0.0 } / 60.0;
+    let hh = h - 6.0 * (h / 6.0).floor();
+    let ch = |n: f64| {
+        let k = (n + hh) % 6.0;
+        1.0 - k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    [ch(5.0), ch(3.0), ch(1.0)]
+}
+
+/// Monotone cubic Hermite interpolation (Fritsch–Carlson): through every point, never overshooting between two.
+struct MonotoneCubic { xs: Vec<f64>, ys: Vec<f64>, tangents: Vec<f64> }
+
+impl MonotoneCubic {
+    fn new(points: Vec<(f64, f64)>) -> MonotoneCubic {
+        let xs: Vec<f64> = points.iter().map(|p| p.0).collect();
+        let ys: Vec<f64> = points.iter().map(|p| p.1).collect();
+        let n = xs.len();
+        if n < 2 { return MonotoneCubic { xs, ys, tangents: vec![0.0; n] }; }
+        let slopes: Vec<f64> = (0..n - 1).map(|i| {
+            let dx = xs[i + 1] - xs[i];
+            if dx > 0.0 { (ys[i + 1] - ys[i]) / dx } else { 0.0 }
+        }).collect();
+        let mut m = vec![0.0; n];
+        m[0] = slopes[0];
+        m[n - 1] = slopes[n - 2];
+        for i in 1..n - 1 {
+            // A point at a peak or a trough is flat, so the curve doesn't swing past it.
+            m[i] = if slopes[i - 1] * slopes[i] <= 0.0 { 0.0 } else { (slopes[i - 1] + slopes[i]) / 2.0 };
+        }
+        for i in 0..n - 1 {
+            if slopes[i] == 0.0 { m[i] = 0.0; m[i + 1] = 0.0; continue; }
+            let (a, b) = (m[i] / slopes[i], m[i + 1] / slopes[i]);
+            let s = a * a + b * b;
+            if s > 9.0 {
+                let t = 3.0 / s.sqrt();
+                m[i] = t * a * slopes[i];
+                m[i + 1] = t * b * slopes[i];
+            }
+        }
+        MonotoneCubic { xs, ys, tangents: m }
+    }
+
+    fn value(&self, x: f64) -> f64 {
+        let (Some(&first), Some(&last)) = (self.xs.first(), self.xs.last()) else { return x };
+        if self.xs.len() == 1 || x <= first { return self.ys[0]; }
+        if x >= last { return self.ys[self.ys.len() - 1]; }
+        let (mut low, mut high) = (0, self.xs.len() - 1);
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if self.xs[mid] <= x { low = mid } else { high = mid }
+        }
+        let h = self.xs[high] - self.xs[low];
+        if h <= 0.0 { return self.ys[high]; }
+        let t = (x - self.xs[low]) / h;
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * self.ys[low] + (t3 - 2.0 * t2 + t) * h * self.tangents[low]
+            + (-2.0 * t3 + 3.0 * t2) * self.ys[high] + (t3 - t2) * h * self.tangents[high]
+    }
+}
+
 // MARK: Colour wheels and curves
 
 /// One colour wheel (lift, gamma or gain): a push of each channel and of all three together, each −1…1.
@@ -22,6 +105,33 @@ pub struct ColorWheel { pub red: f64, pub green: f64, pub blue: f64, pub luma: f
 impl ColorWheel {
     pub const NEUTRAL: ColorWheel = ColorWheel { red: 0.0, green: 0.0, blue: 0.0, luma: 0.0 };
     pub fn is_neutral(&self) -> bool { *self == ColorWheel::NEUTRAL }
+    /// The push of each channel, the luma included.
+    pub fn offsets(&self) -> [f64; 3] { [self.red + self.luma, self.green + self.luma, self.blue + self.luma] }
+
+    /// A puck position: towards a hue (degrees, 0 red, 120 green, 240 blue) by a strength (0 centre … 1 edge), with
+    /// the brightness slider. The colour push keeps luma as it is, so moving the puck only changes the colour.
+    pub fn from_puck(hue: f64, strength: f64, luma_value: f64) -> ColorWheel {
+        let s = clamp(if strength.is_finite() { strength } else { 0.0 }, 0.0, 1.0);
+        let full = hue_color(hue);
+        let y = luma(full);
+        // The scale makes the edge of the wheel a strong but usable push.
+        let push = full.map(|v| (v - y) * (0.5 * s));
+        ColorWheel { red: push[0], green: push[1], blue: push[2], luma: luma_value }
+    }
+
+    /// Where the puck is: the hue it pushes towards (degrees) and how far (0…1, as `from_puck`).
+    pub fn puck(&self) -> (f64, f64) {
+        let c = [self.red, self.green, self.blue];
+        let y = luma(c);
+        let chroma = c.map(|v| v - y);
+        let low = chroma[0].min(chroma[1]).min(chroma[2]);
+        let (h, _, _) = hsv_of(chroma.map(|v| v - low));
+        let full = hue_color(h);
+        let fy = luma(full);
+        let length = chroma.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let full_length = full.iter().map(|v| (v - fy) * (v - fy)).sum::<f64>().sqrt() * 0.5;
+        (h, if full_length > 0.0 { (length / full_length).min(1.0) } else { 0.0 })
+    }
     pub fn clamped(self) -> ColorWheel {
         let w = |v: f64| c(v, -1.0, 1.0, 0.0);
         ColorWheel { red: w(self.red), green: w(self.green), blue: w(self.blue), luma: w(self.luma) }
@@ -65,6 +175,10 @@ impl ToneCurve {
         self.points.is_empty() || self.points == [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }]
     }
     pub fn clamped(&self) -> ToneCurve { ToneCurve { points: tidy(&self.points, 0.0, 1.0, false) } }
+    pub fn value(&self, x: f64) -> f64 {
+        if self.is_identity() { return x; }
+        MonotoneCubic::new(self.points.iter().map(|p| (p.x, p.y)).collect()).value(x)
+    }
 }
 
 /// Hue vs saturation: x the hue in turns (0…1, wrapping round), y the saturation's multiplier 0…2.
@@ -73,6 +187,15 @@ pub struct HueCurve { pub points: Vec<CurvePoint> }
 
 impl HueCurve {
     pub fn is_identity(&self) -> bool { self.points.iter().all(|p| p.y == 1.0) }
+    /// The saturation's multiplier at a hue in turns.
+    pub fn value(&self, hue: f64) -> f64 {
+        if self.is_identity() { return 1.0; }
+        if self.points.len() == 1 { return self.points[0].y; }
+        let h = hue - hue.floor();
+        // One turn of points each side, so the spline runs smoothly across red.
+        let ring = [-1.0, 0.0, 1.0].iter().flat_map(|&k| self.points.iter().map(move |p| (p.x + k, p.y))).collect();
+        MonotoneCubic::new(ring).value(h)
+    }
     pub fn clamped(&self) -> HueCurve {
         // Points at x = 1 are the same hue as x = 0.
         let wrapped: Vec<CurvePoint> = self.points.iter().map(|p| CurvePoint { x: if p.x == 1.0 { 0.0 } else { p.x }, y: p.y }).collect();
@@ -174,6 +297,9 @@ pub struct ColorMatch {
 }
 
 impl ColorMatch {
+    pub fn new(source: impl Into<LabStats>, target: impl Into<LabStats>, strength: f64) -> ColorMatch {
+        ColorMatch { source: source.into(), target: target.into(), strength, matches_lightness: true }
+    }
     pub fn clamped(&self) -> ColorMatch {
         let mut m = *self;
         m.strength = c(self.strength, 0.0, 1.0, 1.0);
@@ -238,6 +364,11 @@ impl LutReference {
     pub fn new(id: &str, name: &str, intensity: f64) -> LutReference {
         LutReference { id: id.into(), name: name.into(), intensity, intensity_keyframes: vec![], extra: Map::new() }
     }
+    /// A built-in look at full strength.
+    pub fn built_in(look: BuiltInLook) -> LutReference {
+        LutReference::new(&format!("builtin.{}", look.raw()), look.title(), 1.0)
+    }
+    pub fn built_in_look(&self) -> Option<BuiltInLook> { self.id.strip_prefix("builtin.").and_then(BuiltInLook::read) }
     /// The intensity at a source time (animated when it has keyframes).
     pub fn intensity_at(&self, source: Time) -> f64 { clamp(keyframe_value(&self.intensity_keyframes, source, self.intensity), 0.0, 1.0) }
     pub fn clamped(&self) -> LutReference {
@@ -303,6 +434,15 @@ impl Default for ColorAdjustment {
 
 impl ColorAdjustment {
     pub fn identity() -> ColorAdjustment { ColorAdjustment::default() }
+    /// A clip's colour as saved; what can't be read (a damaged file) is taken as no colour change.
+    pub fn read(v: &Value) -> ColorAdjustment { serde_json::from_value(v.clone()).unwrap_or_default() }
+    pub fn of(clip: &Clip) -> ColorAdjustment { ColorAdjustment::read(&clip.color) }
+    pub fn encode(&self) -> Value { self.to_value() }
+    /// The basic correction at its defaults (the look and the grade aside).
+    pub fn basic_is_default(&self) -> bool {
+        let d = ColorAdjustment::default();
+        [self.exposure, self.contrast, self.saturation, self.temperature, self.tint] == [d.exposure, d.contrast, d.saturation, d.temperature, d.tint]
+    }
     pub fn is_identity(&self) -> bool { *self == ColorAdjustment::default() }
     /// Only the basic correction (exposure … tint) is set.
     pub fn is_basic_only(&self) -> bool { self.lut.is_none() && self.grade.is_identity() }
@@ -315,6 +455,87 @@ impl ColorAdjustment {
         }
     }
     pub fn to_value(&self) -> Value { serde_json::to_value(self).expect("a colour always encodes") }
+}
+
+// MARK: Built-in looks (BuiltInLooks.swift)
+
+/// The creative looks that come with the app, made in code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltInLook { TealOrange, WarmFilm, CoolNight, BleachBypass, VividGaming, BlackAndWhite }
+
+fn smooth(x: f64) -> f64 { let t = x.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+fn ramp(x: f64, a: f64, b: f64) -> f64 {
+    if b <= a { return if x >= a { 1.0 } else { 0.0 }; }
+    smooth((x - a) / (b - a))
+}
+fn saturate(c: [f64; 3], amount: f64) -> [f64; 3] { let y = luma(c); c.map(|v| y + (v - y) * amount) }
+fn s_curve(c: [f64; 3], amount: f64) -> [f64; 3] { c.map(|x| { let t = x.clamp(0.0, 1.0); t + (smooth(t) - t) * amount * 2.0 }) }
+fn roll_off(x: f64) -> f64 { if x < 0.8 { x } else { 0.8 + 0.2 * (1.0 - (-(x - 0.8) / 0.2).exp()) } }
+fn overlay(base: f64, blend: f64) -> f64 { if base < 0.5 { 2.0 * base * blend } else { 1.0 - 2.0 * (1.0 - base) * (1.0 - blend) } }
+
+impl BuiltInLook {
+    pub const ALL: [BuiltInLook; 6] = [BuiltInLook::TealOrange, BuiltInLook::WarmFilm, BuiltInLook::CoolNight,
+                                       BuiltInLook::BleachBypass, BuiltInLook::VividGaming, BuiltInLook::BlackAndWhite];
+    /// The size of the tables made from them: as on the iPad.
+    pub const CUBE_SIZE: usize = 33;
+
+    pub fn raw(self) -> &'static str {
+        match self {
+            BuiltInLook::TealOrange => "tealOrange", BuiltInLook::WarmFilm => "warmFilm", BuiltInLook::CoolNight => "coolNight",
+            BuiltInLook::BleachBypass => "bleachBypass", BuiltInLook::VividGaming => "vividGaming",
+            BuiltInLook::BlackAndWhite => "blackAndWhite",
+        }
+    }
+    pub fn read(raw: &str) -> Option<BuiltInLook> { BuiltInLook::ALL.into_iter().find(|l| l.raw() == raw) }
+    pub fn title(self) -> &'static str {
+        match self {
+            BuiltInLook::TealOrange => "Teal & orange", BuiltInLook::WarmFilm => "Warm film", BuiltInLook::CoolNight => "Cool night",
+            BuiltInLook::BleachBypass => "Bleach bypass", BuiltInLook::VividGaming => "Vivid gaming",
+            BuiltInLook::BlackAndWhite => "Black & white",
+        }
+    }
+
+    /// The look's colour function on display colours 0…1.
+    pub fn transform(self, input: [f64; 3]) -> [f64; 3] {
+        let c = input.map(|v| v.clamp(0.0, 1.0));
+        let y = luma(c);
+        let add = |a: [f64; 3], b: [f64; 3], k: f64| [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+        match self {
+            BuiltInLook::TealOrange => {
+                let (teal, orange) = ([-0.06, 0.02, 0.05], [0.07, 0.01, -0.07]);
+                let w = smooth(y);
+                let mut out = add(add(c, teal, 1.0 - w), orange, w);
+                let (h, s, _) = hsv_of(c);
+                let d = (h - 30.0).abs();
+                let warm = 1.0 - ramp(d.min(360.0 - d), 20.0, 70.0);
+                out = add(out, orange, 0.6 * warm * s);
+                saturate(s_curve(out, 0.2), 1.1)
+            }
+            BuiltInLook::WarmFilm => {
+                let out = c.map(|v| v * 0.94 + 0.035);
+                let out = s_curve([out[0] * 1.04 + 0.01, out[1], out[2] * 0.92], 0.15);
+                saturate(out.map(roll_off), 0.88)
+            }
+            BuiltInLook::CoolNight => {
+                let out = [c[0].powf(1.25), c[1].powf(1.2), c[2].powf(1.05)];
+                let out = saturate([out[0] * 0.85, out[1] * 0.95, out[2] * 1.08 + 0.02], 0.7);
+                add(out, [-0.01, 0.015, 0.02], smooth(y))
+            }
+            BuiltInLook::BleachBypass => {
+                let desat = saturate(c, 0.4);
+                [0, 1, 2].map(|i| desat[i] + (overlay(desat[i], y) - desat[i]) * 0.7)
+            }
+            BuiltInLook::VividGaming => {
+                let (_, s, _) = hsv_of(c);
+                let out = saturate(c, 1.25 + 0.35 * (1.0 - s));
+                s_curve(out.map(|v| (v - 0.025) / 0.975), 0.35)
+            }
+            BuiltInLook::BlackAndWhite => {
+                let g = c[0] * 0.32 + c[1] * 0.6 + c[2] * 0.08;
+                s_curve([g; 3], 0.15)
+            }
+        }
+    }
 }
 
 /// What "Auto" found: exposure to add, and the gain and lift that make the brightest and darkest areas neutral.

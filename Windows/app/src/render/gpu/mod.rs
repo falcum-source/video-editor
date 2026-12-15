@@ -17,6 +17,7 @@
 
 pub(crate) mod bench;
 mod engine;
+pub mod probe;
 mod layer;
 #[cfg(test)]
 mod tests;
@@ -147,6 +148,7 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let adapter = engine::pollster_free_wait(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
     })).map_err(|e| format!("No graphics card: {e}"))?;
+    engine::trace(|| format!("adapter {:?}, features {:?}", adapter.get_info(), adapter.features()));
     if !allow_software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
         return Err("Only a software graphics card: drawing on the processor is quicker.".into());
     }
@@ -154,9 +156,25 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let required_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
     let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), required_features, ..Default::default() };
     let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+    engine::trace(|| "device made".into());
     let mut r = GpuRenderer::new(device, queue)?;
     r.adapter = Some(adapter.get_info());
     Ok(r)
+}
+
+/// For tests: one device for the whole test run, made once and never dropped, and a turn on it. Every test that
+/// draws on a card takes its renderer from here, so tests never make, use and drop devices at the same time (GitHub's
+/// Windows machine, with only Microsoft's software card, crashed when they did).
+#[cfg(test)]
+pub fn test_renderer() -> Option<(parking_lot::MutexGuard<'static, ()>, GpuRenderer)> {
+    static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
+    static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let turn = TURN.lock();
+    let (device, queue) = DEVICE.get_or_init(|| match headless(true) {
+        Ok(r) => Some((r.engine.device.clone(), r.engine.queue.clone())),
+        Err(e) => { eprintln!("graphics card tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
+    }).clone()?;
+    Some((turn, GpuRenderer::new(device, queue).ok()?))
 }
 
 /// The renderer: keeps its shaders, its pool of pictures and the looks' tables between frames.

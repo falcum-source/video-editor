@@ -151,6 +151,13 @@ impl ExportDialog {
         editor.pause();
         // Asked of Windows once per run of the app, then remembered.
         self.encoders = available_encoders();
+        // An HDR project exports in HDR unless another range was picked this time.
+        let range = crate::render::hdr::project_range(editor.root_project());
+        if range.is_hdr() && !self.choice.options.colour.is_hdr() {
+            if !self.choice.codec.can_be_ten_bit() { self.choice.codec = Codec::Hevc; }
+            self.choice.options.colour = ColourTags::for_range(range);
+            self.choice.options.ten_bit = true;
+        }
         self.stage = Some(Stage::Choosing);
     }
 
@@ -161,7 +168,7 @@ impl ExportDialog {
         let encoders = &self.encoders;
         let running = matches!(stage, Stage::Running { .. } | Stage::Saving(..));
         let modal = egui::Modal::new(egui::Id::new("export-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2))
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {
@@ -491,7 +498,7 @@ fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
 /// A group's name in the settings grid, across both columns.
 fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
-    ui.label(RichText::new(name).strong().color(theme::ACCENT));
+    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), theme::ACCENT, 1.2));
     ui.end_row();
 }
 
