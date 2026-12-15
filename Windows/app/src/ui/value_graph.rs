@@ -222,6 +222,12 @@ pub fn move_key(target: Target, clip_id: ClipId, from: Time, to: Time, value: f6
                 keyframes::easing_change(target, clip_id, to, easing)(p)?;
                 if to != from { looks::remove_effect_keyframe(p, key, effect, clip_id, from)?; }
             }
+            Target::Shape { shape, parameter } => {
+                let err = |e: editor_core::GraphicError| match e { editor_core::GraphicError::Edit(x) => x, _ => EditError::NoSuchClip };
+                p.set_shape_parameter(parameter, shape, clip_id, value, Some(to)).map_err(err)?;
+                keyframes::easing_change(target, clip_id, to, easing)(p)?;
+                if to != from { p.remove_shape_keyframe(parameter, shape, clip_id, from).map_err(err)?; }
+            }
         }
         Ok(())
     }

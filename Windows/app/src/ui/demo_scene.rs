@@ -26,6 +26,9 @@ pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
 
 fn scene() -> Option<String> { std::env::var("DESTINOVA_DEMO_SCENE").ok() }
 
+/// Whether the build is showing this screenshot scene.
+pub fn scene_is(name: &str) -> bool { scene().as_deref() == Some(name) }
+
 /// Whether a card of Effect Controls starts folded for the screenshot.
 pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
 
@@ -121,6 +124,17 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 if let Some(&second) = ids.get(1) { p.set_label(Some(MediaLabel::Cerulean), &[second]).map_err(|e| e.to_string())?; }
                 Ok(())
             });
+        }
+        "graphic" => {
+            let mut placed = vec![];
+            editor.edit("Demo", |p| {
+                placed = p.add_template(editor_core::templates::GraphicTemplate::Countdown, None, Time::seconds(1.0), None, false)?;
+                Ok(())
+            });
+            let clip = placed.iter().copied().find(|&i| editor.project().clip(i).is_some_and(|c| c.graphic.as_ref().is_some_and(|g| g.counter.is_some())))
+                .or(placed.first().copied());
+            editor.selection = clip;
+            editor.seek(Time::seconds(3.0));
         }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.

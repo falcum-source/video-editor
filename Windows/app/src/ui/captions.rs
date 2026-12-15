@@ -26,7 +26,7 @@ struct LineEdit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileKind { Import, Srt, Vtt }
+enum FileKind { Import, Srt, Vtt, VttWords }
 
 /// The panel's own state: the job hearing the speech, the chosen look and caption track, and typing in progress.
 pub struct CaptionsPanel {
@@ -40,12 +40,55 @@ pub struct CaptionsPanel {
     editing: Option<LineEdit>,
     /// Why the last automatic captions didn't come, in plain words.
     problem: Option<String>,
+    /// What was changed from the chosen look (size, place, case, word highlight); cleared when another look is chosen.
+    custom: Custom,
+}
+
+/// Changes on top of a ready-made look. None: the look's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Custom {
+    size: Option<f64>,
+    position: Option<f64>,
+    uppercase: Option<bool>,
+    /// The colour the spoken word takes (Some(None): no colour change).
+    highlight: Option<Option<Color32>>,
+    /// A box behind the spoken word.
+    word_box: Option<Option<Color32>>,
+    /// How words come in: an animation's name (TextAnimationStyle).
+    word_effect: Option<&'static str>,
+}
+
+/// How the word-by-word look comes in, in the order of the menu.
+const WORD_EFFECTS: [(&str, &str); 6] = [("fade", "Fade"), ("wordPop", "Word by word pop"), ("karaoke", "Karaoke fill"),
+    ("scaleUp", "Scale up"), ("typewriter", "Typewriter"), ("none", "None")];
+
+fn json_colour(c: Color32) -> Value {
+    let f = |v: u8| v as f64 / 255.0;
+    captions::rgba(f(c.r()), f(c.g()), f(c.b()), f(c.a()))
+}
+
+impl Custom {
+    /// `base` with these changes on top.
+    pub fn apply(&self, mut base: CaptionStyle) -> CaptionStyle {
+        if let Some(s) = self.size { base.title["size"] = serde_json::json!(s); }
+        if let Some(u) = self.uppercase { base.title["uppercase"] = serde_json::json!(u); }
+        if let Some(p) = self.position { base.vertical_position = p; }
+        for (key, wanted) in [("highlight", self.highlight), ("highlightBackground", self.word_box)] {
+            match wanted {
+                Some(Some(c)) => base.title[key] = json_colour(c),
+                Some(None) => { if let Some(o) = base.title.as_object_mut() { o.remove(key); } }
+                None => {}
+            }
+        }
+        if let Some(effect) = self.word_effect { base.title["animation"]["inStyle"] = serde_json::json!(effect); }
+        base
+    }
 }
 
 impl Default for CaptionsPanel {
     fn default() -> Self {
         CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
-            editing: None, problem: None }
+            editing: None, problem: None, custom: Custom::default() }
     }
 }
 
@@ -55,7 +98,7 @@ impl CaptionsPanel {
 
     /// The chosen look.
     pub fn style(&self) -> CaptionStyle {
-        captions::preset(self.preset).map(|p| p.style).unwrap_or_default()
+        self.custom.apply(captions::preset(self.preset).map(|p| p.style).unwrap_or_default())
     }
 
     /// Starts hearing the whole timeline in the background ("Auto captions" in the menus can call this too).
@@ -86,9 +129,11 @@ impl CaptionsPanel {
     }
 
     /// Asks where to save the shown caption track as SRT (`srt`) or WebVTT.
-    pub fn ask_export(&mut self, ctx: &egui::Context, editor: &mut Editor, srt: bool) {
+    pub fn ask_export(&mut self, ctx: &egui::Context, editor: &mut Editor, srt: bool) { self.ask_export_as(ctx, editor, if srt { FileKind::Srt } else { FileKind::Vtt }); }
+
+    fn ask_export_as(&mut self, ctx: &egui::Context, editor: &mut Editor, kind: FileKind) {
         if self.current_track(editor.project()).is_none() { editor.show_message("There are no captions to export."); return; }
-        let (kind, ext) = if srt { (FileKind::Srt, "srt") } else { (FileKind::Vtt, "vtt") };
+        let ext = if kind == FileKind::Srt { "srt" } else { "vtt" };
         let file = format!("{}.{ext}", editor.project().name);
         self.files.ask(ctx, kind, move || rfd::FileDialog::new().set_title("Export subtitles")
             .add_filter(ext.to_uppercase(), &[ext]).set_file_name(file).save_file());
@@ -127,10 +172,10 @@ impl CaptionsPanel {
                     self.track = Some(track);
                 }
             }
-            FileKind::Srt | FileKind::Vtt => {
+            FileKind::Srt | FileKind::Vtt | FileKind::VttWords => {
                 let Some(track) = self.current_track(editor.project()) else { return };
                 let lines = captions::captions_on_track(editor.project(), track);
-                let text = if kind == FileKind::Srt { captions::write_srt(&lines) } else { captions::write_vtt(&lines, false) };
+                let text = if kind == FileKind::Srt { captions::write_srt(&lines) } else { captions::write_vtt(&lines, kind == FileKind::VttWords) };
                 match std::fs::write(path, text) {
                     Ok(_) => editor.show_message(format!("Saved {} captions to {}.", lines.len(), path.display())),
                     Err(e) => editor.show_message(format!("Couldn't save {}: {e}", path.display())),
@@ -167,7 +212,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
 
     widgets::section(ui, "Style");
     let track = state.current_track(editor.project());
+    let before = state.preset;
     preset_grid(ui, &mut state.preset);
+    if state.preset != before { state.custom = Custom::default(); }
+    customise(ui, state);
     ui.horizontal(|ui| {
         let r = widgets::plain_button(ui, "Apply to track", "Give every caption on the track this look", track.is_some())
             .on_hover_text("Every caption on the track gets this look; words and times stay");
@@ -185,15 +233,55 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
         if widgets::flat_tool(ui, icons::DOWNLOAD, "Import SRT / VTT…", "Import a subtitle file (SRT or WebVTT) as a new Captions track", !busy, true, None).clicked() {
             state.ask_import(ui.ctx());
         }
-        for (srt, label) in [(true, "Export SRT…"), (false, "Export VTT…")] {
-            let tip = format!("Save the track's captions as a {} file", if srt { "SRT" } else { "VTT" });
-            if widgets::flat_tool(ui, icons::SHARE, label, &tip, !busy && track.is_some(), true, None).clicked() {
-                state.ask_export(ui.ctx(), editor, srt);
+        for (kind, label, tip) in [(FileKind::Srt, "Export SRT…", "Save the track's captions as a SRT file"),
+                                   (FileKind::Vtt, "Export VTT…", "Save the track's captions as a WebVTT file"),
+                                   (FileKind::VttWords, "VTT with word times…", "WebVTT with each word's time, so another editor or player can highlight word by word")] {
+            if widgets::flat_tool(ui, icons::SHARE, label, tip, !busy && track.is_some(), true, None).clicked() {
+                state.ask_export_as(ui.ctx(), editor, kind);
             }
         }
     });
 
     lines_ui(ui, editor, state, track);
+}
+
+/// Size, place, case and the word-by-word highlight, on top of the chosen look. "Apply to track" gives it to the
+/// captions already made; new captions get it too.
+fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
+    let base = captions::preset(state.preset).map(|p| p.style).unwrap_or_default();
+    let now = state.style();
+    let c = &mut state.custom;
+    egui::CollapsingHeader::new("Customise").default_open(super::demo_scene::scene_is("captions")).show(ui, |ui| {
+        let mut size = now.title.get("size").and_then(Value::as_f64).unwrap_or(0.055) * 100.0;
+        if ui.add(egui::Slider::new(&mut size, 2.0..=14.0).text("Size").suffix("%")).changed() { c.size = Some(size / 100.0); }
+        let mut place = now.vertical_position * 100.0;
+        if ui.add(egui::Slider::new(&mut place, -45.0..=45.0).text("Height").suffix("%")).on_hover_text("Down from the middle of the picture").changed() {
+            c.position = Some(place / 100.0);
+        }
+        let mut upper = now.title.get("uppercase").and_then(Value::as_bool).unwrap_or(false);
+        if ui.checkbox(&mut upper, "CAPITALS").changed() { c.uppercase = Some(upper); }
+        ui.label(RichText::new("The spoken word").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        for (label, key, wanted) in [("Colour", "highlight", true), ("Box", "highlightBackground", false)] {
+            ui.horizontal(|ui| {
+                let current = colour_of(now.title.get(key));
+                let mut on = current.is_some();
+                if ui.checkbox(&mut on, label).changed() {
+                    let value = if on { Some(Color32::from_rgb(255, 220, 25)) } else { None };
+                    if wanted { c.highlight = Some(value) } else { c.word_box = Some(value) }
+                }
+                if let Some(mut col) = current {
+                    if ui.color_edit_button_srgba(&mut col).changed() { if wanted { c.highlight = Some(Some(col)) } else { c.word_box = Some(Some(col)) } }
+                }
+            });
+        }
+        let current = now.title["animation"]["inStyle"].as_str().unwrap_or("none").to_string();
+        let shown = WORD_EFFECTS.iter().find(|(k, _)| *k == current).map_or("Other", |(_, n)| *n);
+        egui::ComboBox::from_label("Comes in").selected_text(shown).show_ui(ui, |ui| {
+            for (key, name) in WORD_EFFECTS { if ui.selectable_label(current == key, name).clicked() { c.word_effect = Some(key); } }
+        });
+        if *c != Custom::default() && ui.button("Back to the look's own").clicked() { *c = Custom::default(); }
+    });
+    let _ = base;
 }
 
 /// The ready-made looks, three to a row, each with a small sample; the chosen one lit.
@@ -511,5 +599,39 @@ mod tests {
         assert_eq!(colour_of(Some(&captions::rgba(1.0, 0.0, 0.0, 0.5))), Some(Color32::from_rgba_unmultiplied(255, 0, 0, 128)));
         assert_eq!(colour_of(Some(&json!({"red": 1.0}))), None);
         assert_eq!(colour_of(None), None);
+    }
+
+    #[test]
+    fn custom_changes_go_on_top_of_a_look_and_clear() {
+        let base = captions::preset("pop").unwrap().style;
+        let custom = Custom { size: Some(0.1), position: Some(-0.2), uppercase: Some(false), highlight: Some(Some(Color32::from_rgb(0, 255, 0))),
+            word_box: Some(Some(Color32::BLUE)), word_effect: Some("karaoke") };
+        let s = custom.apply(base.clone());
+        assert_eq!(s.title["size"], serde_json::json!(0.1));
+        assert_eq!(s.vertical_position, -0.2);
+        assert_eq!(s.title["uppercase"], serde_json::json!(false));
+        assert_eq!(s.title["animation"]["inStyle"], serde_json::json!("karaoke"));
+        assert!(s.title.get("highlightBackground").is_some());
+        let off = Custom { highlight: Some(None), ..Custom::default() }.apply(base.clone());
+        assert!(off.title.get("highlight").is_none());
+        assert_eq!(Custom::default().apply(base.clone()), base);
+    }
+
+    #[test]
+    fn styled_captions_survive_an_srt_and_a_vtt_round_trip() {
+        let srt = "1\n00:00:00,500 --> 00:00:02,000\nWelcome back\n\n2\n00:00:02,500 --> 00:00:04,000\nto the channel\n";
+        let style = Custom { size: Some(0.09), highlight: Some(Some(Color32::YELLOW)), ..Custom::default() }.apply(captions::preset("karaoke").unwrap().style);
+        let mut p = editor_core::Project::new("t");
+        let track = captions::import_subtitles(&mut p, srt, &style).unwrap();
+        let lines = captions::captions_on_track(&p, track);
+        assert_eq!(lines.len(), 2);
+        for (text, kind) in [(captions::write_srt(&lines), "srt"), (captions::write_vtt(&lines, true), "vtt")] {
+            let again = captions::parse_subtitles(&text).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            assert_eq!(again.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), lines.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), "{kind}");
+            assert_eq!(again.iter().map(|c| c.range).collect::<Vec<_>>(), lines.iter().map(|c| c.range).collect::<Vec<_>>(), "{kind}");
+        }
+        // The look is on the clips: the highlight colour is there.
+        let clip = p.tracks.iter().flat_map(|t| &t.clips).next().unwrap();
+        assert!(clip.title.as_ref().unwrap().get("highlight").is_some());
     }
 }

@@ -74,7 +74,11 @@ pub fn select(editor: &mut Editor, ids: Vec<Id>) {
 }
 
 /// Just this clip.
-pub fn select_only(editor: &mut Editor, id: Id) { editor.set_selection(Some(id), vec![]); }
+pub fn select_only(editor: &mut Editor, id: Id) {
+    // A grouped clip brings its group along, as in Premiere.
+    let group: Vec<Id> = editor.project().grouped_clips(id).iter().map(|c| c.id).filter(|&c| c != id).collect();
+    editor.set_selection(Some(id), group);
+}
 
 pub fn clear(editor: &mut Editor) { editor.set_selection(None, vec![]); }
 
@@ -274,6 +278,9 @@ mod tests {
     #[test]
     fn clicks_toggle_extend_and_replace() {
         let mut e = editor_with_demo();
+        // Linked clips come along when one is clicked, which is not what this is about.
+        let linked: Vec<Id> = e.project().tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.link_id.is_some()).map(|c| c.id).collect();
+        for id in linked { e.edit("Unlink", |p| p.unlink(id)); }
         let (t, a, b) = first_two_on_a_track(e.project());
         let last = e.project().tracks[t].clips.last().unwrap().id;
         click(&mut e, a, Keys::default());
@@ -306,6 +313,24 @@ mod tests {
         assert_eq!(e.undo_name(), Some("Duplicate"));
         e.undo();
         assert_eq!(e.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>(), before);
+        let _ = std::fs::remove_dir_all(&e.folder);
+    }
+
+    #[test]
+    fn grouping_selects_the_whole_group_and_ungrouping_lets_go() {
+        let mut e = editor_with_demo();
+        let (_, a, b) = first_two_on_a_track(e.project());
+        select(&mut e, vec![a, b]);
+        let ids = e.selected_ids();
+        assert!(e.edit("Group", |p| p.group(&ids)));
+        assert!(e.project().is_grouped(a) && e.project().is_grouped(b));
+        // Clicking one of them selects both.
+        select_only(&mut e, a);
+        assert!(e.selected_ids().contains(&b));
+        let ids = e.selected_ids();
+        assert!(e.edit("Ungroup", |p| p.ungroup(&ids)));
+        select_only(&mut e, a);
+        assert!(!e.selected_ids().contains(&b));
         let _ = std::fs::remove_dir_all(&e.folder);
     }
 }

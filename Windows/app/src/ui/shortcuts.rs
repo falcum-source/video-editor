@@ -38,14 +38,16 @@ pub enum Action {
     // Help
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
-    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
     InsertSource, OverwriteSource,
+    // Clip tools with a window, and groups (clip_tools.rs); media whose file is missing (relink.rs)
+    PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 111] = {
+    pub const ALL: [Action; 120] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive,
@@ -63,8 +65,9 @@ impl Action {
          ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
          WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About,
-         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
-         InsertSource, OverwriteSource]
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
+         InsertSource, OverwriteSource,
+         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -103,8 +106,10 @@ impl Action {
             Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
-            ShowCaptions => "Captions", ShowProxies => "Proxies",
+            ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source",
+            PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
+            RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
         }
     }
 
@@ -131,8 +136,11 @@ impl Action {
             Shortcuts | CheckUpdates | About => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
-            ShowCaptions | ShowProxies => "Window",
+            ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => "Window",
             InsertSource | OverwriteSource => "Clip",
+            PipLayout | Group | Ungroup | ReplaceClip => "Clip",
+            PasteAttributes | RemoveAttributes => "Edit",
+            RelinkMedia => "File",
         }
     }
 
@@ -230,6 +238,9 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::Cut, CTRL, Key::X),
     k(Action::Copy, CTRL, Key::C),
     k(Action::Paste, CTRL, Key::V),
+    k(Action::PasteAttributes, CTRL_ALT, Key::V),
+    k(Action::Group, CTRL, Key::G),
+    k(Action::Ungroup, CTRL_SHIFT, Key::G),
     k(Action::Delete, NONE, Key::Delete),
     k(Action::Delete, NONE, Key::Backspace),
     k(Action::RippleDelete, SHIFT, Key::Delete),

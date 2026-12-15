@@ -23,6 +23,9 @@ impl Clipboard {
         Clipboard { board: project.copy_clips(ids).ok(), origin }
     }
 
+    /// The core's clipboard, for Paste Attributes.
+    pub fn board(&self) -> Option<&ClipClipboard> { self.board.as_ref() }
+
     /// Where the first (earliest) copied clip started: what `paste`'s `start` refers to.
     pub fn first_start(&self) -> Option<Time> { self.board.as_ref().map(|_| self.origin) }
 

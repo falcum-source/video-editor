@@ -73,6 +73,10 @@ enum Visual {
     Nothing,
 }
 
+/// A picture file or title kept on the card: the picture (so its address stays its own), its texture, and a
+/// title's words' middle (for its animation).
+type KeptStill = (Arc<Image>, wgpu::Texture, Option<(f32, f32)>);
+
 /// Draws the frames: every clip's picture with its look (src/render), placed, through its transition, mixed over
 /// what is under it by its blend mode, in linear light as the iPad's compositor does (`Compositor.draw`). Keeps the
 /// files it has open from one frame to the next.
@@ -95,7 +99,7 @@ struct Drawer<'a> {
     missing: HashSet<String>,
     /// Pictures and still titles on the card, by the picture's address (the picture is kept so the address stays
     /// its own), and the ones used in this frame.
-    gpu_stills: HashMap<usize, (Arc<Image>, wgpu::Texture)>,
+    gpu_stills: HashMap<usize, KeptStill>,
     used_stills: HashSet<usize>,
     /// Still titles by their look and the frame's size, so one is drawn (and sent to the card) once.
     titles: HashMap<u64, Arc<Image>>,
@@ -107,7 +111,7 @@ struct Drawer<'a> {
 pub(crate) struct Kept {
     stills: HashMap<PathBuf, Arc<Image>>,
     titles: HashMap<u64, Arc<Image>>,
-    gpu_stills: HashMap<usize, (Arc<Image>, wgpu::Texture)>,
+    gpu_stills: HashMap<usize, KeptStill>,
 }
 
 impl<'a> Drawer<'a> {
@@ -324,8 +328,8 @@ enum GpuPicture {
     Video(Id),
     /// A picture file or a still title, kept on the card.
     Kept(wgpu::Texture),
-    /// A title in its own animation: this frame's picture.
-    Animated(Image),
+    /// A title in its own animation: its kept picture, moved on the card.
+    Animated(wgpu::Texture, crate::render::gpu::TitleMotion),
     Canvas,
     Nested(Vec<Prepared>),
 }
@@ -394,17 +398,23 @@ impl<'a> Drawer<'a> {
             Visual::Still(img) => {
                 let img = img.clone();
                 let size = (img.width as u32, img.height as u32);
-                if item.kind == MediaKind::Title {
-                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
-                    if !state.is_at_rest() {
-                        let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
-                        return Some((GpuPicture::Animated(title_motion::animate(&img, &state, font)), size));
-                    }
-                }
                 // By the picture itself: a file shared by several clips is sent to the card once.
                 let key = Arc::as_ptr(&img) as usize;
                 self.used_stills.insert(key);
-                let texture = self.gpu_stills.entry(key).or_insert_with(|| (img.clone(), gpu.upload_still(&img))).1.clone();
+                let is_title = item.kind == MediaKind::Title;
+                let (_, texture, centre) = self.gpu_stills.entry(key).or_insert_with(|| {
+                    // A title's words' middle, for its animation, found once.
+                    let centre = if is_title { title_motion::words_centre(&img) } else { None };
+                    (img.clone(), gpu.upload_still(&img), centre)
+                });
+                let (texture, centre) = (texture.clone(), *centre);
+                if is_title {
+                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                    let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
+                    if let Some(m) = crate::render::gpu::TitleMotion::new(&state, font, centre) {
+                        return Some((GpuPicture::Animated(texture, m), size));
+                    }
+                }
                 Some((GpuPicture::Kept(texture), size))
             }
             Visual::Nothing => None,
@@ -428,12 +438,14 @@ impl<'a> Drawer<'a> {
                     _ => return None,
                 },
                 GpuPicture::Kept(texture) => LayerSource::Texture { texture, encoding: Encoding::Linear },
-                GpuPicture::Animated(img) => LayerSource::Linear(img),
+                GpuPicture::Animated(texture, _) => LayerSource::Texture { texture, encoding: Encoding::Linear },
                 GpuPicture::Canvas => LayerSource::Canvas,
                 GpuPicture::Nested(inner) => LayerSource::Nested(self.inputs(inner, t)),
             };
-            LayerInput::for_clip(source, p.size, &p.clip, &p.look, &self.luts, t, frame, p.original, self.frame,
-                                 p.transition.as_ref())
+            let mut layer = LayerInput::for_clip(source, p.size, &p.clip, &p.look, &self.luts, t, frame, p.original, self.frame,
+                                                 p.transition.as_ref())?;
+            if let GpuPicture::Animated(_, m) = &p.picture { layer.title_motion = Some(*m); }
+            Some(layer)
         }).collect()
     }
 }
@@ -454,7 +466,7 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
 
 /// For `--benchmark`: exports `range` of the project as the export does, decoding and drawing every frame, into
 /// an encoder that keeps nothing. On the card when `gpu` is given. Frames drawn and the seconds it took.
-pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, gpu: Option<GpuRenderer>)
+pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, mut gpu: Option<GpuRenderer>)
                           -> Result<(usize, f64), String> {
     struct Count(Arc<std::sync::atomic::AtomicUsize>);
     impl Encoder for Count {
@@ -470,8 +482,38 @@ pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, me
     let settings = ExportSettings { range: Some(range), ..ExportSettings::for_project(project) };
     let start = std::time::Instant::now();
     run_with(project, folder, &settings, media, Box::new(move || Ok(Box::new(Count(f)) as Box<dyn Encoder>)),
-             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu)?;
+             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu.as_mut())?;
     Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
+}
+
+/// For `--benchmark`: every video is a moving 1080p pattern made in memory (no files, no decoding), so the timing
+/// is the drawing alone and comparable between machines.
+pub(crate) struct PatternMedia;
+
+struct Pattern { picture: Picture, frame: Option<i64> }
+
+impl VideoSource for Pattern {
+    fn advance(&mut self, source_time: Time) {
+        let n = (source_time.as_seconds() * 30.0).floor() as i64;
+        if self.frame == Some(n) { return; }
+        self.frame = Some(n);
+        let (w, h) = (self.picture.width as usize, self.picture.height as usize);
+        for (i, px) in self.picture.bgra.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let v = (((x + n * 8) / 64 + y / 64) % 2) as u8;
+            px.copy_from_slice(&[(x * 255 / w as i64) as u8, (y * 255 / h as i64) as u8, 90 + 120 * v, 255]);
+        }
+    }
+    fn picture(&self) -> Option<&Picture> { self.frame.map(|_| &self.picture) }
+}
+
+impl Media for PatternMedia {
+    fn video(&mut self, _: &Path, _: Time) -> Result<Box<dyn VideoSource>, String> {
+        Ok(Box::new(Pattern { picture: Picture::new(1920, 1080), frame: None }))
+    }
+    fn still(&mut self, _: &Path, _: u32) -> Result<Picture, String> { Err("no pictures".into()) }
+    fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
+    fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound".into()) }
 }
 
 /// The export's card renderer, as an export would get it (None without a hardware graphics card).
@@ -543,17 +585,16 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 #[allow(clippy::too_many_arguments)]
 pub fn run_hdr(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
                shared: &Shared, deep: bool, range: ProjectDynamicRange) -> Result<(), String> {
-    // The card gives 8-bit frames: a 10-bit export draws on the processor, from the float picture.
-    let gpu = if deep { None } else { export_gpu() };
-    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr }, gpu)
+    // 10-bit and HDR exports too: the card keeps the frame's light for them (`GpuRenderer::read_p010`).
+    let mut gpu = export_gpu();
+    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr },
+             gpu.as_mut())
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 #[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
-    // 10 bits need the float picture, which only the processor's path keeps.
-    if deep { gpu = None; }
+            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<&mut GpuRenderer>) -> Result<(), String> {
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
@@ -624,7 +665,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let t = range.start + plan::frame_time(n, rate);
 
             // The picture: on the card, read back as NV12 below; or on the processor (always for 10 bits).
-            let on_card = match gpu.as_mut() {
+            let on_card = match gpu.as_deref_mut() {
                 Some(g) => Some(drawer.gpu_frame(g, &timeline, t, &mut **media.borrow_mut())),
                 None => {
                     drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
@@ -668,7 +709,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], p010: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0 - first_sample;
-            match (&on_card, gpu.as_mut()) {
+            match (&on_card, gpu.as_deref_mut()) {
+                (Some(_), Some(g)) if deep => g.read_p010(output, &mut packet.p010),
                 (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
                 _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
@@ -837,7 +879,7 @@ mod tests {
 
     #[test]
     fn the_card_exports_the_same_frames() {
-        let Some((_turn, gpu)) = crate::render::gpu::test_renderer() else { return };
+        let Some((_turn, mut gpu)) = crate::render::gpu::test_renderer() else { return };
         // Looks, an adjustment layer, a compound clip and a transition.
         let mut p = project(&["a.mp4", "b.mp4", "c.mp4"]);
         p.tracks[0].clips[0].color = serde_json::json!({"exposure": 0.5, "saturation": 1.4});
@@ -855,19 +897,23 @@ mod tests {
         p.tracks[ti].clips[ci].duration = Time::seconds(3.0);
         let settings = ExportSettings { range: None, width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
                                         codec: Codec::H264, loudness_target: None };
-        let mut frames = vec![];
-        for gpu in [None, Some(gpu)] {
-            let out = Arc::new(Mutex::new(vec![]));
-            let o = out.clone();
-            run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
-                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, ProjectDynamicRange::Sdr, gpu).unwrap();
-            frames.push(out.lock().clone());
-        }
-        assert_eq!(frames[0].len(), 75);
-        assert_eq!(frames[0].len(), frames[1].len());
-        for (n, (a, b)) in frames[0].iter().zip(&frames[1]).enumerate() {
-            let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
-            assert!(worst <= 2, "frame {n}: {worst}");
+        // 8 bits (NV12) and 10 bits (P010, which the stand-in encoder gets rounded to 8): the same frames either way.
+        for deep in [false, true] {
+            let mut frames = vec![];
+            for card in [false, true] {
+                let out = Arc::new(Mutex::new(vec![]));
+                let o = out.clone();
+                run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
+                         Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), deep,
+                         ProjectDynamicRange::Sdr, card.then_some(&mut gpu)).unwrap();
+                frames.push(out.lock().clone());
+            }
+            assert_eq!(frames[0].len(), 75);
+            assert_eq!(frames[0].len(), frames[1].len());
+            for (n, (a, b)) in frames[0].iter().zip(&frames[1]).enumerate() {
+                let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+                assert!(worst <= 2, "{} bits, frame {n}: {worst}", if deep { 10 } else { 8 });
+            }
         }
     }
 

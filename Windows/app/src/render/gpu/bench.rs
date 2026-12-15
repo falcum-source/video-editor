@@ -26,6 +26,11 @@ pub(crate) fn cpu_layers(layers: &[LayerInput], canvas: &mut Image) {
             }
             _ => panic!("no reference for this source"),
         };
+        if let Some(m) = l.title_motion {
+            // The processor's own animation (it finds the words' middle itself).
+            let state = crate::render::title_motion::TitleState { opacity: m.opacity as f64, scale: m.scale as f64, offset_y: m.offset_y as f64 };
+            img = crate::render::title_motion::animate(&img, &state, 1.0);
+        }
         super::super::process(&mut img, l.look, l.source_time, l.pixel_scale, l.luts);
         let mut placed = if l.placements.len() == 1 {
             place::place(&img, size, &l.placements[0])
@@ -121,7 +126,7 @@ pub(crate) fn identity(size: (u32, u32), src: &Image) -> Vec<Affine> {
 pub(crate) fn layer<'a>(img: &'a Image, look: &'a ClipLook, luts: &'a LutLibrary, size: (u32, u32)) -> LayerInput<'a> {
     LayerInput {
         source: LayerSource::Linear(img), look, luts, source_time: Time::seconds(1.25), pixel_scale: size.1 as f32 / 1080.0 * 8.0,
-        placements: identity(size, img), moving: None, dip: None, wipe: None, strength: 1.0,
+        placements: identity(size, img), moving: None, dip: None, wipe: None, strength: 1.0, title_motion: None,
     }
 }
 
