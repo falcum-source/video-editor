@@ -407,7 +407,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<34, using: &dice) {
+                    switch Int.random(in: 0..<38, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -572,7 +572,7 @@ final class RandomEditTests: XCTestCase {
                             default: try p.moveAudioEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
                             }
                         }
-                    case 30...33: try ProEdits.random(&p, clip: clip, time: time, dice: &dice)   // TrimToolTests.swift
+                    case 34...37: try ProEdits.random(&p, clip: clip, time: time, dice: &dice)   // TrimToolTests.swift
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                     default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }
