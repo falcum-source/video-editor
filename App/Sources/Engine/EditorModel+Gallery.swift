@@ -115,6 +115,7 @@ extension EditorModel {
         }
         let job = Task { @MainActor in
             var added: [MediaItem] = []
+            var report = PhotoImportReport()
             for index in 0..<count {
                 guard !Task.isCancelled, !self.isGone else { break }
                 progress.item(index)
@@ -129,14 +130,10 @@ extension EditorModel {
                     added.append(media)
                 } catch {
                     if Task.isCancelled { break }
+                    report.record(error, item: index + 1)
                     if PhotoImportIssue.cancelled(error) { continue }
                     importLog.error("Photos import failed: \(String(describing: error), privacy: .private)")
-                    if EditorModel.isOutOfSpace(error) {
-                        self.message = "Storage is full. Free up space before importing more media."
-                        break
-                    }
-                    let reason = PhotoImportIssue.needsDownload(error) ? PhotoImportIssue.unavailable : error.localizedDescription
-                    self.message = "Couldn’t add item \(index + 1) of \(count). \(reason)"
+                    if EditorModel.isOutOfSpace(error) { break }
                 }
             }
             progress.finishCopying()
@@ -146,6 +143,9 @@ extension EditorModel {
                 return
             }
             await self.add(added, at: destination, track: track)
+            if !self.isGone, let summary = report.message(added: added.count, total: count) {
+                self.message = summary
+            }
         }
         progress.attach(job)
         await job.value

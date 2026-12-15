@@ -12,6 +12,12 @@ final class PhotoRequest<Value: Sendable>: @unchecked Sendable {
 
     static func run(discard: @escaping @Sendable (Value) -> Void = { _ in },
                     start: (@escaping Reply) -> Stop) async throws -> Value {
+        try await runStream(discard: discard) { reply, _ in start(reply) }
+    }
+
+    /// Abort a streaming request on a local error even if Photos never sends its final callback.
+    static func runStream(discard: @escaping @Sendable (Value) -> Void = { _ in },
+                          start: (@escaping Reply, @escaping @Sendable (Error) -> Void) -> Stop) async throws -> Value {
         let request = PhotoRequest()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -24,14 +30,14 @@ final class PhotoRequest<Value: Sendable>: @unchecked Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let cancel = start { result in
+                let cancel = start({ result in
                     let waiter = request.lock.withLock {
                         defer { request.waiting = nil; request.stop = nil }
                         return request.waiting
                     }
                     if let waiter { waiter.resume(with: result) }
                     else if case .success(let value) = result { discard(value) }
-                }
+                }, { request.abort($0) })
                 let stopped = request.lock.withLock {
                     if request.waiting != nil { request.stop = cancel }
                     return request.cancelled
@@ -39,14 +45,19 @@ final class PhotoRequest<Value: Sendable>: @unchecked Sendable {
                 if stopped { cancel() }
             }
         } onCancel: {
-            let (waiting, stop) = request.lock.withLock {
-                request.cancelled = true
-                defer { request.waiting = nil; request.stop = nil }
-                return (request.waiting, request.stop)
-            }
-            stop?()
-            waiting?.resume(throwing: CancellationError())
+            request.abort(CancellationError())
         }
+    }
+
+    private func abort(_ error: Error) {
+        let (continuation, cancel) = lock.withLock {
+            cancelled = true
+            defer { waiting = nil; stop = nil }
+            return (waiting, stop)
+        }
+        // Cancellation can synchronously trigger another reply. The original error wins.
+        cancel?()
+        continuation?.resume(throwing: error)
     }
 }
 
@@ -54,26 +65,31 @@ final class PhotoRequest<Value: Sendable>: @unchecked Sendable {
 final class PhotoMovieWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var output: FileHandle?
-    private var failure: Error?
+    struct WriteFailure: Error {
+        let underlying: Error
+    }
 
     init(url: URL) throws {
         try Data().write(to: url, options: .withoutOverwriting)
         output = try FileHandle(forWritingTo: url)
     }
 
-    func append(_ data: Data) {
-        lock.withLock {
-            guard failure == nil else { return }
+    func append(_ data: Data) throws {
+        try lock.withLock {
             do { try output?.write(contentsOf: data) }
-            catch { failure = error }
+            catch {
+                try? output?.close()
+                output = nil
+                throw WriteFailure(underlying: error)
+            }
         }
     }
 
     func close() throws {
         try lock.withLock {
             defer { output = nil }
-            try output?.close()
-            if let failure { throw failure }
+            do { try output?.close() }
+            catch { throw WriteFailure(underlying: error) }
         }
     }
 }
@@ -102,6 +118,32 @@ enum PhotoImportIssue {
         return false
     }
 
+}
+
+struct PhotoImportReport {
+    private var cancelled = 0
+    private var problem: String?
+
+    mutating func record(_ error: Error, item: Int) {
+        if PhotoImportIssue.cancelled(error) {
+            cancelled += 1
+        } else if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+            problem = "Storage is full. Free up space before importing more media."
+        } else if problem == nil {
+            let reason = PhotoImportIssue.needsDownload(error) ? PhotoImportIssue.unavailable : error.localizedDescription
+            problem = "Couldn’t add item \(item). \(reason)"
+        }
+    }
+
+    func message(added: Int, total: Int) -> String? {
+        guard problem != nil || cancelled > 0 else { return nil }
+        var result = "Added \(added) of \(total) items."
+        if cancelled > 0 {
+            result += cancelled == 1 ? " Photos cancelled one transfer." : " Photos cancelled \(cancelled) transfers."
+        }
+        if let problem { result += " " + problem }
+        return result
+    }
 }
 
 enum ImportGeometry {

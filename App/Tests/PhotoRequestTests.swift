@@ -63,13 +63,41 @@ final class PhotoRequestTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let writer = try PhotoMovieWriter(url: file)
-        for i in 0..<128 { writer.append(Data(repeating: UInt8(i), count: 65536)) }
+        for i in 0..<128 { try writer.append(Data(repeating: UInt8(i), count: 65536)) }
         try writer.close()
-        writer.append(Data([255]))
+        try writer.append(Data([255]))
         try writer.close()
         let bytes = try Data(contentsOf: file)
         XCTAssertEqual(bytes.count, 8 * 1024 * 1024)
         for i in 0..<128 { XCTAssertEqual(bytes[i * 65536], UInt8(i)) }
+    }
+
+    func testDiskFailureAbortsBeforeRequestIDAndKeepsOriginalError() async {
+        let stopped = expectation(description: "Download stopped on write failure")
+        do {
+            try await PhotoRequest<Void>.runStream { reply, abort in
+                abort(CocoaError(.fileWriteOutOfSpace))
+                return {
+                    stopped.fulfill()
+                    reply(.failure(URLError(.cancelled)))
+                }
+            }
+            XCTFail("Expected write failure")
+        } catch {
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace)
+        }
+        await fulfillment(of: [stopped], timeout: 1)
+    }
+
+    func testProviderCancellationIsReportedAlongsidePartialImport() {
+        var report = PhotoImportReport()
+        XCTAssertNil(report.message(added: 3, total: 3))
+        report.record(URLError(.cancelled), item: 2)
+        XCTAssertEqual(report.message(added: 2, total: 3), "Added 2 of 3 items. Photos cancelled one transfer.")
+        report.record(CocoaError(.fileWriteOutOfSpace), item: 3)
+        let message = report.message(added: 1, total: 3)
+        XCTAssertTrue(message?.contains("cancelled one transfer") == true)
+        XCTAssertTrue(message?.contains("Storage is full") == true)
     }
 
     func testUnavailableAndCancelledAreDistinct() {

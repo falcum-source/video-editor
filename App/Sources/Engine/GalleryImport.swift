@@ -85,6 +85,7 @@ enum GalleryFetch {
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 try Task.checkCancellation()
+                if let failure = error as? PhotoMovieWriter.WriteFailure { throw failure.underlying }
                 if PhotoImportIssue.cancelled(error) || PhotoImportIssue.needsDownload(error)
                     || (error as? CocoaError)?.code == .fileWriteOutOfSpace { throw error }
                 importLog.error("Video resource copy failed, trying the AVAsset: \(String(describing: error), privacy: .private)")
@@ -100,10 +101,11 @@ enum GalleryFetch {
         options.progressHandler = { progress($0) }
         let writer = try PhotoMovieWriter(url: file)
         defer { try? writer.close() }
-        try await PhotoRequest<Void>.run { reply in
+        try await PhotoRequest<Void>.runStream { reply, abort in
             let manager = PHAssetResourceManager.default()
             let id = manager.requestData(for: resource, options: options, dataReceivedHandler: { data in
-                writer.append(data)
+                do { try writer.append(data) }
+                catch { abort(error) }
             }, completionHandler: { error in
                 if let error { reply(.failure(error)) } else { reply(.success(())) }
             })
