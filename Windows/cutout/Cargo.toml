@@ -1,0 +1,20 @@
+[package]
+name = "cutout"
+description = "Subject cutouts for Destinova Studio on Windows: saved mattes, compositing, and the local segmentation interface"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+editor-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+# ONNX Runtime (Microsoft, MIT) through `ort` (MIT or Apache-2.0), for the local models (models/README.md). Loaded
+# at run time from onnxruntime.dll / libonnxruntime.so (ORT_DYLIB_PATH), so nothing is downloaded at build time.
+# Optional: the editor builds and tests without it.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std", "api-23", "half"], optional = true }
+# Half-precision numbers (MIT or Apache-2.0), for the edge model's output; already used by the app's dependencies.
+half = { version = "2", optional = true }
+
+[features]
+onnx = ["dep:ort", "dep:half"]
