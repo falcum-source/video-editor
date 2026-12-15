@@ -13,6 +13,9 @@ struct SpeakerReading: Sendable {
     let brightness: Double // high/low spectral balance in dB
     let level: Double
     var microphone: SpeakerMicrophone? = nil
+    var sourceID: UUID? = nil
+
+    private var recording: UUID? { sourceID ?? microphone?.mediaID }
 
     /// A word at 48 kHz. Average six samples at a time for the 8 kHz correlation search.
     static func measure(_ pcm: ArraySlice<Float>) -> SpeakerReading? {
@@ -95,6 +98,47 @@ struct SpeakerReading: Sendable {
     /// Find peaks in the whole recording first. Changes in intonation and vowel brightness can
     /// fragment one person's speech into several small groups if we assign words as they arrive.
     static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
+        guard let first = words.first else { return [] }
+        guard words.dropFirst().contains(where: { $0.reading.recording != first.reading.recording }) else {
+            return recordingLabels(words, reserved: reserved)
+        }
+
+        // Even when microphones lack enough evidence, similar voices in two files
+        // must never pool their measurements or inherit one another's corrections.
+        let groups = Dictionary(grouping: words.indices) { words[$0].reading.recording }
+        var result = words.map(\.speaker)
+        var owners: [Int: Int] = [:]
+        for indices in groups.values {
+            for id in Set(indices.compactMap { result[$0] }) { owners[id, default: 0] += 1 }
+        }
+        let assigned = Set(owners.keys)
+        for indices in groups.values {
+            if Task.isCancelled { return words.map(\.speaker) }
+            let local = indices.compactMap { result[$0] }.filter { owners[$0] == 1 }
+            let protected = reserved.union(assigned.subtracting(local))
+            let labels = recordingLabels(indices.map { words[$0] }, reserved: protected)
+            for (index, label) in zip(indices, labels) { result[index] = label }
+        }
+
+        // Local anonymous numbers may collide. Allocate in observation order
+        // across files, preserving all manual numbers, including shared ones.
+        var available = (0..<64).filter { !reserved.contains($0) && !assigned.contains($0) }.makeIterator()
+        var numbers: [UUID?: [Int: Int]] = [:]
+        for i in words.indices {
+            guard let label = result[i], !assigned.contains(label) else { continue }
+            let source = words[i].reading.recording
+            if let number = numbers[source]?[label] {
+                result[i] = number
+            } else {
+                let number = available.next()
+                numbers[source, default: [:]][label] = number
+                result[i] = number
+            }
+        }
+        return result
+    }
+
+    private static func recordingLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
         // A microphone is evidence only within one recording. Require repeated, clean
         // observations from two inputs before using it instead of a pitch estimate.
         var byMic: [SpeakerMicrophone: [Int]] = [:]
