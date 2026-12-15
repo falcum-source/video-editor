@@ -172,6 +172,8 @@ pub struct MediaStats {
     /// Decoders open now on the graphics chip, and on the processor (no hardware decoder for that file's format).
     pub gpu_decoders: usize,
     pub cpu_decoders: usize,
+    /// Where the time of the last scrub went (None before the first).
+    pub last_scrub: Option<scheduler::ScrubTiming>,
 }
 
 /// How the picture decoding is keeping up (see `MediaStats`). Cheap: call it every frame if needed.

@@ -112,6 +112,7 @@ fn scrub_check(r: &mut Report, path: &Path) {
     }
     let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
     let (mut first, mut exact) = (vec![], vec![]);
+    let mut steps: Vec<String> = vec![];
     for n in [102u32, 27, 78, 51, 117, 9, 66] {
         let want = frame_time(n);
         let before = server.frame(path, want, false, PREVIEW_WIDTH).map(|f| Arc::as_ptr(&f) as usize);
@@ -124,6 +125,10 @@ fn scrub_check(r: &mut Report, path: &Path) {
             if f.as_ref().is_some_and(|f| f.time == want) {
                 first.push(shown.unwrap_or(ms));
                 exact.push(ms);
+                if let Some(t) = media::stats().last_scrub {
+                    steps.push(format!("[jump {:.0}, first decoded {:.0}, stand-in {:.0}, exact {:.0} ms, {} decoded]",
+                                       t.seek_ms, t.first_sample_ms, t.stand_in_ms, t.exact_ms, t.samples));
+                }
                 break;
             }
             if ms > 10_000.0 { break; }
@@ -136,6 +141,7 @@ fn scrub_check(r: &mut Report, path: &Path) {
     r.check("scrub: first picture", f_med.is_finite(),
             format!("median {f_med:.0} ms, worst {f_max:.0} ms (target under {SCRUB_TARGET_MS:.0} ms{})",
                     if f_med <= SCRUB_TARGET_MS { ", met" } else { ", NOT met" }));
+    r.check("scrub: where the time goes", !steps.is_empty(), steps.join(" "));
     r.check("scrub: exact frame", e_med.is_finite(),
             format!("median {e_med:.0} ms, worst {e_max:.0} ms; opening the file took {open_ms:.0} ms; {} on the graphics chip, {} on the processor",
                     m.gpu_decoders, m.cpu_decoders));

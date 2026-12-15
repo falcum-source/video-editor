@@ -43,7 +43,7 @@ const BUSY: Duration = Duration::from_millis(150);
 /// After a file fails to decode, wait this long before trying it again.
 pub const RETRY: Duration = Duration::from_secs(5);
 /// When scrubbing lands more than this many frames after a key frame, the key frame is shown meanwhile.
-const STAND_IN_AFTER: u32 = 12;
+const STAND_IN_AFTER: u32 = 2;
 
 /// A preview picture this close to the asked time is shown as it is while scrubbing; one further away gives way
 /// to a nearer timeline thumbnail until the decoder gets there.
@@ -111,8 +111,21 @@ pub trait Open: Send + Sync + 'static {
 // Numbers for the readout
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Where the time of the last scrub went, in ms from when the decoding thread took it up: the jump to the key
+/// frame (`seek_ms`), the first picture out of the decoder, the stand-in shown (0: none was), the asked picture
+/// ready; and how many pictures were decoded for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrubTiming {
+    pub seek_ms: f32,
+    pub first_sample_ms: f32,
+    pub stand_in_ms: f32,
+    pub exact_ms: f32,
+    pub samples: u32,
+}
+
 /// Counters the decoding threads add to; `snapshot` turns them into rates.
 pub struct Stats {
+    scrub: Mutex<Option<ScrubTiming>>,
     decoded: AtomicU64,
     ready: AtomicU64,
     dropped: AtomicU64,
@@ -141,6 +154,7 @@ const RATE_WINDOW: Duration = Duration::from_millis(500);
 impl Stats {
     pub fn new() -> Stats {
         Stats {
+            scrub: Mutex::new(None),
             decoded: AtomicU64::new(0),
             ready: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -178,6 +192,7 @@ impl Stats {
             buffered: self.buffered.load(Ordering::Relaxed),
             gpu_decoders: self.hardware.load(Ordering::Relaxed),
             cpu_decoders: self.software.load(Ordering::Relaxed),
+            last_scrub: *self.scrub.lock(),
         }
     }
 }
@@ -550,6 +565,7 @@ impl<O: Open> FileDecoder<O> {
         // The first picture that's missing: decode on to it unless the decoder is past it or far before it.
         let want = req.t + Time(frame_len.0 * have as i64);
         let p = dec.position().unwrap_or(Time::ZERO);
+        let begun = std::time::Instant::now();
         let mut seek_tries = 0u32;
         let mut just_sought = false;
         if want < p || want > p + reach {
@@ -559,6 +575,9 @@ impl<O: Open> FileDecoder<O> {
         }
         let mut last: Option<<O::Decoder as Decode>::Sample> = None;
         let mut skipped = 0u32;
+        // Where the time of a scrub goes (for the readout and the self-test).
+        let scrub = !req.playing && !req.prefetch;
+        let mut timing = ScrubTiming { seek_ms: begun.elapsed().as_secs_f32() * 1000.0, ..Default::default() };
         loop {
             // Follow the newest request if decoding on reaches it; otherwise start again from it.
             match newest(rx) {
@@ -591,6 +610,8 @@ impl<O: Open> FileDecoder<O> {
                 Err(()) => return self.lost(req),
             };
             stats.decoded.fetch_add(1, Ordering::Relaxed);
+            timing.samples += 1;
+            if timing.samples == 1 { timing.first_sample_ms = begun.elapsed().as_secs_f32() * 1000.0; }
             // Some files seek to the key frame after the asked time: go back further and try again.
             if just_sought && sample.time() > want + frame_len && want > Time::ZERO && seek_tries < 3 {
                 let back = [1.0, 4.0, 15.0][seek_tries as usize];
@@ -606,11 +627,12 @@ impl<O: Open> FileDecoder<O> {
                 // …except that a long way from a key frame, the first one (the key frame just sought to) is shown
                 // meanwhile, so scrubbing answers at once instead of after decoding up to the asked picture.
                 let far = req.t - sample.time() > Time(frame_len.0 * STAND_IN_AFTER as i64);
-                if skipped == 1 && far && !req.playing && !req.prefetch {
+                if skipped == 1 && far && scrub {
                     if let Ok(f) = dec.picture(&sample) {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                         stats.ready.fetch_add(1, Ordering::Relaxed);
                         shared.tell();
+                        timing.stand_in_ms = begun.elapsed().as_secs_f32() * 1000.0;
                     }
                 }
                 last = Some(sample);
@@ -626,6 +648,10 @@ impl<O: Open> FileDecoder<O> {
                     }
                     Err(()) => return self.lost(req),
                 }
+            }
+            if scrub {
+                timing.exact_ms = begun.elapsed().as_secs_f32() * 1000.0;
+                *stats.scrub.lock() = Some(timing);
             }
             if !req.playing || ready(&req) >= ahead_frames { return Step::Done; }
             last = Some(sample);
@@ -757,20 +783,20 @@ mod tests {
     }
 
     #[test]
-    fn scrubbing_seeks_to_the_key_frame_and_copies_out_only_the_asked_picture() {
+    fn scrubbing_seeks_to_the_key_frame_and_copies_out_only_the_key_frame_and_the_asked_picture() {
         let mut r = rig(15, true);
         r.serve(scrub(100));
         assert_eq!(r.n(&r.log.seeks), 1);
-        // From the key frame at 90 to 100.
+        // From the key frame at 90 to 100: the key frame shown at once, the frames between passed over.
         assert_eq!(r.n(&r.log.reads), 11);
-        assert_eq!(r.n(&r.log.pictures), 1);
-        assert!(r.cached(100) && !r.cached(99) && !r.cached(101));
+        assert_eq!(r.n(&r.log.pictures), 2);
+        assert!(r.cached(90) && r.cached(100) && !r.cached(99) && !r.cached(101));
         // Asked again: already there, nothing decoded.
         r.serve(scrub(100));
         assert_eq!(r.n(&r.log.reads), 11);
-        // A little later: decodes on without seeking.
+        // A little later: decodes on without seeking (the first picture on the way stands in).
         r.serve(scrub(105));
-        assert_eq!((r.n(&r.log.seeks), r.n(&r.log.reads), r.n(&r.log.pictures)), (1, 16, 2));
+        assert_eq!((r.n(&r.log.seeks), r.n(&r.log.reads), r.n(&r.log.pictures)), (1, 16, 4));
         // Back before where the decoder is: seeks again.
         r.serve(scrub(95));
         assert_eq!(r.n(&r.log.seeks), 2);
@@ -791,7 +817,8 @@ mod tests {
         }
         drop(tx);
         thread.join().unwrap();
-        assert_eq!(log.pictures.load(Ordering::Relaxed), 1);
+        // The newest's key frame (a stand-in) and the newest; none of the others.
+        assert_eq!(log.pictures.load(Ordering::Relaxed), 2);
         let mut cache = shared.cache.lock();
         assert!(cache.exact(Path::new("clip.mp4"), at(190), 640).is_some());
         assert!(cache.exact(Path::new("clip.mp4"), at(100), 640).is_none());
