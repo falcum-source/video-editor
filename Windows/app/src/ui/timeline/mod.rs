@@ -14,9 +14,10 @@ pub mod geometry;
 mod profile;
 pub mod readouts;
 pub use profile::note_whole_frame;
-mod thumbs;
+pub(super) mod thumbs;
 
 use super::media_bin::MediaDrag;
+use super::templates_panel::TemplateDrag;
 use super::clipboard::Clipboard;
 use super::multi_select;
 use super::shortcuts::{self, Action};
@@ -532,6 +533,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
+                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -732,6 +734,17 @@ impl Timeline {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if response.dnd_hover_payload::<TemplateDrag>().is_some() && areas.lanes.contains(pos) {
+            ui.painter().with_clip_rect(areas.lanes).line_segment(
+                [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
+            if areas.lanes.contains(pos) {
+                let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
+                super::templates_panel::add(editor, drag.template, &drag.options, time, drag.nest);
+            }
         }
         if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
             if !areas.lanes.contains(pos) { return; }

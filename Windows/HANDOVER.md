@@ -33,11 +33,42 @@ a clip's look as typed core rules. Releases publish to the Releases page and the
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
+<<<<<<< HEAD
+Take the first item nobody has claimed: write your branch after it in a commit of its own, push that commit to your
+branch at once, and tell the lead. Claimed items show their branch in brackets. Done items are struck out.
+1. Screens for beats/scenes/silence: "Detect beats" adding markers, "Split at scene cuts", "Remove silences",
+   "Sync by sound" for multicam (core and app analysis are in `analysis/`).
+2. On-preview transform handles (position, scale, rotation, anchor) and mask drawing on the Program monitor [win-curves].
+3. Keyframe graph editor with bezier handles (value and speed graphs, like Premiere) [win-looks-core + win-curves].
+4. Audio effects UI and a microphone picker [win-mixer-nesting-ui].
+5. Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink [win-analysis-ui].
+6. Still/GIF export, FCPXML/EDL export, chapters, burn-in [win-core-analysis].
+7. Command palette, Source as its own dock panel, real OS windows for floating panels [win-docking].
+8. Blend mode picker, speed ramp/freeze controls, marquee select, trim readout [win-parity].
+9. Bins, edit by transcript, graphics templates browser [win-screens].
+10. Every effect and transition on the card [win-gpu-render]; 4K playback, scrub latency, A/V sync [win-gpu-decode].
+11. Graphics templates, audio streams, censors, chapters, ActionList in Windows/core [win-core-edits].
+12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours. [win-parity]
+13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display. [win-parity] (win-parity: trim, roll, slip, slide and move readouts done; snap line and shuttle display already existed)
+14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters. [win-parity] (win-parity: sort by clicking a heading, icon view with scrubbing done; search already existed)
+15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports. (win-parity: presets for TikTok 9:16, Instagram 1:1 and a MOV master, and an Add to queue / Start queue; the master is H.264 in MOV, Windows has no ProRes writer)
+16. Proxies: make them in the background with progress, a toggle on the Program monitor, relink to originals.
+17. Captions: style presets, word-by-word highlight (karaoke), burn-in, SRT/VTT round trip.
+18. Colour: Lumetri-like sections (Basic, Creative, Curves, Wheels, HSL secondary, Vignette) with the scopes beside.
+19. Audio: loudness normalise to -14 LUFS on export, ducking music under speech, noise reduction.
+20. Undo history panel; autosave status in the status bar; crash-report window that shows the last log.
+21. Keyboard shortcut editor: search, conflicts warning, Premiere / Final Cut presets, import/export of a key map.
+22. Accessibility and scale: UI scale 90–150 % in Preferences, high-contrast option, every control keyboard-reachable.
+23. Start-up time and memory: measure cold start and RAM with a 200-clip project; make both smaller.
+24. Installer: file association for .destinova projects and archives, a Start menu entry, uninstall clean-up.
+25. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel,
+    AMD), the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
+=======
 The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
-Done: 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
+Done: 15 export presets and queue, 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
 and win-design), 7 (win-docking).
-- win-parity: 15 export presets and an export queue.
+- win-parity: 15 done; multicam polish (angle names and meters, clean live cuts, click to switch, flatten), then a LUT browser.
 - win-screens: 17 captions (style presets, word highlight, SRT/VTT round trip); then keyframes on shape parameters.
 - win-analysis-ui: 16 proxies (background making with progress, Program toggle, relink to originals).
 - win-docking: 20 undo history panel, autosave status, crash-report window; 21 shortcut editor; keys in separate windows.
@@ -54,6 +85,7 @@ and win-design), 7 (win-docking).
 
 Still unassigned (ask the lead first): 25 more ideas welcome — multicam polish, a titler with motion presets, LUT
 browser, a stock-music library folder, a render queue in the background while editing.
+>>>>>>> origin/main
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).
