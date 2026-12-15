@@ -11,6 +11,7 @@ use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
 use crate::render::gpu::{Encoding, GpuRenderer, LayerInput, LayerSource};
 use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
+use editor_core::hdr::ProjectDynamicRange;
 use crate::media::audio_fx::LoudnessTarget;
 use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
 use std::cell::RefCell;
@@ -79,6 +80,8 @@ struct Drawer<'a> {
     project: &'a Project,
     folder: &'a Path,
     size: (usize, usize),
+    /// What the frames are drawn for: HDR files' pictures are tone-mapped for SDR, kept bright for HDR.
+    output: ProjectDynamicRange,
     /// One frame of the export: a motion blur's shutter is a share of it.
     frame: Time,
     luts: Arc<LutLibrary>,
@@ -102,7 +105,7 @@ impl<'a> Drawer<'a> {
     }
 
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), frame, luts,
+        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::project_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
                  missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new() }
     }
@@ -128,7 +131,7 @@ impl<'a> Drawer<'a> {
             let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
             let strength = plan::strength(clip, t) * tr.strength;
             if !tr.shown || strength <= 0.001 { continue; }
-            let look = ClipLook::read(clip);
+            let look = ClipLook::read_for(project, clip, self.output);
 
             // The clip's own picture, and its width at one file pixel per project pixel (for "Original").
             let (mut img, original) = match item.kind {
@@ -309,7 +312,7 @@ impl<'a> Drawer<'a> {
             let Some(item) = project.media_item(clip.media_id) else { continue };
             let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
             if !tr.shown || plan::strength(clip, t) * tr.strength <= 0.001 { continue; }
-            let look = ClipLook::read(clip);
+            let look = ClipLook::read_for(project, clip, self.output);
             let (picture, size, original) = match item.kind {
                 MediaKind::Adjustment => (GpuPicture::Canvas, (w, h), 0.0),
                 MediaKind::Sequence => {
@@ -447,17 +450,26 @@ struct Packet {
 /// Exports `settings.range` of the project (all of it when None); the file starts at the range's start. A file
 /// that can't be read is drawn black and silent and is listed in `shared.missing`; the export goes on. `deep`:
 /// frames go to the encoder as 10-bit P010 (`Encoder::video_p010`), drawn from the float picture.
+#[cfg(test)]
 pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
            shared: &Shared, deep: bool) -> Result<(), String> {
+    run_hdr(project, folder, settings, media, make_encoder, shared, deep, ProjectDynamicRange::Sdr)
+}
+
+/// `run` for a picture in `range`: an HDR one (PQ or HLG) keeps HDR files' highlights and goes to the encoder as
+/// BT.2020 in 10 bits (`deep` must be set; without it the frames are SDR).
+#[allow(clippy::too_many_arguments)]
+pub fn run_hdr(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
+               shared: &Shared, deep: bool, range: ProjectDynamicRange) -> Result<(), String> {
     // The card gives 8-bit frames: a 10-bit export draws on the processor, from the float picture.
     let gpu = if deep { None } else { export_gpu() };
-    run_with(project, folder, settings, media, make_encoder, shared, deep, gpu)
+    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr }, gpu)
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 #[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-            shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
+            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
     // 10 bits need the float picture, which only the processor's path keeps.
     if deep { gpu = None; }
     let rate = settings.frame_rate;
@@ -516,6 +528,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
         // Video decoded on the graphics chip goes to the renderer without a copy through memory, where it can.
         if let Some(g) = &gpu { media.borrow_mut().use_card(g.device()); }
         let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
+        drawer.output = output;
         // The processor's pictures, only needed without the card.
         let (cw, ch) = if gpu.is_some() { (0, 0) } else { (width, height) };
         let mut canvas = Image::new(cw as usize, ch as usize);
@@ -575,6 +588,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             packet.first_sample = s0 - first_sample;
             match (&on_card, gpu.as_mut()) {
                 (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
+                _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
                 _ => picture::to_nv12(&finished, &mut packet.nv12, threads),
             }
@@ -767,7 +781,7 @@ mod tests {
             let out = Arc::new(Mutex::new(vec![]));
             let o = out.clone();
             run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
-                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, gpu).unwrap();
+                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, ProjectDynamicRange::Sdr, gpu).unwrap();
             frames.push(out.lock().clone());
         }
         assert_eq!(frames[0].len(), 75);

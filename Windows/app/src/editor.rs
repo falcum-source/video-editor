@@ -758,9 +758,7 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
         store::friendly(&format!("Couldn't copy {shown}"), &e)
     })?;
     let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shown);
-    Ok(MediaItem {
-        id: Id::new(), name, kind: probe.kind, file_name, duration: probe.duration, width: probe.width,
-        height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio, extra: Default::default() })
+    Ok(probe.media_item(name, file_name))
 }
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see

@@ -29,6 +29,7 @@ pub mod blend;
 pub mod blur;
 pub mod color;
 pub mod effects;
+pub mod hdr;
 pub mod gpu;
 pub mod image;
 pub mod keyframes;
@@ -58,13 +59,14 @@ pub fn pixel_scale(src: (f64, f64), frame: (f64, f64), fit: FitMode, original: f
 /// Whether a look leaves a picture as it is (steps 1–3).
 #[allow(dead_code)] // for the preview, which isn't hooked up yet
 pub fn changes_nothing(look: &ClipLook) -> bool {
-    !look.effects.iter().any(|e| e.enabled) && look.color.is_identity() && look.masks.is_empty()
+    !look.effects.iter().any(|e| e.enabled) && look.color.is_identity() && look.masks.is_empty() && look.hdr.is_none()
 }
 
 /// Steps 1–3 on a clip's own picture: effects, colour and grade, redaction, masks. `source_time`: where in the
 /// clip's media the frame is (`clip.source_time(t)`), which effects' and masks' keyframes are read at.
 pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale: f32, luts: &LutLibrary) {
     if img.is_empty() { return; }
+    if let Some(h) = &look.hdr { h.apply(img); }
     let ctx = effects::EffectContext { pixel_scale, source_time };
     effects::apply_all(&look.effects, img, &ctx);
     adjust(img, &look.color, source_time, luts);
@@ -99,7 +101,14 @@ pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, lut
 #[allow(dead_code)] // the preview's hook; the preview isn't hooked up yet
 pub fn process_rgba(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, time: Time, frame: (u32, u32), original: f64,
                     luts: &LutLibrary) -> bool {
-    let look = ClipLook::read(clip);
+    process_rgba_hdr(rgba, width, height, clip, None, time, frame, original, luts)
+}
+
+/// `process_rgba` for a clip of an HDR file, read as `hdr` says (render/hdr.rs).
+#[allow(clippy::too_many_arguments)]
+pub fn process_rgba_hdr(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, hdr: Option<hdr::HdrSource>, time: Time,
+                        frame: (u32, u32), original: f64, luts: &LutLibrary) -> bool {
+    let look = ClipLook { hdr, ..ClipLook::read(clip) };
     if changes_nothing(&look) || width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize { return false; }
     let (w, h) = (width as usize, height as usize);
     let mut img = Image::from_rgba(w, h, rgba);

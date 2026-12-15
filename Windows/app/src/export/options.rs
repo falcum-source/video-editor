@@ -9,6 +9,7 @@
 // The export dialog's choices: not all of them are on screen yet.
 #![allow(dead_code)]
 
+use editor_core::hdr::ProjectDynamicRange;
 use super::{Codec, ExportSettings};
 use super::encoders::EncoderInfo;
 
@@ -86,6 +87,21 @@ impl ColourTags {
     /// The tags for what the export draws of this project. Projects carry no colour space yet and the picture path
     /// draws Rec. 709, so this is Rec. 709; it is the one place to change when projects get one.
     pub fn for_project(_project: &editor_core::Project) -> ColourTags { ColourTags::REC709 }
+
+    /// The tags of an export drawn in `range`: Rec. 709, or BT.2020 with PQ (HDR10) or HLG.
+    pub fn for_range(range: ProjectDynamicRange) -> ColourTags {
+        let hdr = |transfer| ColourTags { primaries: Primaries::Bt2020, transfer, matrix: Matrix::Bt2020, full_range: false };
+        match range {
+            ProjectDynamicRange::Sdr => ColourTags::REC709,
+            ProjectDynamicRange::Pq => hdr(Transfer::Pq),
+            ProjectDynamicRange::Hlg => hdr(Transfer::Hlg),
+        }
+    }
+
+    /// The range these tags draw the picture in.
+    pub fn range(&self) -> ProjectDynamicRange {
+        match self.transfer { Transfer::Pq => ProjectDynamicRange::Pq, Transfer::Hlg => ProjectDynamicRange::Hlg, _ => ProjectDynamicRange::Sdr }
+    }
 
     /// PQ and HLG are HDR: they need 10 bits.
     pub fn is_hdr(&self) -> bool { matches!(self.transfer, Transfer::Pq | Transfer::Hlg) }
