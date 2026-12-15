@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIResource1};
-use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFSample};
+use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFSample, IMFSourceReader};
 
 struct Shared {
     d11: ID3D11Texture2D,
@@ -67,6 +67,25 @@ impl CardShare {
             let context = d11.GetImmediateContext().ok()?;
             Some(CardShare { d11, context, d12, device: device.clone(), pool: Mutex::new(vec![]) })
         }
+    }
+
+    /// A source reader for `path` decoding its video on the decoders' graphics chip into NV12 at the file's size,
+    /// for pictures handed over with `share` (the export's).
+    pub fn open_reader(&self, path: &std::path::Path) -> windows::core::Result<IMFSourceReader> {
+        use windows::Win32::Media::MediaFoundation::*;
+        let manager = super::com::gpu_manager().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        let reader = super::com::open_reader(path, true, Some(&manager))?;
+        let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        // SAFETY: plain calls on the reader just made.
+        unsafe {
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(video, true)?;
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            reader.SetCurrentMediaType(video, None, &t)?;
+        }
+        Ok(reader)
     }
 
     /// The decoded sample's picture (the part `crop` shows, even-sized) as a texture on the app's device. None

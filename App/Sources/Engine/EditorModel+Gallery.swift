@@ -1,6 +1,8 @@
+import Combine
 import EditorCore
 import Foundation
 import Photos
+import os
 
 /// How far bringing items in from the photo gallery (`model.galleryImport`), or pasting or dropping them from other
 /// apps (`model.pasteProgress`), has got. Used from the main thread.
@@ -41,17 +43,17 @@ final class GalleryImportProgress: ObservableObject {
 
 extension EditorModel {
     /// Copies photo library items (`GalleryItem.id`s, in the order chosen) into the project and puts them on the
-    /// timeline at the playhead, as one undo step. Items kept only in iCloud are downloaded. `galleryImport`
+    /// timeline at the requested drop point or the playhead, as one undo step. `galleryImport`
     /// shows the progress; a failed item is told in `message` and the others still come in.
     @MainActor
-    func importFromGallery(_ ids: [String]) async {
+    func importFromGallery(_ ids: [String], at time: Time? = nil, track: UUID? = nil) async {
         guard !ids.isEmpty else { return }
         // A task of its own, so the import runs to its end even if the screen that started it goes away.
-        await Task { @MainActor in await self.runGalleryImport(ids) }.value
+        await Task { @MainActor in await self.runGalleryImport(ids, at: time, track: track) }.value
     }
 
     @MainActor
-    private func runGalleryImport(_ ids: [String]) async {
+    private func runGalleryImport(_ ids: [String], at time: Time?, track: UUID?) async {
         imports += 1
         defer { imports -= 1 }
         let assets = PhotoGallery.assets(ids)
@@ -80,6 +82,6 @@ extension EditorModel {
             if let media = await importOne(at: file.url, name: file.name, moving: true) { added.append(media) }
             file.remove()
         }
-        await add(added)
+        await add(added, at: time, track: track)
     }
 }

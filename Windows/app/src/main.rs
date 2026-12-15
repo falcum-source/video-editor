@@ -1,6 +1,7 @@
 //! Destinova Studio for Windows.
 //!
 //! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
+//! `DestinovaStudio.exe --benchmark [project folder]` times the graphics card against the processor (src/benchmark.rs).
 //! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
@@ -11,6 +12,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod benchmark;
 mod editor;
 mod export;
 mod import_project;
@@ -82,6 +84,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 
 fn main() {
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
+    if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -151,6 +154,14 @@ fn graphics_setup() -> WgpuConfiguration {
             .cloned()
             .ok_or_else(|| "No graphics adapter can draw this window.".to_string())
     }));
+    // egui's own device settings, plus NV12 textures where the card has them: decoded video can then be drawn
+    // without a copy through memory (media/windows/card.rs).
+    let egui_descriptor = create.device_descriptor.clone();
+    create.device_descriptor = Arc::new(move |adapter| {
+        let mut d = egui_descriptor(adapter);
+        d.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+        d
+    });
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }
 }
 

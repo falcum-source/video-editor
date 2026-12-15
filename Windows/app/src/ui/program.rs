@@ -23,8 +23,10 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Finished frames kept: enough for stepping back and forth over a few frames.
-const KEEP: usize = 8;
+/// Finished frames kept: the frames drawn ahead of the playhead, and a few back for stepping to and fro.
+const KEEP: usize = 16;
+/// Frames drawn ahead waiting at most; older ones go first.
+const MAX_WAITING: usize = 12;
 /// Titles drawn and kept (each is the frame's size).
 const KEEP_TITLES: usize = 16;
 
@@ -110,6 +112,8 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
 pub fn is_simple(layers: &[LayerInput]) -> bool {
     let [l] = layers else { return false };
     if !matches!(l.kind, MediaKind::Video | MediaKind::Image) || l.transition.is_some() { return false; }
+    // A picture left on the graphics card has no bytes for the window to upload: the card renderer draws it.
+    if cards_on() || l.picture.as_ref().is_some_and(|f| f.card.is_some()) { return false; }
     let look = ClipLook::read(&l.clip);
     let transform = crate::render::keyframes::transform_at(&l.clip, l.time);
     look.blend == BlendMode::Normal
@@ -119,13 +123,23 @@ pub fn is_simple(layers: &[LayerInput]) -> bool {
 }
 
 /// Every picture of the layer list (nested ones too), by file and media time.
-type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Picture>>>;
+type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Pic>>>;
+
+/// A layer's picture as the export's drawer takes it: bytes, or a picture left on the graphics card (then the
+/// bytes are empty and only the card renderer can draw it).
+struct Pic {
+    picture: Picture,
+    card: Option<crate::media::CardFrame>,
+}
 
 fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
     for l in layers {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
-            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(to_picture(f)));
+            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
+                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![] }, card: Some(card.clone()) },
+                None => Pic { picture: to_picture(f), card: None },
+            }));
         }
         collect_pictures(&l.nested, out);
     }
@@ -143,7 +157,7 @@ pub fn to_picture(f: &Frame) -> Picture {
 }
 
 /// The nearest picture there is of a file to a media time.
-fn nearest(pictures: &BTreeMap<i64, Arc<Picture>>, t: i64) -> Option<Arc<Picture>> {
+fn nearest<T>(pictures: &BTreeMap<i64, Arc<T>>, t: i64) -> Option<Arc<T>> {
     let before = pictures.range(..=t).next_back();
     let after = pictures.range(t..).next();
     match (before, after) {
@@ -156,14 +170,16 @@ fn nearest(pictures: &BTreeMap<i64, Arc<Picture>>, t: i64) -> Option<Arc<Picture
 struct LayerVideo {
     pictures: Arc<Pictures>,
     path: PathBuf,
-    current: Option<Arc<Picture>>,
+    current: Option<Arc<Pic>>,
 }
 
 impl VideoSource for LayerVideo {
     fn advance(&mut self, source_time: Time) {
         self.current = self.pictures.get(&self.path).and_then(|p| nearest(p, source_time.0));
     }
-    fn picture(&self) -> Option<&Picture> { self.current.as_deref() }
+    /// None for a picture on the card: the card renderer takes `card` instead.
+    fn picture(&self) -> Option<&Picture> { self.current.as_deref().filter(|p| p.card.is_none()).map(|p| &p.picture) }
+    fn card(&self) -> Option<&crate::media::CardFrame> { self.current.as_deref().and_then(|p| p.card.as_ref()) }
 }
 
 /// Titles drawn by Windows' text engine, kept by their look and size.
@@ -188,7 +204,8 @@ impl Media for LayerMedia<'_> {
     }
 
     fn still(&mut self, path: &Path, _: u32) -> Result<Picture, String> {
-        self.pictures.get(path).and_then(|p| nearest(p, 0)).map(|p| (*p).clone()).ok_or_else(|| "not decoded yet".into())
+        self.pictures.get(path).and_then(|p| nearest(p, 0)).filter(|p| p.card.is_none()).map(|p| p.picture.clone())
+            .ok_or_else(|| "not decoded yet".into())
     }
 
     fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String> {
@@ -240,6 +257,26 @@ static RENDER_STATE: std::sync::OnceLock<eframe::egui_wgpu::RenderState> = std::
 /// Lets full frames be drawn on the window's own graphics device and shown without copying them back.
 pub fn set_render_state(state: Option<eframe::egui_wgpu::RenderState>) {
     if let Some(s) = state { let _ = RENDER_STATE.set(s); }
+}
+
+/// Whether decoded video stays on the graphics card (`enable_cards`).
+static CARDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn cards_on() -> bool { CARDS.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Lets the decoders leave their pictures on the window's graphics card, where the card renderer draws them with
+/// no copy, when that can work: the window's device is Direct3D 12 with NV12 textures, the card renderer starts on
+/// it, and DESTINOVA_RENDERER=cpu doesn't ask for the processor. Call once, after `set_render_state`. True if on.
+pub fn enable_cards(frames: &crate::media::FrameServer) -> bool {
+    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return false; }
+    let Some(state) = RENDER_STATE.get() else { return false };
+    if state.adapter.get_info().backend != wgpu::Backend::Dx12
+        || !state.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return false; }
+    // The drawing thread makes its renderer the same way: if this one can't start, neither will that one.
+    if crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()).is_err() { return false; }
+    let on = frames.send_to_card(Some(&state.device));
+    CARDS.store(on, std::sync::atomic::Ordering::Relaxed);
+    on
 }
 
 /// The graphics-card renderer the drawing thread uses, if any.
@@ -367,6 +404,23 @@ impl Key {
 struct Job {
     key: Key,
     scene: Scene,
+    /// Drawn ahead of the playhead: only when nothing is asked for now.
+    ahead: bool,
+}
+
+/// Which waiting job to draw next, taken out of `waiting`: the newest asked for now (the ones before it have been
+/// played or scrubbed past, and so have frames ahead of an earlier time); otherwise the earliest frame drawn ahead.
+/// Jobs already drawn (`drawn`) are dropped.
+fn next_job(waiting: &mut Vec<Job>, drawn: impl Fn(&Key) -> bool) -> Option<Job> {
+    waiting.retain(|j| !drawn(&j.key));
+    if let Some(i) = waiting.iter().rposition(|j| !j.ahead) {
+        let now = waiting.remove(i);
+        waiting.retain(|j| j.ahead && j.key.time > now.key.time);
+        return Some(now);
+    }
+    while waiting.len() > MAX_WAITING { waiting.remove(0); }
+    let i = waiting.iter().enumerate().min_by_key(|(_, j)| j.key.time).map(|(i, _)| i)?;
+    Some(waiting.remove(i))
 }
 
 #[derive(Default)]
@@ -382,11 +436,13 @@ pub enum Shown {
     Drawing,
 }
 
-/// Draws full frames on a thread of its own; only the newest asked for is drawn.
+/// Draws full frames on a thread of its own: the newest asked for first, then frames ahead of the playhead.
 pub struct Program {
     tx: Sender<Job>,
     done: Arc<Mutex<Done>>,
     asked: Option<Key>,
+    /// Frames ahead already sent, so they aren't sent again every refresh.
+    sent_ahead: VecDeque<Key>,
 }
 
 impl Program {
@@ -398,7 +454,7 @@ impl Program {
         let done: Arc<Mutex<Done>> = Default::default();
         let out = done.clone();
         std::thread::Builder::new().name("program-monitor".into()).spawn(move || work(rx, out, wake, card)).ok();
-        Program { tx, done, asked: None }
+        Program { tx, done, asked: None, sent_ahead: VecDeque::new() }
     }
 
     /// The frame for `key`, drawn from `scene` (made only when needed: it isn't when the frame is kept).
@@ -406,10 +462,32 @@ impl Program {
         if let Some(found) = self.done.lock().frames.get(&key) { return Shown::Ready(found.clone()); }
         if self.asked != Some(key) {
             self.asked = Some(key);
-            let _ = self.tx.send(Job { key, scene: scene() });
+            let _ = self.tx.send(Job { key, scene: scene(), ahead: false });
         }
         Shown::Drawing
     }
+}
+
+impl Program {
+    /// While the frame for `key` is being drawn: the newest finished frame before it of the same project and size,
+    /// to show meanwhile (a frame repeated rather than the picture standing still).
+    pub fn latest_before(&self, key: &Key) -> Option<Arc<Drawn>> {
+        let d = self.done.lock();
+        d.frames.iter()
+            .filter(|(k, _)| k.project == key.project && k.canvas == key.canvas && k.time <= key.time)
+            .max_by_key(|(k, _)| k.time)
+            .map(|(_, f)| f.clone())
+    }
+
+    /// Draws the frame for `key` when there is nothing more pressing (while playing, the frames just ahead of the
+    /// playhead, so they are ready when it gets there).
+    pub fn prepare(&mut self, key: Key, scene: impl FnOnce() -> Scene) {
+        if self.sent_ahead.contains(&key) || self.done.lock().frames.contains_key(&key) { return; }
+        self.sent_ahead.push_back(key);
+        while self.sent_ahead.len() > 4 * MAX_WAITING { self.sent_ahead.pop_front(); }
+        let _ = self.tx.send(Job { key, scene: scene(), ahead: true });
+    }
+
 }
 
 fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + Sync>, card: bool) {
@@ -417,10 +495,16 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
     let mut titles = Titles::default();
     // Made on the first frame, on this thread.
     let mut gpu: Option<Gpu> = None;
-    while let Ok(mut job) = rx.recv() {
-        // Only the newest frame matters: the ones asked for meanwhile have been played or scrubbed past.
-        while let Ok(newer) = rx.try_recv() { job = newer; }
-        if done.lock().frames.contains_key(&job.key) { continue; }
+    let mut waiting: Vec<Job> = vec![];
+    loop {
+        if waiting.is_empty() {
+            match rx.recv() {
+                Ok(j) => waiting.push(j),
+                Err(_) => return,
+            }
+        }
+        while let Ok(j) = rx.try_recv() { waiting.push(j); }
+        let Some(job) = next_job(&mut waiting, |k| done.lock().frames.contains_key(k)) else { continue };
         if luts.as_ref().is_none_or(|(f, _)| *f != job.scene.folder) {
             luts = Some((job.scene.folder.clone(), Arc::new(LutLibrary::for_media_folder(&job.scene.folder))));
         }
@@ -633,6 +717,69 @@ mod tests {
     }
 
     #[test]
+    fn pictures_on_the_card_go_to_the_card_renderer_only() {
+        // Any card will do, a software one included; NV12 textures only where the adapter has them.
+        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let nv12 = g.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12);
+        let texture = g.device().create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 16, height: 8, depth_or_array_layers: 1 }, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+        });
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
+        let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), time: Time::ZERO });
+        let p = project();
+        let f = on_card.clone();
+        let mut fetch_card = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+        let l = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch_card);
+        // Never the window's own upload; the drawer gets the card picture and no bytes.
+        assert!(!is_simple(&l));
+        let mut pictures = Pictures::new();
+        collect_pictures(&l, &mut pictures);
+        let mut video = LayerVideo { pictures: Arc::new(pictures), path: "media/a.mp4".into(), current: None };
+        video.advance(Time::ZERO);
+        assert!(video.picture().is_none() && video.card().is_some());
+        if !nv12 { eprintln!("skipped drawing: this adapter has no NV12 textures"); return; }
+        // Drawn on the card, the card picture is used: not the black of a picture that isn't there.
+        let mut gpu = Gpu::Headless(g);
+        let scene = |layers| Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers, canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(0.5), read_back: true };
+        let luts = Arc::new(LutLibrary::new(None));
+        let drawn = render(&scene(l), &luts, &mut Titles::default(), &mut gpu).frame.unwrap();
+        let mut none = |_: &Path, _: Time, _: MediaKind| None;
+        let missing = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut none);
+        let blank = render(&scene(missing), &luts, &mut Titles::default(), &mut gpu).frame.unwrap();
+        assert_ne!(px(&drawn, 8, 4), px(&blank, 8, 4));
+    }
+
+    #[test]
+    fn the_frame_asked_for_now_goes_first_then_the_earliest_ahead() {
+        let p = project();
+        let canvas = Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() };
+        let job = |t: f64, ahead: bool| Job {
+            key: Key { time: s(t), project: 1, canvas, pictures: 0 },
+            scene: Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+                layers: vec![], canvas, time: s(t), read_back: false },
+            ahead,
+        };
+        let times = |w: &Vec<Job>| w.iter().map(|j| j.key.time).collect::<Vec<_>>();
+        // Ahead frames wait while frames are asked for now; of those only the newest is drawn, and ahead frames
+        // before it are dropped.
+        let mut w = vec![job(1.0, true), job(1.1, true), job(0.9, false), job(1.2, true), job(1.05, false)];
+        assert_eq!(next_job(&mut w, |_| false).map(|j| j.key.time), Some(s(1.05)));
+        assert_eq!(times(&w), vec![s(1.1), s(1.2)]);
+        // Then the earliest ahead.
+        assert_eq!(next_job(&mut w, |_| false).map(|j| j.key.time), Some(s(1.1)));
+        // Ones already drawn are skipped.
+        assert!(next_job(&mut w, |k| k.time == s(1.2)).is_none());
+        // Too many waiting: the oldest go.
+        let mut w: Vec<Job> = (0..20).map(|i| job(2.0 + i as f64 * 0.1, true)).collect();
+        assert_eq!(next_job(&mut w, |_| false).map(|j| j.key.time), Some(s(2.8)));
+        assert_eq!(w.len(), MAX_WAITING - 1);
+    }
+
+    #[test]
     fn premultiplied_bgra() {
         let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, time: Time::ZERO };
         assert_eq!(to_picture(&f).bgra, vec![0, 128, 255, 255, 25, 50, 100, 128]);
@@ -666,6 +813,11 @@ mod tests {
         let Shown::Ready(f) = program.show(key, || panic!("kept: no scene needed")) else { panic!("not kept") };
         assert!(f.card.is_none());
         assert_eq!(px(f.frame.as_ref().unwrap(), 8, 4), [0, 255, 0, 255]);
+        // While a later frame is drawn, the newest earlier one of the same project and size stands in.
+        let later = Key { time: s(1.6), ..key };
+        assert!(program.latest_before(&later).is_some_and(|d| Arc::ptr_eq(&d, &f)));
+        assert!(program.latest_before(&Key { time: s(1.4), ..key }).is_none());
+        assert!(program.latest_before(&Key { project: 2, ..later }).is_none());
         // Another picture for a layer is another frame.
         let mut other = l.clone();
         other[0].picture = Some(solid([1, 2, 3, 255]));

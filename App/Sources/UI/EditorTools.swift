@@ -11,52 +11,84 @@ struct EditorTools: View {
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
+    @State private var stickersOnly = false
     @State private var showExport = false
     @State private var showTitle = false
+    @State private var showTemplates = false
 
     var body: some View {
         GeometryReader { area in
-            ScrollView(.horizontal, showsIndicators: false) {
-                // Reserve a full touch target for each tool, including voice-over.
-                tools.frame(width: max(area.size.width, 8 * 44))
+            let nested = !model.timelinePath.isEmpty
+            let pathWidth = nested ? min(260, max(44, area.size.width * 0.30)) : 0
+            let width = max(0, area.size.width - pathWidth)
+            HStack(spacing: 0) {
+                if nested {
+                    SequencePath(model: model, width: pathWidth)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tools(wide: width >= 740, inline: width >= 980)
+                        .frame(minWidth: width, minHeight: area.size.height)
+                }
             }
         }
+        .background(Studio.card)
+        .overlay(alignment: .top) { Divider() }
         .sheet(isPresented: $showTitle) {
             TitleInspector(model: model)
         }
     }
 
-    private var tools: some View {
+    private func tools(wide: Bool, inline: Bool) -> some View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                Button("Stickers from Files", systemImage: "square.on.square.dashed") {
+                    stickersOnly = true
+                    showFiles = true
+                }
                 Button("Files", systemImage: "folder") { showFiles = true }
+                Button("Graphic templates", systemImage: "rectangle.3.group") {
+                    model.player.pause()
+                    showTemplates = true
+                }
+                Button("Adjustment layer", systemImage: "square.3.layers.3d") {
+                    model.player.pause()
+                    model.addAdjustmentLayer()
+                }
+                .disabled(model.isRecordingVoiceOver || model.exporter.isExporting)
+                .accessibilityHint("Effects and colour apply to the tracks underneath.")
                 Divider()
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                                select: model.setDefaultFit)
             } label: {
-                tool("Media", "plus.rectangle.on.rectangle")
+                tool("Media", "plus.rectangle.on.rectangle", wide: wide)
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
+            .sheet(isPresented: $showTemplates) {
+                GraphicTemplateBrowser(model: model)
+            }
 
             Button {
                 model.player.pause()
                 showTitle = true
             } label: {
-                tool("Title", "textformat")
+                tool("Title", "textformat", wide: wide)
             }
             .accessibilityLabel("Add title")
 
-            Button(action: model.splitAtPlayhead) { tool("Split", "scissors") }
+            Button(action: model.splitAtPlayhead) { tool("Split", "rectangle.split.2x1", wide: wide) }
                 .accessibilityLabel("Split at playhead")
+                .accessibilityHint("Divides the clip in two and keeps both parts.")
                 .disabled(model.project.isEmpty)
 
+            ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles)
+
             Group {
-                Button { model.deleteSelection() } label: { tool("Delete", "trash") }
+                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide) }
                     .accessibilityLabel("Delete selected clip")
                 Button { model.deleteSelection(ripple: true) } label: {
-                    tool("Ripple", "arrow.left.and.right")
+                    tool("Ripple", "arrow.left.and.right", wide: wide)
                 }
                 .accessibilityLabel("Ripple delete")
                 .accessibilityHint("Deletes the clip and closes the gap on its track.")
@@ -67,7 +99,7 @@ struct EditorTools: View {
                 Button("Video track", systemImage: "film") { model.addTrack(.video) }
                 Button("Audio track", systemImage: "waveform") { model.addTrack(.audio) }
             } label: {
-                tool("Track", "rectangle.stack.badge.plus")
+                tool("Track", "rectangle.stack.badge.plus", wide: wide)
             }
             .accessibilityLabel("Add track")
 
@@ -75,18 +107,20 @@ struct EditorTools: View {
                 model.player.pause()
                 openVoiceOver()
             } label: {
-                tool("Voice", "mic.fill")
+                tool("Voice", "mic.fill", wide: wide)
             }
             .accessibilityLabel("Voice-over")
             .accessibilityHint("Opens recording controls at the playhead.")
             .disabled(model.isImporting)
 
+            if wide { Spacer(minLength: 0) }
             Button {
                 model.player.pause()
                 showExport = true
             } label: {
-                tool("Export", "square.and.arrow.up")
+                tool("Export", "square.and.arrow.up", wide: wide)
             }
+            .foregroundStyle(Studio.sky)
             .accessibilityLabel("Export video")
             .disabled(model.project.isEmpty || model.isImporting)
         }
@@ -100,7 +134,11 @@ struct EditorTools: View {
             picked = []
             Task { await model.importPicked(items) }
         }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .audio, .image],
+        .onChange(of: showFiles) { _, visible in
+            if !visible { stickersOnly = false }
+        }
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: stickersOnly ? [.gif, .webP, .png] : [.movie, .audio, .image, .gif, .webP],
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
@@ -114,14 +152,58 @@ struct EditorTools: View {
         }
     }
 
-    private func tool(_ title: String, _ symbol: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+    private func tool(_ title: String, _ symbol: String, wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 3))
+        return layout {
+            Image(systemName: symbol).font(.system(size: wide ? 14 : 16, weight: .medium))
             if showsTitles {
-                Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+                Text(title).font(wide ? .caption : .caption2).lineLimit(1)
             }
         }
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: showsTitles ? 56 : 44)
+        .padding(.horizontal, wide ? 10 : 2)
+        .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
+    }
+}
+
+/// Keep a way out visible even when the tool strip has scrolled to its last button.
+private struct SequencePath: View {
+    @ObservedObject var model: EditorModel
+    let width: CGFloat
+
+    var body: some View {
+        let names = model.timelineNames
+        let current = names.last ?? "Sequence"
+        Menu {
+            ForEach(names.indices.dropLast(), id: \.self) { index in
+                Button(names[index], systemImage: index == 0 ? "film" : "square.stack.3d.up") {
+                    model.player.pause()
+                    while model.timelinePath.count > index {
+                        guard model.closeSequence() else { break }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.backward")
+                if width >= 180 {
+                    Text(names.dropLast().last ?? "Main").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.forward").font(.caption2)
+                }
+                if width >= 80 { Text(current).fontWeight(.semibold) }
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: width, height: 44)
+            .background(Studio.sky.opacity(0.10))
+        }
+        .tint(Studio.sky)
+        .accessibilityLabel("Sequence path")
+        .accessibilityIdentifier("sequence.path")
+        .accessibilityValue(names.joined(separator: " › "))
+        .accessibilityHint("Choose a parent timeline to return to its saved playhead.")
+        .disabled(!model.isOpen || model.isDragging || model.isRecordingVoiceOver ||
+                  model.isImporting || model.exporter.isExporting)
     }
 }

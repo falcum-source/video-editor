@@ -168,12 +168,24 @@ extension EditorModel {
         return project.captionTracks.first?.id
     }
 
-    /// The speakers' names from the transcripts (by index; the first name given wins), for subtitle voices and a
-    /// speaker picker.
+    /// Caption words only keep a speaker number. When recordings disagree, avoid attributing
+    /// everyone's words to whichever recording happened to be read first.
     var captionSpeakerNames: [Int: String] {
         var names: [Int: String] = [:]
-        for transcript in transcripts.all.values.sorted(by: { $0.mediaID.uuidString < $1.mediaID.uuidString }) {
-            for (i, name) in transcript.speakers.enumerated() where names[i] == nil && !name.isEmpty { names[i] = name }
+        var conflicts = Set<Int>()
+        for transcript in transcripts.all.values {
+            for (index, name) in transcript.speakers.prefix(64).enumerated() {
+                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = "Speaker \(index + 1)"
+                guard !clean.isEmpty, !conflicts.contains(index) else { continue }
+                if let known = names[index], known != fallback, known != clean {
+                    guard clean != fallback else { continue }
+                    conflicts.insert(index)
+                    names[index] = fallback
+                } else {
+                    names[index] = clean
+                }
+            }
         }
         return names
     }

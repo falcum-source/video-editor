@@ -3,33 +3,30 @@ import SwiftUI
 import UIKit
 
 struct MaskOverlay: View {
-    @ObservedObject var model: EditorModel
-    @ObservedObject var player: PlayerEngine
+    let model: EditorModel
+    let player: PlayerEngine
     let maskID: UUID
 
     var body: some View {
-        if let clip = model.selectedClip, !player.isPlaying,
-           (clip.start..<clip.end).contains(player.time),
-           let location = model.project.locate(clip.id),
-           !model.project.tracks[location.track].locked, !model.project.tracks[location.track].hidden,
-           let item = model.project.mediaItem(clip.mediaID),
-           let mask = clip.masks.first(where: { $0.id == maskID }) {
-            GeometryReader { proxy in
-                let placement = MaskPlacement(preview: proxy.size, settings: model.project.settings,
-                                              item: item, transform: clip.transform(at: player.time))
-                let path = placement.outline(mask, at: clip.sourceTime(at: player.time))
-                ZStack {
-                    path.stroke(.black.opacity(0.7), lineWidth: 3)
-                    path.stroke(.cyan, lineWidth: 1.5)
-                    MaskPad(model: model, maskID: maskID, placement: placement)
+        PausedClipOverlay(model: model, player: player) { clip, item, time in
+            if let mask = clip.masks.first(where: { $0.id == maskID }) {
+                GeometryReader { proxy in
+                    let placement = MaskPlacement(preview: proxy.size, settings: model.project.settings,
+                                                  item: item, transform: clip.transform(at: time))
+                    let path = placement.outline(mask, at: clip.sourceTime(at: time))
+                    ZStack {
+                        path.stroke(.black.opacity(0.7), lineWidth: 3)
+                        path.stroke(.cyan, lineWidth: 1.5)
+                        MaskPad(model: model, maskID: maskID, placement: placement)
+                    }
+                    .clipped()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Mask preview")
+                    .accessibilityHint("Adjust position, size and rotation in Effect Controls.")
+                    .accessibilityIdentifier("mask.preview")
                 }
-                .clipped()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Mask preview")
-                .accessibilityHint("Adjust position, size and rotation in Effect Controls.")
-                .accessibilityIdentifier("mask.preview")
+                .id(maskID)
             }
-            .id(maskID)
         }
     }
 }

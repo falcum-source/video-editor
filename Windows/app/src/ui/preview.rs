@@ -18,6 +18,17 @@ const TRANSPORT_HEIGHT: f32 = 30.0;
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
 // Only a fallback: the decoders wake the window themselves (set_waker).
 const POLL: Duration = Duration::from_millis(250);
+/// While playing, full frames are drawn this many frames ahead of the one being shown.
+const AHEAD_FRAMES: i64 = 4;
+
+/// The size full frames are drawn at: the preview quality's width, half of it while playing (at least 320) so the
+/// processor keeps up when there is no graphics card to draw with.
+fn canvas_for(project: &Project, playing: bool, width: u32) -> super::program::Canvas {
+    let settings = project.settings;
+    let cw = if playing { (width / 2).max(320).min(width) } else { width };
+    let ch = ((cw as f64 * settings.height.max(1) as f64 / settings.width.max(1) as f64).round() as u32).max(1);
+    super::program::Canvas { width: cw, height: ch, frame: project.frame() }
+}
 
 #[derive(Default)]
 pub struct Preview {
@@ -50,6 +61,20 @@ pub struct Preview {
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
     /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
     pub cached: Option<crate::render_cache::Cached>,
+    /// The picture on screen is the playhead's own frame (not one repeated while the right one is drawn).
+    on_time: bool,
+    /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>`: plays from the start, prints the readout and quits.
+    profile: Profiling,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Profiling {
+    #[default]
+    Unchecked,
+    Off,
+    /// For this many seconds, not started yet.
+    Waiting(f64),
+    Running(Instant, f64),
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -63,14 +88,19 @@ pub struct PlaybackStats {
     count: u64,
     /// Frames the playhead passed without a new picture for them, since playing began.
     pub dropped: u64,
+    /// Frames whose own picture never came while the sound was in them (an earlier one stayed on screen).
+    pub late: u64,
+    /// The frame the sound is in, and whether its picture has been on screen.
+    current: Option<(i64, bool)>,
 }
 
 impl PlaybackStats {
     /// Called every time the preview is drawn: `new_picture` when a picture not shown before is.
     pub fn update(&mut self, playing: bool, playhead: Time, frame: Time, new_picture: bool, now: Instant) {
-        if !playing { self.since = None; return; }
+        if !playing { self.since = None; self.current = None; return; }
         if self.since.is_none() {
             self.count = 0;
+            self.late = 0;
             self.shown.clear();
         }
         let from = *self.since.get_or_insert(playhead);
@@ -78,6 +108,21 @@ impl PlaybackStats {
         while self.shown.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1)) { self.shown.pop_front(); }
         let passed = if frame.0 > 0 { ((playhead - from).0.max(0) / frame.0) as u64 } else { 0 };
         self.dropped = passed.saturating_sub(self.count);
+    }
+
+    /// Called with `update` while playing: whether the picture on screen is the playhead's own frame. A frame the
+    /// sound leaves without its picture having been shown counts as late.
+    pub fn note_on_time(&mut self, playhead: Time, frame: Time, on_time: bool) {
+        if frame.0 <= 0 || self.since.is_none() { return; }
+        let index = playhead.0.div_euclid(frame.0);
+        match &mut self.current {
+            Some((i, got)) if *i == index => *got |= on_time,
+            Some((_, got)) => {
+                if !*got { self.late += 1; }
+                self.current = Some((index, on_time));
+            }
+            None => self.current = Some((index, on_time)),
+        }
     }
 
     /// New pictures a second, over the last second.
@@ -132,7 +177,7 @@ pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTr
 
 impl Preview {
     /// The picture on screen (for the Color panel's scopes).
-    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
+    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone().filter(|f| f.card.is_none() && !f.rgba.is_empty()) }
 
     /// Gives where the project's frame is drawn (for what is drawn over the picture).
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
@@ -147,10 +192,14 @@ impl Preview {
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, 0, theme::MONITOR);
         painter.rect_filled(area, 0, Color32::BLACK);
-        let before = self.shown.as_ref().map(Arc::as_ptr);
+        self.profile_step(editor);
+        let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
+        let before = on_screen(self);
         self.picture(ui, &painter, area, editor, frames);
-        let new_picture = self.shown.as_ref().map(Arc::as_ptr) != before;
-        self.stats.update(editor.is_playing(), editor.playhead(), editor.project().frame(), new_picture, Instant::now());
+        let new_picture = on_screen(self) != before;
+        let frame = editor.project().frame();
+        self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
+        if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
         if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         transport_ui(ui, transport, editor);
@@ -160,7 +209,10 @@ impl Preview {
 
     fn picture(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer) {
         let project = editor.project();
-        let t = editor.playhead();
+        // While playing, the picture is the one of the frame the sound is in: the same frame is shown until the sound
+        // moves on to the next (repeated rather than drawn again), and one the sound has passed is never shown.
+        let t = if editor.is_playing() { project.settings.frame_rate.floor(editor.playhead()) } else { editor.playhead() };
+        self.on_time = true;
         if project.is_empty() {
             painter.text(area.center(), Align2::CENTER_CENTER, "Import media to begin", FontId::proportional(16.0), theme::TEXT_DIM);
             return;
@@ -169,7 +221,8 @@ impl Preview {
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
         if let Some(cached) = self.cached.clone() {
-            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+            // A rendered file's picture left on the graphics card can't be uploaded: the layers are drawn instead.
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width).filter(|f| f.card.is_none()) {
                 self.waiting = None;
                 self.show_whole(ui, painter, area, frame);
                 if !cfg!(windows) {
@@ -182,7 +235,11 @@ impl Preview {
         let folder = editor.media_folder();
         // Titles are drawn into the picture by Windows' text engine; elsewhere the window draws them on top.
         let titles_inside = cfg!(windows);
-        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(path, source, playing, width);
+        // Ready proxies stand in for their files (the layers keep the originals' paths, which the drawer asks for).
+        let proxy_of: std::collections::HashMap<PathBuf, PathBuf> = self.proxies.iter()
+            .filter_map(|(id, proxy)| Some((editor.media_path(project.media_item(*id)?), proxy.clone()))).collect();
+        let file = |path: &std::path::Path| proxy_of.get(path).cloned().unwrap_or_else(|| path.to_path_buf());
+        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(&file(path), source, playing, width);
         let layers = super::program::build_layers(&copy, &timeline, t, &folder, titles_inside, &mut fetch);
         if playing {
             // Every layer's next clip gets ready before its cut.
@@ -194,7 +251,14 @@ impl Preview {
             let clip = layers[0].clip.clone();
             self.draw_clip(ui, painter, area, editor, frames, &clip, t);
         } else {
-            self.draw_full(ui, painter, area, editor, layers, (copy, timeline, change), width);
+            let now = if playing { layers.clone() } else { vec![] };
+            self.draw_full(ui, painter, area, editor, t, layers, (copy.clone(), timeline.clone(), change), width);
+            if playing {
+                // The next few frames, drawn ahead from what reading ahead has decoded (nothing is asked of the
+                // decoders for them), so each is ready when the sound gets there.
+                let mut cached = |path: &std::path::Path, source: Time, _: MediaKind| frames.cached(&file(path), source, width);
+                self.draw_ahead(editor, t, (copy, timeline, change), width, titles_inside, &now, &mut cached);
+            }
         }
         if !titles_inside {
             for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
@@ -205,15 +269,11 @@ impl Preview {
     /// own thread. Until it is ready the picture already on screen stays. While playing it is drawn at half size
     /// so it keeps up.
     #[allow(clippy::too_many_arguments)]
-    fn draw_full(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor,
+    fn draw_full(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, t: Time,
                  layers: Vec<super::program::LayerInput>,
                  (project, timeline, change): (Arc<Project>, Arc<crate::export::plan::Timeline>, u64), width: u32) {
-        use super::program::{Canvas, Key, Program, Scene, Shown};
-        let t = editor.playhead();
-        let settings = project.settings;
-        let cw = if editor.is_playing() { (width / 2).max(320).min(width) } else { width };
-        let ch = ((cw as f64 * settings.height.max(1) as f64 / settings.width.max(1) as f64).round() as u32).max(1);
-        let canvas = Canvas { width: cw, height: ch, frame: project.frame() };
+        use super::program::{Key, Program, Scene, Shown};
+        let canvas = canvas_for(&project, editor.is_playing(), width);
         // A layer still waiting for its exact picture: look again shortly (the decoders also wake the window).
         let exact = layers.iter().all(|l| l.path.is_none() || l.kind == MediaKind::Image
             || l.picture.as_ref().is_some_and(|f| (f.time - l.clip.source_time(t)).0.abs() <= project.frame().0));
@@ -224,6 +284,15 @@ impl Preview {
         let folder = editor.media_folder();
         let read_back = !editor.is_playing();
         let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        // Not drawn yet: while playing, the newest frame before it stands in (repeated, counted late).
+        let shown = match shown {
+            Shown::Drawing if editor.is_playing() => match program.latest_before(&key) {
+                Some(d) => { self.on_time = false; Shown::Ready(d) }
+                None => Shown::Drawing,
+            },
+            other => other,
+        };
+        let stand_in = !self.on_time;
         if let Shown::Ready(drawn) = shown {
             if !self.full.as_ref().is_some_and(|d| Arc::ptr_eq(d, &drawn)) {
                 // Drawn on the window's graphics card: shown from there. Otherwise uploaded.
@@ -240,8 +309,37 @@ impl Preview {
                 self.texture_is_full = true;
             }
             self.placed = Some((area, 1.0));
+            self.on_time = !stand_in;
+        } else {
+            self.on_time = false;
         }
         self.draw_texture(painter, area);
+    }
+
+    /// While playing: has the frames after `t` drawn on the program monitor's thread when it has nothing more
+    /// pressing, from pictures already decoded. Stops at the first frame whose pictures aren't decoded yet.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ahead(&mut self, editor: &Editor, t: Time,
+                  (project, timeline, change): (Arc<Project>, Arc<crate::export::plan::Timeline>, u64), width: u32,
+                  titles_inside: bool, now: &[super::program::LayerInput], cached: &mut super::program::Fetch) {
+        use super::program::{Key, Scene};
+        let Some(program) = self.program.as_mut() else { return };
+        let canvas = canvas_for(&project, true, width);
+        let folder = editor.media_folder();
+        let frame = project.frame();
+        // Files with a picture now must have theirs ahead too; one that has none (missing, not decodable) is drawn
+        // without it either way.
+        let decoding: std::collections::HashSet<PathBuf> = now.iter().filter(|l| l.picture.is_some())
+            .filter_map(|l| l.path.clone()).collect();
+        for k in 1..=AHEAD_FRAMES {
+            let at = t + Time(frame.0 * k);
+            if at >= project.duration() { break; }
+            let layers = super::program::build_layers(&project, &timeline, at, &folder, titles_inside, cached);
+            if layers.iter().any(|l| l.picture.is_none() && l.path.as_ref().is_some_and(|p| decoding.contains(p))) { break; }
+            let key = Key::new(at, change, canvas, &layers);
+            let (p, tl, f) = (project.clone(), timeline.clone(), folder.clone());
+            program.prepare(key, move || Scene { project: p, timeline: tl, folder: f, layers, canvas, time: at, read_back: false });
+        }
     }
 
     /// A picture that is the whole frame (a rendered file's), uploaded and drawn over the frame's area.
@@ -284,7 +382,8 @@ impl Preview {
         }
         let source = clip.source_time(t);
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
-        let frame = frames.frame(&path, source, editor.is_playing(), width);
+        // (A picture on the graphics card has no bytes to upload; with those on, this path isn't taken.)
+        let frame = frames.frame(&path, source, editor.is_playing(), width).filter(|f| f.card.is_none());
         if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
@@ -300,7 +399,8 @@ impl Preview {
                 if since.elapsed() < WAIT_LIMIT { ui.ctx().request_repaint_after(POLL); }
             }
         }
-        let Some(frame) = frame else { self.draw_texture(painter, area); return };
+        let Some(frame) = frame else { self.on_time = false; self.draw_texture(painter, area); return };
+        if !good_enough(&frame) { self.on_time = false; }
         self.shown = Some(frame.clone());
         // The clip's effects, colour and masks, drawn as the export draws them; until they are, the picture
         // already on screen stays (rather than a flash of the picture without its look).
@@ -309,7 +409,8 @@ impl Preview {
         let settings = project.settings;
         let original = if settings.width > 0 && item.width > 0 { item.width as f64 / settings.width as f64 } else { 0.0 };
         let size = (settings.width.max(1) as u32, settings.height.max(1) as u32);
-        let show = match looks.look_of(clip, &frame, t, size, original, &editor.media_folder()) {
+        let hdr = crate::render::hdr::HdrSource::for_clip(project, clip, crate::render::hdr::project_range(project));
+        let show = match looks.look_of_hdr(clip, hdr, &frame, t, size, original, &editor.media_folder()) {
             super::look_worker::Looked::Plain => Some(frame.clone()),
             super::look_worker::Looked::Ready(done) => Some(done),
             super::look_worker::Looked::Drawing => if self.texture.is_none() { Some(frame.clone()) } else { None },
@@ -348,14 +449,40 @@ fn prefetch_next(project: &Project, editor: &Editor, frames: &FrameServer, clip:
 }
 
 impl Preview {
+    /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>` (best with `--demo-large`): plays from the start, and after that long
+    /// prints the readout's numbers and quits.
+    fn profile_step(&mut self, editor: &mut Editor) {
+        if let Profiling::Unchecked = self.profile {
+            self.profile = match std::env::var("DESTINOVA_PROFILE_PLAYBACK") {
+                Ok(v) => Profiling::Waiting(v.parse().unwrap_or(10.0)),
+                Err(_) => Profiling::Off,
+            };
+        }
+        match self.profile {
+            Profiling::Waiting(secs) if !editor.project().is_empty() => {
+                editor.seek(Time::ZERO);
+                if !editor.is_playing() { editor.toggle_play(); }
+                self.profile = Profiling::Running(Instant::now(), secs);
+            }
+            Profiling::Running(at, secs) if at.elapsed().as_secs_f64() >= secs || !editor.is_playing() => {
+                let m = crate::media::stats();
+                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; decoding {:.0} fps, {} on the graphics chip, {} on the processor",
+                    at.elapsed().as_secs_f64(), self.stats.fps(), editor.project().settings.frame_rate.per_second(),
+                    self.stats.dropped, self.stats.late, m.decode_fps, m.gpu_decoders, m.cpu_decoders);
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+
     /// The readout in the picture's top-left corner: pictures a second, frames dropped since playing began, and the
     /// size pictures are decoded at.
     fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
         let fps = editor.project().settings.frame_rate.per_second();
         let lines = if self.stats.playing() {
             let m = crate::media::stats();
-            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
-                self.stats.fps(), fps, self.stats.dropped,
+            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+                self.stats.fps(), fps, self.stats.dropped, self.stats.late,
                 if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
                 m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
         } else {
@@ -576,6 +703,23 @@ mod tests {
         assert!(!s.playing());
         s.update(true, Time(frame.0 * 10), frame, true, t0);
         assert_eq!(s.dropped, 0);
+    }
+
+    #[test]
+    fn frames_left_without_their_picture_are_late() {
+        let mut s = PlaybackStats::default();
+        let frame = FrameRate::FPS30.frame();
+        let t0 = Instant::now();
+        let at = |f: f64| Time((frame.0 as f64 * f) as i64);
+        for (f, on_time) in [(0.0, true), (0.5, true), (1.0, false), (1.5, true), (2.0, false), (2.6, false), (3.0, true), (4.0, true)] {
+            s.update(true, at(f), frame, true, t0);
+            s.note_on_time(at(f), frame, on_time);
+        }
+        // Frame 2 never had its own picture; frame 1 got it on its second refresh.
+        assert_eq!(s.late, 1);
+        s.update(false, at(5.0), frame, false, t0);
+        s.update(true, at(5.0), frame, true, t0);
+        assert_eq!(s.late, 0);
     }
 
     #[test]

@@ -314,7 +314,8 @@ extension Project {
             graphKeys.append(KeyframeGraphKey(time: at, sourceTime: k.time, value: k.value,
                                               interpolation: t.interpolation, mode: t.mode,
                                               inHandle: handle(.incoming), outHandle: handle(.outgoing),
-                                              roving: path && clip.keyframes.x[i].spatial?.roving == true))
+                                              roving: isDistance && clip.keyframes.x.indices.contains(i)
+                                                  && clip.keyframes.x[i].spatial?.roving == true))
         }
         if componentY {
             graphKeys = clip.keyframes.y.map {

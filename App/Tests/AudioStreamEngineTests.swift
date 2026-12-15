@@ -200,5 +200,9 @@ final class AudioStreamEngineTests: XCTestCase {
             }
         }
         XCTAssertNotNil(both)
+        XCTAssertEqual(both, Waveform.combined([first, second].compactMap { $0 }))
+        XCTAssertEqual(cache.waveform(for: item, streams: [0]) { _ in XCTFail() }, first)
+        XCTAssertEqual(cache.waveform(for: item, streams: [1]) { _ in XCTFail() }, second)
+        XCTAssertEqual(cache.waveform(for: item, streams: [0, 1]) { _ in XCTFail() }, both)
     }
 }

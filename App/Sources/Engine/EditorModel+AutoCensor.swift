@@ -1,0 +1,104 @@
+import EditorCore
+import Foundation
+
+extension EditorModel {
+    @MainActor
+    func autoCensor(_ choices: [String: WordCensor.Sound], cleanup: CaptionCleanup,
+                    pitch: Double, level: Double, blur: Bool, custom: [String: UUID],
+                    removing: Set<PreviousCensor>, reviewed: Project, reviewedFiles: [UUID: Transcript]) async -> Bool {
+        let files = transcripts.all
+        let original = project
+        guard files == reviewedFiles, original == reviewed else {
+            message = "The transcript or timeline changed. Review these words again."
+            return false
+        }
+        var pcm: [String: [Int: Data]] = [:]
+        if choices.values.contains(.custom) || choices.values.contains(.reverse) {
+            await open()
+            let library = self.library
+            let flag = AnalysisCancelFlag()
+            let read = Task.detached(priority: .userInitiated) { () -> [String: [Int: Data]]? in
+                var rendered: [String: [Int: Data]] = [:]
+                for hit in original.censorHits(files, cleanup: cleanup) {
+                    guard let sound = choices[hit.id], sound == .reverse || sound == .custom else { continue }
+                    guard let clip = original.clip(hit.clipID), let word = files[hit.mediaID]?.words[hit.index],
+                          let id = sound == .custom ? custom[hit.id] : hit.mediaID,
+                          let entry = library.entry(id), !flag.isCancelled else { return nil }
+                    // A long segment can exhaust the device when embedded in every project snapshot.
+                    let span = sound == .custom
+                        ? TimeRange(start: .zero, duration: min(entry.length, hit.range.duration))
+                        : TimeRange(start: max(word.start, clip.sourceRange.start), end: min(word.end, clip.sourceRange.end))
+                    guard !span.isEmpty, span.duration <= Time(seconds: 30) else { return nil }
+                    for stream in original.censorStreams(clip) {
+                        guard let track = entry.audio(stream: sound == .custom ? 0 : stream),
+                              let signal = AnalysisAudioReader.read(entry.asset, track: track, length: span.duration,
+                                                                    rate: WordCensor.rate, range: span,
+                                                                    cancel: flag, progress: { _ in }),
+                              !signal.isEmpty else { return nil }
+                        rendered[hit.id, default: [:]][stream] = WordCensor.encode(signal.samples,
+                                                                                   reverse: sound == .reverse && !clip.reversed)
+                    }
+                }
+                return rendered
+            }
+            guard let rendered = await withTaskCancellationHandler(operation: { await read.value },
+                                                                   onCancel: { flag.cancel() }) else {
+                if !Task.isCancelled { message = "Couldn’t read a replacement. Choose a playable sound or use Bleep." }
+                return false
+            }
+            pcm = rendered
+        }
+        var masks: [(UUID, TimeRange, TrackedPath)] = []
+        if blur {
+            var processed: [UUID: Set<TimeRange>] = [:]
+            for hit in original.censorHits(files, cleanup: cleanup) where choices[hit.id] != nil {
+                let video = original.linkedClips(of: hit.clipID).first { clip in
+                    guard let at = original.locate(clip.id) else { return false }
+                    return original.tracks[at.track].kind == .video && original.mediaItem(clip.mediaID)?.kind == .video
+                }
+                guard let video, video.range.start <= hit.start, video.range.end >= hit.end, !video.freeze else {
+                    message = "Mouth blur needs a linked video covering every word. Skip this word or turn blur off."
+                    return false
+                }
+                let a = video.sourceTime(at: hit.start), b = video.sourceTime(at: hit.end)
+                let span = TimeRange(start: min(a, b), end: max(a, b))
+                guard processed[video.id, default: []].insert(span).inserted else { continue }
+                if Task.isCancelled { return false }
+                guard let result = await analyse(.faces, clipID: video.id, work: { reader, report in
+                    try VisionAnalysis.mouth(reader, range: span, progress: report)
+                }) else { return false }
+                guard let path = result else {
+                    message = "Couldn’t locate one clear mouth for “\(hit.text)”. Skip this word or turn blur off."
+                    return false
+                }
+                masks.append((video.id, span, stabilized(path, in: video.id)))
+            }
+        }
+        guard !Task.isCancelled, original == project, files == transcripts.all else { return false }
+        var conflict = false
+        let done = proEdit("Auto censor") { p in
+            do {
+                try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level,
+                                 replacements: pcm, removing: removing)
+            } catch EditError.noRoom {
+                conflict = true
+                throw EditError.noRoom
+            }
+            for (id, span, path) in masks {
+                let added = try p.addRedactionMasks(for: [path], to: id, padding: 0.6)
+                guard let at = p.locate(id), let mask = added.first,
+                      let i = p.tracks[at.track].clips[at.clip].masks.firstIndex(where: { $0.id == mask.id })
+                else { throw EditError.noSuchMask }
+                var keys: [Keyframe] = []
+                if span.start > .zero { keys.append(Keyframe(time: .zero, value: 0, easing: .hold)) }
+                keys.append(Keyframe(time: span.start, value: 1, easing: .hold))
+                keys.append(Keyframe(time: span.end, value: 0, easing: .hold))
+                p.tracks[at.track].clips[at.clip].masks[i].opacity.keyframes = keys
+            }
+        }
+        if conflict {
+            message = "Some words overlap. Skip one or select the previous audio edit to remove."
+        }
+        return done
+    }
+}

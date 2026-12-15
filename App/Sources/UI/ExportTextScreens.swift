@@ -1,0 +1,183 @@
+import EditorCore
+import SwiftUI
+import UIKit
+
+struct SubtitleExportScreen: View {
+    @ObservedObject var model: EditorModel
+    let range: ExportRange
+    @State private var trackID: UUID?
+    @State private var format = SubtitleFormat.srt
+    @State private var styled = false
+    @State private var speakerVoices = false
+    @State private var file: SubtitleFile?
+    @State private var failure: String?
+
+    var body: some View {
+        let tracks = model.subtitleTracks
+        let track = tracks.first { $0.id == trackID } ?? tracks.first(where: \.isCaptions) ?? tracks.first
+        let canName = format == .webVTT && (track.map { model.hasSubtitleSpeakers(on: $0, range: range) } ?? false)
+        Form {
+            Section {
+                ExportTextRange(range: range)
+                if let track {
+                    Picker("Track", selection: Binding(get: { track.id }, set: { trackID = $0 })) {
+                        ForEach(tracks) { Text($0.name).tag($0.id) }
+                    }
+                    Picker("Format", selection: $format) {
+                        ForEach(SubtitleFormat.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("subtitle.format")
+                    if format != .plainText {
+                        Toggle("Keep styling", isOn: $styled)
+                    }
+                    if format == .webVTT {
+                        Toggle("Include speaker names", isOn: $speakerVoices)
+                            .disabled(!canName)
+                            .accessibilityHint(canName ? "Uses numbered labels for unnamed or conflicting speakers."
+                                               : "Assign a speaker to a caption in this range first.")
+                            .accessibilityIdentifier("subtitle.speakers")
+                    }
+                } else {
+                    Text("Add captions or a title to the timeline to export subtitles.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let track {
+                output(track: track.id, keepStyling: format != .plainText && styled,
+                       includeNames: canName && speakerVoices)
+            }
+        }
+        .environment(\.defaultMinListRowHeight, 44)
+        .onChange(of: track?.id) { _, _ in speakerVoices = false }
+        .onChange(of: format) { _, _ in speakerVoices = false }
+        .navigationTitle("Subtitles")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $file) { item in SubtitleShareSheet(url: item.url) }
+        .alert("Couldn’t export subtitles", isPresented: Binding(
+            get: { failure != nil }, set: { if !$0 { failure = nil } }
+        )) {
+            Button("OK") { failure = nil }
+        } message: { Text(failure ?? "") }
+    }
+
+    @ViewBuilder
+    private func output(track: UUID, keepStyling: Bool, includeNames: Bool) -> some View {
+        let text = model.subtitleText(format: format, track: track, keepStyling: keepStyling,
+                                      range: range, speakerVoices: includeNames)
+        // WebVTT has a header even when there are no cues in the chosen range.
+        if text.isEmpty || (format == .webVTT && !text.contains("-->")) {
+            Text("No words on this track in the export range. Choose another track or change Include on the Export screen.")
+                .foregroundStyle(.secondary)
+        } else {
+            Section {
+                Button {
+                    do {
+                        let url = try model.exportSubtitles(format: format, track: track,
+                                                            keepStyling: keepStyling, range: range,
+                                                            speakerVoices: includeNames)
+                        file = SubtitleFile(url: url)
+                    } catch { failure = error.localizedDescription }
+                } label: {
+                    Label("Share or save .\(format.fileExtension)", systemImage: "square.and.arrow.up")
+                        .frame(minHeight: 44)
+                }
+                ExportTextCopyButton(text: text, label: "Copy subtitles")
+            }
+            Section("Preview") {
+                Text(verbatim: String(text.prefix(1200)))
+                    .font(.system(.footnote, design: .monospaced))
+                    .lineLimit(14, reservesSpace: false)
+                    .accessibilityIdentifier("subtitle.preview")
+            }
+        }
+    }
+}
+
+private struct SubtitleFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct SubtitleShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct ChapterExportScreen: View {
+    @ObservedObject var model: EditorModel
+    let range: ExportRange
+
+    var body: some View {
+        let result = model.youTubeChapters(range: range)
+        Form {
+            Section {
+                ExportTextRange(range: range)
+                if !result.text.isEmpty {
+                    ExportTextCopyButton(text: result.text, label: "Copy chapters")
+                    Text(verbatim: result.text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("chapters.preview")
+                }
+            } header: {
+                Text("Video description")
+            } footer: {
+                if !result.text.isEmpty { Text("Paste these lines into your YouTube video description.") }
+            }
+            if !result.warnings.isEmpty {
+                Section("Chapter checks") {
+                    ForEach(result.warnings.indices, id: \.self) { i in
+                        Label {
+                            Text(result.warnings[i].message)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                        .font(.footnote)
+                    }
+                }
+            }
+        }
+        .navigationTitle("YouTube chapters")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ExportTextRange: View {
+    let range: ExportRange
+
+    var body: some View {
+        switch range {
+        case .whole: LabeledContent("Range", value: "Whole timeline")
+        case .clip: LabeledContent("Range", value: "Selected clip’s time span")
+        case .range: LabeledContent("Range", value: "In to Out")
+        }
+    }
+}
+
+private struct ExportTextCopyButton: View {
+    let text: String
+    let label: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc")
+                .frame(minHeight: 44)
+        }
+        .onChange(of: text) { _, _ in copied = false }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}

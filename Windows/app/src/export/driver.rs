@@ -10,7 +10,8 @@ use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
 use crate::render::gpu::{Encoding, GpuRenderer, LayerInput, LayerSource};
-use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
+use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
+use editor_core::hdr::ProjectDynamicRange;
 use crate::media::audio_fx::LoudnessTarget;
 use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
 use std::cell::RefCell;
@@ -41,6 +42,9 @@ pub trait Media {
     fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String>;
     /// A file's sound from `from` on.
     fn sound(&mut self, path: &Path, from: Time) -> Result<Box<dyn SoundSource>, String>;
+    /// From now on, decode video so that it stays on the graphics card, as `VideoSource::card` pictures on
+    /// `device`, where it can. False (and nothing changes) where it can't.
+    fn use_card(&mut self, _device: &wgpu::Device) -> bool { false }
 }
 
 /// Writes the file. Times and lengths are in 100 ns steps.
@@ -76,6 +80,8 @@ struct Drawer<'a> {
     project: &'a Project,
     folder: &'a Path,
     size: (usize, usize),
+    /// What the frames are drawn for: HDR files' pictures are tone-mapped for SDR, kept bright for HDR.
+    output: ProjectDynamicRange,
     /// One frame of the export: a motion blur's shutter is a share of it.
     frame: Time,
     luts: Arc<LutLibrary>,
@@ -99,7 +105,7 @@ impl<'a> Drawer<'a> {
     }
 
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), frame, luts,
+        Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::project_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
                  missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new() }
     }
@@ -125,7 +131,7 @@ impl<'a> Drawer<'a> {
             let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
             let strength = plan::strength(clip, t) * tr.strength;
             if !tr.shown || strength <= 0.001 { continue; }
-            let look = ClipLook::read(clip);
+            let look = ClipLook::read_for(project, clip, self.output);
 
             // The clip's own picture, and its width at one file pixel per project pixel (for "Original").
             let (mut img, original) = match item.kind {
@@ -306,7 +312,7 @@ impl<'a> Drawer<'a> {
             let Some(item) = project.media_item(clip.media_id) else { continue };
             let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
             if !tr.shown || plan::strength(clip, t) * tr.strength <= 0.001 { continue; }
-            let look = ClipLook::read(clip);
+            let look = ClipLook::read_for(project, clip, self.output);
             let (picture, size, original) = match item.kind {
                 MediaKind::Adjustment => (GpuPicture::Canvas, (w, h), 0.0),
                 MediaKind::Sequence => {
@@ -395,11 +401,38 @@ pub(crate) fn draw_frame_gpu(gpu: &mut GpuRenderer, project: &Project, timeline:
     drawer.gpu_frame(gpu, timeline, t, media)
 }
 
+/// For `--benchmark`: exports `range` of the project as the export does, decoding and drawing every frame, into
+/// an encoder that keeps nothing. On the card when `gpu` is given. Frames drawn and the seconds it took.
+pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, media: &mut dyn Media, gpu: Option<GpuRenderer>)
+                          -> Result<(usize, f64), String> {
+    struct Count(Arc<std::sync::atomic::AtomicUsize>);
+    impl Encoder for Count {
+        fn video(&mut self, _: &[u8], _: i64, _: i64) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        fn audio(&mut self, _: &[i16], _: i64, _: i64) -> Result<(), String> { Ok(()) }
+        fn finish(self: Box<Self>) -> Result<(), String> { Ok(()) }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let f = frames.clone();
+    let settings = ExportSettings { range: Some(range), ..ExportSettings::for_project(project) };
+    let start = std::time::Instant::now();
+    run_with(project, folder, &settings, media, Box::new(move || Ok(Box::new(Count(f)) as Box<dyn Encoder>)),
+             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu)?;
+    Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
+}
+
+/// The export's card renderer, as an export would get it (None without a hardware graphics card).
+pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
+
 /// The card renderer for the export, unless there is no graphics card (a software one is slower than drawing on
-/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor.
+/// the processor) or `DESTINOVA_RENDERER=cpu` asks for the processor. `DESTINOVA_RENDERER=software-card` accepts a
+/// software card too: slow, but it lets the self-test run the card's shaders on a machine without a card.
 fn export_gpu() -> Option<GpuRenderer> {
-    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return None; }
-    crate::render::gpu::headless(false).ok()
+    let choice = std::env::var("DESTINOVA_RENDERER").unwrap_or_default();
+    if choice.eq_ignore_ascii_case("cpu") { return None; }
+    crate::render::gpu::headless(choice.eq_ignore_ascii_case("software-card")).ok()
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
@@ -442,16 +475,26 @@ struct Packet {
 /// Exports `settings.range` of the project (all of it when None); the file starts at the range's start. A file
 /// that can't be read is drawn black and silent and is listed in `shared.missing`; the export goes on. `deep`:
 /// frames go to the encoder as 10-bit P010 (`Encoder::video_p010`), drawn from the float picture.
+#[cfg(test)]
 pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
            shared: &Shared, deep: bool) -> Result<(), String> {
+    run_hdr(project, folder, settings, media, make_encoder, shared, deep, ProjectDynamicRange::Sdr)
+}
+
+/// `run` for a picture in `range`: an HDR one (PQ or HLG) keeps HDR files' highlights and goes to the encoder as
+/// BT.2020 in 10 bits (`deep` must be set; without it the frames are SDR).
+#[allow(clippy::too_many_arguments)]
+pub fn run_hdr(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
+               shared: &Shared, deep: bool, range: ProjectDynamicRange) -> Result<(), String> {
     // The card gives 8-bit frames: a 10-bit export draws on the processor, from the float picture.
     let gpu = if deep { None } else { export_gpu() };
-    run_with(project, folder, settings, media, make_encoder, shared, deep, gpu)
+    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr }, gpu)
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
+#[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-            shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
+            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
     // 10 bits need the float picture, which only the processor's path keeps.
     if deep { gpu = None; }
     let rate = settings.frame_rate;
@@ -507,7 +550,10 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             encoder.finish()
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
+        // Video decoded on the graphics chip goes to the renderer without a copy through memory, where it can.
+        if let Some(g) = &gpu { media.borrow_mut().use_card(g.device()); }
         let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
+        drawer.output = output;
         // The processor's pictures, only needed without the card.
         let (cw, ch) = if gpu.is_some() { (0, 0) } else { (width, height) };
         let mut canvas = Image::new(cw as usize, ch as usize);
@@ -567,6 +613,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             packet.first_sample = s0 - first_sample;
             match (&on_card, gpu.as_mut()) {
                 (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
+                _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
                 _ => picture::to_nv12(&finished, &mut packet.nv12, threads),
             }
@@ -759,7 +806,7 @@ mod tests {
             let out = Arc::new(Mutex::new(vec![]));
             let o = out.clone();
             run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
-                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, gpu).unwrap();
+                     Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), false, ProjectDynamicRange::Sdr, gpu).unwrap();
             frames.push(out.lock().clone());
         }
         assert_eq!(frames[0].len(), 75);

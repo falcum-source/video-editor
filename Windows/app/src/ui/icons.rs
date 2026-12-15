@@ -1,5 +1,7 @@
 //! Lucide line icons (lucide.dev), as characters of the bundled icon font. They can be put in any text.
 
+/// A keyframe diamond: the toolbar toggle for clip keyframe lines.
+pub const DIAMOND: &str = "\u{e2d2}";
 pub const FILM: &str = "\u{e0d0}";
 pub const SCISSORS: &str = "\u{e14e}";
 pub const TRASH: &str = "\u{e18e}";

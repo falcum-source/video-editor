@@ -125,6 +125,7 @@ impl EditorScreen {
             self.mixer_tab = true;
         }
         self.multicam_view = scene.multicam_view;
+        self.timeline.key_lines = scene.key_lines;
     }
 
     /// Opens the Export window (also for the build's screenshot of it).
@@ -136,6 +137,8 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.timeline.cut_preview = self.analysis.detect.cut_preview().to_vec();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
         self.render_cache.tick(&self.editor, ctx);
         self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
@@ -412,6 +415,10 @@ impl EditorScreen {
                     .on_disabled_hover_text("Put something on the timeline to export it");
                 if export.clicked() { pressed = Some(Action::Export); }
                 ui.separator();
+                let on = self.timeline.key_lines;
+                let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
+                if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
+                ui.separator();
                 for (action, icon) in [(Action::ZoomIn, icons::ZOOM_IN), (Action::ZoomFit, icons::FIT), (Action::ZoomOut, icons::ZOOM_OUT)] {
                     let label = shortcuts::tip(action.title(), action);
                     if widgets::icon_button(ui, icon, &label, true).clicked() { pressed = Some(action); }
@@ -440,6 +447,10 @@ impl EditorScreen {
                 ui.spinner();
                 let n = self.editor.importing();
                 ui.label(RichText::new(format!("Importing {n} file{}…", if n == 1 { "" } else { "s" })).size(theme::SMALL_SIZE));
+            }
+            if let Some(p) = self.multicam_dialog.listening_progress() {
+                ui.spinner();
+                ui.label(RichText::new(format!("Lining up by sound {:.0}%", p * 100.0)).size(theme::SMALL_SIZE));
             }
             if let Some(work) = self.analysis.busy() {
                 ui.spinner();
@@ -504,6 +515,7 @@ impl EditorScreen {
             Redo => self.editor.can_redo(),
             Delete | RippleDelete | Duplicate | Speed | Cut => unlocked,
             Copy | Deselect => clip.is_some(),
+            SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
             Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
@@ -559,24 +571,26 @@ impl EditorScreen {
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
             Cut | Copy => {
-                if let Some(id) = e.selection {
-                    self.clipboard = super::clipboard::Clipboard::of(e.project(), id);
-                    if a == Cut { e.delete_selection(false); }
+                if e.selection.is_some() {
+                    self.clipboard = super::multi_select::copy(e);
+                    if a == Cut { super::multi_select::delete(e, false); }
                 }
             }
             Paste => {
                 let board = self.clipboard.clone();
-                let mut pasted = None;
-                if e.edit("Paste", |p: &mut Project| board.paste(p, playhead, None).map(|id| pasted = Some(id))) {
-                    e.selection = pasted;
+                let mut pasted = vec![];
+                if e.edit("Paste", |p: &mut Project| board.paste_many(p, playhead, None).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
-                    if let Some(end) = pasted.and_then(|id| e.project().clip(id)).map(|c| c.end()) { e.seek(end); }
+                    let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
+                    super::multi_select::select(e, pasted);
+                    if let Some(end) = end { e.seek(end); }
                 }
             }
             Redo => e.redo(),
-            Delete => e.delete_selection(false),
-            RippleDelete => e.delete_selection(true),
-            Deselect => e.selection = None,
+            Delete => super::multi_select::delete(e, false),
+            RippleDelete => super::multi_select::delete(e, true),
+            SelectAll => super::multi_select::select_all(e),
+            Deselect => super::multi_select::clear(e),
             Split => e.split_at_playhead(),
             SplitAll => {
                 let cut = e.project().settings.frame_rate.snap(playhead);
@@ -599,7 +613,7 @@ impl EditorScreen {
             }
             Speed => self.speed = e.selected_clip().map(|c| c.speed * 100.0),
             DetachAudio | Unlink => e.detach_or_unlink_selection(),
-            Duplicate => e.duplicate_selection(),
+            Duplicate => super::multi_select::duplicate(e),
             AddTransition | AddAudioTransition => {
                 let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
                 if let Some(id) = self.nearest_cut(kind) {
@@ -675,7 +689,7 @@ impl EditorScreen {
             Shortcuts => self.go = Some(Go::ShowShortcuts),
             CheckUpdates => crate::update::updater().check_now(),
             About => self.show_about = true,
-            AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies => {
+            DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies => {
                 if a == Stabilize || a == TrackObject { self.color.active = false; self.mixer_tab = false; }
                 if matches!(a, AutoCaptions | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies) { self.mixer_tab = false; }
                 if self.analysis.run(a, &mut self.editor, ctx) { self.layout.right_open = true; }

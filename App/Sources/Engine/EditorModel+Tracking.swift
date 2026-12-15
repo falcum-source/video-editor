@@ -230,7 +230,7 @@ extension EditorModel {
     }
 
     /// A path found in a clip's file frames, moved into its steadied picture (unchanged when not stabilised).
-    private func stabilized(_ path: TrackedPath, in clipID: UUID) -> TrackedPath {
+    func stabilized(_ path: TrackedPath, in clipID: UUID) -> TrackedPath {
         guard let s = project.clip(clipID)?.stabilization, let solution = StabilizationLibrary.shared.solution(for: s) else { return path }
         return path.mapped { solution.stabilized($0.box, at: $0.time, zoom: s.crop) }
     }

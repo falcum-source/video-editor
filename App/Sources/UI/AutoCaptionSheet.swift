@@ -20,16 +20,28 @@ struct AutoCaptionButton: View {
         }
         .accessibilityLabel("Auto captions")
         .disabled(!model.isOpen || model.project.isEmpty || model.isImporting || model.isRecordingVoiceOver)
-        .sheet(isPresented: $presented) {
+        .popover(isPresented: $presented) {
             AutoCaptionSheet(model: model, progress: model.captionProgress)
+                .frame(idealWidth: 360, idealHeight: 432)
+                .presentationCompactAdaptation(.sheet)
         }
     }
 }
 
-private struct AutoCaptionSheet: View {
+struct AutoCaptionSheet: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: CaptionProgress
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private enum Source: String {
+        case audio = "Timeline audio"
+        case transcript = "Labelled transcript"
+        case detect = "Detect speakers"
+    }
+
+    @State private var source = Source.audio
+    @State private var listen = CaptionAudioChoice.automatic
+    @State private var detection: Task<Void, Never>?
     @State private var trackID: UUID?
     @State private var selected = "clean"
     @State private var custom: TitleContent?
@@ -46,98 +58,313 @@ private struct AutoCaptionSheet: View {
         return [current] + options.filter { $0 != current.replacingOccurrences(of: "_", with: "-") }
     }
 
+    private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
+    private let sky = Color(red: 0.49, green: 0.75, blue: 1)
+    private var busy: Bool { submitting || progress.isRunning }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if submitting || progress.isRunning {
-                    VStack(spacing: 20) {
-                        ProgressView(value: progress.fraction) {
-                            Text(cancelling ? "Cancelling…" : "Transcribing timeline audio…")
-                        } currentValueLabel: {
-                            Text(progress.fraction.formatted(.percent))
-                        }
-                        Button("Cancel transcription", role: .cancel) {
-                            cancelling = true
-                            model.cancelCaptions()
-                        }
-                        .frame(minHeight: 44)
-                        .disabled(cancelling || !progress.isRunning)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "captions.bubble").foregroundStyle(sky)
+                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if !busy {
+                    Button { editingStyle = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(sky).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
-                    .padding(24)
-                } else {
-                    options
+                    .accessibilityLabel("Customize style")
                 }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close")
+                .disabled(busy)
             }
-            .navigationTitle("Auto captions")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(submitting || progress.isRunning)
-                }
+            .padding(.leading, 14)
+            .background(Color.white.opacity(0.04))
+            Divider()
+            if busy {
+                transcription
+            } else {
+                options
             }
         }
-        .interactiveDismissDisabled(submitting || progress.isRunning)
+        .font(.footnote.weight(.medium))
+        .buttonStyle(.plain)
+        .tint(sky)
+        .background(slate)
+        .preferredColorScheme(.dark)
+        .presentationBackground(slate)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(432), .large])
+        .presentationCornerRadius(18)
+        .interactiveDismissDisabled(busy)
+        .onDisappear(perform: cancelDetection)
+        .alert("Captions unavailable", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) {
+            Button("OK") { error = nil }
+        } message: {
+            Text(error ?? "")
+        }
         .sheet(isPresented: $editingStyle) {
             TitleStyleSheet(look: style.title, rate: model.project.settings.frameRate) { custom = $0 }
+                .presentationDetents([.height(520), .large])
+        }
+    }
+
+    private var transcription: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if detection != nil {
+                    SpeakerProgress(progress: model.transcriptProgress)
+                } else {
+                    ProgressView(value: progress.fraction) {
+                        Text(cancelling ? "Cancelling…" : "Transcribing timeline audio…")
+                    } currentValueLabel: {
+                        Text(progress.fraction.formatted(.percent))
+                    }
+                }
+                Button(role: .cancel) {
+                    if detection != nil {
+                        cancelDetection()
+                    } else {
+                        cancelling = true
+                        model.cancelCaptions()
+                    }
+                } label: {
+                    Text(detection == nil ? "Cancel transcription" : "Cancel detection")
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .background(Color.white.opacity(0.07), in: .rect(cornerRadius: 5))
+                }
+                .disabled(cancelling || (detection == nil && !progress.isRunning))
+            }
+            .padding(20)
         }
     }
 
     private var options: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("Track", selection: $trackID) {
-                    Text("New captions track").tag(nil as UUID?)
-                    ForEach(model.project.tracks) { track in
-                        if track.clips.contains(where: { $0.title != nil }) {
-                            let number = model.project.tracks.firstIndex { $0.id == track.id } ?? 0
-                            Text("\(number + 1) · \(track.name)\(track.locked ? " (locked)" : "")")
-                                .tag(Optional(track.id)).disabled(track.locked)
-                        }
-                    }
-                }
-                .frame(minHeight: 44)
-                if trackID == nil {
-                    LabeledContent("Speech") {
-                        Picker("Spoken language", selection: $language) {
-                            ForEach(languages, id: \.self) { id in
-                                Text(Locale.current.localizedString(forIdentifier: id) ?? id).tag(id)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(spacing: 0) {
+                    Menu {
+                        Picker("Track", selection: $trackID) {
+                            Text("New captions track").tag(nil as UUID?)
+                            ForEach(model.project.tracks) { track in
+                                if track.clips.contains(where: { $0.title != nil }) {
+                                    Text(trackName(track.id)).tag(Optional(track.id)).disabled(track.locked)
+                                }
                             }
                         }
-                        .labelsHidden()
+                        .pickerStyle(.inline)
+                    } label: {
+                        field("Track", value: trackName(trackID))
                     }
-                    .frame(minHeight: 44)
-                    Text("Turn speech into editable titles. Apple may process the timeline audio on its servers if on-device recognition is unavailable.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text("Update the look and vertical position of every title on this track. Words and timing stay the same.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
+                       trackID == nil || trackID == model.targetCaptionTrack {
+                        CaptionSpeakerPicker(model: model, clip: clip)
+                    }
+                    if trackID == nil { sourceOptions }
                 }
-                HStack {
-                    Text("Style").font(.headline)
-                    Spacer()
-                    Button("Customize style") { editingStyle = true }.frame(minHeight: 44)
-                }
-                if let custom { CaptionSample(look: custom, animate: true) }
-                CaptionStyles(selected: custom == nil ? selected : nil) { preset in
-                    selected = preset.id
-                    custom = nil
-                }
+                .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
+                presets
+                Text(guidance)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
-            .pickerStyle(.menu)
-            .padding()
+            .padding(.horizontal, 12).padding(.vertical, 6)
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack {
-                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
-                Button(action: submit) {
-                    Text(trackID == nil ? "Generate captions" : "Apply to track")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.isOpen || model.isImporting)
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button(action: submit) {
+                Text(trackID == nil ? "Generate captions" : "Apply to track")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(slate)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(sky, in: .rect(cornerRadius: 10))
             }
-            .padding(.horizontal).padding(.vertical, 8)
-            .background(.bar)
+            .disabled(!model.isOpen || model.isImporting)
+            .padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 6)
+            .background(slate)
+        }
+    }
+
+    @ViewBuilder
+    private var sourceOptions: some View {
+        Menu {
+            Button(Source.audio.rawValue) { source = .audio }
+            Button(Source.transcript.rawValue) { source = .transcript }
+            Button(Source.detect.rawValue) { source = .detect }
+                .disabled(!model.supportsSpeakerDetection)
+        } label: {
+            field("Source", value: source.rawValue)
+        }
+        .accessibilityLabel("Source")
+        .accessibilityValue(source.rawValue)
+        .accessibilityIdentifier("captions.source")
+        if source == .audio { listeningOptions }
+        if source != .transcript {
+            Menu {
+                Picker("Spoken language", selection: $language) {
+                    ForEach(languages, id: \.self) { id in
+                        Text(languageName(id)).tag(id)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                field("Spoken language", value: languageName(language))
+            }
+            .accessibilityLabel("Spoken language")
+            .accessibilityValue(languageName(language))
+        }
+    }
+
+    private var listeningOptions: some View {
+        let sources = model.captionAudioSources
+        let label = listeningLabel(sources)
+        return Menu {
+            Button("Automatic") { listen = .automatic }
+            Button("Full mix") { listen = .everything }
+            if !sources.isEmpty {
+                Section("Include tracks, even if muted") {
+                    ForEach(sources) { track in
+                        Toggle(isOn: selectedTrack(track.id)) {
+                            let name = track.streams.isEmpty ? track.name : track.name + " · " + track.streams.joined(separator: ", ")
+                            Label(name, systemImage: track.looksLikeVoice ? "mic" : "waveform")
+                        }
+                        .menuActionDismissBehavior(.disabled)
+                    }
+                }
+            }
+        } label: {
+            field("Listen to", value: label)
+        }
+        .accessibilityLabel("Listen to")
+        .accessibilityValue(label)
+        .accessibilityHint("Automatic favours voice tracks. Explicitly selected tracks include muted audio.")
+        .accessibilityIdentifier("captions.listen")
+    }
+
+    private func listeningLabel(_ sources: [CaptionAudioSource]) -> String {
+        switch listen {
+        case .automatic: return "Automatic"
+        case .everything: return "Full mix"
+        case .tracks(let ids):
+            let chosen = sources.filter { ids.contains($0.id) }
+            guard chosen.count == ids.count else { return "Check tracks" }
+            return chosen.count == 1 ? chosen[0].name : "\(chosen.count) tracks"
+        }
+    }
+
+    private func selectedTrack(_ id: UUID) -> Binding<Bool> {
+        Binding(get: {
+            guard case .tracks(let ids) = listen else { return false }
+            return ids.contains(id)
+        }, set: { selected in
+            var tracks: [UUID] = []
+            if case .tracks(let ids) = listen { tracks = ids.filter { $0 != id } }
+            if selected { tracks.append(id) }
+            listen = tracks.isEmpty ? .automatic : .tracks(tracks)
+        })
+    }
+
+    private var guidance: String {
+        if trackID != nil {
+            return "Update the style and position of all titles on this track. Words, timing and speaker colours stay the same."
+        }
+        let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
+        if source == .transcript {
+            return "Assign speakers in Layout → Transcript. Only transcribed words are included. Each speaker gets a colour." + availability
+        }
+        if source == .detect {
+            return "Groups similar voices on device. Uncertain words stay unlabelled. Review estimates in Transcript."
+        }
+        let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
+        if source == .audio, case .tracks = listen {
+            return "Selected tracks are heard even when muted. " + privacy + availability
+        }
+        return privacy + availability
+    }
+
+    private func trackName(_ id: UUID?) -> String {
+        guard let id, let index = model.project.tracks.firstIndex(where: { $0.id == id }) else {
+            return "New captions track"
+        }
+        let track = model.project.tracks[index]
+        return "\(index + 1) · \(track.name)\(track.locked ? " (locked)" : "")"
+    }
+
+    private func languageName(_ id: String) -> String {
+        Locale.current.localizedString(forIdentifier: id) ?? id
+    }
+
+    private func field(_ name: String, value: String) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                  : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Text(name).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                Text(value).multilineTextAlignment(.trailing)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .foregroundStyle(sky)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityLabel(name)
+        .accessibilityValue(value)
+    }
+
+    private var presets: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    if let custom {
+                        Button { editingStyle = true } label: { sample("Custom", custom, active: true) }
+                            .accessibilityLabel("Edit custom style")
+                            .accessibilityAddTraits(.isSelected)
+                            .id("custom")
+                    }
+                    ForEach(EditorModel.captionPresets) { preset in
+                        let active = custom == nil && selected == preset.id
+                        Button {
+                            selected = preset.id
+                            custom = nil
+                        } label: {
+                            sample(preset.name, preset.style.title, active: active)
+                        }
+                        .accessibilityLabel(preset.name)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+            }
+            .onChange(of: custom) { _, value in
+                if value != nil { reader.scrollTo("custom", anchor: .leading) }
+            }
+        }
+    }
+
+    private func sample(_ name: String, _ look: TitleContent, active: Bool) -> some View {
+        VStack(spacing: 0) {
+            CaptionSample(look: look, animate: active).frame(height: 54).clipped()
+            HStack(spacing: 4) {
+                Text(name)
+                Spacer(minLength: 0)
+                if active { Image(systemName: "checkmark").foregroundStyle(sky) }
+            }
+            .font(.caption.weight(.medium))
+            .padding(8)
+        }
+        .frame(width: typeSize.isAccessibilitySize ? 210 : 124)
+        .background(active ? sky.opacity(0.15) : Color.white.opacity(0.06))
+        .clipShape(.rect(cornerRadius: 5))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(active ? sky : Color.white.opacity(0.1), lineWidth: active ? 2 : 1)
         }
     }
 
@@ -147,27 +374,103 @@ private struct AutoCaptionSheet: View {
         return result
     }
 
+    private func cancelDetection() {
+        guard let detection else { return }
+        detection.cancel()
+        model.cancelTranscription()
+        self.detection = nil
+        submitting = false
+    }
+
     private func submit() {
-        guard !submitting else { return }
-        let style = self.style
+        guard !busy else { return }
         error = nil
         cancelling = false
-        submitting = true
-        Task { @MainActor in
-            let changed: Bool
-            if let trackID {
-                changed = model.restyleCaptions(trackID: trackID, style: style)
-            } else {
-                changed = await model.generateCaptions(locale: Locale(identifier: language), style: style)
+        let style = self.style
+        if let trackID {
+            var restyled = style
+            // Keep the existing colour for each labelled voice, including manual corrections.
+            var seen = Set<Int>()
+            if let track = model.project.tracks.first(where: { $0.id == trackID }) {
+                for clip in track.clips {
+                    guard let title = clip.title else { continue }
+                    let speakers = Set(title.words.compactMap(\.speaker))
+                    guard speakers.count == 1, let speaker = speakers.first,
+                          seen.insert(speaker).inserted else { continue }
+                    restyled.speakerStyles.append(CaptionSpeakerStyle(speaker: speaker, color: title.color))
+                }
             }
+            finish(model.restyleCaptions(trackID: trackID, style: restyled.withSpeakerColors(count: 64)))
+            return
+        }
+        switch source {
+        case .audio:
+            if case .tracks(let ids) = listen {
+                let available = Set(model.captionAudioSources.map(\.id))
+                guard !ids.isEmpty && ids.allSatisfy(available.contains) else {
+                    error = "An audio track changed. Choose what to listen to again."
+                    listen = .automatic
+                    return
+                }
+            }
+            submitting = true
+            Task { @MainActor in
+                let added = await model.generateCaptions(locale: Locale(identifier: language), style: style, listenTo: listen)
+                finish(added)
+            }
+        case .transcript:
+            addTranscript(style)
+        case .detect:
+            guard model.supportsSpeakerDetection else {
+                error = "Automatic speaker detection is unavailable. Assign speakers in Layout → Transcript."
+                return
+            }
+            guard !model.transcriptProgress.isRunning else {
+                error = "Wait for transcription to finish before detecting speakers."
+                return
+            }
+            submitting = true
+            detection = Task { @MainActor in
+                let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: language))
+                guard !Task.isCancelled else { return }
+                detection = nil
+                if detected && model.isOpen { addTranscript(style) }
+                else { finish(false) }
+            }
+        }
+    }
+
+    private func addTranscript(_ style: CaptionStyle) {
+        // IDs may be sparse or unnamed. Cover the full range supported by the palette.
+        guard !model.transcripts.all.isEmpty else {
             submitting = false
-            if changed {
-                dismiss()
-            } else if let message = model.message {
-                // The editor's alert cannot present while this sheet is open.
-                model.message = nil
-                error = message
-            }
+            error = "Transcribe your recordings in Layout → Transcript first."
+            return
+        }
+        finish(model.captionsFromTranscript(style: style.withSpeakerColors(count: 64)))
+    }
+
+    private func finish(_ changed: Bool) {
+        submitting = false
+        if changed {
+            dismiss()
+        } else {
+            // The editor's alert cannot present while this panel is open.
+            let message = model.message
+            model.message = nil
+            if !cancelling { error = message ?? "Couldn’t create captions. Check the timeline and try again." }
+        }
+    }
+}
+
+private struct SpeakerProgress: View {
+    @ObservedObject var progress: CaptionProgress
+
+    var body: some View {
+        ProgressView(value: progress.fraction) {
+            Text("Detecting speakers…")
+        } currentValueLabel: {
+            Text(progress.fraction.formatted(.percent))
         }
     }
 }

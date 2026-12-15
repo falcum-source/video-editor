@@ -561,12 +561,21 @@ extension Project {
         return keyframes.contains { abs(($0.time - t).flicks) < tolerance.flicks }
     }
 
-    /// A learned noise profile on a strip's noise reduction (nil: back to following the noise as it plays).
+    /// A learned noise profile on a strip's noise reduction or "Enhance voice" (nil: back to following the noise as
+    /// it plays).
     public mutating func setMixNoiseProfile(_ profile: NoiseProfile?, of effectID: UUID, in strip: MixStrip) throws {
         if let profile, !profile.isSound { throw EditError.outOfRange }
         try changeMixEffect(effectID, in: strip) { effect in
-            guard effect.kind == .denoise else { throw EditError.outOfRange }
+            guard effect.kind.learnsNoise else { throw EditError.outOfRange }
             effect.noiseProfile = profile
+        }
+    }
+
+    /// Which microphone a strip's "Enhance voice" is tuned for.
+    public mutating func setMixVoiceMic(_ mic: VoiceMic, of effectID: UUID, in strip: MixStrip) throws {
+        try changeMixEffect(effectID, in: strip) { effect in
+            guard effect.kind == .enhanceVoice else { throw EditError.outOfRange }
+            effect.voiceMic = mic
         }
     }
 
@@ -602,6 +611,9 @@ extension Project {
                 if !effectIDs.insert(effect.id).inserted { out.append("mix effect id used twice") }
                 if Set(effect.parameters.keys) != Set(effect.kind.parameters.map(\.key)) {
                     out.append("mix effect \(effect.kind.rawValue) with the wrong settings on \(place)")
+                }
+                if (effect.kind == .enhanceVoice) != (effect.voiceMic != nil) {
+                    out.append("mix effect \(effect.kind.rawValue) with the wrong microphone on \(place)")
                 }
                 for p in effect.kind.parameters {
                     guard let a = effect.parameters[p.key] else { continue }

@@ -32,6 +32,12 @@ pub mod waveform;
 mod windows_impl;
 #[cfg(windows)]
 use windows_impl as imp;
+/// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
+#[cfg(windows)]
+pub(crate) use windows_impl::CardShare;
+/// The part of a decoded picture to show (for `CardShare::share`).
+#[cfg(windows)]
+pub(crate) use maths::Crop;
 #[cfg(not(windows))]
 #[allow(dead_code)]
 mod stand_in;
@@ -49,6 +55,20 @@ pub struct Probe {
     pub height: i64,
     pub frame_rate: Option<FrameRate>,
     pub has_audio: bool,
+    /// A video's colour, as its file says (HDR: PQ or HLG); None when it says nothing or isn't a video.
+    pub color: Option<editor_core::hdr::MediaColorInfo>,
+}
+
+impl Probe {
+    /// The project's media item for the file, kept as `file_name`, shown as `name`.
+    pub fn media_item(&self, name: String, file_name: String) -> editor_core::MediaItem {
+        let mut item = editor_core::MediaItem {
+            id: editor_core::Id::new(), name, kind: self.kind, file_name, duration: self.duration, width: self.width,
+            height: self.height, frame_rate: self.frame_rate, has_audio: self.has_audio, extra: Default::default(),
+        };
+        if self.color.is_some_and(|c| c.is_hdr()) { editor_core::hdr::set_media_color(&mut item, self.color); }
+        item
+    }
 }
 
 /// Reads what a file is. Slow (it opens the file): call it on a background thread.
@@ -110,6 +130,16 @@ impl FrameServer {
     /// Called from the decoding threads whenever an asked-for picture or thumbnail arrives, so the app can sleep
     /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
+
+    /// The picture of `path` at media time `t` if it is decoded at this size already. Asks the decoders for nothing
+    /// (for drawing frames ahead of the playhead from what reading ahead has decoded). Elsewhere than Windows: None.
+    #[allow(dead_code)]
+    pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> {
+        #[cfg(windows)]
+        return self.inner.cached(path, t, max_width);
+        #[cfg(not(windows))]
+        { let _ = (path, t, max_width); None }
+    }
 
     /// Gets the picture of `path` at media time `t` decoded before it is needed: call it while playing for the
     /// next clip (from about a second before the cut), so the cut doesn't stutter. Runs on a thread of its own, so

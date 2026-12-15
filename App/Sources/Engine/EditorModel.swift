@@ -40,6 +40,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isRecordingVoiceOver = false
     /// How loud the microphone is while recording a voice-over, 0…1, about 20 times a second.
     @Published private(set) var voiceOverLevel: Float = 0
+    // A stopped take still belongs to this project until its audio has loaded.
+    @Published var pendingVoiceOvers = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
     /// How far making captions has got; see EditorModel+Captions.swift.
@@ -65,6 +67,8 @@ final class EditorModel: ObservableObject {
     let loudnessProgress = LoudnessProgress()
     /// Beat detection, sync by sound and silence finding going on; see EditorModel+AudioAnalysis.swift.
     let audioAnalysis = AudioAnalysisProgress()
+    /// Reading a recording for highlights; see EditorModel+Highlights.swift.
+    let highlightProgress = HighlightProgress()
     /// The media's sound read for analysis, kept while the project is open.
     lazy var analysisAudio = AnalysisAudioCache(library: library)
     /// Dragged clips and edges also snap to the music's beats (`snapPoints(ignoring:extra:)`).
@@ -158,6 +162,14 @@ final class EditorModel: ObservableObject {
     /// A model the export queue makes to render a snapshot of a project (ExportQueueRunner.swift): it never saves,
     /// never builds a preview, and leaves the project's proxies and media files alone (the editor's model does that).
     let exportOnly: Bool
+
+    // A demo or test must never read, start or clear the user's real exports.
+    @MainActor private(set) lazy var exportQueue: ExportQueueRunner = {
+        if store === ProjectStore.shared { return .shared }
+        let folder = store.root.appendingPathComponent("DemoExports", isDirectory: true)
+        return ExportQueueRunner(store: store, folder: folder,
+                                 outputFolder: folder.appendingPathComponent("Files", isDirectory: true))
+    }()
 
     init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
         self.store = store

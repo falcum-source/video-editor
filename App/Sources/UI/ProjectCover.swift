@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ProjectCover: View {
     let model: EditorModel
-    let project: Project
+    let project: ProjectSummary
     @State private var picture: UIImage?
 
     var body: some View {
@@ -12,14 +12,14 @@ struct ProjectCover: View {
                 if let picture {
                     Image(uiImage: picture).resizable().scaledToFill()
                 } else {
-                    Image(systemName: project.isEmpty ? "film" : "rectangle.stack")
+                    Image(systemName: project.clipCount == 0 ? "film" : "rectangle.stack")
                         .font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
             .clipped()
             .accessibilityHidden(true)
             .task(id: project) {
-                let image = await model.projectThumbnail(project.id, size: CGSize(width: 600, height: 330))
+                let image = await model.projectThumbnail(project.id, size: CGSize(width: 300, height: 110))
                 guard !Task.isCancelled else { return }
                 picture = image
             }

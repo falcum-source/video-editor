@@ -389,6 +389,19 @@ final class KeyframeGraphTests: XCTestCase {
         return (p, clip.id)
     }
 
+    func testOpacityKeysDoNotInheritMotionPathRoving() throws {
+        var (p, id) = try pathProject()
+        try p.setMotionPathRoving(true, of: id)
+        for t in 0...4 {
+            try p.setKeyframe(.opacity, of: id, at: Time(seconds: Double(t)), value: Double(t) / 4)
+        }
+        let graph = try p.graphSamples(property: .clip(.opacity), clip: id,
+                                       range: TimeRange(start: .zero, end: s(4)), count: 9)
+        XCTAssertEqual(graph.keyframes.count, 5)
+        XCTAssertFalse(graph.keyframes.contains { $0.roving })
+        XCTAssertFalse(graph.showsPathDistance)
+    }
+
     func testMotionPathCurvesThroughThePoints() throws {
         var (p, id) = try pathProject()
         var c = p.clip(id)!

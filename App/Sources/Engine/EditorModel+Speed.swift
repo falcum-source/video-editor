@@ -1,6 +1,7 @@
 import AVFoundation
 import EditorCore
 import Foundation
+import os
 
 // Speed ramps, reverse, freeze frames and smooth slow motion (Core: TimeRemap.swift; engine:
 // TimeRemapRenderer.swift, ReverseProxy.swift). Each edit acts on the selected clip and its linked clips, as one

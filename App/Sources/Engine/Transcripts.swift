@@ -33,6 +33,49 @@ final class TranscriptStore: ObservableObject {
         all[transcript.mediaID] = transcript
     }
 
+    /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
+    func saveDetected(_ changes: [UUID: Transcript]) throws {
+        let fm = FileManager.default
+        let staging = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        var retainBackup = false
+        defer { if !retainBackup { try? fm.removeItem(at: staging) } }
+        for (id, value) in changes {
+            let destination = file(id)
+            if fm.fileExists(atPath: destination.path) {
+                try fm.copyItem(at: destination, to: staging.appendingPathComponent(destination.lastPathComponent))
+            }
+            try value.encoded().write(to: staging.appendingPathComponent(id.uuidString))
+        }
+        var installed: [UUID] = []
+        do {
+            for id in changes.keys {
+                let destination = file(id)
+                let replacement = staging.appendingPathComponent(id.uuidString)
+                if fm.fileExists(atPath: destination.path) {
+                    _ = try fm.replaceItemAt(destination, withItemAt: replacement)
+                } else {
+                    try fm.moveItem(at: replacement, to: destination)
+                }
+                installed.append(id)
+            }
+        } catch {
+            for id in installed {
+                let destination = file(id)
+                let backup = staging.appendingPathComponent(destination.lastPathComponent)
+                do {
+                    if fm.fileExists(atPath: backup.path) {
+                        _ = try fm.replaceItemAt(destination, withItemAt: backup)
+                    } else {
+                        try fm.removeItem(at: destination)
+                    }
+                } catch { retainBackup = true }
+            }
+            throw error
+        }
+        all.merge(changes) { _, detected in detected }
+    }
+
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         all[mediaID] = nil
@@ -44,7 +87,7 @@ final class TranscriptStore: ObservableObject {
 /// (music, other voices) is heard, and its volume and effects don't matter. `streams`: which of the file's sound
 /// tracks (AudioStreams.swift: a game recording's microphone, `MediaItem.likelyVoiceStreams`); nil, all of them.
 enum MediaTranscriber {
-    static func transcribe(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil,
+    static func transcribe(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil, onDeviceOnly: Bool = false,
                            progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
         let all = entry.streams
         let chosen = streams.map { $0.filter(all.indices.contains).map { all[$0] } } ?? all
@@ -68,6 +111,6 @@ enum MediaTranscriber {
         let range = CMTimeRange(start: .zero, end: end)
         let built = BuiltTimeline(composition: composition, videoComposition: AVMutableVideoComposition(),
                                   audioMix: AVMutableAudioMix(), duration: Time(range.end))
-        return try await TimelineTranscriber.transcribe(built, locale: locale, progress: progress)
+        return try await TimelineTranscriber.transcribe(built, locale: locale, onDeviceOnly: onDeviceOnly, progress: progress)
     }
 }

@@ -8,6 +8,12 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case denoise, deEss, deHum
     /// A peak limiter with no delay (MixRouting.swift, `PeakLimiter`), mostly for the master and submixes.
     case limiter
+    /// A sound mood (SoundMoods.swift): behind a wall, underwater, walkie-talkie, robot… which one is the effect's
+    /// `mood`; one `amount` plus tone, space and character.
+    case mood
+    /// "Enhance voice" (VoiceEnhance.swift): a one-click clean-up chain for speech, one `strength`; the microphone
+    /// it is tuned for is the effect's `voiceMic`.
+    case enhanceVoice
 
     public var title: String {
         switch self {
@@ -24,6 +30,8 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .deEss: return "De-esser"
         case .deHum: return "Hum removal"
         case .limiter: return "Limiter"
+        case .mood: return "Sound mood"
+        case .enhanceVoice: return "Enhance voice"
         }
     }
 
@@ -37,9 +45,12 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
                     P(key: "midFrequency", title: "Mid frequency", range: 200...5000, defaultValue: 1000, unit: "Hz"),
                     P(key: "high", title: "High", range: -24...24, defaultValue: 0, unit: "dB")]
         case .highPass:
-            return [P(key: "frequency", title: "Frequency", range: 20...2000, defaultValue: 80, unit: "Hz")]
+            // Resonance is the filter's Q: 0.7071 flat, higher rings at the cutoff.
+            return [P(key: "frequency", title: "Frequency", range: 20...2000, defaultValue: 80, unit: "Hz"),
+                    P(key: "resonance", title: "Resonance", range: 0.5...10, defaultValue: 0.7071)]
         case .lowPass:
-            return [P(key: "frequency", title: "Frequency", range: 500...20000, defaultValue: 8000, unit: "Hz")]
+            return [P(key: "frequency", title: "Cutoff", range: 50...20000, defaultValue: 8000, unit: "Hz"),
+                    P(key: "resonance", title: "Resonance", range: 0.5...10, defaultValue: 0.7071)]
         case .compressor:
             return [P(key: "threshold", title: "Threshold", range: -60...0, defaultValue: -18, unit: "dB"),
                     P(key: "ratio", title: "Ratio", range: 1...20, defaultValue: 4),
@@ -76,6 +87,15 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
             return [P(key: "gain", title: "Input gain", range: 0...24, defaultValue: 0, unit: "dB"),
                     P(key: "ceiling", title: "Ceiling", range: -24...0, defaultValue: -1, unit: "dB"),
                     P(key: "release", title: "Release", range: 10...1000, defaultValue: 100, unit: "ms")]
+        case .mood:
+            // One amount for the whole mood (keyframe it to fade the mood in and out), then the advanced three.
+            return [P(key: "amount", title: "Amount", range: 0...1, defaultValue: 1),
+                    P(key: "tone", title: "Tone", range: -1...1, defaultValue: 0),
+                    P(key: "space", title: "Space", range: 0...2, defaultValue: 1),
+                    P(key: "character", title: "Character", range: 0...2, defaultValue: 1)]
+        case .enhanceVoice:
+            // 0 the sound untouched, 1 the whole clean-up (hum, rumble, noise, room, EQ, de-ess, level, peaks).
+            return [P(key: "strength", title: "Strength", range: 0...1, defaultValue: VoiceEnhancer.defaultStrength)]
         }
     }
 
@@ -89,12 +109,20 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
     public var enabled: Bool
     /// Every key of `kind.parameters`, nothing else.
     public var parameters: [String: Animatable]
-    /// For `.denoise`: the noise learned from the clip (`Project.setNoiseProfile`); nil: followed as it plays.
+    /// For `.denoise` and `.enhanceVoice`: the noise learned from the clip (`Project.setNoiseProfile`); nil:
+    /// followed as it plays.
     public var noiseProfile: NoiseProfile? = nil
+    /// For `.mood`: which sound mood (always set for that kind, nil for the others).
+    public var mood: SoundMood? = nil
+    /// For `.enhanceVoice`: the microphone it is tuned for (always set for that kind, nil for the others).
+    public var voiceMic: VoiceMic? = nil
 
-    /// All settings at their defaults.
+    /// All settings at their defaults (a `.mood` is "Behind a wall", `init(mood:)` picks one; an `.enhanceVoice`
+    /// is for a `.general` mic, `init(voiceMic:strength:)` picks one).
     public init(id: UUID = UUID(), kind: AudioEffectKind) {
         self.id = id; self.kind = kind; enabled = true
+        if kind == .mood { mood = .behindWall }
+        if kind == .enhanceVoice { voiceMic = .general }
         parameters = Dictionary(uniqueKeysWithValues: kind.parameters.map { ($0.key, Animatable(value: $0.defaultValue)) })
     }
 
@@ -105,7 +133,7 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
         return p.clamp(v)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, enabled, parameters, noiseProfile }
+    private enum CodingKeys: String, CodingKey { case id, kind, enabled, parameters, noiseProfile, mood, voiceMic }
 
     // A setting added to an effect later opens at its default; one no longer used is dropped.
     public init(from decoder: Decoder) throws {
@@ -116,6 +144,10 @@ public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {
         let saved = try c.decodeIfPresent([String: Animatable].self, forKey: .parameters) ?? [:]
         parameters = Dictionary(uniqueKeysWithValues: kind.parameters.map { ($0.key, saved[$0.key] ?? Animatable(value: $0.defaultValue)) })
         noiseProfile = try c.decodeIfPresent(NoiseProfile.self, forKey: .noiseProfile)
+        // A mood this version doesn't know opens as the first one.
+        mood = kind == .mood ? ((try? c.decodeIfPresent(SoundMood.self, forKey: .mood)) ?? .behindWall) : nil
+        // The same for a microphone this version doesn't know (or none): general.
+        voiceMic = kind == .enhanceVoice ? ((try? c.decodeIfPresent(VoiceMic.self, forKey: .voiceMic)) ?? .general) : nil
     }
 }
 
@@ -245,6 +277,12 @@ extension Project {
         if !hasSound(clip) { out.append("audio effects on a clip without sound on \(track.name)") }
         for effect in clip.audioEffects {
             if !seen.insert(effect.id).inserted { out.append("effect id used twice") }
+            if (effect.kind == .mood) != (effect.mood != nil) {
+                out.append("audio effect \(effect.kind.rawValue) with the wrong mood on \(track.name)")
+            }
+            if (effect.kind == .enhanceVoice) != (effect.voiceMic != nil) {
+                out.append("audio effect \(effect.kind.rawValue) with the wrong microphone on \(track.name)")
+            }
             if Set(effect.parameters.keys) != Set(effect.kind.parameters.map(\.key)) {
                 out.append("audio effect \(effect.kind.rawValue) with the wrong settings on \(track.name)")
             }

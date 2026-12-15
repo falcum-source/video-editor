@@ -33,10 +33,10 @@ explain things to them in plain words.
 - The style is a compact desktop look like Premiere Pro (navy colours, light-blue accent); use `ui/theme.rs`,
   `ui/widgets.rs` and `ui/icons.rs`. Every change to the project goes through `Editor` (`src/editor.rs`) and is one
   undo step (`begin_drag` / `end_drag` around a drag).
-- Jobs, in order: the unfinished jobs in `Windows/HANDOVER.md`'s branch table (Claude's sessions are paused too,
-  so their jobs are yours; continue from each branch's newest commit, merged into yours): app icon and installer,
-  multi-select, render cache, timeline speed, keyframe curves; then the "Next jobs" backlog. Skip the jobs that
-  need `Windows/core` (`win-looks-core`, `win-core-edits`, `win-core-analysis`).
+- Jobs, in order: the unfinished jobs in `Windows/HANDOVER.md`'s branch table that aren't core work (Claude's
+  sessions are paused too, so their jobs are yours; continue from each branch's newest commit, merged into yours):
+  clip keyframe lines (`claude/win-screens`), card frames in the preview (`claude/win-gpu-decode`), then the
+  "Next jobs" backlog. Skip jobs that need `Windows/core`.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

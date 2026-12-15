@@ -89,7 +89,7 @@ final class PlayerEngine: ObservableObject {
     private var pendingViewSize: DispatchWorkItem?
     /// A new preview size waits for playing to stop: swapping the drawing while playing makes the picture jump.
     private var previewSizeWaits = false
-    private var lastStats: TimeInterval = 0
+    private let meter = PlaybackMeter()
     /// When observers were last told of the playhead, and whether a late telling is on its way.
     private var lastAnnounced: TimeInterval = 0
     private var announcing = false
@@ -172,6 +172,7 @@ final class PlayerEngine: ObservableObject {
             fullComposition = nil
             player.pause()
             player.replaceCurrentItem(with: nil)
+            drawingSize = nil
             setPlaying(false)
             duration = .zero
             setTime(.zero)
@@ -194,6 +195,8 @@ final class PlayerEngine: ObservableObject {
         duration = built.duration
         loadedLayout = PlayerEngine.layout(of: built.composition)
         player.replaceCurrentItem(with: item)
+        drawingSize = item.videoComposition?.renderSize
+        meter.stop()
 
         let kept = time.clamped(.zero, duration)
         seek(to: kept)
@@ -218,6 +221,8 @@ final class PlayerEngine: ObservableObject {
               !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
         fullComposition = built.videoComposition
         item.videoComposition = previewComposition(built.videoComposition)
+        drawingSize = item.videoComposition?.renderSize
+        meter.invalidate()
         item.audioMix = built.audioMix
         let oneFrame = Time(built.videoComposition.frameDuration)
         if oneFrame > .zero { frame = oneFrame }
@@ -455,6 +460,8 @@ final class PlayerEngine: ObservableObject {
         }
         previewSizeWaits = false
         item.videoComposition = previewComposition(full)
+        drawingSize = item.videoComposition?.renderSize
+        meter.invalidate()
         if !isPlaying { seek(to: time) }
     }
 
@@ -466,6 +473,9 @@ final class PlayerEngine: ObservableObject {
         return abs(a.width / b.width - 1) < sizeSlack && abs(a.height / b.height - 1) < sizeSlack
     }
 
+    /// Read the active drawing size, which can differ from the requested size until playback stops.
+    @Unannounced private(set) var drawingSize: CGSize? = nil
+
     // MARK: Stats
 
     /// The compositor the player item draws with (a new timeline or preview size can bring a new one).
@@ -475,12 +485,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Called about 60 times a second while playing; publishes at most once a second.
     private func refreshStats() {
-        guard let counter = compositorStats else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        counter.setPlaying(true, now: now)
-        guard now - lastStats >= 1 else { return }
-        lastStats = now
-        var new = counter.take(now: now)
+        guard var new = meter.sample(at: ProcessInfo.processInfo.systemUptime, from: compositorStats) else { return }
         let frameSeconds = Double(frame.flicks) / Double(Time.perSecond)
         if frameSeconds > 0 { new.targetFramesPerSecond = abs(shuttleRate) / frameSeconds }
         if new != stats { stats = new }
@@ -543,11 +548,8 @@ final class PlayerEngine: ObservableObject {
         if !new { stopReverseStepper() }
         if new { startDisplayLink() } else { stopDisplayLink() }
         if isPlaying != new { isPlaying = new }
-        if new {
-            // The first second's numbers start now, not at the last refresh.
-            lastStats = ProcessInfo.processInfo.systemUptime
-        } else {
-            compositorStats?.setPlaying(false)
+        if !new {
+            meter.stop()
             if previewSizeWaits { applyPreviewSize(force: true) }
         }
     }

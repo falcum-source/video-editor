@@ -172,6 +172,7 @@ impl From<RawEffect> for Effect {
     }
 }
 
+
 impl Effect {
     /// A new effect of a kind with every setting at its default.
     pub fn new(kind: &EffectKind) -> Effect {

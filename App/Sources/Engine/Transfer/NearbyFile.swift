@@ -1,0 +1,174 @@
+import Foundation
+import EditorCore
+import CryptoKit
+import Darwin
+
+extension NearbyLink {
+    private func digest(_ data: Data) -> [UInt8] { Array(SHA256.hash(data: data)) }
+
+    private func read(_ file: FileHandle, length: Int) throws -> Data {
+        var data = Data()
+        while data.count < length {
+            try Task.checkCancellation()
+            guard let part = try file.read(upToCount: length - data.count), !part.isEmpty else {
+                throw TransferPlan.Failure.integrity
+            }
+            data.append(part)
+        }
+        return data
+    }
+
+    typealias Update = (TransferFileInfo, Int64) async -> Void
+
+    private func metadata(_ url: URL, index: Int) throws -> TransferFileInfo {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+        guard info.isRegularFile == true, let size = info.fileSize else { throw TransferPlan.Failure.invalid }
+        let name = url.lastPathComponent
+        return TransferFileInfo(i: index, name: name, size: Int64(size), kind: .init(fileName: name),
+                                modified: Int64((info.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000))
+    }
+
+    func upload(_ urls: [URL], progress: Update) async throws {
+        guard supportsBatch || urls.count == 1 else { throw NearbyError.singleOnly }
+        let files = try urls.indices.map { try metadata(urls[$0], index: $0) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let key = digest(try encoder.encode(files))
+        let id = key.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()
+        let offer = TransferOffer(transfer: id, files: files)
+        let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
+        try await send(.offer(offer))
+        guard case .accept(let accept) = try await message(), accept.transfer == id, accept.streams == 1
+        else { throw TransferPlan.Failure.invalid }
+        let starts = try batch.resume(accept.have)
+        var results = [TransferFileDigest]()
+        for (i, plan) in batch.plans.enumerated() {
+            try Task.checkCancellation()
+            let hash = try await sendFile(urls[i], plan: plan, start: starts[i], progress: progress)
+            results.append(.init(i: i, sha256: hash))
+        }
+        try await send(.done(.init(transfer: id, files: results)))
+        guard try await message() == .complete(.init(transfer: id)) else { throw TransferPlan.Failure.invalid }
+    }
+
+    private func sendFile(_ url: URL, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        await progress(plan.file, 0)
+        var hashes = Data()
+        for i in 0..<plan.count {
+            let chunk = try plan.chunk(i)
+            let data = try read(handle, length: chunk.length)
+            let hash = digest(data)
+            hashes.append(contentsOf: hash)
+            if i >= start {
+                try await send(.chunk(chunk))
+                for offset in stride(from: 0, to: data.count, by: TransferWire.maxRecordBody) {
+                    let end = min(data.count, offset + TransferWire.maxRecordBody)
+                    try await sendData(Array(data[offset..<end]))
+                }
+                try await send(.chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash))))
+                guard try await message() == .ack(.init(f: plan.file.i, c: i)) else { throw TransferPlan.Failure.integrity }
+            }
+            await progress(plan.file, chunk.offset + Int64(chunk.length))
+        }
+        guard try metadata(URL(fileURLWithPath: url.path), index: plan.file.i) == plan.file else {
+            throw TransferPlan.Failure.integrity
+        }
+        return TransferEncoding.hex(digest(hashes))
+    }
+
+    func download(accept: (TransferBatch) async throws -> Void, progress: Update) async throws -> [URL] {
+        guard case .offer(let offer) = try await message() else { throw TransferPlan.Failure.invalid }
+        let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
+        try await accept(batch)
+        try Task.checkCancellation()
+        let manager = FileManager.default
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        // A different manifest must never publish an earlier batch's files.
+        let name = "Nearby-" + TransferEncoding.hex(digest(try encoder.encode(offer)))
+        let root = try manager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent(name)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        var outputs = [FileHandle]()
+        defer { for output in outputs { try? output.close() } }
+        var have = [TransferHave]()
+        var remaining = batch.total
+        var starts = [Int]()
+        for plan in batch.plans {
+            try Task.checkCancellation()
+            let temp = root.appendingPathComponent(plan.file.name)
+            let fd = Darwin.open(temp.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK, 0o600)
+            guard fd >= 0 else { throw TransferPlan.Failure.invalid }
+            let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            outputs.append(output)
+            let length = try output.seekToEnd()
+            let start = length == UInt64(plan.file.size) ? plan.count
+                : min(plan.count, Int(length / UInt64(offer.chunkSize)))
+            let bytes = min(Int64(start * offer.chunkSize), plan.file.size)
+            try output.truncate(atOffset: UInt64(bytes))
+            try output.seek(toOffset: 0)
+            starts.append(start)
+            remaining -= bytes
+            have += try plan.prefix(start)
+        }
+        if let available = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           Int64(available) < remaining { throw CocoaError(.fileWriteOutOfSpace) }
+        let id = offer.transfer
+        try await send(.accept(.init(transfer: id, have: have)))
+        var results = [TransferFileDigest]()
+        for (index, plan) in batch.plans.enumerated() {
+            try Task.checkCancellation()
+            let hash = try await receiveFile(outputs[index], plan: plan, start: starts[index], progress: progress)
+            results.append(.init(i: index, sha256: hash))
+        }
+        guard try await message() == .done(.init(transfer: id, files: results)) else {
+            for output in outputs { try output.truncate(atOffset: 0) }
+            throw TransferPlan.Failure.integrity
+        }
+        let contents = try manager.contentsOfDirectory(atPath: root.path)
+        guard Set(contents) == Set(offer.files.map(\.name)) else { throw TransferPlan.Failure.integrity }
+        let documents = try manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let folder = documents.appendingPathComponent("Received-" + UUID().uuidString)
+        try Task.checkCancellation()
+        try manager.moveItem(at: root, to: folder)
+        try await send(.complete(.init(transfer: id)))
+        return offer.files.map { folder.appendingPathComponent($0.name) }
+    }
+
+    private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
+        await progress(plan.file, 0)
+        var hashes = Data()
+        for i in 0..<plan.count {
+            let chunk = try plan.chunk(i)
+            if i < start {
+                hashes.append(contentsOf: digest(try read(output, length: chunk.length)))
+            } else {
+                guard try await message() == .chunk(chunk) else { throw TransferPlan.Failure.invalid }
+                var data = Data()
+                data.reserveCapacity(chunk.length)
+                while data.count < chunk.length {
+                    guard case .data(let part) = try await receive(), !part.isEmpty,
+                          part.count <= chunk.length - data.count else { throw TransferPlan.Failure.invalid }
+                    data.append(contentsOf: part)
+                }
+                let hash = digest(data)
+                guard try await message() == .chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash)))
+                else { throw TransferPlan.Failure.integrity }
+                try output.write(contentsOf: data)
+                hashes.append(contentsOf: hash)
+                try await send(.ack(.init(f: plan.file.i, c: i)))
+            }
+            await progress(plan.file, chunk.offset + Int64(chunk.length))
+        }
+        try output.synchronize()
+        return TransferEncoding.hex(digest(hashes))
+    }
+}
+
+enum NearbyError: Error { case singleOnly }

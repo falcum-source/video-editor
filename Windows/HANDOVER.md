@@ -14,32 +14,31 @@ EditorService` first). `windows-e2e.yml` runs a real-media self-test on Windows 
 The lead's working branch is `claude/focused-hypatia-2pwj6m`; it is merged into main when it builds and its tests pass.
 
 ## Branches still being worked on (each a separate session; merge into the lead branch when finished)
-Already merged into the lead branch: the Program monitor drawing every layer (`ui/program.rs`), the export dialog
-(codecs, 10-bit, ranges, `export_smoke`), the mixer, multicam split view and compound clips, and the captions,
-proxies, stabilise and tracking panels (`ui/analysis_panels.rs`). A branch below may have newer commits.
+On main (Dec 15, evening): the Program monitor drawing every layer on the graphics card (`ui/program.rs`,
+`render/gpu/`), the export drawn on the card with decoded frames shared to it, the export dialog (codecs, 10-bit,
+ranges), the render cache with its timeline bar and menu, the mixer, multicam, compound clips, captions, proxies,
+stabilise, tracking, the curve editor and value graphs, multi-select, Recent projects, the icon and installer
+(`DestinovaStudio-Setup.exe` on every release), detection rules (beats, scenes, silence, sound sync, archives) and
+a clip's look as typed core rules. Releases publish to the Releases page and the updater finds them.
 
-| Branch | Job now |
-|---|---|
-| `claude/win-gpu-render` | the picture renderer on the GPU (wgpu); hook it in at `program::render()` (`// GPU RENDERER GOES HERE`) |
-| `claude/win-gpu-decode` | timeline speed with 500 clips (a 500-clip demo flag) |
-| `claude/win-hw-export` | render cache in `app/src/render_cache/` (plan, store, background renderer) |
-| `claude/win-mixer-nesting-ui` | app icon (`.ico` built in), then an Inno Setup per-user installer in the workflow |
-| `claude/win-analysis-ui` | multi-select: `selection` stays the primary clip, plus `extra_selection: Vec<Id>` on Editor |
-| `claude/win-curves` | keyframe curve editor, then keyframe lines drawn on the clips in the timeline |
-| `claude/win-looks-core` | changing a project's frame rate/size with clips in it; re-linking clips |
-| `claude/win-core-edits` | Swift's new rules in Rust: clipboard, groups, bins, transcripts, graphics |
-| `claude/win-core-analysis` | paused: HDR on Windows |
-| `claude/win-e2e` | real-media self-test on Windows for every new feature, and fixing what it finds |
+| Branch | Job now | State |
+|---|---|---|
+| `claude/win-screens` | keyframe lines on clips in the timeline (Show Clip Keyframes) | in progress |
+| `claude/win-gpu-decode` | preview consumers handle card frames, then `send_to_card` on | in progress |
+| `claude/win-looks-core` | remove duplicate looks rules in ui/color and render/look.rs; ProjectSettingsChange; re-linking; `dynamicRange` in ProjectSettings | in progress (core: not for ChatGPT) |
+| `claude/win-core-edits` | Swift's clipboard, groups, bins, transcripts, graphics rules in Rust | in progress (core: not for ChatGPT) |
+| `claude/win-e2e` | windows-e2e on the newest release; updater check | in progress |
+| `claude/win-core-analysis` | HDR (probe tags, HDR10/HLG export, tone-mapping) | paused |
 
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
-1. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
-2. "Recent projects" on the start screen, with thumbnails, pinning and "Open containing folder".
-3. The GPU picture straight from the decoder (NV12 texture shared with wgpu), as `ui/program.rs` notes.
-4. HDR on Windows; project archives and versions screen.
-5. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
-   the updater's swap, 10-bit HEVC export, and that a hardware encoder doesn't put B-frames back.
+1. Screens for beats/scenes/silence (core and app analysis are in: `analysis/{beats,scenes,silence,sound_sync}.rs`):
+   "Detect beats" adding markers, "Split at scene cuts", "Remove silences", "Sync by sound" for multicam.
+2. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
+3. Duplicate for a multi-selection; Recent projects' first-frame thumbnails.
+4. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
+   the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

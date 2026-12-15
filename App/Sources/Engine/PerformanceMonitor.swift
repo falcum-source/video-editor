@@ -43,6 +43,11 @@ struct PerformanceState: Equatable, Sendable {
     /// A short plain description for the indicator ("Smaller preview: device hot"); nil when nothing is lowered.
     var summary: String? {
         guard isAutomatic, level > 0 else { return backgroundWorkPaused ? "Device hot: background work paused" : nil }
+        return "Preview at \(Int((scale * 100).rounded()))%: \(adjustmentReason)"
+    }
+
+    var adjustmentReason: String {
+        if backgroundWorkPaused { return "device hot" }
         let why: String
         switch reason {
         case .droppedFrames, .slowFrames: why = "keeping playback smooth"
@@ -51,7 +56,7 @@ struct PerformanceState: Equatable, Sendable {
         case .memory: why = "memory low"
         case .recovered, .conditionsEased, .none: why = "keeping playback smooth"
         }
-        return "Preview at \(Int((scale * 100).rounded()))%: \(why)"
+        return why
     }
 }
 
@@ -186,6 +191,7 @@ final class PerformanceMonitor: ObservableObject {
     private func memoryWarning() {
         performanceLog.info("Memory warning: emptying caches")
         // The process-wide caches (they refill as frames are drawn).
+        RenderCachePlan.discardCachedHashes()
         StillCache.shared.clear()
         AnimatedFrameCache.shared.clear()
         TitleRenderer.shared.clear()

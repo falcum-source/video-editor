@@ -42,10 +42,16 @@ final class MarkerTests: XCTestCase {
         let later = clock.value as? String
         XCTAssertNotEqual(start, later)
         addMarker.tap()
-        app.buttons["Previous marker"].tap()
+        let previous = app.buttons["Previous marker"]
+        let next = app.buttons["Next marker"]
+        previous.tap()
         XCTAssertEqual(clock.value as? String, start)
-        app.buttons["Next marker"].tap()
+        XCTAssertFalse(previous.isEnabled)
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
         XCTAssertEqual(clock.value as? String, later)
+        XCTAssertTrue(previous.isEnabled)
+        XCTAssertFalse(next.isEnabled)
         let ruler = XCTAttachment(screenshot: app.screenshot())
         ruler.name = "Two markers and navigation"
         ruler.lifetime = .keepAlways

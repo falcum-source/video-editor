@@ -109,7 +109,15 @@ extension EditorModel {
     @discardableResult
     func createMulticam(_ mediaIDs: [UUID], sync: MulticamSync = .start, name: String? = nil) -> UUID? {
         var made: UUID?
-        let done = edit("Create multicam") { made = try $0.createMulticam(media: mediaIDs, sync: sync, name: name) }
+        let done = edit("Create multicam") { project in
+            let id = try project.createMulticam(media: mediaIDs, sync: sync, name: name)
+            // A silent camera may be selected before the external recorder.
+            if let first = project.nestedSequence(id)?.multicam?.angles.firstIndex(where: { $0.audioTrackID != nil }),
+               first > 0 {
+                try project.setMulticamAudio(id, angle: first, followsVideo: false)
+            }
+            made = id
+        }
         if !done { message = "Couldn't make a multicam sequence of these files." }
         return made
     }
@@ -120,7 +128,11 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func createMulticamSyncedBySound(_ mediaIDs: [UUID], name: String? = nil) async -> UUID? {
+        guard mediaIDs.count > 1, audioAnalysis.begin(.sync) else { return nil }
+        defer { audioAnalysis.end() }
+        let flag = audioAnalysis.flag
         if let offsets = await soundOffsets(mediaIDs) {
+            guard !isGone, !flag.isCancelled else { return nil }
             let made = createMulticam(mediaIDs, sync: .offsets(offsets), name: name)
             if made != nil, audioAnalysis.lastSync.values.contains(where: { $0.confidence < AudioSyncResult.trustworthy }) {
                 message = "Some angles didn't match clearly by sound: check how they line up."
@@ -129,13 +141,20 @@ extension EditorModel {
         }
         var waves: [Waveform] = []
         for id in mediaIDs {
+            guard !isGone, !flag.isCancelled else { return nil }
             guard let item = project.mediaItem(id), let wave = await soundShape(of: item) else {
+                guard !flag.isCancelled else { return nil }
                 message = "A file has no sound to line it up by."
                 return nil
             }
             waves.append(wave)
         }
-        return createMulticam(mediaIDs, sync: .audio(waves), name: name)
+        let shapes = waves
+        let offsets = await Task.detached(priority: .userInitiated) {
+            MulticamSyncMath.starts(audio: shapes)
+        }.value
+        guard !isGone, !flag.isCancelled else { return nil }
+        return createMulticam(mediaIDs, sync: .offsets(offsets), name: name)
     }
 
     /// The multicam clip that switching angles works on: the selected clip if it is multicam and under the
@@ -158,7 +177,9 @@ extension EditorModel {
     @discardableResult
     func switchAngle(_ angle: Int, at time: Time? = nil) -> Bool {
         guard let clip = multicamClipAtPlayhead else { return false }
+        // A live tap in the last half-frame can round to the next clip. Never rewrite the full take there.
         let when = time ?? player.time
+        guard project.settings.frameRate.snap(when) < clip.end else { return false }
         var shown: UUID?
         let done = edit("Switch angle") { shown = try $0.switchAngle(clip.id, to: angle, at: when) }
         if done, let shown { selection = shown }
@@ -177,8 +198,7 @@ extension EditorModel {
     @MainActor
     private func soundOffsets(_ mediaIDs: [UUID]) async -> [Time]? {
         let items = mediaIDs.compactMap { project.mediaItem($0) }
-        guard items.count == mediaIDs.count, items.count > 1, audioAnalysis.begin(.sync) else { return nil }
-        defer { audioAnalysis.end() }
+        guard items.count == mediaIDs.count, items.count > 1 else { return nil }
         let flag = audioAnalysis.flag
         var signals: [AnalysisSignal] = []
         for (i, item) in items.enumerated() {

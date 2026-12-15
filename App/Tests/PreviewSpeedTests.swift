@@ -288,3 +288,44 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertTrue(zip(found, [150, 60, 200]).allSatisfy { abs($0 - $1) <= 45 }, "found \(found)")
     }
 }
+
+extension PreviewSpeedTests {
+    func testMeterReadsCompositorOnlyAtMeasurementBoundaries() {
+        let meter = PlaybackMeter()
+        let counter = RenderStats(now: 0)
+        var lookups = 0
+        func source() -> RenderStats {
+            lookups += 1
+            return counter
+        }
+        let samples = (0...7200).compactMap { tick -> PlaybackStats? in
+            let sample = meter.sample(at: Double(tick) / 120, from: source())
+            if tick % 4 == 0 { counter.drew(.zero, seconds: 0.015) }
+            return sample
+        }
+        XCTAssertEqual(lookups, 61)
+        XCTAssertEqual(samples.count, 60)
+        XCTAssertTrue(samples.allSatisfy { $0.framesPerSecond == 30 })
+    }
+
+    func testMeterStartsAFullWindowAfterAReplacementOrPause() {
+        let meter = PlaybackMeter()
+        let first = RenderStats(now: 0)
+        let second = RenderStats(now: 0)
+        XCTAssertNil(meter.sample(at: 0, from: nil))
+        XCTAssertNil(meter.sample(at: 1, from: first))
+        first.drew(.zero, seconds: 0.1)
+        meter.invalidate()
+        XCTAssertNil(meter.sample(at: 1.5, from: first))
+        XCTAssertEqual(meter.sample(at: 2, from: first)?.framesPerSecond, 1)
+        meter.invalidate()
+        XCTAssertNil(meter.sample(at: 2.5, from: second))
+        second.drew(.zero, seconds: 0.05)
+        XCTAssertNil(meter.sample(at: 3, from: second))
+        XCTAssertEqual(meter.sample(at: 3.5, from: second)?.framesPerSecond, 1)
+        meter.stop()
+        second.drew(.zero, seconds: 0.02)
+        XCTAssertNil(meter.sample(at: 10, from: second))
+        XCTAssertEqual(meter.sample(at: 11, from: second)?.framesPerSecond, 0)
+    }
+}

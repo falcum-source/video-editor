@@ -18,6 +18,7 @@ final class MaskTests: XCTestCase {
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
+        app.buttons["Masks settings"].tap()
         app.buttons["Blend mode"].tap()
         app.descendants(matching: .any)["Screen"].firstMatch.tap()
         app.buttons["Add mask"].tap()
