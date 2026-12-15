@@ -61,6 +61,11 @@ struct AutoCaptionSheet: View {
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private var busy: Bool { submitting || progress.isRunning }
+    private var detecting: Bool { trackID == nil && source == .detect }
+    private var submitTitle: String {
+        if trackID != nil { return "Apply to track" }
+        return detecting ? "Detect & generate captions" : "Generate captions"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,15 +121,8 @@ struct AutoCaptionSheet: View {
     private var transcription: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if detection != nil {
-                    SpeakerProgress(progress: model.transcriptProgress)
-                } else {
-                    ProgressView(value: progress.fraction) {
-                        Text(cancelling ? "Cancelling…" : "Transcribing timeline audio…")
-                    } currentValueLabel: {
-                        Text(progress.fraction.formatted(.percent))
-                    }
-                }
+                CaptionJobProgress(progress: detection == nil ? progress : model.transcriptProgress,
+                                   detecting: detection != nil, cancelling: cancelling)
                 Button(role: .cancel) {
                     if detection != nil {
                         cancelDetection()
@@ -167,18 +165,20 @@ struct AutoCaptionSheet: View {
                     if trackID == nil { sourceOptions }
                 }
                 .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
-                presets
+                if !detecting { presets }
                 Text(guidance)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
+                    .accessibilityIdentifier("captions.guidance")
+                if detecting { presets }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button(action: submit) {
-                Text(trackID == nil ? "Generate captions" : "Apply to track")
+                Text(submitTitle)
                     .font(.subheadline.bold())
                     .foregroundStyle(slate)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -273,12 +273,12 @@ struct AutoCaptionSheet: View {
         if trackID != nil {
             return "Update the style and position of all titles on this track. Words, timing and speaker colours stay the same."
         }
+        if source == .detect {
+            return "Experimental · Speech stays on this device. Similar voices may be grouped together. Unclear words stay unlabelled. Review speakers in Transcript. Existing labels and manual clears are kept."
+        }
         let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
         if source == .transcript {
             return "Assign speakers in Layout → Transcript. Only transcribed words are included. Each speaker gets a colour." + availability
-        }
-        if source == .detect {
-            return "Groups similar voices on device. Uncertain words stay unlabelled. Review estimates in Transcript."
         }
         let privacy = "Apple may process audio on its servers if on-device recognition is unavailable."
         if source == .audio, case .tracks = listen {
@@ -375,11 +375,10 @@ struct AutoCaptionSheet: View {
     }
 
     private func cancelDetection() {
-        guard let detection else { return }
+        guard let detection, !cancelling else { return }
+        cancelling = true
         detection.cancel()
         model.cancelTranscription()
-        self.detection = nil
-        submitting = false
     }
 
     private func submit() {
@@ -431,11 +430,20 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             detection = Task { @MainActor in
-                let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: language))
+                // Keep the controls locked until the engine has stopped, even if it finishes after Cancel.
+                defer {
+                    detection = nil
+                    submitting = false
+                    cancelling = false
+                }
                 guard !Task.isCancelled else { return }
-                detection = nil
-                if detected && model.isOpen { addTranscript(style) }
-                else { finish(false) }
+                let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: language))
+                guard !Task.isCancelled, !cancelling else { return }
+                guard detected, model.isOpen else {
+                    finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
+                    return
+                }
+                addTranscript(style)
             }
         }
     }
@@ -450,7 +458,7 @@ struct AutoCaptionSheet: View {
         finish(model.captionsFromTranscript(style: style.withSpeakerColors(count: 64)))
     }
 
-    private func finish(_ changed: Bool) {
+    private func finish(_ changed: Bool, fallback: String = "Couldn’t create captions. Check the timeline and try again.") {
         submitting = false
         if changed {
             dismiss()
@@ -458,19 +466,27 @@ struct AutoCaptionSheet: View {
             // The editor's alert cannot present while this panel is open.
             let message = model.message
             model.message = nil
-            if !cancelling { error = message ?? "Couldn’t create captions. Check the timeline and try again." }
+            if !cancelling { error = message ?? fallback }
         }
     }
 }
 
-private struct SpeakerProgress: View {
+private struct CaptionJobProgress: View {
     @ObservedObject var progress: CaptionProgress
+    let detecting: Bool
+    let cancelling: Bool
 
     var body: some View {
-        ProgressView(value: progress.fraction) {
-            Text("Detecting speakers…")
-        } currentValueLabel: {
-            Text(progress.fraction.formatted(.percent))
+        let label = detecting ? "Detecting speakers…" : "Transcribing timeline audio…"
+        let status = cancelling ? "Cancelling…" : label
+        if progress.isRunning {
+            ProgressView(value: progress.fraction) {
+                Text(status)
+            } currentValueLabel: {
+                Text(progress.fraction.formatted(.percent))
+            }
+        } else {
+            ProgressView(status)
         }
     }
 }
