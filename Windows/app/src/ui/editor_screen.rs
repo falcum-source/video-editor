@@ -247,7 +247,7 @@ impl EditorScreen {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
-        for mode in std::mem::take(&mut self.source.asks) { self.source_edit(mode); }
+        for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
@@ -596,7 +596,7 @@ impl EditorScreen {
             MarkIn => self.source.mark_in(&mut self.editor),
             MarkOut => self.source.mark_out(&mut self.editor),
             ClearInOut => self.source.clear_marks(&mut self.editor),
-            PlayPause => self.source.toggle_play(&p),
+            PlayPause => self.source.toggle_play(&mut self.editor),
             FrameBack => self.source.step(&p, -1),
             FrameForward => self.source.step(&p, 1),
             GoToStart => self.source.go_to_end(&p, false),
@@ -608,12 +608,13 @@ impl EditorScreen {
 
     /// Insert or Overwrite from the Source monitor onto the patched tracks; the playhead goes to the end of what was
     /// placed, as in Premiere.
-    fn source_edit(&mut self, mode: editor_core::SourceEditMode) {
+    fn source_edit(&mut self, mode: editor_core::SourceEditMode, fit_to_fill: bool) {
         let Some(media) = self.source.media() else { return };
         let targets = self.timeline.targets.clone();
         let playhead = self.editor.playhead();
         let mut placed = None;
-        self.editor.edit(mode.title(), |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets)
+        let name = if fit_to_fill { "Fit to fill" } else { mode.title() };
+        self.editor.edit(name, |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets, fit_to_fill)
             .map(|c| placed = c.first().map(|c| (c.id, c.end()))));
         if let Some((id, end)) = placed {
             super::multi_select::select_only(&mut self.editor, id);
@@ -779,7 +780,12 @@ impl EditorScreen {
                 e.show_message(said);
             }
             DeleteRenderFiles => { let said = self.render_cache.delete_all(); e.show_message(said); }
-            PlayPause => { self.shuttle = 0.0; e.toggle_play(); }
+            PlayPause => {
+                // One sound at a time: the Source monitor stops when the Program plays.
+                if self.source.is_playing() { let p = e.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                e.toggle_play();
+            }
             ShuttleBack | ShuttleForward | Stop => self.shuttle_key(a, ctx),
             FrameBack => e.step_frames(-1),
             FrameForward => e.step_frames(1),
@@ -830,8 +836,8 @@ impl EditorScreen {
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
             }
-            InsertSource => self.source_edit(editor_core::SourceEditMode::Insert),
-            OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite),
+            InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
+            OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
             Lift | Extract => {
                 let tracks = self.timeline.targets.targeted(self.editor.project());
                 if a == Lift {
