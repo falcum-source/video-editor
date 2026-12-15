@@ -1,0 +1,70 @@
+import UIKit
+import XCTest
+
+final class PreviewQualityTests: XCTestCase {
+    @MainActor
+    func testQualityPersistsAndStatsFollowTheViewer() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let preview = app.buttons["Preview quality"].firstMatch
+        guard preview.waitForExistence(timeout: 30) else {
+            return XCTFail("No preview quality menu")
+        }
+        let original = preview.value as? String ?? "Automatic"
+        let choice = original == "Half" ? "Quarter" : "Half"
+        preview.tap()
+        let option = app.buttons[choice].firstMatch
+        guard option.waitForExistence(timeout: 4) else {
+            return XCTFail("No quality choices")
+        }
+        let menu = XCTAttachment(screenshot: app.screenshot())
+        menu.name = "Preview quality choices"
+        menu.lifetime = .keepAlways
+        add(menu)
+        option.tap()
+        let changed = NSPredicate(format: "value == %@", choice)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: preview)],
+                                     timeout: 4), .completed)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(preview.waitForExistence(timeout: 30))
+        XCTAssertEqual(preview.value as? String, choice)
+        preview.tap()
+        let stats = app.buttons["Show playback stats"].firstMatch
+        XCTAssertTrue(stats.waitForExistence(timeout: 4))
+        stats.tap()
+        let play = app.buttons["editor.play"]
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: play)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 30), .completed)
+        play.tap()
+        let overlay = app.staticTexts["preview.stats"].firstMatch
+        let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'fps'"),
+                                                 object: overlay)
+        XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 8), .completed)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Playback stats"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = NSPredicate { object, _ in
+            guard let window = object as? XCUIElement else { return false }
+            return window.frame.width > window.frame.height
+        }
+        let rotated = XCTNSPredicateExpectation(predicate: landscape, object: app.windows.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 5), .completed)
+        XCTAssertTrue(overlay.exists)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.buttons["Layout"].tap()
+        }
+        XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        preview.tap()
+        let restore = app.buttons[original].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 4))
+        restore.tap()
+    }
+}
