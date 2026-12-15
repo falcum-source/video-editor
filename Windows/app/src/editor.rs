@@ -441,567 +441,103 @@ impl Editor {
 
 // MARK: Effects, keyframes and titles
 
-/// Effects, keyframes and titles as the iPad app keeps them (Effects.swift, Keyframes.swift, Looks.swift and
-/// TitleAnimation.swift in Core/Sources/EditorCore). The core keeps these parts of a clip as the JSON it read, so the
-/// rules here read and write that JSON in exactly the shape Swift writes: the same keys, the same names. Each one
+/// Effects, keyframes and titles for the screens, under the names they call. The rules are the core's
+/// (editor_core: effects.rs, keyframes.rs, masks.rs, color.rs, title.rs), which follow the Swift ones exactly; what is
+/// here only adapts them to the screens: the effects the effects panel offers, a title edited as JSON. Each one
 /// changes the project in place, for `Editor::edit` or `Editor::drag_update`, so it is one undo step.
 pub mod looks {
-    use editor_core::{Clip, Easing, EditError, Id, MediaItem, MediaKind, PlaceMode, Project, Time, TrackKind};
-    use serde::{Deserialize, Serialize};
+    use editor_core::{Clip, Easing, EditError, Id, PlaceMode, Project, Time, TitleContent, TrackKind};
     use serde_json::{json, Value};
-    use std::collections::BTreeMap;
+
+    pub use editor_core::effects::{Effect, EffectKind};
+    pub use editor_core::keyframes::{keyframe_value, ClipProperty, Keyframe, Neighbours};
 
     type EditResult<T> = Result<T, EditError>;
 
-    // MARK: Effect kinds
-
-    /// One setting of an effect (EffectParameter).
-    #[derive(Debug, PartialEq)]
-    pub struct EffectParam {
-        pub key: &'static str,
-        pub title: &'static str,
-        pub min: f64,
-        pub max: f64,
-        pub default: f64,
-        /// "px" (pixels at a 1080-high frame), "°", or "" for a plain number.
-        pub unit: &'static str,
-    }
-
-    impl EffectParam {
-        pub fn clamp(&self, v: f64) -> f64 { v.max(self.min).min(self.max) }
-    }
-
-    /// A kind of effect (EffectKind): its name in the project file, its name to show, its settings.
-    #[derive(Debug, PartialEq)]
-    pub struct EffectKind {
-        pub raw: &'static str,
-        pub title: &'static str,
-        pub params: &'static [EffectParam],
-    }
-
-    impl EffectKind {
-        pub fn param(&self, key: &str) -> Option<&'static EffectParam> { self.params.iter().find(|p| p.key == key) }
-    }
-
-    const fn p(key: &'static str, title: &'static str, min: f64, max: f64, default: f64, unit: &'static str) -> EffectParam {
-        EffectParam { key, title, min, max, default, unit }
-    }
-
-    /// Every effect, in Swift's order (`EffectKind.allCases`).
-    pub static EFFECT_KINDS: [EffectKind; 9] = [
-        // Quality: 1 the clip's own movement only, 2 also movement in the picture at 1/4 size, 3 at 1/2 size.
-        EffectKind { raw: "motionBlur", title: "Motion blur", params: &[
-            p("shutterAngle", "Shutter angle", 0.0, 720.0, 180.0, "°"), p("quality", "Quality", 1.0, 3.0, 2.0, "")] },
-        EffectKind { raw: "gaussianBlur", title: "Blur", params: &[p("radius", "Radius", 0.0, 100.0, 10.0, "px")] },
-        EffectKind { raw: "directionalBlur", title: "Directional blur", params: &[
-            p("radius", "Radius", 0.0, 200.0, 20.0, "px"), p("angle", "Angle", 0.0, 360.0, 0.0, "°")] },
-        EffectKind { raw: "sharpen", title: "Sharpen", params: &[p("amount", "Amount", 0.0, 2.0, 0.4, "")] },
-        EffectKind { raw: "vignette", title: "Vignette", params: &[
-            p("intensity", "Intensity", 0.0, 2.0, 0.8, ""), p("radius", "Radius", 0.0, 2.0, 1.0, "")] },
-        EffectKind { raw: "glow", title: "Glow", params: &[
-            p("intensity", "Intensity", 0.0, 2.0, 0.6, ""), p("radius", "Radius", 0.0, 100.0, 20.0, "px")] },
-        // Hue 120 is green, 240 blue.
-        EffectKind { raw: "chromaKey", title: "Chroma key", params: &[
-            p("hue", "Key colour", 0.0, 360.0, 120.0, "°"), p("tolerance", "Tolerance", 0.0, 1.0, 0.25, ""),
-            p("softness", "Softness", 0.0, 1.0, 0.1, ""), p("spill", "Spill", 0.0, 1.0, 0.5, "")] },
-        EffectKind { raw: "filmGrain", title: "Film grain", params: &[
-            p("amount", "Amount", 0.0, 1.0, 0.3, ""), p("size", "Size", 0.5, 4.0, 1.0, "")] },
-        EffectKind { raw: "pixelate", title: "Pixelate", params: &[p("size", "Size", 1.0, 200.0, 20.0, "px")] },
-    ];
-
-    pub fn effect_kind(raw: &str) -> Option<&'static EffectKind> { EFFECT_KINDS.iter().find(|k| k.raw == raw) }
+    /// The effects the effects panel offers, in its order (the first nine kinds; `editor_core::effects::EFFECTS`
+    /// has them all).
+    pub static EFFECT_KINDS: [EffectKind; 9] = {
+        let k = editor_core::effects::EFFECTS;
+        [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]]
+    };
 
     // MARK: Keyframes and animated values
 
-    /// A value at a moment of a clip, in the clip's SOURCE time (`Clip::source_time`), so cuts, trims and speed
-    /// changes never move it off its picture.
-    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Keyframe {
-        pub time: Time,
-        pub value: f64,
-        /// How the value goes from here to the next keyframe.
-        pub easing: Easing,
-    }
-
-    /// A number that may change over a clip; with no keyframes it is `value`.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Animatable {
-        pub value: f64,
-        #[serde(default)]
-        pub keyframes: Vec<Keyframe>,
-    }
-
-    impl Animatable {
-        pub fn constant(value: f64) -> Animatable { Animatable { value, keyframes: vec![] } }
-        pub fn is_animated(&self) -> bool { !self.keyframes.is_empty() }
-        pub fn value_at(&self, source: Time) -> f64 { keyframe_value(&self.keyframes, source, self.value) }
-    }
-
-    /// The share of the way from one keyframe's value to the next at a share `x` of the time between them
-    /// (`Easing.progress`).
-    pub fn progress(easing: Easing, x: f64) -> f64 {
-        if x <= 0.0 { return 0.0; }
-        if x >= 1.0 { return 1.0; }
-        match easing {
-            Easing::Linear => x,
-            Easing::Hold => 0.0,
-            Easing::EaseInOut => x * x * (3.0 - 2.0 * x),
-            _ => match easing.normalized().control_points() {
-                Some(c) => UnitBezier::new(c.x1, c.y1, c.x2, c.y2).y_at_x(x),
-                None => x,
-            },
-        }
-    }
-
-    /// A cubic Bézier from (0, 0) to (1, 1), solved for y at an x as WebKit does for CSS (`UnitBezier` in Swift).
-    struct UnitBezier { ax: f64, bx: f64, cx: f64, ay: f64, by: f64, cy: f64 }
-
-    impl UnitBezier {
-        fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> UnitBezier {
-            let cx = 3.0 * x1;
-            let bx = 3.0 * (x2 - x1) - cx;
-            let cy = 3.0 * y1;
-            let by = 3.0 * (y2 - y1) - cy;
-            UnitBezier { ax: 1.0 - cx - bx, bx, cx, ay: 1.0 - cy - by, by, cy }
-        }
-        fn x(&self, t: f64) -> f64 { ((self.ax * t + self.bx) * t + self.cx) * t }
-        fn y(&self, t: f64) -> f64 { ((self.ay * t + self.by) * t + self.cy) * t }
-        fn dx(&self, t: f64) -> f64 { (3.0 * self.ax * t + 2.0 * self.bx) * t + self.cx }
-        fn t_at_x(&self, x: f64) -> f64 {
-            let epsilon = 1e-12;
-            let mut t = x;
-            for _ in 0..8 {
-                let error = self.x(t) - x;
-                if error.abs() < epsilon { return t; }
-                let slope = self.dx(t);
-                if slope.abs() < 1e-9 { break; }
-                t -= error / slope;
-            }
-            let (mut low, mut high) = (0.0, 1.0);
-            t = t.max(low).min(high);
-            for _ in 0..64 {
-                let value = self.x(t);
-                if (value - x).abs() < epsilon { return t; }
-                if value < x { low = t } else { high = t }
-                t = (low + high) / 2.0;
-            }
-            t
-        }
-        fn y_at_x(&self, x: f64) -> f64 { self.y(self.t_at_x(x)) }
-    }
-
-    /// The value at a source time: before the first keyframe its value, after the last its value, in between by
-    /// the earlier one's easing; `fallback` when there are none.
-    pub fn keyframe_value(keys: &[Keyframe], time: Time, fallback: f64) -> f64 {
-        let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return fallback };
-        if time <= first.time { return first.value; }
-        if time >= last.time { return last.value; }
-        let i = keys.partition_point(|k| k.time <= time) - 1;
-        let (a, b) = (keys[i], keys[i + 1]);
-        let span = (b.time - a.time).0 as f64;
-        let f = if span > 0.0 { (time - a.time).0 as f64 / span } else { 1.0 };
-        if a.easing == Easing::Hold { return a.value; }
-        a.value + (b.value - a.value) * progress(a.easing, f)
-    }
-
-    /// The fastest the clip plays its media, for how close two keyframes may be (`Clip.keyframeSpeed`).
-    fn keyframe_speed(clip: &Clip) -> f64 { if clip.speed_ramp.is_none() { clip.speed } else { clip.speed_bounds().1 } }
+    /// The share of the way from one keyframe's value to the next at a share `x` of the time between them.
+    pub fn progress(easing: Easing, x: f64) -> f64 { easing.progress(x) }
 
     /// Keyframes closer than this in source time count as the same one: half a timeline frame.
-    pub fn tolerance(project: &Project, clip: &Clip) -> Time {
-        Time(project.frame().scaled(keyframe_speed(clip) / 2.0).0.max(1))
-    }
-
-    /// The clip's source time for a timeline time put on the frame grid; refused outside the clip.
-    fn keyframe_time(project: &Project, clip: &Clip, time: Time) -> EditResult<Time> {
-        let t = project.settings.frame_rate.snap(time);
-        if t < clip.start || t > clip.end() { return Err(EditError::OutOfRange); }
-        Ok(clip.source_time(t))
-    }
-
-    fn near(a: Time, b: Time, tolerance: Time) -> bool { (a - b).0.abs() < tolerance.0 }
-
-    /// Sets the keyframe at a time: one closer than `tolerance` changes in place, else a new one is added. `easing`
-    /// None keeps the old one's (linear for a new one).
-    fn set_key(keys: &mut Vec<Keyframe>, time: Time, value: f64, easing: Option<Easing>, tolerance: Time) {
-        let easing = easing.map(|e| e.normalized());
-        if let Some(k) = keys.iter_mut().find(|k| near(k.time, time, tolerance)) {
-            k.value = value;
-            if let Some(e) = easing { k.easing = e; }
-        } else {
-            keys.push(Keyframe { time, value, easing: easing.unwrap_or(Easing::Linear) });
-            keys.sort_by_key(|k| k.time);
-        }
-    }
-
-    fn set_key_easing(keys: &mut [Keyframe], easing: Easing, time: Time, tolerance: Time) -> bool {
-        match keys.iter_mut().find(|k| near(k.time, time, tolerance)) {
-            Some(k) => { k.easing = easing.normalized(); true }
-            None => false,
-        }
-    }
-
-    fn remove_key(keys: &mut Vec<Keyframe>, time: Time, tolerance: Time) { keys.retain(|k| !near(k.time, time, tolerance)); }
+    pub fn tolerance(project: &Project, clip: &Clip) -> Time { project.tolerance_for(clip) }
 
     /// Whether a list of keyframes has one at a timeline time of a clip (within half a frame): a filled diamond.
-    pub fn has_keyframe(project: &Project, keys: &[Keyframe], clip: &Clip, time: Time) -> bool {
-        let t = clip.source_time(project.settings.frame_rate.snap(time));
-        let tolerance = tolerance(project, clip);
-        keys.iter().any(|k| near(k.time, t, tolerance))
-    }
+    pub fn has_keyframe(project: &Project, keys: &[Keyframe], clip: &Clip, time: Time) -> bool { project.has_keyframe(keys, clip, time) }
 
     /// Where a keyframe is on the timeline; None when a trim left it outside the clip (it still shapes the values).
-    pub fn key_position(key: &Keyframe, clip: &Clip) -> Option<Time> {
-        if clip.speed <= 0.0 || key.time < clip.source_start || key.time > clip.source_range().end() { return None; }
-        Some(clip.start + (key.time - clip.source_start).scaled(1.0 / clip.speed))
-    }
+    pub fn key_position(key: &Keyframe, clip: &Clip) -> Option<Time> { clip.key_position(key) }
 
     /// The keyframes either side of the playhead (on frames, inside the clip) and the one at it.
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub struct Neighbours {
-        pub previous: Option<Time>,
-        pub current: Option<Keyframe>,
-        pub next: Option<Time>,
-    }
-
-    pub fn neighbours(project: &Project, clip: &Clip, keys: &[Keyframe], time: Time) -> Neighbours {
-        let rate = project.settings.frame_rate;
-        let source = clip.source_time(time);
-        let low = keys.partition_point(|k| k.time < source) as isize;
-        let current = [low - 1, low].into_iter()
-            .filter(|&i| i >= 0 && (i as usize) < keys.len())
-            .find(|&i| has_keyframe(project, &keys[i as usize..=i as usize], clip, time))
-            .map(|i| keys[i as usize]);
-        let adjacent = |from: isize, step: isize| -> Option<Time> {
-            let mut i = from;
-            while i >= 0 && (i as usize) < keys.len() {
-                if let Some(at) = key_position(&keys[i as usize], clip) {
-                    let frame = rate.snap(at);
-                    if frame != time { return Some(frame); }
-                }
-                i += step;
-            }
-            None
-        };
-        Neighbours { previous: adjacent(low - 1, -1), current, next: adjacent(low, 1) }
-    }
+    pub fn neighbours(project: &Project, clip: &Clip, keys: &[Keyframe], time: Time) -> Neighbours { project.neighbours(clip, keys, time) }
 
     // MARK: A clip's own animated settings
 
-    /// The clip settings that can be animated (ClipProperty).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub enum ClipProperty { Opacity, Volume, Scale, X, Y, Rotation }
-
-    impl ClipProperty {
-        pub const ALL: [ClipProperty; 6] =
-            [ClipProperty::Opacity, ClipProperty::Volume, ClipProperty::Scale, ClipProperty::X, ClipProperty::Y, ClipProperty::Rotation];
-        /// Its key in the clip's `keyframes`.
-        pub fn key(self) -> &'static str {
-            match self {
-                ClipProperty::Opacity => "opacity", ClipProperty::Volume => "volume", ClipProperty::Scale => "scale",
-                ClipProperty::X => "x", ClipProperty::Y => "y", ClipProperty::Rotation => "rotation",
-            }
-        }
-        /// The values a keyframe can hold.
-        pub fn range(self) -> (f64, f64) {
-            match self {
-                ClipProperty::Opacity => (0.0, 1.0),
-                ClipProperty::Volume => (0.0, 4.0),
-                ClipProperty::Scale => (0.01, 100.0),
-                ClipProperty::X | ClipProperty::Y => (-100.0, 100.0),
-                ClipProperty::Rotation => (-36_000.0, 36_000.0),
-            }
-        }
-        fn clamp(self, v: f64) -> f64 { let (a, b) = self.range(); v.max(a).min(b) }
-        /// Volume is the only one a sound clip has.
-        pub fn is_picture(self) -> bool { self != ClipProperty::Volume }
-    }
-
     /// A clip setting's keyframes (none: not animated).
-    pub fn clip_keys(clip: &Clip, property: ClipProperty) -> Vec<Keyframe> {
-        clip.keyframes.get(property.key()).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
-    }
-
-    fn put_clip_keys(clip: &mut Clip, property: ClipProperty, keys: &[Keyframe]) {
-        if !clip.keyframes.is_object() {
-            clip.keyframes = json!({"opacity": [], "volume": [], "scale": [], "x": [], "y": [], "rotation": []});
-        }
-        clip.keyframes[property.key()] = serde_json::to_value(keys).unwrap_or(json!([]));
-    }
+    pub fn clip_keys(clip: &Clip, property: ClipProperty) -> Vec<Keyframe> { clip.keys_of(property) }
 
     /// The setting without animation.
-    pub fn static_value(clip: &Clip, property: ClipProperty) -> f64 {
-        match property {
-            ClipProperty::Opacity => clip.opacity,
-            ClipProperty::Volume => clip.volume,
-            ClipProperty::Scale => clip.transform.scale,
-            ClipProperty::X => clip.transform.x,
-            ClipProperty::Y => clip.transform.y,
-            ClipProperty::Rotation => clip.transform.rotation,
-        }
-    }
+    pub fn static_value(clip: &Clip, property: ClipProperty) -> f64 { clip.static_value(property) }
 
     /// A setting at a TIMELINE time, animation applied, kept inside its range.
-    pub fn clip_value(clip: &Clip, property: ClipProperty, time: Time) -> f64 {
-        let keys = clip_keys(clip, property);
-        let v = keyframe_value(&keys, clip.source_time(time), static_value(clip, property));
-        if keys.is_empty() { v } else { property.clamp(v) }
-    }
+    pub fn clip_value(clip: &Clip, property: ClipProperty, time: Time) -> f64 { clip.value_of(property, time) }
 
-    fn unlocked(project: &Project, clip_id: Id) -> EditResult<(usize, usize)> {
-        let (t, c) = project.locate(clip_id).ok_or(EditError::NoSuchClip)?;
-        if project.tracks[t].locked { return Err(EditError::TrackLocked); }
-        Ok((t, c))
-    }
-
-    /// Sets (adds or replaces) a keyframe of a clip setting at a timeline time, its value kept in range.
     pub fn set_keyframe(project: &mut Project, property: ClipProperty, clip_id: Id, time: Time, value: f64, easing: Easing) -> EditResult<()> {
-        let (t, c) = unlocked(project, clip_id)?;
-        if property.is_picture() && project.tracks[t].kind != TrackKind::Video { return Err(EditError::WrongTrackKind); }
-        if !value.is_finite() { return Err(EditError::OutOfRange); }
-        let clip = project.tracks[t].clips[c].clone();
-        let at = keyframe_time(project, &clip, time)?;
-        let mut keys = clip_keys(&clip, property);
-        set_key(&mut keys, at, property.clamp(value), Some(easing), tolerance(project, &clip));
-        put_clip_keys(&mut project.tracks[t].clips[c], property, &keys);
-        Ok(())
+        project.set_keyframe(property, clip_id, time, value, easing)
     }
-
-    /// Changes how a setting goes on from its keyframe at a timeline time, keeping its value; nothing when none.
     pub fn set_keyframe_easing(project: &mut Project, property: ClipProperty, clip_id: Id, time: Time, easing: Easing) -> EditResult<()> {
-        let (t, c) = unlocked(project, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let at = clip.source_time(project.settings.frame_rate.snap(time));
-        let mut keys = clip_keys(&clip, property);
-        if set_key_easing(&mut keys, easing, at, tolerance(project, &clip)) {
-            put_clip_keys(&mut project.tracks[t].clips[c], property, &keys);
-        }
-        Ok(())
+        project.set_keyframe_easing(property, clip_id, time, easing)
     }
-
-    /// Removes a setting's keyframe at a timeline time, if there is one.
     pub fn remove_keyframe(project: &mut Project, property: ClipProperty, clip_id: Id, time: Time) -> EditResult<()> {
-        let (t, c) = unlocked(project, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let at = clip.source_time(project.settings.frame_rate.snap(time));
-        let mut keys = clip_keys(&clip, property);
-        remove_key(&mut keys, at, tolerance(project, &clip));
-        put_clip_keys(&mut project.tracks[t].clips[c], property, &keys);
-        Ok(())
+        project.remove_keyframe(property, clip_id, time)
     }
-
-    /// Stops animating a setting: it goes back to its plain value.
     pub fn clear_keyframes(project: &mut Project, property: ClipProperty, clip_id: Id) -> EditResult<()> {
-        let (t, c) = unlocked(project, clip_id)?;
-        put_clip_keys(&mut project.tracks[t].clips[c], property, &[]);
-        Ok(())
+        project.clear_keyframes(property, clip_id)
     }
-
-    /// A slider or typed value of a clip setting at the playhead (ClipValues.apply): without keyframes it sets the
-    /// value; with keyframes it sets the keyframe at the playhead, keeping that keyframe's easing.
+    /// A slider or typed value at the playhead: the plain value, or the keyframe there when it is animated.
     pub fn set_clip_value(project: &mut Project, property: ClipProperty, clip_id: Id, value: f64, time: Time) -> EditResult<()> {
-        if !value.is_finite() { return Err(EditError::OutOfRange); }
-        let (t, c) = unlocked(project, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let v = property.clamp(value);
-        let keys = clip_keys(&clip, property);
-        if keys.is_empty() {
-            return project.adjust(clip_id, |c| match property {
-                ClipProperty::Scale => c.transform.scale = v,
-                ClipProperty::Rotation => c.transform.rotation = v,
-                ClipProperty::X => c.transform.x = v,
-                ClipProperty::Y => c.transform.y = v,
-                ClipProperty::Opacity => c.opacity = v,
-                ClipProperty::Volume => c.volume = v,
-            });
-        }
-        let frame = project.settings.frame_rate.snap(time);
-        let easing = neighbours(project, &clip, &keys, frame).current.map_or(Easing::Linear, |k| k.easing);
-        set_keyframe(project, property, clip_id, frame, v, easing)
+        project.set_clip_value(property, clip_id, value, time)
     }
 
     // MARK: Effects
 
-    /// An effect on a clip's picture (Effect). A clip's effects are applied in order, before its transform.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Effect {
-        pub id: Id,
-        pub kind: String,
-        #[serde(default = "on")]
-        pub enabled: bool,
-        /// Every setting of its kind, nothing else.
-        #[serde(default)]
-        pub parameters: BTreeMap<String, Animatable>,
-    }
-
-    fn on() -> bool { true }
-
-    impl Effect {
-        /// Every setting at its default.
-        pub fn new(kind: &EffectKind) -> Effect {
-            Effect { id: Id::new(), kind: kind.raw.into(), enabled: true,
-                parameters: kind.params.iter().map(|p| (p.key.to_string(), Animatable::constant(p.default))).collect() }
-        }
-        /// None for a kind from a newer iPad app.
-        pub fn info(&self) -> Option<&'static EffectKind> { effect_kind(&self.kind) }
-        /// As Swift reads it: a setting added later opens at its default, one no longer used is dropped.
-        fn normalized(mut self) -> Effect {
-            if let Some(kind) = self.info() {
-                let mut old = std::mem::take(&mut self.parameters);
-                self.parameters = kind.params.iter()
-                    .map(|p| (p.key.to_string(), old.remove(p.key).unwrap_or(Animatable::constant(p.default))))
-                    .collect();
-            }
-            self
-        }
-        /// A setting at a SOURCE time, inside its range; its default when missing.
-        pub fn value(&self, key: &str, source: Time) -> f64 {
-            let Some(p) = self.info().and_then(|k| k.param(key)) else { return 0.0 };
-            match self.parameters.get(key).map(|a| a.value_at(source)) {
-                Some(v) if v.is_finite() => p.clamp(v),
-                _ => p.default,
-            }
-        }
-        pub fn keys(&self, key: &str) -> &[Keyframe] { self.parameters.get(key).map_or(&[], |a| &a.keyframes) }
-    }
-
     /// The clip's effects in order; None for one this app can't read (it is kept as it is).
-    pub fn effects(clip: &Clip) -> Vec<Option<Effect>> {
-        clip.effects.iter().map(|v| serde_json::from_value::<Effect>(v.clone()).ok()).collect()
-    }
-
-    /// Where an effect is: track, clip, index in the clip's effects, and the effect as read. Locked tracks refused.
-    fn effect_at(project: &Project, effect_id: Id, clip_id: Id) -> EditResult<(usize, usize, usize, Effect)> {
-        let (t, c) = unlocked(project, clip_id)?;
-        project.tracks[t].clips[c].effects.iter().enumerate()
-            .find_map(|(i, v)| serde_json::from_value::<Effect>(v.clone()).ok().filter(|e| e.id == effect_id).map(|e| (t, c, i, e)))
-            .ok_or(EditError::OutOfRange)
-    }
-
-    fn put_effect(project: &mut Project, (t, c, i): (usize, usize, usize), effect: Effect) {
-        project.tracks[t].clips[c].effects[i] = serde_json::to_value(effect.normalized()).expect("an effect always encodes");
-    }
+    pub fn effects(clip: &Clip) -> Vec<Option<Effect>> { clip.effect_list() }
 
     /// Adds an effect at its defaults after the clip's other effects; only on clips that show a picture.
     pub fn add_effect(project: &mut Project, kind: &EffectKind, clip_id: Id) -> EditResult<Id> {
-        let (t, c) = unlocked(project, clip_id)?;
-        if project.tracks[t].kind != TrackKind::Video { return Err(EditError::WrongTrackKind); }
-        let effect = Effect::new(kind);
-        let id = effect.id;
-        project.tracks[t].clips[c].effects.push(serde_json::to_value(effect).expect("an effect always encodes"));
-        Ok(id)
+        project.add_effect(kind.raw, clip_id).map(|e| e.id)
     }
-
-    pub fn remove_effect(project: &mut Project, effect_id: Id, clip_id: Id) -> EditResult<()> {
-        let (t, c, i, _) = effect_at(project, effect_id, clip_id)?;
-        project.tracks[t].clips[c].effects.remove(i);
-        Ok(())
-    }
-
+    pub fn remove_effect(project: &mut Project, effect_id: Id, clip_id: Id) -> EditResult<()> { project.remove_effect(effect_id, clip_id) }
     /// Puts an effect at another place in the clip's order (kept inside the list).
     pub fn move_effect(project: &mut Project, effect_id: Id, clip_id: Id, to: usize) -> EditResult<()> {
-        let (t, c, i, _) = effect_at(project, effect_id, clip_id)?;
-        let list = &mut project.tracks[t].clips[c].effects;
-        let effect = list.remove(i);
-        let to = to.min(list.len());
-        list.insert(to, effect);
-        Ok(())
+        project.move_effect(effect_id, clip_id, to.min(i64::MAX as usize) as i64)
     }
-
     pub fn set_effect_enabled(project: &mut Project, effect_id: Id, clip_id: Id, enabled: bool) -> EditResult<()> {
-        let (t, c, i, mut effect) = effect_at(project, effect_id, clip_id)?;
-        effect.enabled = enabled;
-        put_effect(project, (t, c, i), effect);
-        Ok(())
+        project.set_effect_enabled(effect_id, clip_id, enabled)
     }
-
-    /// Without keyframes: sets the value (`time` isn't needed). With keyframes: sets (adds or replaces) the
-    /// keyframe at `time` (timeline time), which must then be given and inside the clip. Kept inside the range.
     pub fn set_effect_parameter(project: &mut Project, key: &str, effect_id: Id, clip_id: Id, value: f64, time: Option<Time>) -> EditResult<()> {
-        let (t, c, i, mut effect) = effect_at(project, effect_id, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let param = effect.info().and_then(|k| k.param(key)).filter(|_| value.is_finite()).ok_or(EditError::OutOfRange)?;
-        let v = param.clamp(value);
-        let mut a = effect.parameters.get(key).cloned().unwrap_or(Animatable::constant(param.default));
-        if a.keyframes.is_empty() {
-            a.value = v;
-        } else {
-            let time = time.ok_or(EditError::OutOfRange)?;
-            set_key(&mut a.keyframes, keyframe_time(project, &clip, time)?, v, None, tolerance(project, &clip));
-        }
-        effect.parameters.insert(key.into(), a);
-        put_effect(project, (t, c, i), effect);
-        Ok(())
+        project.set_effect_parameter(key, effect_id, clip_id, value, time)
     }
-
-    /// Turns animation of an effect setting on (a first keyframe at `time` with its value now) or off (it keeps the
-    /// value it has at `time`).
     pub fn set_effect_keyframing(project: &mut Project, on: bool, key: &str, effect_id: Id, clip_id: Id, time: Time) -> EditResult<()> {
-        let (t, c, i, mut effect) = effect_at(project, effect_id, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let param = effect.info().and_then(|k| k.param(key)).ok_or(EditError::OutOfRange)?;
-        let mut a = effect.parameters.get(key).cloned().unwrap_or(Animatable::constant(param.default));
-        if on == a.is_animated() { return Ok(()); }
-        if on {
-            a.keyframes = vec![Keyframe { time: keyframe_time(project, &clip, time)?, value: param.clamp(a.value), easing: Easing::Linear }];
-        } else {
-            // Turning it off works anywhere: a time outside the clip counts as its nearest end.
-            let at = project.settings.frame_rate.snap(time).clamped(clip.start, clip.end());
-            a.value = effect.value(key, clip.source_time(at));
-            a.keyframes.clear();
-        }
-        effect.parameters.insert(key.into(), a);
-        put_effect(project, (t, c, i), effect);
-        Ok(())
+        project.set_effect_keyframing(on, key, effect_id, clip_id, time)
     }
-
-    /// Changes how an effect setting goes on from its keyframe at a timeline time (if there is one there).
     pub fn set_effect_keyframe_easing(project: &mut Project, easing: Easing, key: &str, effect_id: Id, clip_id: Id, time: Time) -> EditResult<()> {
-        let (t, c, i, mut effect) = effect_at(project, effect_id, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let Some(a) = effect.parameters.get_mut(key) else { return Err(EditError::OutOfRange) };
-        let at = clip.source_time(project.settings.frame_rate.snap(time));
-        if !set_key_easing(&mut a.keyframes, easing, at, tolerance(project, &clip)) { return Ok(()); }
-        put_effect(project, (t, c, i), effect);
-        Ok(())
+        project.set_effect_keyframe_easing(easing, key, effect_id, clip_id, time)
     }
-
-    /// Removes an effect setting's keyframe at a timeline time, if there is one. The last one going turns
-    /// animation off at its value.
     pub fn remove_effect_keyframe(project: &mut Project, key: &str, effect_id: Id, clip_id: Id, time: Time) -> EditResult<()> {
-        let (t, c, i, mut effect) = effect_at(project, effect_id, clip_id)?;
-        let clip = project.tracks[t].clips[c].clone();
-        let tolerance = tolerance(project, &clip);
-        let at = clip.source_time(project.settings.frame_rate.snap(time));
-        let Some(a) = effect.parameters.get_mut(key) else { return Err(EditError::OutOfRange) };
-        let last = if a.keyframes.len() == 1 { Some(a.keyframes[0].value) } else { None };
-        remove_key(&mut a.keyframes, at, tolerance);
-        if let (true, Some(last)) = (a.keyframes.is_empty(), last) { a.value = last; }
-        put_effect(project, (t, c, i), effect);
-        Ok(())
+        project.remove_effect_keyframe(key, effect_id, clip_id, time)
     }
 
-    /// Every timeline time a clip has a keyframe at (its settings, effects and masks), for the diamonds drawn on
-    /// it, in order.
-    pub fn keyframe_times(clip: &Clip) -> Vec<Time> {
-        let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip_keys(clip, p)).collect();
-        for effect in effects(clip).into_iter().flatten() {
-            keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
-        }
-        // Masks keep each number as an animatable value of its own.
-        for mask in &clip.masks {
-            let Some(fields) = mask.as_object() else { continue };
-            for v in fields.values() {
-                if let Some(list) = v.get("keyframes").and_then(|k| serde_json::from_value::<Vec<Keyframe>>(k.clone()).ok()) {
-                    keys.extend(list);
-                }
-            }
-        }
-        let mut times: Vec<Time> = keys.iter().filter_map(|k| key_position(k, clip)).collect();
-        times.sort();
-        times.dedup();
-        times
-    }
+    /// Every timeline time a clip has a keyframe at (its settings, effects, masks and look), in order.
+    pub fn keyframe_times(clip: &Clip) -> Vec<Time> { clip.keyframe_times() }
 
     // MARK: Titles
 
@@ -1012,24 +548,16 @@ pub mod looks {
         ("Consolas", "Consolas"), ("Times New Roman", "TimesNewRomanPSMT"),
     ];
 
-    /// How a title comes in (TextAnimationStyle): the saved name and the name to show.
+    /// How a title comes in (`TextAnimationStyle`): the saved name and the name to show.
     pub const IN_STYLES: [(&str, &str); 10] = [
         ("none", "None"), ("fade", "Fade"), ("pop", "Pop"), ("scaleUp", "Scale up"), ("slideUp", "Slide up"),
         ("bounce", "Bounce"), ("typewriter", "Typewriter"), ("wordPop", "Word pop"), ("karaoke", "Karaoke"), ("punch", "Punch"),
     ];
-    /// How a title goes out (TextOutStyle).
+    /// How a title goes out (`TextOutStyle`).
     pub const OUT_STYLES: [(&str, &str); 4] = [("none", "None"), ("fade", "Fade"), ("pop", "Pop"), ("slideDown", "Slide down")];
     /// A new title animation's times (TitleAnimation's defaults).
     pub const IN_DURATION: f64 = 0.3;
     pub const OUT_DURATION: f64 = 0.2;
-
-    /// A title's media name: its first line (40 characters at most), or "Title".
-    pub fn title_name(text: &str) -> String {
-        match text.lines().find(|l| !l.is_empty()) {
-            Some(line) => line.chars().take(40).collect(),
-            None => "Title".into(),
-        }
-    }
 
     /// Adds a title at a time, as the iPad's "Add title" does: on the topmost unlocked video track above the first
     /// (a new video track when there is none), five seconds long. Gives the new clip.
@@ -1039,52 +567,20 @@ pub mod looks {
             Some(t) => t.id,
             None => project.add_track(TrackKind::Video),
         };
-        let content = editor_core::title::default_title("Title");
-        let item = MediaItem {
-            id: Id::new(), name: title_name("Title"), kind: MediaKind::Title, file_name: String::new(), duration: Time::ZERO,
-            width: 0, height: 0, frame_rate: None, has_audio: false, extra: Default::default(),
-        };
-        let media = item.id;
-        project.media.push(item);
-        let clip = project.insert(media, track, at.max(Time::ZERO), PlaceMode::NearestFree, false)?;
-        let (t, c) = project.locate(clip.id).ok_or(EditError::NoSuchClip)?;
-        project.tracks[t].clips[c].title = Some(content);
+        let clip = project.insert_title(&TitleContent::default(), track, at, Project::STILL_DURATION, PlaceMode::NearestFree)?;
         Ok(clip.id)
     }
 
-    /// Changes the words or look of a title clip; numbers and colours are kept in range.
+    /// Changes the words or look of a title clip, given as the JSON the screens edit (what is left out keeps the
+    /// clip's own); numbers and colours are kept in range.
     pub fn set_title(project: &mut Project, clip_id: Id, content: &Value) -> EditResult<()> {
-        let (t, c) = unlocked(project, clip_id)?;
-        let media = project.tracks[t].clips[c].media_id;
-        if project.media_item(media).map(|m| m.kind) != Some(MediaKind::Title) { return Err(EditError::WrongTrackKind); }
-        let content = clamped_title(content);
-        let name = title_name(content.get("text").and_then(|v| v.as_str()).unwrap_or(""));
-        project.tracks[t].clips[c].title = Some(content);
-        if let Some(m) = project.media.iter_mut().find(|m| m.id == media) { m.name = name; }
-        Ok(())
-    }
-
-    fn clamped_title(content: &Value) -> Value {
-        let mut t = content.clone();
-        let Some(obj) = t.as_object_mut() else { return editor_core::title::default_title("Title") };
-        let num = |v: Option<&Value>, low: f64, high: f64, normal: f64| -> f64 {
-            v.and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map_or(normal, |v| v.max(low).min(high))
-        };
-        obj.insert("size".into(), json!(num(obj.get("size"), 0.01, 1.0, 0.08)));
-        for key in ["color", "background", "outline", "shadow", "highlight", "highlightBackground", "emphasisColor"] {
-            let Some(colour) = obj.get_mut(key).and_then(|v| v.as_object_mut()) else { continue };
-            for part in ["red", "green", "blue", "alpha"] {
-                let v = num(colour.get(part), 0.0, 1.0, 0.0);
-                colour.insert(part.into(), json!(v));
-            }
+        let current = project.clip(clip_id).ok_or(EditError::NoSuchClip)?.title_content().unwrap_or_default();
+        let mut merged = current.to_value();
+        if let (Some(to), Some(from)) = (merged.as_object_mut(), content.as_object()) {
+            for (k, v) in from { to.insert(k.clone(), v.clone()); }
         }
-        if let Some(a) = obj.get_mut("animation").and_then(|v| v.as_object_mut()) {
-            let ten = (10 * Time::PER_SECOND) as f64;
-            for key in ["inDuration", "outDuration"] {
-                if let Some(v) = a.get(key).and_then(|v| v.as_i64()) { a.insert(key.into(), json!(v.clamp(0, ten as i64))); }
-            }
-        }
-        t
+        let content: TitleContent = serde_json::from_value(merged).map_err(|_| EditError::OutOfRange)?;
+        project.set_title(clip_id, &content)
     }
 
     /// An RGBA of a title (0…1 each); black and clear when missing.
@@ -1098,14 +594,8 @@ pub mod looks {
 
     /// A title's animation, with Swift's defaults for whatever is missing.
     pub fn title_animation(content: &Value) -> Value {
-        let a = content.get("animation");
-        let get = |k: &str| a.and_then(|a| a.get(k)).cloned();
-        json!({
-            "inStyle": get("inStyle").unwrap_or(json!("none")),
-            "outStyle": get("outStyle").unwrap_or(json!("none")),
-            "inDuration": get("inDuration").unwrap_or(json!(Time::seconds(IN_DURATION))),
-            "outDuration": get("outDuration").unwrap_or(json!(Time::seconds(OUT_DURATION))),
-        })
+        let animation = serde_json::from_value::<TitleContent>(content.clone()).map(|t| t.animation).unwrap_or_default();
+        serde_json::to_value(animation).unwrap_or(json!({}))
     }
 }
 
@@ -1464,7 +954,8 @@ mod tests {
         assert!(e.enabled);
         assert_eq!(e.value("intensity", Time::ZERO), 0.8);
         assert_eq!(e.value("radius", Time::ZERO), 1.5);
-        looks::set_effect_enabled(&mut p, id, clip, true).unwrap();
+        // Written back tidied when it changes (a change to nothing writes nothing: no undo step).
+        looks::set_effect_enabled(&mut p, id, clip, false).unwrap();
         let params = p.clip(clip).unwrap().effects[0]["parameters"].as_object().unwrap().clone();
         assert_eq!(params.keys().collect::<Vec<_>>(), vec!["intensity", "radius"]);
         // One from a newer app is shown as unreadable and left alone.
