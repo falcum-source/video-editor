@@ -478,6 +478,8 @@ model.optimizeMedia(mediaID) async -> Bool       // one undo step "Optimise medi
 model.mediaManager                               // ObservableObject: observe for progress
 model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Double]; .variableFrameRate: [UUID: FrameRate]
 ```
+- Compare with `ProxyStatus.none` written out (or `switch`): a bare `.none` next to an optional means
+  `Optional.none`.
 - Which media get one: `.auto` makes proxies for heavy videos (`ProxyPolicy.isHeavy`: above 1080p, 1080p above
   60 fps, ProRes, 10-bit/HDR, HEVC above 60 Mbit/s or anything above 100 Mbit/s); `.always` also for every video
   larger than a proxy; `.off` makes none by itself and plays none (`makeProxies` still makes them for later).
