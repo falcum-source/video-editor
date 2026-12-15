@@ -1,0 +1,91 @@
+import EditorCore
+import SwiftUI
+
+struct EditorEffects: View {
+    @ObservedObject var model: EditorModel
+    let controls: Bool
+    let revealControls: () -> Void
+    @State private var activeAdjustment: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                    let track = model.project.tracks[location.track]
+                    Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
+                        .font(.headline).lineLimit(1)
+                    if track.locked {
+                        Text("Unlock the track to change this clip.")
+                    } else if track.kind == .audio {
+                        Text("Select a video or photo for picture effects.")
+                    } else if controls {
+                        adjustment("Scale", \.transform.scale, 0.1...4, percent: true)
+                        adjustment("Rotation", \.transform.rotation, -180...180)
+                        adjustment("Opacity", \.opacity, 0...1, percent: true)
+                        preset("Reset picture settings") {
+                            $0.transform.scale = 1
+                            $0.transform.rotation = 0
+                            $0.opacity = 1
+                        }
+                    } else {
+                        preset("Zoom in") { $0.transform.scale = 1.25 }
+                        preset("Turn right") { $0.transform.rotation = 90 }
+                        preset("Half opacity") { $0.opacity = 0.5 }
+                    }
+                    if controls {
+                        Divider()
+                        let rate = model.project.settings.frameRate
+                        LabeledContent("Start", value: rate.timecode(clip.start))
+                        LabeledContent("End", value: rate.timecode(clip.end))
+                        LabeledContent("Duration", value: rate.timecode(clip.duration))
+                    }
+                } else {
+                    Text("Select a clip on the timeline first.").foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline.monospacedDigit())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .onDisappear { finishAdjustment() }
+        .onChange(of: controls) { _, _ in finishAdjustment() }
+    }
+
+    private func finishAdjustment() {
+        guard let name = activeAdjustment else { return }
+        activeAdjustment = nil
+        model.endDrag(name)
+    }
+
+    private func preset(_ name: String, change: @escaping (inout Clip) -> Void) -> some View {
+        Button {
+            model.adjustSelection(name, change)
+            revealControls()
+        } label: {
+            Text(name).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func adjustment(_ name: String, _ path: WritableKeyPath<Clip, Double>,
+                            _ limits: ClosedRange<Double>, percent: Bool = false) -> some View {
+        let binding = Binding<Double>(
+            get: { model.selectedClip?[keyPath: path] ?? limits.lowerBound },
+            set: { value in model.adjustSelection(name) { $0[keyPath: path] = value } }
+        )
+        let value = (binding.wrappedValue * (percent ? 100 : 1)).formatted(.number.precision(.fractionLength(0)))
+        return VStack(spacing: 0) {
+            LabeledContent(name, value: "\(value)\(percent ? "%" : "°")")
+            Slider(value: binding, in: limits, step: percent ? 0.01 : 1) { editing in
+                if editing {
+                    activeAdjustment = name
+                    model.beginDrag()
+                } else {
+                    finishAdjustment()
+                }
+            }
+            .frame(minHeight: 44)
+            .accessibilityLabel(name)
+        }
+    }
+}
