@@ -21,18 +21,21 @@ public enum Mixer {
 }
 
 extension Project {
-    /// Whether any track is soloed: then only soloed tracks are heard.
-    public var hasSolo: Bool { tracks.contains { $0.solo } }
+    /// Whether any track or submix is soloed: then only soloed tracks, and tracks going into a soloed submix, are
+    /// heard.
+    public var hasSolo: Bool { tracks.contains { $0.solo } || (mixStore?.submixes.contains { $0.solo } ?? false) }
 
-    /// Whether a track's sound is heard: not muted, and soloed if any track is.
+    /// Whether a track's sound is heard through its output: not muted, no submix on the way muted, and soloed (or
+    /// going into a soloed submix) if anything is. Its sends may still be heard when this is false
+    /// (`mixPaths(for:)`).
     public func isAudible(_ track: Track) -> Bool {
-        !track.muted && (!hasSolo || track.solo)
+        isAudible(track, through: submixChain(from: mixStore?.track(track.id)?.output), solo: hasSolo)
     }
 
-    /// What the mix does to a track's sound: its fader times the master, or 0 when it isn't heard.
+    /// What the mix does to a track's sound through its output: its fader times the faders of the submixes on the
+    /// way and the master, or 0 when it isn't heard there. Effects and pans aside.
     public func mixGain(of track: Track) -> Double {
-        guard isAudible(track) else { return 0 }
-        return Mixer.clamp(track.volume) * Mixer.clamp(masterVolume)
+        mixPaths(for: track).first { $0.send == nil }?.gain ?? 0
     }
 
     func locatedTrack(_ trackID: UUID) throws -> Int {
@@ -59,7 +62,7 @@ extension Project {
     /// `exclusive`: every other track's solo goes off (a long press on solo in most mixers).
     public mutating func setTrackSolo(_ trackID: UUID, _ solo: Bool, exclusive: Bool = false) throws {
         let t = try locatedTrack(trackID)
-        if exclusive, solo { for i in tracks.indices { tracks[i].solo = false } }
+        if exclusive, solo { clearSolos() }
         tracks[t].solo = solo
     }
 

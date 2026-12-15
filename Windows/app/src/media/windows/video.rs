@@ -1,8 +1,11 @@
-//! One open video file: Media Foundation's source reader decodes it (on the graphics chip when it can), turns it
-//! into BGRA and shrinks it to the size asked; this turns samples into upright RGBA pictures.
+//! One open video file: Media Foundation's source reader decodes it (on the graphics chip when it can), converts the
+//! colours and shrinks it to the size asked (on the graphics chip too, with the device manager); this turns samples
+//! into upright RGBA pictures. RGBA straight from the converter is asked for first, so copying a picture out is a
+//! plain copy of its rows; BGRA, swapped on the processor, is the fallback.
 
 use super::com;
 use crate::media::maths::{self, Crop};
+use crate::media::pixels;
 use crate::media::Frame;
 use editor_core::Time;
 use std::path::Path;
@@ -11,6 +14,10 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::*;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+/// RGBA in memory order (D3DFMT_A8B8G8R8, FourCC 32): what the screen's textures take, so no swapping is needed.
+/// Not named by the `windows` crate.
+const MF_VIDEO_FORMAT_ABGR32: GUID = GUID::from_u128(0x00000020_0000_0010_8000_00aa00389b71);
 
 /// A decoded sample, not yet copied out of the decoder's memory (skipped samples never are, which saves time).
 pub struct Decoded {
@@ -31,6 +38,8 @@ struct Output {
     stride: i32,
     crop: Crop,
     opaque: bool,
+    /// Red first in memory (ABGR32); otherwise blue first.
+    rgba: bool,
     /// Degrees still to turn the picture clockwise.
     rotation: u32,
     /// The size (before turning) the picture should end up at, when the reader couldn't shrink it itself.
@@ -47,6 +56,8 @@ pub struct VideoDecoder {
     /// Where the next sample starts (about): the end of the last one read, or at most the time last sought to.
     pub position: Option<Time>,
     pub at_end: bool,
+    /// Opened with the graphics chip's decoder.
+    pub hardware: bool,
 }
 
 impl VideoDecoder {
@@ -83,6 +94,7 @@ impl VideoDecoder {
                 out,
                 position: Some(Time::ZERO),
                 at_end: false,
+                hardware: manager.is_some(),
             })
         }
     }
@@ -160,7 +172,9 @@ impl VideoDecoder {
 /// Asks the reader for BGRA at size `want`; falls back to the full size (shrunk on the processor later) and to
 /// other forms of BGRA when the reader refuses.
 unsafe fn configure(reader: &IMFSourceReader, want: (u32, u32)) -> Result<()> {
-    let attempts: [(GUID, bool, bool); 4] = [
+    let attempts: [(GUID, bool, bool); 6] = [
+        (MF_VIDEO_FORMAT_ABGR32, true, true),
+        (MF_VIDEO_FORMAT_ABGR32, true, false),
         (MFVideoFormat_RGB32, true, true),
         (MFVideoFormat_RGB32, true, false),
         (MFVideoFormat_RGB32, false, false),
@@ -210,7 +224,16 @@ unsafe fn output(reader: &IMFSourceReader, native: (u32, u32), native_rotation: 
         if came_turned { rotation = 0; }
     }
     let target = maths::decode_size(crop.w, crop.h, rotation, max_width);
-    Ok(Output { width, height, stride, crop, opaque: subtype != MFVideoFormat_ARGB32, rotation, target })
+    Ok(Output {
+        width,
+        height,
+        stride,
+        crop,
+        opaque: subtype != MFVideoFormat_ARGB32,
+        rgba: subtype == MF_VIDEO_FORMAT_ABGR32,
+        rotation,
+        target,
+    })
 }
 
 /// Unlocks a 2D buffer when dropped.
@@ -230,6 +253,15 @@ impl Drop for Locked<'_> {
     }
 }
 
+/// The locked rows as tightly packed RGBA.
+fn rows_to_rgba(bytes: &[u8], first_row: usize, pitch: isize, o: &Output) -> Option<Vec<u8>> {
+    if o.rgba {
+        pixels::copy_rgba(bytes, first_row, pitch, o.crop, o.opaque)
+    } else {
+        maths::bgra_to_rgba(bytes, first_row, pitch, o.crop, o.opaque)
+    }
+}
+
 /// Copies the picture out of a locked buffer, whichever way the decoder lets it be locked.
 unsafe fn copy_out(buffer: &IMFMediaBuffer, o: &Output) -> Option<Vec<u8>> {
     let row_bytes = o.width as usize * 4;
@@ -240,7 +272,7 @@ unsafe fn copy_out(buffer: &IMFMediaBuffer, o: &Output) -> Option<Vec<u8>> {
             let _unlock = Locked2D(&b2);
             if start.is_null() || scan0 < start { return None; }
             let bytes = std::slice::from_raw_parts(start as *const u8, len as usize);
-            return maths::bgra_to_rgba(bytes, scan0.offset_from(start) as usize, pitch as isize, o.crop, o.opaque);
+            return rows_to_rgba(bytes, scan0.offset_from(start) as usize, pitch as isize, o);
         }
     }
     if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
@@ -256,7 +288,7 @@ unsafe fn copy_out(buffer: &IMFMediaBuffer, o: &Output) -> Option<Vec<u8>> {
                 (scan0.offset(pitch as isize * (rows as isize - 1)) as *const u8, span - row_bytes)
             };
             let bytes = std::slice::from_raw_parts(base, span);
-            return maths::bgra_to_rgba(bytes, first_row, pitch as isize, o.crop, o.opaque);
+            return rows_to_rgba(bytes, first_row, pitch as isize, o);
         }
     }
     let mut data = std::ptr::null_mut();
@@ -267,5 +299,5 @@ unsafe fn copy_out(buffer: &IMFMediaBuffer, o: &Output) -> Option<Vec<u8>> {
     let bytes = std::slice::from_raw_parts(data as *const u8, len as usize);
     let pitch = o.stride as isize;
     let first_row = if pitch < 0 { pitch.unsigned_abs() * (rows - 1) } else { 0 };
-    maths::bgra_to_rgba(bytes, first_row, pitch, o.crop, o.opaque)
+    rows_to_rgba(bytes, first_row, pitch, o)
 }

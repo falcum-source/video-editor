@@ -288,6 +288,8 @@ public enum ExportSettingsError: Error, Equatable, Sendable, LocalizedError {
     case tooLarge(codec: ExportCodec, width: Int, height: Int)
     /// HDR asked for with a codec that is 8-bit only (H.264).
     case hdrNeedsCodec(ExportCodec)
+    /// A target file size (`ExportSettings.sizeTarget`) too small for this length: `minimum` bytes would do.
+    case targetSizeTooSmall(target: Int64, minimum: Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -299,7 +301,16 @@ public enum ExportSettingsError: Error, Equatable, Sendable, LocalizedError {
                 + "Choose a smaller size or another codec."
         case .hdrNeedsCodec(let codec):
             return "\(codec.title) can't carry HDR. Choose HEVC or ProRes, or export in SDR."
+        case .targetSizeTooSmall(let target, let minimum):
+            return "\(ExportSettingsError.megabytes(target)) is too small for this length: it needs at least "
+                + "\(ExportSettingsError.megabytes(minimum)). Export a shorter part, or choose a larger size."
         }
+    }
+
+    /// "9.5 MB" (decimal megabytes, one decimal under 100).
+    static func megabytes(_ bytes: Int64) -> String {
+        let mb = Double(bytes) / 1_000_000
+        return mb < 100 ? String(format: "%.1f MB", mb) : "\(Int(mb.rounded())) MB"
     }
 }
 
@@ -326,24 +337,27 @@ public struct ExportSettings: Hashable, Codable, Sendable {
     public var embedChapters: Bool = false
     /// SDR or HDR in the file (`.project`: as the project, SDR with H.264).
     public var dynamicRange: ExportDynamicRange = .project
+    /// At most this many bytes (Discord's 10 MB…): the bitrate comes from the length, the size may step down
+    /// (ExportSizeTarget.swift). Ignored for ProRes, whose data rate is fixed. nil: the bitrate as set.
+    public var sizeTarget: ExportSizeTarget? = nil
 
     public init(codec: ExportCodec = .h264, resolution: ExportResolution = .project,
                 frameRate: ExportFrameRate = .project, bitrate: ExportBitrate = .auto(.high),
                 keyframeInterval: Double = 2, audio: ExportAudio = .aac(.kbps256), range: ExportRange = .whole,
                 fileType: ExportFileType = .mp4, loudnessTarget: LoudnessTarget? = nil, includeCaptions: Bool = true,
                 embedSubtitles: Bool = false, subtitleTrackID: UUID? = nil, embedChapters: Bool = false,
-                dynamicRange: ExportDynamicRange = .project) {
+                dynamicRange: ExportDynamicRange = .project, sizeTarget: ExportSizeTarget? = nil) {
         self.codec = codec; self.resolution = resolution; self.frameRate = frameRate; self.bitrate = bitrate
         self.keyframeInterval = keyframeInterval; self.audio = audio; self.range = range; self.fileType = fileType
         self.loudnessTarget = loudnessTarget; self.includeCaptions = includeCaptions
         self.embedSubtitles = embedSubtitles; self.subtitleTrackID = subtitleTrackID; self.embedChapters = embedChapters
-        self.dynamicRange = dynamicRange
+        self.dynamicRange = dynamicRange; self.sizeTarget = sizeTarget
     }
 
     private enum CodingKeys: String, CodingKey {
         case codec, resolution, frameRate, bitrate, keyframeInterval, audio, range, fileType, loudnessTarget
         case includeCaptions, embedSubtitles, subtitleTrackID, embedChapters
-        case dynamicRange
+        case dynamicRange, sizeTarget
     }
 
     // Settings saved before captions, subtitles and chapters were export options decode with their defaults.
@@ -364,6 +378,7 @@ public struct ExportSettings: Hashable, Codable, Sendable {
         subtitleTrackID = try c.decodeIfPresent(UUID.self, forKey: .subtitleTrackID)
         embedChapters = try c.decodeIfPresent(Bool.self, forKey: .embedChapters) ?? false
         dynamicRange = try c.decodeIfPresent(ExportDynamicRange.self, forKey: .dynamicRange) ?? .project
+        sizeTarget = try c.decodeIfPresent(ExportSizeTarget.self, forKey: .sizeTarget)
     }
 
     /// The file type it will really be written as: .mov when the codec or the sound can't go in an .mp4.
@@ -384,14 +399,20 @@ public struct ExportSettings: Hashable, Codable, Sendable {
         let pictureRange = try dynamicRange.resolve(project: project.settings.dynamicRange, codec: codec)
         let rate = frameRate.rate(project: project.settings.frameRate)
         let fps = rate.framesPerSecond
-        let videoBits = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: size.width,
-                                                          height: size.height, fps: fps, hdr: pictureRange.isHDR)
+        var width = size.width, height = size.height, sound = audio
+        var videoBits = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: width,
+                                                          height: height, fps: fps, hdr: pictureRange.isHDR)
+        if let sizeTarget, codec.hasBitrate {
+            let plan = try sizeTarget.plan(codec: codec, width: width, height: height, fps: fps, audio: audio,
+                                           duration: range.duration, normalVideoBitsPerSecond: videoBits)
+            width = plan.width; height = plan.height; videoBits = plan.videoBitsPerSecond; sound = plan.audio
+        }
         let keyFrames: Int? = codec.hasBitrate && keyframeInterval > 0
             ? Swift.max(1, Int((keyframeInterval * fps).rounded())) : nil
-        return ResolvedExport(codec: codec, width: size.width, height: size.height, frameRate: rate,
+        return ResolvedExport(codec: codec, width: width, height: height, frameRate: rate,
                               videoBitsPerSecond: videoBits, keyframeIntervalFrames: keyFrames,
                               keyframeIntervalSeconds: keyFrames == nil ? nil : keyframeInterval,
-                              audio: audio, range: range, fileType: effectiveFileType, dynamicRange: pictureRange)
+                              audio: sound, range: range, fileType: effectiveFileType, dynamicRange: pictureRange)
     }
 
     /// How much more an automatic bitrate gives an HDR picture: 10 bits and highlights need about a quarter more.
@@ -421,9 +442,16 @@ public struct ExportSettings: Hashable, Codable, Sendable {
         let size = resolution.size(projectWidth: project.width, projectHeight: project.height)
         let fps = frameRate.rate(project: project.frameRate).framesPerSecond
         let hdr = (try? dynamicRange.resolve(project: project.dynamicRange, codec: codec))?.isHDR ?? false
-        let bits = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: size.width,
-                                                     height: size.height, fps: fps, hdr: hdr) + audio.bitsPerSecond
-        return ExportSettings.bytes(bitsPerSecond: bits, duration: duration)
+        let video = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: size.width,
+                                                      height: size.height, fps: fps, hdr: hdr)
+        if let sizeTarget, codec.hasBitrate {
+            // Too small a target: the file can't be made, but the estimate is what it would at least take.
+            guard let plan = try? sizeTarget.plan(codec: codec, width: size.width, height: size.height, fps: fps,
+                                                  audio: audio, duration: duration, normalVideoBitsPerSecond: video)
+            else { return sizeTarget.minimumBytes(audio: audio, duration: duration) }
+            return plan.estimatedBytes
+        }
+        return ExportSettings.bytes(bitsPerSecond: video + audio.bitsPerSecond, duration: duration)
     }
 
     /// Bits per second over a duration, plus about 1% for the container.

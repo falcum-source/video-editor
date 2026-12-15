@@ -372,6 +372,9 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     /// The Project panel's bins, labels, ratings, notes, subclips and smart bins; read and change it as `panel`
     /// (Bins.swift). nil, and not saved, while there is none: older files open with all media at the top.
     var panelStore: ProjectPanel? = nil
+    /// Track, submix and master effects, submixes, outputs and sends; read and change it as `mix`
+    /// (MixRouting.swift). nil, and not saved, while nothing is set.
+    var mixStore: MixRouting? = nil
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
@@ -379,6 +382,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         case nested
         case masterVolume
         case panelStore = "panel"
+        case mixStore = "mix"
     }
 
     public init(from decoder: Decoder) throws {
@@ -396,6 +400,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
         masterVolume = try c.decodeIfPresent(Double.self, forKey: .masterVolume) ?? 1
         panelStore = try c.decodeIfPresent(ProjectPanel.self, forKey: .panelStore)
+        mixStore = try c.decodeIfPresent(MixRouting.self, forKey: .mixStore)
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {

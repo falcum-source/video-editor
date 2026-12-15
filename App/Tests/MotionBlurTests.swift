@@ -106,3 +106,51 @@ final class MotionBlurTests: XCTestCase {
         XCTAssertGreaterThan(counts[1], counts[0] + 12, "the export isn't blurred (sharp \(counts[0]), blurred \(counts[1]))")
     }
 }
+
+/// Optical-flow slow motion keeps the small copies of the last source frames and the motion between them.
+final class FlowCacheTests: XCTestCase {
+    private func buffer() throws -> CVPixelBuffer {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &made)
+        return try XCTUnwrap(made)
+    }
+
+    func testKeepsTheLastFramesBySourceFrameAndSize() throws {
+        let cache = FlowCache(smallLimit: 2, fieldLimit: 1)
+        let key = FlowFrameKey(media: UUID(), reversed: false, frame: 10, extentWidth: 1920, extentHeight: 1080,
+                               orientation: 1, context: ObjectIdentifier(cache))
+        let a = try buffer(), b = try buffer(), c = try buffer()
+        cache.keep(small: a, key, width: 480, height: 270)
+        cache.keep(small: b, key.next, width: 480, height: 270)
+        XCTAssertTrue(cache.small(key, width: 480, height: 270) === a)
+        // Another size, the reversed copy or another frame is another picture.
+        XCTAssertNil(cache.small(key, width: 240, height: 136))
+        var reversed = key
+        reversed.reversed = true
+        XCTAssertNil(cache.small(reversed, width: 480, height: 270))
+        // The least recently used goes first (frame 10 was just read).
+        cache.keep(small: c, key.next.next, width: 480, height: 270)
+        XCTAssertNil(cache.small(key.next, width: 480, height: 270))
+        XCTAssertTrue(cache.small(key, width: 480, height: 270) === a)
+        cache.keep(field: a, key, key.next, width: 480, height: 270)
+        XCTAssertTrue(cache.field(key, key.next, width: 480, height: 270) === a)
+        XCTAssertNil(cache.field(key.next, key.next.next, width: 480, height: 270))
+        cache.removeAll()
+        XCTAssertEqual(cache.count.smalls, 0)
+        XCTAssertEqual(cache.count.fields, 0)
+    }
+
+    func testIsSafeFromSeveralThreads() throws {
+        let cache = FlowCache()
+        let key = FlowFrameKey(media: UUID(), reversed: false, frame: 0, extentWidth: 64, extentHeight: 64,
+                               orientation: 1, context: ObjectIdentifier(cache))
+        let buffers = try (0..<8).map { _ in try buffer() }
+        DispatchQueue.concurrentPerform(iterations: 200) { i in
+            var k = key
+            k.frame = Int64(i % 8)
+            cache.keep(small: buffers[i % 8], k, width: 16, height: 16)
+            _ = cache.small(k, width: 16, height: 16)
+        }
+        XCTAssertLessThanOrEqual(cache.count.smalls, 6)
+    }
+}

@@ -59,13 +59,25 @@ final class CaptionProgress: ObservableObject {
     }
 }
 
+/// A language the speech recogniser understands, for a language picker.
+struct RecognitionLanguage: Identifiable, Hashable {
+    /// The locale identifier ("en-US"), for `Locale(identifier:)`.
+    let id: String
+    /// Its name in the user's language ("English (United States)").
+    let name: String
+    /// Recognised on the device (private, no internet, no length limit). Otherwise Apple's servers are used.
+    let onDevice: Bool
+
+    var locale: Locale { Locale(identifier: id) }
+}
+
 /// Listens to a timeline's sound with Apple's speech recogniser and gives back every word with its time on the
 /// timeline. The sound is mixed down piece by piece (as the timeline plays it, volumes and fades included) into
 /// temporary WAV files, each checked for speech-like sound first (SpeechPresence.swift). Cancel with the calling
 /// task.
 enum TimelineTranscriber {
     enum Failure: LocalizedError {
-        case notAllowed, unsupportedLanguage, unavailable, noSound, mixdownFailed, recognitionFailed
+        case notAllowed, unsupportedLanguage, unavailable, noSound, mixdownFailed, recognitionFailed, notOnDevice
         /// Everything listened to was silent (muted tracks, a muted clip, or nothing playing).
         case silent
         /// Sound that rises and falls like speech was heard, but the recogniser made out no words.
@@ -92,6 +104,7 @@ enum TimelineTranscriber {
                 return "Speech recognition failed: \(reason)"
             case .needsInternet(let language):
                 return "\(language) can't be recognised on this device without the internet. Connect to the internet and try again."
+            case .notOnDevice: return "This language can't be recognised on this device without the internet."
             }
         }
     }
@@ -106,6 +119,33 @@ enum TimelineTranscriber {
         var onDevice: Bool
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
+    }
+
+    /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
+    /// whether it works on the device, so call it once for a picker, not on every redraw.
+    static func languages() -> [RecognitionLanguage] {
+        let current = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+        let list = SFSpeechRecognizer.supportedLocales().map { locale -> RecognitionLanguage in
+            let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
+            let name = Locale.current.localizedString(forIdentifier: id) ?? id
+            let onDevice = SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition ?? false
+            return RecognitionLanguage(id: id, name: name, onDevice: onDevice)
+        }
+        return list.sorted { a, b in
+            if (a.id == current) != (b.id == current) { return a.id == current }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// The supported language closest to a locale: itself, else the same language in another region ("nl-BE"
+    /// when only "nl-NL" is there), else nil.
+    static func closestLanguage(to locale: Locale) -> Locale? {
+        let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
+        let supported = SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
+        if supported.contains(id) { return Locale(identifier: id) }
+        let base = id.split(separator: "-").first.map(String.init) ?? id
+        return supported.sorted().first { $0.split(separator: "-").first.map(String.init) == base }
+            .map { Locale(identifier: $0) }
     }
 
     /// Asks for speech recognition the first time. True when allowed.
@@ -155,9 +195,11 @@ enum TimelineTranscriber {
         Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
     }
 
-    static func transcribe(_ built: BuiltTimeline, locale: Locale,
+    /// With `onDeviceOnly`, a language that would need Apple's servers is refused (`notOnDevice`) rather than
+    /// sending the sound off the device.
+    static func transcribe(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
                            progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
-        let outcome = try await listen(built, locale: locale, progress: progress)
+        let outcome = try await listen(built, locale: locale, onDeviceOnly: onDeviceOnly, progress: progress)
         if outcome.words.isEmpty, let failure = explain(outcome) { throw failure }
         return outcome.words
     }
@@ -181,13 +223,15 @@ enum TimelineTranscriber {
 
     /// Listens to the timeline's sound piece by piece: mixed down as it plays, checked for speech-like sound (a
     /// silent piece isn't sent to the recogniser), then recognised. A piece the device's recogniser fails on is
-    /// tried once more with Apple's server.
-    static func listen(_ built: BuiltTimeline, locale: Locale,
+    /// tried once more with Apple's server, unless `onDeviceOnly` (then a language that needs the server is refused
+    /// with `notOnDevice`).
+    static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
                        progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
         let recognizer = found.0, used = found.1
         let onDevice = recognizer.supportsOnDeviceRecognition
+        if onDeviceOnly, !onDevice { throw Failure.notOnDevice }
         guard recognizer.isAvailable else {
             throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
         }
@@ -231,7 +275,7 @@ enum TimelineTranscriber {
                     try Task.checkCancellation()
                     var answer: [TranscribedWord] = []
                     var failure: Error? = isNoSpeech(error) ? nil : error
-                    if onDevice, failure != nil {
+                    if onDevice, !onDeviceOnly, failure != nil {
                         // The device's recogniser failed: Apple's server may do better (needs the internet).
                         if let again = try? await recognize(url, with: recognizer, onDevice: false) {
                             answer = again

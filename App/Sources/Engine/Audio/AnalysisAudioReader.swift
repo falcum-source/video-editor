@@ -42,6 +42,8 @@ enum AnalysisAudioReader {
         var scratch: [Float] = []
         var lastReport = -1.0
         while let buffer = output.copyNextSampleBuffer() {
+            // A hot device: wait (PerformanceMonitor.swift).
+            BackgroundWork.shared.waitWhilePaused { cancel.isCancelled }
             if cancel.isCancelled {
                 reader.cancelReading()
                 return nil
@@ -85,7 +87,7 @@ enum AnalysisAudioReader {
 }
 
 /// The analysis sound of the project's media, read once and kept in memory while the project is open (about 2.6 MB a
-/// minute; the least recently used go when memory is short). Beat grids, the result worth keeping, are saved on
+/// minute, up to `CacheBudget.analysisAudio`: 48–192 MB; the least recently used go when memory is short). Beat grids, the result worth keeping, are saved on
 /// the media items themselves (`MediaItem.beats`).
 final class AnalysisAudioCache {
     private let library: MediaLibrary
@@ -99,8 +101,11 @@ final class AnalysisAudioCache {
 
     init(library: MediaLibrary) {
         self.library = library
-        cache.totalCostLimit = 300 * 1024 * 1024
+        cache.totalCostLimit = CacheBudget.device.analysisAudio
     }
+
+    /// Forgets every file's sound (a memory warning); read again when next needed.
+    func removeAll() { cache.removeAllObjects() }
 
     /// The media file's sound at the analysis rate, read in the background if it isn't kept already. nil: no sound,
     /// unreadable, not open yet, or cancelled (the flag, or the calling task).

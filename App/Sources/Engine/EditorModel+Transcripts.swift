@@ -103,6 +103,34 @@ extension EditorModel {
         try? transcripts.save(t)
     }
 
+    /// Says who speaks a run of words in a file's transcript (indices into its `Transcript.words`; nil: not
+    /// known), as Premiere's speaker labels: captions made from the transcript then take that speaker's look. Not
+    /// an undo step. A new speaker index gets a name ("Speaker 2") to rename later.
+    func assignTranscriptSpeaker(mediaID: UUID, words: ClosedRange<Int>, speaker: Int?) {
+        labelSpeaker(mediaID: mediaID, indices: Array(words), speaker: speaker)
+    }
+
+    /// The same for a run of the timeline's words (`timelineTranscript` indices): each word is labelled in its own
+    /// file's transcript.
+    func assignTimelineSpeaker(_ selection: ClosedRange<Int>, speaker: Int?) {
+        let words = timelineTranscript
+        guard selection.lowerBound >= 0, selection.upperBound < words.count else { return }
+        var byMedia: [UUID: [Int]] = [:]
+        for w in words[selection] { byMedia[w.mediaID, default: []].append(w.index) }
+        for (media, indices) in byMedia { labelSpeaker(mediaID: media, indices: indices, speaker: speaker) }
+    }
+
+    private func labelSpeaker(mediaID: UUID, indices: [Int], speaker: Int?) {
+        guard var t = transcripts.transcript(mediaID), !indices.isEmpty,
+              indices.allSatisfy({ t.words.indices.contains($0) }) else { return }
+        if let speaker {
+            guard speaker >= 0, speaker < 64 else { return }
+            while t.speakers.count <= speaker { t.speakers.append("Speaker \(t.speakers.count + 1)") }
+        }
+        for i in indices { t.words[i].speaker = speaker }
+        try? transcripts.save(t)
+    }
+
     /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
     func transcriptWordIndex(at time: Time, in words: [TimelineWord]) -> Int? {
         var low = 0, high = words.count - 1, found: Int?
