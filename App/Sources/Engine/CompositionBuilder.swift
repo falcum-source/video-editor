@@ -50,9 +50,10 @@ enum CompositionBuilder {
                         laneOf[clip.id] = to.trackID
                     }
                 }
-                // A clip at volume 0 is left out, unless keyframes make it heard later.
+                // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
+                // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
                 if !track.muted, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   let from = media.audio {
+                   project.playsOwnSound(clip), let from = media.audio {
                     if audioLanes[lane] == nil {
                         audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                         let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }

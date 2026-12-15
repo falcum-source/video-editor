@@ -55,6 +55,8 @@ extension Project {
             }
             tracks[t].clips = kept
         }
+        // Clips shortened or taken out one by one: a link that no longer matches comes apart.
+        repairLinks()
         var notes: [String] = []
         if shortened > 0 { notes.append("\(shortened) clip\(shortened == 1 ? " was" : "s were") shortened to fit \(item.name).") }
         if removed > 0 { notes.append("\(removed) clip\(removed == 1 ? " was" : "s were") taken out: \(item.name) doesn't have what \(removed == 1 ? "it needs" : "they need").") }
