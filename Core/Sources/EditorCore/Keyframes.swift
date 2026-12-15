@@ -197,6 +197,16 @@ struct UnitBezier {
     }
 
     func y(atX x: Double) -> Double { y(t(atX: x)) }
+
+    /// The area under the curve from x = 0 to x (0…1): the integral of y dx, which is y(t)·x'(t) dt, a polynomial
+    /// in t, so it is exact.
+    func area(toX x: Double) -> Double {
+        guard x > 0 else { return 0 }
+        let t = x >= 1 ? 1 : self.t(atX: x)
+        let c5 = 3 * ay * ax, c4 = 2 * ay * bx + 3 * by * ax, c3 = ay * cx + 2 * by * bx + 3 * cy * ax
+        let c2 = by * cx + 2 * cy * bx, c1 = cy * cx
+        return ((((c5 / 6 * t + c4 / 5) * t + c3 / 4) * t + c2 / 3) * t + c1 / 2) * t * t
+    }
 }
 
 /// A value at a moment of a clip. The time is the clip's source time (`Clip.sourceTime(at:)`), so cutting, trimming
@@ -408,7 +418,7 @@ extension Project {
     /// filled keyframe button.
     public func hasKeyframe(_ keyframes: [Keyframe], of clip: Clip, at time: Time) -> Bool {
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
-        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.speed)
+        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed)
         return keyframes.contains { abs(($0.time - t).flicks) < tolerance.flicks }
     }
 
@@ -426,7 +436,7 @@ extension Project {
         let t = try keyframeTime(clip, time)
         let v = min(max(value, property.range.lowerBound), property.range.upperBound)
         tracks[at.track].clips[at.clip].keyframes[property]
-            .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Changes how a clip setting goes on from its keyframe at a timeline time, keeping its value. Nothing happens
@@ -438,7 +448,7 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         tracks[at.track].clips[at.clip].keyframes[property]
-            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Removes a clip setting's keyframe at a timeline time, if there is one.
@@ -448,7 +458,7 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         tracks[at.track].clips[at.clip].keyframes[property]
-            .remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Stops animating a clip setting: it goes back to its plain value.

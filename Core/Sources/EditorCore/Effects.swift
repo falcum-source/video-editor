@@ -171,7 +171,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             animatable.keyframes.set(at: try keyframeTime(clip, time), value: v, easing: nil,
-                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].effects[at.effect].parameters[key] = animatable
     }
@@ -205,7 +205,7 @@ extension Project {
         guard var animatable = clip.effects[at.effect].parameters[key] else { throw EditError.outOfRange }
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         guard animatable.keyframes.setEasing(easing, at: t,
-                                             tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                             tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         else { return }
         tracks[at.track].clips[at.clip].effects[at.effect].parameters[key] = animatable
     }
@@ -219,7 +219,7 @@ extension Project {
         guard var animatable = clip.effects[at.effect].parameters[key] else { throw EditError.outOfRange }
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         let last = animatable.keyframes.count == 1 ? animatable.keyframes[0].value : nil
-        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         if animatable.keyframes.isEmpty, let last { animatable.value = last }
         tracks[at.track].clips[at.clip].effects[at.effect].parameters[key] = animatable
     }

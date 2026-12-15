@@ -317,7 +317,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             animatable.keyframes.set(at: try keyframeTime(clip, time), value: parameter.clamp(value), easing: nil,
-                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].masks[at.mask][parameter] = animatable
     }
@@ -332,7 +332,7 @@ extension Project {
         let t = try keyframeTime(clip, time)
         tracks[at.track].clips[at.clip].masks[at.mask][parameter].keyframes
             .set(at: t, value: parameter.clamp(value), easing: easing,
-                 tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                 tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Changes how a mask's number goes on from its keyframe at a timeline time, keeping its value. Nothing happens
@@ -343,7 +343,7 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         tracks[at.track].clips[at.clip].masks[at.mask][parameter].keyframes
-            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Removes a mask number's keyframe at a timeline time, if there is one. The last one going stops the animation
@@ -355,7 +355,7 @@ extension Project {
         var animatable = clip.masks[at.mask][parameter]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         let last = animatable.keyframes.count == 1 ? animatable.keyframes[0].value : nil
-        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         if animatable.keyframes.isEmpty, let last { animatable.value = last }
         tracks[at.track].clips[at.clip].masks[at.mask][parameter] = animatable
     }

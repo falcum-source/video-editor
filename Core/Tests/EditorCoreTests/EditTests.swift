@@ -414,7 +414,7 @@ final class RandomEditTests: XCTestCase {
                 // there either (the edits work on a copy of their own).
                 let roll = dice
                 func edit(_ p: inout Project) throws {
-                    switch Int.random(in: 0..<30, using: &dice) {
+                    switch Int.random(in: 0..<39, using: &dice) {
                     case 0, 1, 27:
                         let item = media.randomElement(using: &dice)!
                         // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -431,6 +431,36 @@ final class RandomEditTests: XCTestCase {
                             }
                         }
                     case 29: if let clip { try p.unlink(clip.id) }
+                    case 30:
+                        // Speed ramps: random keys (some outside the clip, some out of range), or cleared.
+                        if let clip {
+                            if Int.random(in: 0..<5, using: &dice) == 0 {
+                                try p.clearSpeedRamp(clip.id)
+                            } else {
+                                let keys = (0..<Int.random(in: 0...4, using: &dice)).map { _ in
+                                    SpeedKey(time: Time(seconds: Double.random(in: -2...12, using: &dice)),
+                                             speed: Double.random(in: 0.01...30, using: &dice),
+                                             easing: randomEasing(&dice))
+                                }
+                                try p.setSpeedRamp(clip.id, keys)
+                            }
+                        }
+                    case 31:
+                        if let clip {
+                            try p.applySpeedRampPreset(SpeedRampPreset.allCases.randomElement(using: &dice)!, to: clip.id,
+                                                       at: Bool.random(using: &dice) ? time : nil)
+                        }
+                    case 32:
+                        if let clip {
+                            if Bool.random(using: &dice) {
+                                try p.setReversed(clip.id, Bool.random(using: &dice))
+                            } else {
+                                try p.setSlowMotionQuality(clip.id, SlowMotionQuality.allCases.randomElement(using: &dice)!)
+                            }
+                        }
+                    case 33:
+                        try p.freezeFrame(at: time, duration: Time(seconds: Double.random(in: -1...6, using: &dice)),
+                                          in: Bool.random(using: &dice) ? clip?.id : nil)
                     case 2: if let clip { _ = try p.split(clip.id, at: time) }
                     case 3: if let clip { try p.trimStart(clip.id, to: time) }
                     case 4: if let clip { try p.trimEnd(clip.id, to: time, ripple: Bool.random(using: &dice)) }
@@ -496,10 +526,10 @@ final class RandomEditTests: XCTestCase {
                             let property = ClipProperty.allCases.randomElement(using: &dice)!
                             if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
                                 // Back to the timeline time of that keyframe.
-                                try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                try p.removeKeyframe(property, of: clip.id, at: clip.timelineTime(atSource: k.time))
                             } else if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
                                 try p.setKeyframeEasing(randomEasing(&dice), property, of: clip.id,
-                                                        at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                                        at: clip.timelineTime(atSource: k.time))
                             } else {
                                 try p.clearKeyframes(property, of: clip.id)
                             }
@@ -535,7 +565,7 @@ final class RandomEditTests: XCTestCase {
                         if let clip, let mask = clip.masks.randomElement(using: &dice) {
                             let parameter = MaskParameter.allCases.randomElement(using: &dice)!
                             if let k = mask[parameter].keyframes.randomElement(using: &dice) {
-                                let at = clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed)
+                                let at = clip.timelineTime(atSource: k.time)
                                 if Bool.random(using: &dice) {
                                     try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id, at: at)
                                 } else {
@@ -555,6 +585,22 @@ final class RandomEditTests: XCTestCase {
                             case 3: try p.setAudioEffectEnabled(effect.id, in: clip.id, Bool.random(using: &dice))
                             case 4: try p.removeAudioEffect(effect.id, from: clip.id)
                             default: try p.moveAudioEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
+                            }
+                        }
+                    case 34...37: try ProEdits.random(&p, clip: clip, time: time, dice: &dice)   // TrimToolTests.swift
+                    case 38:
+                        // A look whose intensity is keyframed, and its keyframes' easing.
+                        if let clip {
+                            if clip.color.lut == nil || Int.random(in: 0..<4, using: &dice) == 0 {
+                                try p.setLUT(Bool.random(using: &dice) ? .builtIn(BuiltInLook.allCases.randomElement(using: &dice)!) : nil,
+                                             of: clip.id)
+                            } else if let k = clip.color.lut?.intensityKeyframes.randomElement(using: &dice), Bool.random(using: &dice) {
+                                try p.setLUTIntensityKeyframeEasing(randomEasing(&dice), of: clip.id,
+                                                                    at: clip.timelineTime(atSource: k.time))
+                            } else if Bool.random(using: &dice) {
+                                try p.setLUTIntensityKeyframing(Bool.random(using: &dice), of: clip.id, at: time)
+                            } else {
+                                try p.setLUTIntensity(Double.random(in: -1...2, using: &dice), of: clip.id, at: time)
                             }
                         }
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))

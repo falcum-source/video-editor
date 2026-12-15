@@ -44,12 +44,12 @@ extension Clip {
         for r in [rise, fall].compactMap({ $0 }) { times.insert(r.start); times.insert(r.end) }
         let keys = keyframes.volume
         for (i, k) in keys.enumerated() {
-            let at = start + (speed == 1 ? k.time - sourceStart : (k.time - sourceStart).scaled(by: 1 / speed))
+            let at = timelineTime(atSource: k.time)
             times.insert(at)
             // Between an eased keyframe and the next one, the curve isn't straight: follow it closely. A hold
             // jumps at the next keyframe: a point just before it keeps the jump short.
             guard i + 1 < keys.count else { continue }
-            let next = start + (speed == 1 ? keys[i + 1].time - sourceStart : (keys[i + 1].time - sourceStart).scaled(by: 1 / speed))
+            let next = timelineTime(atSource: keys[i + 1].time)
             switch k.easing {
             case .linear: break
             case .hold:
@@ -58,9 +58,11 @@ extension Clip {
                 // At least `curvePoints` points over the stretch however short it is, but none closer than
                 // `finestStep`: the mix joins them with straight ramps.
                 let finest = Time(flicks: min(step.flicks, Self.finestStep.flicks))
-                let every = Time(flicks: max(1, finest.flicks, min(step.flicks, (next - at).flicks / Self.curvePoints)))
-                var t = at + every
-                while t < next { times.insert(t); t += every }
+                // A reversed clip plays its keyframes backwards: the stretch runs from the later one.
+                let low = min(at, next), high = max(at, next)
+                let every = Time(flicks: max(1, finest.flicks, min(step.flicks, (high - low).flicks / Self.curvePoints)))
+                var t = low + every
+                while t < high { times.insert(t); t += every }
             }
         }
         return times.filter { $0 >= first && $0 <= last }.sorted().map {

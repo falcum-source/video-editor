@@ -20,7 +20,14 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// One frame of the loaded timeline.
-    private var frame: Time = FrameRate.fps30.frame
+    private(set) var frame: Time = FrameRate.fps30.frame
+    /// The J/K/L shuttle's speed while playing: 1 for normal play, 2, 4, 8 faster, negative backward (`shuttle`).
+    @Published private(set) var shuttleRate: Double = 1
+    /// Steps the playhead back frame by frame while shuttling backward on a timeline the player can't play
+    /// backward itself; nil otherwise.
+    private var reverseStepper: Timer?
+    /// The part of a frame the stepper owes from its last tick.
+    private var reverseCarry: Double = 0
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var rateObservation: NSKeyValueObservation?
@@ -58,7 +65,7 @@ final class PlayerEngine: ObservableObject {
             guard let self = self else { return }
             // Paused, the playhead is what the last seek asked for; during a seek the player still reports the
             // time it is leaving.
-            guard self.isPlaying, !self.seekInFlight, now.isNumeric else { return }
+            guard self.isPlaying, !self.seekInFlight, self.reverseStepper == nil, now.isNumeric else { return }
             self.setTime(Time(now).clamped(.zero, self.duration))
             self.refreshStats()
         }
@@ -79,7 +86,7 @@ final class PlayerEngine: ObservableObject {
                 guard let self = self else { return }
                 // The rate as it is now, not as it was when this was sent: a new timeline loaded while playing
                 // may stop the player for a moment.
-                guard self.isPlaying, !self.playWhenSeekLands, self.player.rate == 0 else { return }
+                guard self.isPlaying, !self.playWhenSeekLands, self.reverseStepper == nil, self.player.rate == 0 else { return }
                 self.setPlaying(false)
             }
         }
@@ -133,7 +140,7 @@ final class PlayerEngine: ObservableObject {
         seek(to: kept)
         if wasPlaying {
             if kept < duration {
-                player.play()
+                resumeAtShuttleRate()
             } else {
                 player.pause()
                 setPlaying(false)
@@ -183,6 +190,8 @@ final class PlayerEngine: ObservableObject {
     /// From the start when the playhead is at the end.
     func play() {
         guard player.currentItem != nil, duration > .zero else { return }
+        stopReverseStepper()
+        shuttleRate = 1
         if time >= duration {
             setPlaying(true)
             playWhenSeekLands = true
@@ -236,10 +245,83 @@ final class PlayerEngine: ObservableObject {
                     self.chase(next)
                 } else if self.playWhenSeekLands {
                     self.playWhenSeekLands = false
-                    if self.isPlaying { self.player.play() }
+                    if self.isPlaying { self.resumeAtShuttleRate() }
                 }
             }
         }
+    }
+
+    // MARK: Shuttle (J, K, L)
+
+    /// The speed it plays at now: 0 when stopped.
+    var currentShuttleRate: Double { isPlaying ? shuttleRate : 0 }
+
+    /// A J (backward), K (stop) or L (forward) press: again the same way doubles the speed up to 8×, the other way
+    /// turns round at 1× (`Shuttle.rate`). Backward uses the player's own reverse play where this timeline allows
+    /// it, else steps back frame by frame at that speed.
+    func shuttle(_ key: ShuttleKey) {
+        let rate = Shuttle.rate(after: currentShuttleRate, pressing: key)
+        guard rate != 0, let item = player.currentItem, duration > .zero else {
+            pause()
+            return
+        }
+        stopReverseStepper()
+        if rate > 0 {
+            // Faster than 2× only where the item says it can.
+            shuttleRate = rate > 2 && !item.canPlayFastForward ? 2 : rate
+            setPlaying(true)
+            if time >= duration {
+                playWhenSeekLands = true
+                seek(to: .zero)
+            } else if !playWhenSeekLands {
+                resumeAtShuttleRate()
+            }
+            return
+        }
+        guard time > .zero else {
+            pause()
+            return
+        }
+        shuttleRate = rate
+        playWhenSeekLands = false
+        if rate >= -1 ? item.canPlayReverse : item.canPlayFastReverse {
+            setPlaying(true)
+            player.rate = Float(rate)
+        } else {
+            // The stepper is set first: the player's rate going to 0 must not count as stopping.
+            reverseCarry = 0
+            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.stepBackward() }
+            reverseStepper = timer
+            RunLoop.main.add(timer, forMode: .common)
+            player.pause()
+            setPlaying(true)
+        }
+    }
+
+    /// Plays on at the shuttle's speed (after a seek landed or a new timeline came).
+    private func resumeAtShuttleRate() {
+        guard reverseStepper == nil else { return }
+        if shuttleRate == 1 { player.play() } else { player.rate = Float(shuttleRate) }
+    }
+
+    private func stepBackward() {
+        let perSecond = Double(Time.perSecond) / Double(max(1, frame.flicks))
+        reverseCarry += abs(shuttleRate) * perSecond / 30
+        let frames = Int64(reverseCarry)
+        reverseCarry -= Double(frames)
+        guard frames > 0 else { return }
+        let target = time - Time(flicks: frames * frame.flicks)
+        guard target > .zero else {
+            seek(to: .zero)
+            pause()
+            return
+        }
+        seek(to: target)
+    }
+
+    private func stopReverseStepper() {
+        reverseStepper?.invalidate()
+        reverseStepper = nil
     }
 
     // MARK: Preview size
@@ -306,6 +388,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func setPlaying(_ new: Bool) {
+        if !new { stopReverseStepper() }
         if isPlaying != new { isPlaying = new }
         if new {
             // The first second's numbers start now, not at the last refresh.

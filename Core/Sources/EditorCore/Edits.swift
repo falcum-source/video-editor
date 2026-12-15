@@ -9,6 +9,13 @@ public enum EditError: Error, Equatable {
     case linkedClipInTheWay
     /// `link` needs clips at the same place and length, each on a track of its own.
     case notLinkable
+    /// A trim tool (roll, slip, slide, ripple trim) can't go even one frame further that way: the media, a
+    /// neighbouring clip or a clip's one-frame minimum stops it (TrimTools.swift).
+    case noRoom
+    /// A roll needs a clip that touches the next clip on its track.
+    case noEditPoint
+    /// Lift, extract and fit to fill need in and out marks on the timeline (Marks.swift).
+    case noMarks
 }
 
 /// How a clip takes its place when something is already there.
@@ -38,9 +45,10 @@ extension Project {
         return at
     }
 
-    /// The media's length, or nil when it has none (a picture can be stretched to any length).
+    /// The media's length, or nil when it has none (a picture can be stretched to any length, and so can a freeze
+    /// frame).
     func sourceLength(of clip: Clip) -> Time? {
-        guard let item = mediaItem(clip.mediaID), item.kind != .image, item.kind != .title else { return nil }
+        guard let item = mediaItem(clip.mediaID), item.kind != .image, item.kind != .title, !clip.freeze else { return nil }
         return item.duration
     }
 
@@ -135,6 +143,7 @@ extension Project {
             guard clip.range.overlaps(range) else { out.append(clip); continue }
             if clip.start < range.start {
                 var left = clip
+                left.rewindow(from: .zero, to: range.start - clip.start)
                 left.duration = range.start - clip.start
                 left.fadeOut = .zero
                 clampFades(&left)
@@ -151,7 +160,7 @@ extension Project {
                         right.linkID = new
                     }
                 }
-                right.sourceStart = clip.sourceTime(at: range.end)
+                right.rewindow(from: range.end - clip.start, to: clip.duration)
                 right.start = range.end
                 right.duration = clip.end - range.end
                 right.fadeIn = .zero
@@ -436,14 +445,15 @@ extension Project {
             guard let at = locate(id) else { continue }
             let clip = tracks[at.track].clips[at.clip]
             var left = clip, right = clip
+            left.rewindow(from: .zero, to: cut - clip.start)
             left.duration = cut - clip.start
             left.fadeOut = .zero
             clampFades(&left)
             right.id = UUID()
             right.renewEffectIDs()
+            right.rewindow(from: cut - clip.start, to: clip.duration)
             right.start = cut
             right.duration = clip.end - cut
-            right.sourceStart = clip.sourceTime(at: cut)
             right.fadeIn = .zero
             right.transitionIn = nil
             right.linkID = link
@@ -472,17 +482,15 @@ extension Project {
         for at in group {
             let clip = tracks[at.track].clips[at.clip]
             if at.clip > 0 { low = max(low, tracks[at.track].clips[at.clip - 1].end) }
-            if sourceLength(of: clip) != nil {
-                low = max(low, clip.start - Time(flicks: frames(in: clip.sourceStart, speed: clip.speed) * frame.flicks))
+            if let length = sourceLength(of: clip) {
+                low = max(low, clip.start - Time(flicks: framesBefore(clip, mediaLength: length) * frame.flicks))
             }
         }
         let asked = tracks[group[0].track].clips[group[0].clip]
         let start = settings.frameRate.snap(time).clamped(low, asked.end - frame)
         for at in group {
             var clip = tracks[at.track].clips[at.clip]
-            if sourceLength(of: clip) != nil {
-                clip.sourceStart = max(.zero, clip.sourceStart + (start - clip.start).scaled(by: clip.speed))
-            }
+            if sourceLength(of: clip) != nil { clip.rewindow(from: start - clip.start, to: clip.duration) }
             clip.duration = clip.end - start
             clip.start = start
             clampFades(&clip)
@@ -501,7 +509,7 @@ extension Project {
         for at in group {
             let clip = tracks[at.track].clips[at.clip]
             if let length = sourceLength(of: clip) {
-                let limit = clip.start + Time(flicks: frames(in: length - clip.sourceStart, speed: clip.speed) * frame.flicks)
+                let limit = clip.start + Time(flicks: framesAvailable(clip, mediaLength: length) * frame.flicks)
                 high = min(high ?? limit, limit)
             }
             let next = at.clip + 1 < tracks[at.track].clips.count ? tracks[at.track].clips[at.clip + 1].start : nil
@@ -514,6 +522,7 @@ extension Project {
         return try transact { p in
             for at in group {
                 var clip = p.tracks[at.track].clips[at.clip]
+                clip.rewindow(from: .zero, to: end - clip.start)   // a reversed clip ends on another moment
                 clip.duration = end - clip.start
                 p.clampFades(&clip)
                 p.tracks[at.track].clips[at.clip] = clip
@@ -532,6 +541,7 @@ extension Project {
             var clip = tracks[at.track].clips[at.clip]
             guard let length = sourceLength(of: clip) else { return nil }   // a picture has no speed
             let source = clip.sourceDuration
+            clip.speedRamp = nil   // one steady speed again (see TimeRemap.swift)
             clip.speed = min(max(speed, Project.speedRange.lowerBound), Project.speedRange.upperBound)
             clip.duration = max(frame, settings.frameRate.snap(source.scaled(by: 1 / clip.speed)))
             // Rounding to whole frames must not make it play past the end of its media: a frame less, or (for a
@@ -585,6 +595,9 @@ extension Project {
         // Blend mode and masks go through their own edits (setBlendMode, the mask edits).
         clip.blendMode = old.blendMode; clip.masks = old.masks
         clip.linkID = old.linkID   // links change through link and unlink
+        // Time remapping goes through its own edits (TimeRemap.swift).
+        clip.speedRamp = old.speedRamp; clip.reversed = old.reversed; clip.freeze = old.freeze
+        clip.slowMotionQuality = old.slowMotionQuality
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -658,6 +671,7 @@ extension Project {
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
                 out += maskProblems(clip, on: track, seen: &masksSeen)
                 out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
+                out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio ? item.duration : nil)
                 cursor = clip.end
             }
         }

@@ -59,7 +59,9 @@ plain strings (`"linear"`, `"hold"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`), so
 curve is `{"cubicBezier":{"x1":…,"y1":…,"x2":…,"y2":…}}`; an unknown name opens as linear. The same curve drives the
 preview and the export: the picture (clip opacity and transform, effects, masks) through the compositor, and the
 volume through the audio mix, whose ramps follow a curved volume stretch with a point every 50 ms, at least 32 points
-per stretch (none closer than 5 ms). Colour isn't keyframed.
+per stretch (none closer than 5 ms). Colour: the look's intensity keyframes (`LUTReference.intensityKeyframes`) use the
+same curves (`Project.setLUTIntensityKeyframeEasing(_:of:at:)`). Speed ramps (`SpeedKey.easing`) use them too, with
+the handles' y kept inside 0…1 so the speed never overshoots its keys; see "Speed ramps".
 
 Parameters (key: range, default, unit):
 - motionBlur: shutterAngle 0...720, 180, "°"; quality 1...3, 2, "" (1 = transform only, 2 = + optical flow at 1/4 size, 3 = flow at 1/2 size)
@@ -259,6 +261,196 @@ For the timeline: draw the sound clip on its audio track; when one clip of a gro
 group selected (`linkedClips(of:)`); a video clip with `playsOwnSound == false` has no waveform strip of its own;
 "Unlink" / "Link" in the clip menu.
 
+## Trim tools, marks and shuttle (Core: TrimTools.swift, Marks.swift, Shuttle.swift, Ducking.swift; engine: EditorModel+Trim.swift, EditorModel+Ducking.swift, PlayerEngine.swift)
+
+Premiere-style editing. Every edit acts on whole link groups (see "Linked clips"), refuses clips on locked tracks
+(`trackLocked`), keeps clips inside their media and lands on frames. A trim asked to go further than there is room
+for goes as far as it can (a drag stops at the limit); when it can't move even one frame that way it throws
+`EditError.noRoom` and nothing changes. Each model call is one undo step with the name in quotes; inside
+`beginDrag()`/`endDrag(name)` a drag is one. Model calls return false when refused and (outside a drag) set
+`message`.
+
+```swift
+// New EditError cases
+case noRoom        // a trim tool can't go even one frame that way
+case noEditPoint   // roll: no clip touches it on the right
+case noMarks       // lift / extract / fit to fill without timeline marks
+
+// Core (Project) – trims
+@discardableResult mutating func roll(_ leftClipID: UUID, to time: Time) throws -> (left: Clip, right: Clip)
+@discardableResult mutating func slip(_ clipID: UUID, by offset: Time) throws -> Clip          // timeline time × speed in the media
+@discardableResult mutating func slip(_ clipID: UUID, toSourceStart: Time) throws -> Clip
+@discardableResult mutating func slide(_ clipID: UUID, by offset: Time) throws -> Clip
+@discardableResult mutating func slide(_ clipID: UUID, toStart: Time) throws -> Clip
+@discardableResult mutating func rippleTrimStart(_ clipID: UUID, to time: Time) throws -> Clip  // clip keeps its start
+@discardableResult mutating func rippleTrimEnd(_ clipID: UUID, to time: Time) throws -> Clip    // trimEnd(ripple: true) + noRoom
+// ripple delete: remove(_:ripple: true) (already there)
+func editPoints() -> [Time]                                    // every clip start and end, and 0
+func editPoint(_ direction: EditDirection, from: Time) -> Time? // enum EditDirection { case next, previous }
+
+// Core – timeline marks (saved in the project; nil = not set; on frames; out = where the marked part ENDS)
+var inPoint: Time?;  var outPoint: Time?
+var markedRange: TimeRange?        // in (or 0) to out (or the end); nil without marks. Export: ExportRange.range(markedRange!)
+mutating func setInPoint(_ time: Time?)     // drops an out mark at or before it
+mutating func setOutPoint(_ time: Time?)    // drops an in mark at or after it
+mutating func clearInOut()
+mutating func markClip(_ clipID: UUID) throws
+@discardableResult mutating func lift(tracks: [UUID]? = nil) throws -> TimeRange     // nil: every unlocked track
+@discardableResult mutating func extract(tracks: [UUID]? = nil) throws -> TimeRange  // and closes the gap
+
+// Core – source marks (per media file, in its own time; video and sound files only)
+var sourceMarks: [SourceMarks]     // struct SourceMarks { mediaID: UUID; inPoint: Time?; outPoint: Time? }
+func sourceMarks(of mediaID: UUID) -> SourceMarks?
+mutating func setSourceIn(_ mediaID: UUID, _ time: Time?) throws    // noSuchMedia, wrongTrackKind
+mutating func setSourceOut(_ mediaID: UUID, _ time: Time?) throws
+mutating func clearSourceMarks(_ mediaID: UUID)
+func sourceRange(of mediaID: UUID) -> TimeRange?   // the marked part, all of it where unmarked
+// Three-point edit. enum SourceEditMode { case insert, overwrite; var title: String }
+@discardableResult mutating func sourceEdit(media: UUID, mode: SourceEditMode, at playhead: Time,
+    videoTrack: UUID?, audioTrack: UUID?, fitToFill: Bool = false) throws -> [Clip]   // picture first
+
+// Core – shuttle and ducking
+enum ShuttleKey { case forward, backward, stop }
+Shuttle.rate(after: Double, pressing: ShuttleKey) -> Double   // 1, 2, 4, 8; the other key turns round at 1×; K: 0
+struct DuckingSettings { amount (dB, 12), threshold (dBFS, −30), hysteresis (dB, 6), hold (0.3 s), attack (0.25 s),
+                         release (0.5 s), minimumSpeech (0.1 s); var duckedGain: Double }
+@discardableResult mutating func autoDuck(dialogueTrack: UUID, musicTrack: UUID, waveforms: [UUID: Waveform],
+    settings: DuckingSettings = DuckingSettings()) throws -> [TimeRange]   // the speech found
+func trackLevels(_ trackID: UUID, waveforms: [UUID: Waveform], step: Time = Ducking.step) throws -> [Double]  // dB
+Ducking.speechRegions(levels:start:step:settings:frameRate:) -> [TimeRange];  Ducking.gain(at:regions:settings:)
+Waveform.peak(in: TimeRange) -> Float   // 0…1, from the finest level
+
+// Engine (EditorModel)
+@discardableResult func rollEdit(_ leftClipID: UUID, to: Time) -> Bool               // "Roll edit"
+@discardableResult func slip(_ clipID: UUID, by: Time) -> Bool                       // "Slip"
+@discardableResult func slip(_ clipID: UUID, toSourceStart: Time) -> Bool
+@discardableResult func slide(_ clipID: UUID, by: Time) -> Bool                      // "Slide"
+@discardableResult func slide(_ clipID: UUID, toStart: Time) -> Bool
+@discardableResult func rippleTrimStart(_ clipID: UUID, to: Time) -> Bool            // "Ripple trim"
+@discardableResult func rippleTrimEnd(_ clipID: UUID, to: Time) -> Bool
+func deleteSelection(ripple: true)                                                   // "Ripple delete" (already there)
+var inPoint: Time?; var outPoint: Time?; var markedRange: TimeRange?
+func markIn(); func markOut()               // at the playhead ("Mark in", "Mark out"); out includes the frame under it
+func setInPoint(_: Time?); func setOutPoint(_: Time?); func clearInOut(); func markSelectedClip()   // "Mark clip"
+func goToInPoint(); func goToOutPoint()
+@discardableResult func lift(tracks: [UUID]? = nil) -> Bool       // "Lift"
+@discardableResult func extract(tracks: [UUID]? = nil) -> Bool    // "Extract"; playhead to the in mark
+func sourceMarks(of: UUID) -> SourceMarks?; func sourceRange(of: UUID) -> TimeRange?
+func markSourceIn(_ mediaID: UUID, at: Time?); func markSourceOut(_ mediaID: UUID, at: Time?)   // out includes that frame
+func clearSourceMarks(_ mediaID: UUID)
+func defaultSourceTargets(for mediaID: UUID) -> (video: UUID?, audio: UUID?)
+@discardableResult func insertSource(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?) -> Bool     // "Insert"
+@discardableResult func overwriteSource(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?) -> Bool  // "Overwrite"
+@discardableResult func fitToFill(_ mediaID: UUID, videoTrack: UUID?, audioTrack: UUID?, mode: SourceEditMode = .overwrite) -> Bool
+@discardableResult func insertSource(_ mediaID: UUID) -> Bool; @discardableResult func overwriteSource(_ mediaID: UUID) -> Bool
+func shuttle(_ key: ShuttleKey); var shuttleRate: Double          // 0 stopped, negative backward
+func stepFrame(_ frames: Int); func jumpToEdit(_ direction: EditDirection)
+@MainActor @discardableResult func autoDuck(dialogueTrack: UUID, musicTrack: UUID,
+    settings: DuckingSettings = DuckingSettings()) async -> Bool                    // "Auto duck"
+// PlayerEngine: shuttle(_:), currentShuttleRate, @Published shuttleRate
+```
+
+- **Roll** moves the cut between a clip and the clip touching it on its right (`roll(leftClip, to:)`); both groups are
+  trimmed, nothing else moves. **Slip** changes the media start, keeping place and length (`noRoom` for a picture
+  or title). **Slide** moves the clip; clips touching it on either side get longer or shorter so nothing overlaps
+  and no gap opens; where nothing touches it, it moves into the free space. **Ripple trim start** keeps the clip's
+  start and moves what follows; **ripple trim end** is `trimEnd(ripple: true)`. Ripples move the tracks of linked
+  clips along (sync lock). Keyframes are in source time, so they stay on their picture.
+- **Lift / extract** cut clips at the marks on the chosen tracks (every unlocked one by default) and on the tracks of
+  clips linked to what is cut, so groups stay together; refused (`trackLocked`) if one of those is locked. Marks are
+  kept. Markers don't move.
+- **Three-point edit**: where = the timeline in mark, else ending at the out mark, else the playhead. Length = the
+  source marks (all of the file unmarked; pictures and titles `Project.stillDuration`); with timeline in AND out and
+  no source out, the timeline's length. A video with sound given both tracks goes on both, linked; only a video
+  track: the picture alone, muted; only an audio track: its sound alone. Insert pushes later clips (and their linked
+  tracks) along and cuts a clip at the in point; overwrite replaces (a group cut on some of its tracks is unlinked,
+  as for any overwrite). **Fit to fill** needs timeline in and out, and sets the speed (source length / timeline
+  length; `outOfRange` outside 0.05…20). The model selects the new clip and puts the playhead at its end.
+- **Shuttle**: L 1×, 2×, 4×, 8×; J the same backward; L while going backward (or J going forward) turns round at
+  1×; K stops. Backward uses AVPlayer's reverse play when the item `canPlayReverse` (`canPlayFastReverse` beyond
+  −1×), else the playhead steps back frame by frame at that speed (30 seeks a second). Above 2× forward only where
+  `canPlayFastForward`. `play()` goes back to 1×.
+- **Auto duck**: the dialogue track's level (waveform peaks of its media × clip volume, every 20 ms) is speech above
+  `threshold`; it stays speech until below `threshold − hysteresis` for `hold`. Bits shorter than `minimumSpeech`
+  are ignored, stretches closer than `attack + release` are joined. On each music clip the volume goes down by
+  `amount` dB over `attack` before speech and back over `release` after; inside those windows the old volume curve
+  is kept, lowered (as linear keyframes), and keyframes outside them aren't touched. The model waits for the
+  waveforms, and says so when no speech was found.
+
+## Speed ramps, reverse and freeze (Core: TimeRemap.swift; engine: TimeRemapRenderer.swift, ReverseProxy.swift, EditorModel+Speed.swift)
+
+```swift
+public struct SpeedKey: Hashable, Codable, Sendable {
+    public var time: Time      // CLIP time: since the clip's start on the timeline
+    public var speed: Double   // 0.05…20 (Project.speedRange)
+    public var easing: Easing  // to the next key: .linear, .hold (jump at the next key), .easeIn (u²), .easeOut (u(2−u)),
+                               // .easeInOut (S-curve), .cubicBezier (handles' y kept in 0…1 here: no overshoot; exact integral)
+}
+public enum SlowMotionQuality { case frameSampling, frameBlending, opticalFlow }   // .title
+public enum SpeedRampPreset { case rampUp, rampDown, speedUpMiddle, slowMoHit }     // .title: "Ramp up"…
+// On Clip:
+public var speedRamp: [SpeedKey]?          // nil: one steady `speed` (the speed it goes back to when cleared)
+public var reversed: Bool                  // plays its piece backwards; sourceStart is still the piece's earliest moment
+public var freeze: Bool                    // a still of the frame at sourceStart, no sound
+public var slowMotionQuality: SlowMotionQuality
+public var isRemapped: Bool                // any of the three
+public func speed(atClipTime: Time) -> Double            // for drawing the speed graph (0 for a still)
+public var speedBounds: ClosedRange<Double>               // slowest…fastest inside the clip
+public func sourceOffset(atClipTime: Time) -> Time        // the curve integrated from the clip's start
+public func clipTime(atSourceOffset: Time) -> Time        // its inverse
+public func timelineDuration(forSource: Time) -> Time
+public func timelineTime(atSource: Time) -> Time          // where the clip shows a media moment (keyframes)
+// sourceTime(at:) and sourceDuration follow ramps, reverse and freeze.
+// On Project (each refused on locked tracks; pictures, titles and stills are left as they are):
+public mutating func setSpeedRamp(_ clipID: UUID, _ keys: [SpeedKey]) throws -> Clip   // [] clears
+public mutating func clearSpeedRamp(_ clipID: UUID) throws -> Clip
+public mutating func applySpeedRampPreset(_ preset: SpeedRampPreset, to clipID: UUID, at time: Time? = nil) throws -> Clip
+public mutating func setReversed(_ clipID: UUID, _ on: Bool) throws -> Clip
+public mutating func setSlowMotionQuality(_ clipID: UUID, _ quality: SlowMotionQuality) throws
+public mutating func freezeFrame(at time: Time, duration: Time, in clipID: UUID? = nil) throws -> Clip   // gives the still
+```
+EditorModel (selected clip, one undo step each, false when refused):
+```swift
+model.setSpeedRamp(_ keys: [SpeedKey]) -> Bool
+model.applySpeedRampPreset(_ preset: SpeedRampPreset) -> Bool   // slow-mo hit: on the moment under the playhead
+model.clearSpeedRamp() -> Bool
+model.setReversed(_ on: Bool) -> Bool
+model.freezeFrame(duration: Time = 2 s) -> Bool                 // at the playhead; selects the still
+model.setSlowMotionQuality(_ quality: SlowMotionQuality) -> Bool
+model.reverseProgress: ReverseProgress   // fraction 0…1, isRunning, mediaIDs: reversed copies being made
+```
+How it behaves:
+- Key times are read on the clip as it plays now: `setSpeedRamp` pins each key to the picture under it, then
+  gives it its new speed. The clip keeps the same piece of its media, so its length changes (later clips make
+  room, as with `setSpeed`); the key you dragged stays on its picture. Keys outside the clip are kept (they still
+  shape the curve, and come back when it is trimmed out again); before the first key the first key's speed holds,
+  after the last the last one's. Keys less than half a frame apart count as one.
+- Presets are times the clip's steady speed: ramp up 1×→3×, ramp down 3×→1×, speed up middle 1×→4×→1×, slow-mo
+  hit 2.5× → 0.25× around the moment under the playhead (about a second of timeline slow) → 2.5×.
+- `setSpeed` replaces a ramp with one steady speed. Split, trims, overwrite and frame-rate changes keep the curve
+  on the same pictures. Effect, mask and clip keyframes stay in media time, so they follow the ramp and reverse.
+- Linked clips (a video's picture and sound) always get the same ramp and direction: the sound speeds up and
+  slows down with the picture, its pitch kept (spectral time-pitch), and plays backwards with a reversed picture.
+  Linking needs the same ramp and direction too.
+- A freeze frame cuts the clip at the playhead and puts in a still of that frame (`Clip.freeze`, same look,
+  effects and position, no sound, not linked); everything after it moves later, the clip's sound too, so there is
+  silence under the still. The still can be trimmed to any length; it takes no speed, ramp or reverse. Keyframes
+  on it don't animate (it shows one moment of media time).
+- Reverse: the engine plays a reversed copy of the file, made once in the background into the project's
+  `Cache/Reversed` folder (picture as video, sound as plain samples). Until it is ready the preview steps
+  backwards in held frames and is silent; an export waits for it.
+- Slow motion below 1×: frame sampling repeats frames; frame blending mixes each media frame with the next by
+  how near each is; optical flow moves both along their motion before mixing (slower to draw).
+
+Suggested screen (interface side): a speed graph under the selected clip, as Premiere's time remapping or
+LumaFusion's speed keyframes. Draw `clip.speed(atClipTime:)` across the clip (a log scale 0.05…20 reads well,
+1× as a line), with a diamond per key inside the clip (`clip.speedRamp`, `start + key.time`). Drag a diamond up
+or down for its speed, sideways to move it, double-tap for its easing; tap the graph to add a key there; each
+gesture is `beginDrag()` … `setSpeedRamp(keys)` … `endDrag("Speed ramp")`. A preset row (`SpeedRampPreset.allCases`),
+"Reverse" and "Freeze frame" buttons, a slow-motion picker (`SlowMotionQuality.allCases`) and a small bar while
+`reverseProgress.isRunning`. On the clip itself: show "−1×"-style badges for reversed clips and a still icon for
+`clip.freeze`.
+
 ## Preview (App engine: PreviewQuality.swift, PlayerEngine.swift, Compositor.swift)
 How large the preview draws and how smoothly it plays. Device settings, not saved in the project; export always
 draws at the project's size and full quality.
@@ -325,6 +517,26 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   Until then the old way still works (`EditorModel.initialEditor(demo:)`, `model.store.projects`,
   `EditorModel(project:store:)`).
 
+- The list on `EditorModel` (EditorModel+ProjectHome.swift), for any project on the device, open or not:
+  `projectModifiedDate(_ id:) -> Date?` (the summary's `modified`), `duplicateProject(_ id:) async throws -> Project`
+  (saves this model's project first when it is the one copied; returns the copy, not opened) and
+  `projectThumbnail(_ id:size:) async -> UIImage?` (`thumbnail.jpg` shrunk to `size` in points off the main thread;
+  without one, the first video or picture clip's frame, also for a closed project).
+
+## Importing other editors' projects (Core: Import/; engine: EditorModel+Import.swift, EditorModel+ProjectImport.swift)
+```swift
+@MainActor func previewProjectImport(from url: URL, frameRate: FrameRate?) async throws -> ImportedProject
+@MainActor func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String]
+@MainActor func relink(mediaID: UUID, to url: URL) async -> [String]?   // one file; nil with `message` set
+```
+- `previewProjectImport` reads the file (security-scoped is fine; an `.fcpxmld` folder's `Info.fcpxml`) and parses
+  it off the main thread; nothing is saved. `frameRate` only counts for an EDL. Errors are `EditorCore.ImportError`.
+- `relinkMatchingFiles` searches the folder and the folders in it (8 deep, at most 50 000 files) for each media
+  id's file name, ignoring case and, when the full name isn't there, the extension; it keeps the folder's access
+  open while it relinks each match through `relink(mediaID:to:)` (which copies the file into the project). It
+  returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
+  matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
+
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
 ```swift
@@ -371,3 +583,107 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+
+## Colour grading, LUTs and scopes (Core: ColorGrade.swift, CubeLUT.swift, BuiltInLooks.swift, ColorScopes.swift, ColorEdits.swift; engine: Color/, EditorModel+Color.swift)
+
+`clip.color` (`ColorAdjustment`) keeps the basic correction and gains two parts (both decode from older files; a
+clip with neither still plays as a plain frame):
+```swift
+public var lut: LUTReference?         // the creative look; nil for none
+public var grade: ColorGrade          // .identity: nothing
+public var isBasicOnly: Bool          // no look and no grade
+```
+Order of drawing (after the clip's effects, before its masks), all on display colours (Rec. 709 encoded):
+1. Basic: exposure, contrast, saturation, temperature, tint (as before).
+2. Colour match (`grade.match`, from "Match to").
+3. Creative look (`lut`, mixed in by its intensity).
+4. Curves: luma curve, then red, green, blue curves, then hue vs saturation.
+5. Colour wheels: gain, then lift, then gamma.
+6. HSL secondary.
+
+The maths of 2–6 is in the core (`ColorAdjustment.applyGrade(_:lut:intensity:)`, tested on Linux); the engine's
+Metal kernels (`Color/ColorKernels.metal`) do the same on the graphics chip.
+
+### Looks (LUTs)
+```swift
+public struct LUTReference {           // Codable, Hashable
+    var id: String                     // "builtin.<BuiltInLook>" or an imported file's UUID string
+    var name: String                   // to show
+    var intensity: Double              // 0…1
+    var intensityKeyframes: [Keyframe] // source time; empty = not animated
+    func intensity(at sourceTime: Time) -> Double
+    static func builtIn(_: BuiltInLook, intensity: Double = 1) -> LUTReference
+    var builtInLook: BuiltInLook?; var importedID: UUID?
+}
+public enum BuiltInLook: CaseIterable { case tealOrange, warmFilm, coolNight, bleachBypass, vividGaming, blackAndWhite; var title: String }
+public struct CubeLUT { static func parse(_ text: String) throws -> CubeLUT; func cubeText() -> String; func apply(_:) }   // CubeLUTError: "Line 12: …"
+```
+Model (each one undo step on the selected clip):
+```swift
+model.builtInLooks: [LUTReference]                    // "Teal & orange", "Warm film", "Cool night", "Bleach bypass", "Vivid gaming", "Black & white"
+model.importedLUTs: [LUTLibrary.Imported]             // this project's .cube files: id, name, size, is3D, .reference
+model.importLUT(url:) async throws -> LUTReference    // from the Files picker (UTType "com.adobe.cube" or by extension .cube); error text is readable
+model.deleteImportedLUT(_ id: UUID) -> Bool           // false + model.message while a clip uses it
+model.setLUT(_ lut: LUTReference?, intensity: Double? = nil) -> Bool   // nil removes
+model.setLUTIntensity(_ value: Double) -> Bool         // keyframe-aware, at the playhead; wrap a slider in beginDrag/endDrag("Look intensity")
+model.setLUTIntensityKeyframing(_ on: Bool) -> Bool; model.removeLUTIntensityKeyframe()
+model.setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool   // the keyframe at the playhead; keeps its value
+```
+Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
+keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
+
+### Grade
+```swift
+public struct ColorGrade {
+    var match: ColorMatch?             // "Match to"; strength 0…1
+    var curves: ColorCurves            // luma, red, green, blue: ToneCurve; hueVsSaturation: HueCurve
+    var lift, gamma, gain: ColorWheel  // red, green, blue, luma, each −1…1
+    var secondary: HSLSecondary?
+}
+ToneCurve(points: [CurvePoint(x, y)])  // 0…1 both; up to 16 points; monotone cubic; empty or the two corners = none
+HueCurve(points:)                      // x = hue in turns (0 red, 1/3 green, 2/3 blue; wraps), y = saturation ×0…2
+ColorWheel(hue: degrees, strength: 0…1, luma: −1…1)   // a puck position; wheel.puck reads it back
+HSLSecondary: hue, hueRange, hueSoftness (degrees); saturationLow/High/Softness, lumaLow/High/Softness (0…1);
+              invert; hueShift (−180…180), saturation (0…2), brightness (−1…1); showMask (picked part in colour, the rest grey)
+```
+Wheels per channel: x·(1 + gain), then + lift·(1 − x), then x^(2^−gamma). Model: `model.adjustGrade(_ name: = "Grade",
+_ change: (inout ColorGrade) -> Void) -> Bool` (wrap drags in beginDrag/endDrag), `model.resetGrade()`. Only the look's
+intensity can be keyframed.
+
+### Auto and Match to
+```swift
+model.autoColor() async -> Bool        // selected clip, at the playhead (else its middle): sets exposure and the gain/lift balance
+model.matchColor(to clipID: UUID, strength: Double = 1) async -> Bool   // Lab mean and spread of that clip's frame (as shown)
+model.removeColorMatch(); model.setColorMatchStrength(_:)
+```
+Auto measures the clip's own picture before its colour: exposure from the median (highlights never pushed past
+white), white balance from the brightest 2 % (gain), black balance from the darkest 2 % (lift). Core:
+`ColorAnalysis.auto(_:)`, `ColorAnalysis.match(source:reference:)`, `Project.applyAutoColor`, `setColorMatch`.
+
+### Scopes
+```swift
+model.showScopes(_ kinds: Set<ScopeKind>)   // .waveform, .parade, .vectorscope, .histogram; [] when the panel closes
+model.scopes: ScopeImages?                  // @Published; at most 10 a second while playing
+struct ScopeImages { waveform, parade, vectorscope, histogram: CGImage?; vectorscopeSide: Int; analysis: ScopeAnalysis; kinds; made }
+ScopeAnalysis.vectorTarget(SIMD3(r, g, b), side:) -> (x, y)   // where a colour's target box goes on the vectorscope
+```
+The pictures are light traces on a clear background (draw the panel's background and scale lines under them):
+waveform and parade are 256 columns × 128 levels (top 100 %), parade three of them side by side; vectorscope 128 ×
+128 with blue to the right and red up; histogram 256 × 100. The compositor hands each drawn preview frame to the
+scope tap; the tap shrinks it on the graphics chip to 256 wide and measures it on a background queue, skipping frames
+while busy, so playback never waits. Paused, opening the panel draws the frame on screen once more for it.
+
+### Suggested layout (like Lumetri; ChatGPT's side)
+A "Colour" inspector with collapsible sections, in the order of drawing:
+- **Basic**: Auto button, exposure, contrast, saturation, temperature, tint (the existing sliders), reset.
+- **Creative**: look picker (thumbnails of the built-in looks, the project's imported ones, "Import .cube…", "None"),
+  intensity slider with a keyframe button.
+- **Curves**: a square curve editor with tabs Luma / Red / Green / Blue (tap to add a point, drag, drag off to
+  remove), and a Hue vs Saturation strip below it.
+- **Colour wheels**: three wheels (Shadows = lift, Midtones = gamma, Highlights = gain), each with a brightness slider
+  beside it; double tap resets.
+- **HSL secondary**: an eyedropper or hue picker, range sliders for hue, saturation and luma with softness, a
+  "Show mask" switch, then hue shift, saturation and brightness.
+- **Match**: "Match to…" (pick a clip), strength, remove.
+- **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
+  or changes and `showScopes([])` when it closes).

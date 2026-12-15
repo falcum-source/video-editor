@@ -67,6 +67,35 @@ final class EasingTests: XCTestCase {
         }
     }
 
+    /// The area under a curve (used for speed ramps) against a fine sum of its values, and the named speed shapes
+    /// against their closed forms.
+    func testAreaUnderTheCurve() {
+        for p in [EasingControlPoints(x1: 0.25, y1: 0.1, x2: 0.25, y2: 1), EasingControlPoints(x1: 0.9, y1: 0, x2: 0.1, y2: 1),
+                  EasingControlPoints(x1: 0, y1: 1, x2: 1, y2: 0), EasingControlPoints(x1: 0.4, y1: -1, x2: 0.6, y2: 2)] {
+            let bezier = UnitBezier(p)
+            var sum = 0.0
+            let n = 200_000
+            for i in 0..<n {
+                let x = (Double(i) + 0.5) / Double(n)
+                sum += bezier.y(atX: x) / Double(n)
+                if (i + 1) % 50_000 == 0 {
+                    XCTAssertEqual(bezier.area(toX: Double(i + 1) / Double(n)), sum, accuracy: 1e-8, "\(p)")
+                }
+            }
+        }
+        // The custom curve with the handles of a named shape gives that shape's area.
+        let smooth = Easing.cubicBezier(x1: 1.0 / 3, y1: 0, x2: 2.0 / 3, y2: 1)
+        for u in [0.0, 0.2, 0.5, 0.8, 1] {
+            XCTAssertEqual(smooth.rampArea(u), Easing.easeInOut.rampArea(u), accuracy: 1e-12)
+            XCTAssertEqual(smooth.rampShape(u), Easing.easeInOut.rampShape(u), accuracy: 1e-12)
+            XCTAssertEqual(Easing.easeIn.rampArea(u), u * u * u / 3, accuracy: 1e-12)
+            XCTAssertEqual(Easing.easeOut.rampArea(u), u * u - u * u * u / 3, accuracy: 1e-12)
+        }
+        // For speed a custom curve doesn't overshoot.
+        let bounce = Easing.cubicBezier(x1: 0.5, y1: -1, x2: 0.5, y2: 2)
+        for i in 0...100 { XCTAssertTrue((0...1).contains(bounce.rampShape(Double(i) / 100))) }
+    }
+
     /// Fast enough for every frame of every keyframed number: well under a microsecond each.
     func testSolveIsFast() {
         let easing = curve(0.25, 0.1, 0.25, 1)
