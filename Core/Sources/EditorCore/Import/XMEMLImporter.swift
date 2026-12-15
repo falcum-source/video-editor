@@ -41,7 +41,7 @@ enum XMEMLImporter {
 
         init(root: XMLNode, sequence: XMLNode, fallbackName: String) {
             self.sequence = sequence
-            var settings = ProjectSettings()
+            var settings = ProjectSettings(sizeChosen: true)  // the file's own size, not a default
             rate = XMEMLImporter.rate(sequence) ?? .fps30
             settings.frameRate = rate
             let chars = sequence.path(["media", "video", "format", "samplecharacteristics"])

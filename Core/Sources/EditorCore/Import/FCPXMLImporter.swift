@@ -66,7 +66,7 @@ enum FCPXMLImporter {
                 builder.warn("The file holds \(projects.count) projects; only the first (\(projects[0]["name"] ?? "unnamed")) was brought in.")
             }
             builder.name = projects.first?["name"] ?? fallbackName
-            var settings = ProjectSettings()
+            var settings = ProjectSettings(sizeChosen: true)  // the file's own size, not a default
             if let format = sequence["format"].flatMap({ formats[$0] }) {
                 if let rate = Self.frameRate(format["frameDuration"]) { settings.frameRate = rate } else {
                     builder.warn("The timeline's frame rate isn't given; 30 frames per second was used.")
