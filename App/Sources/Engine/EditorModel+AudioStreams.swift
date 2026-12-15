@@ -39,24 +39,41 @@ extension EditorModel {
     @discardableResult
     func setAudioStream(_ stream: Int, clipID: UUID? = nil) -> Bool {
         guard let id = clipID ?? selection, let clip = soundClip(of: id) ?? project.clip(id) else { return false }
-        return proEdit("Audio track") { try $0.setAudioStream(clip.id, to: stream) }
+        // The linked picture is silent. Count only sibling audio clips of this same recording.
+        let timeline = project
+        let siblings = timeline.linkedClips(of: clip.id).filter {
+            $0.id != clip.id && $0.mediaID == clip.mediaID && timeline.playsOwnSound($0)
+        }
+        if stream == Clip.allAudioStreams, !siblings.isEmpty {
+            message = "Choose Merge audio tracks to play them all once. The top sound clip’s settings will be kept."
+            return false
+        }
+        if stream == (clip.audioStream ?? 0) { return true }
+        let occupied = siblings.filter { $0.playsAllAudioStreams || $0.audioStreamIndex == stream }
+        guard occupied.count <= 1, !occupied.contains(where: { $0.playsAllAudioStreams }),
+              occupied.isEmpty || !clip.playsAllAudioStreams else {
+            message = "Several linked clips play the same sound. Merge audio tracks before changing this stream."
+            return false
+        }
+        return proEdit("Audio track") { p in
+            // Swap assignments, keeping each strip’s gain, effects and identity. Locked siblings fail atomically.
+            if let other = occupied.first { try p.setAudioStream(other.id, to: clip.audioStream) }
+            try p.setAudioStream(clip.id, to: stream)
+        }
     }
 
     /// One sound clip playing every stream of the file, in place of a clip per stream (one undo step).
     @discardableResult
     func mergeAudioStreams(clipID: UUID? = nil) -> Bool {
         guard let id = clipID ?? selection else { return false }
-        var kept: Clip?
-        let done = proEdit("Merge audio tracks") { kept = try $0.mergeAudioStreams(id) }
-        if done, let kept, selection != id { selection = kept.id }
-        return done
+        return changeStreamLayout(.merged, clips: [id])
     }
 
     /// A sound clip per stream of the file, each on an audio track of its own, linked (one undo step).
     @discardableResult
     func separateAudioStreams(clipID: UUID? = nil) -> Bool {
         guard let id = clipID ?? selection else { return false }
-        return proEdit("Separate audio tracks") { _ = try $0.separateAudioStreams(id) }
+        return changeStreamLayout(.separate, clips: [id])
     }
 
     /// The tracks with sound, for a "listen to" picker before making captions (`generateCaptions(listenTo:)`).
@@ -79,8 +96,11 @@ extension EditorModel {
                 tracks = entry.streams
             } else {
                 let asset = AVURLAsset(url: library.url(item))
-                tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+                // Don't permanently record a failed or offline read as a silent file.
+                guard let loaded = try? await asset.loadTracks(withMediaType: .audio) else { continue }
+                tracks = loaded
             }
+            guard !tracks.isEmpty || !item.hasAudio else { continue }
             found.append((item.id, item.fileName, await MediaLibrary.audioStreams(of: tracks)))
         }
         guard !isGone else { return }
@@ -99,13 +119,14 @@ extension EditorModel {
     @MainActor
     func streamWaveforms(for clips: [Clip]) async -> [UUID: Waveform] {
         var streams: [UUID: Set<Int>] = [:]
-        for clip in clips {
-            guard let item = project.mediaItem(clip.mediaID) else { continue }
+        let timeline = project
+        for clip in clips where !clip.muted && timeline.playsOwnSound(clip) {
+            guard let item = timeline.mediaItem(clip.mediaID) else { continue }
             streams[clip.mediaID, default: []].formUnion(clip.audioStreams(of: max(1, item.audioStreamCount)))
         }
         var out: [UUID: Waveform] = [:]
         for (id, wanted) in streams {
-            guard let item = project.mediaItem(id), item.hasAudio || item.kind == .audio else { continue }
+            guard let item = timeline.mediaItem(id), item.hasAudio || item.kind == .audio, !wanted.isEmpty else { continue }
             let list = wanted.sorted()
             let wave: Waveform? = await withCheckedContinuation { done in
                 let ready: Waveform?
