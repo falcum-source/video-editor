@@ -162,6 +162,9 @@ public final class EditorSession {
         var linkedSound: Bool?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
+        /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
+        var streams: AudioStreamLayout?
+        var audioStream: Int?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -271,7 +274,7 @@ public final class EditorSession {
                 guard let item = project.mediaItem(id) else { throw EditError.noSuchMedia }
                 guard let track = EditorSession.track(for: item.kind, in: project) else { throw EditError.trackLocked }
                 _ = project.matchFirstVideo(item)
-                return try project.insert(media: id, inTrack: track, at: time).id
+                return try project.insert(media: id, inTrack: track, at: time, streams: r.streams).id
             }
         case "move":
             let mode = try placeMode(r.mode)
@@ -780,6 +783,17 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        // MARK: Sound tracks of a file (AudioStreams.swift)
+        case "setAudioStream":
+            let id = try need(r.clipID)
+            try perform("Audio track") { try $0.setAudioStream(id, to: r.audioStream) }
+        case "mergeAudioStreams":
+            let id = try need(r.clipID)
+            out.clipID = try perform("Merge audio tracks") { try $0.mergeAudioStreams(id).id }
+        case "separateAudioStreams":
+            let id = try need(r.clipID)
+            out.clipIDs = try perform("Separate audio tracks") { try $0.separateAudioStreams(id).map(\.id) }
+
         case "addTemplate":
             let template = try need(r.template), time = try need(r.time)
             out.clipIDs = try perform("Add \(template.title.lowercased())") {

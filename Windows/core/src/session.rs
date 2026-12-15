@@ -106,6 +106,8 @@ struct Request {
     alignment: Option<String>,
     linked_sound: Option<bool>,
     attributes: Option<crate::ClipAttributes>,
+    streams: Option<crate::audio_streams::AudioStreamLayout>,
+    audio_stream: Option<i64>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -245,11 +247,12 @@ impl Session {
             }
             "place" => {
                 let (id, time) = (need(r.media_id)?, need(r.time)?);
+                let streams = r.streams;
                 let clip = perform(h, open, "Add clip", |p| {
                     let item = p.media_item(id).cloned().ok_or(EditError::NoSuchMedia)?;
                     let track = p.track_for(item.kind).ok_or(EditError::TrackLocked)?;
                     p.match_first_video(&item);
-                    p.insert(id, track, time, PlaceMode::NearestFree, true)
+                    p.insert_streams(id, track, time, PlaceMode::NearestFree, true, streams)
                 });
                 out["clipID"] = json!(edit(clip)?.id);
             }
@@ -797,6 +800,20 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            // Sound tracks of a file (audio_streams.rs).
+            "setAudioStream" => {
+                let c = need(r.clip_id)?;
+                edit(perform(h, open, "Audio track", |p| p.set_audio_stream(c, r.audio_stream)))?;
+            }
+            "mergeAudioStreams" => {
+                let c = need(r.clip_id)?;
+                out["clipID"] = json!(edit(perform(h, open, "Merge audio tracks", |p| p.merge_audio_streams(c)))?.id);
+            }
+            "separateAudioStreams" => {
+                let c = need(r.clip_id)?;
+                let clips = edit(perform(h, open, "Separate audio tracks", |p| p.separate_audio_streams(c)))?;
+                out["clipIDs"] = json!(clips.iter().map(|c| c.id).collect::<Vec<_>>());
+            }
             "addTemplate" => {
                 let (template, time) = (need(r.template)?, need(r.time)?);
                 let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));

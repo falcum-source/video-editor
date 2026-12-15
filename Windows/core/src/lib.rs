@@ -4,9 +4,11 @@
 
 pub mod archive;
 pub mod attributes;
+pub mod audio_streams;
 pub mod audio_sync;
 pub mod beats;
 pub mod bins;
+pub mod chapters;
 pub mod clipboard;
 pub mod color;
 pub mod easing;

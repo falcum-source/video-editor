@@ -318,6 +318,15 @@ impl Project {
     /// Puts a media file on a track as a new clip, using all of it. A video with sound put on a video track gets
     /// its sound as a linked clip on an audio track (unless `link_sound` is false). Gives the clip put on the track.
     pub fn insert(&mut self, media_id: Id, track_id: Id, start: Time, mode: PlaceMode, link_sound: bool) -> EditResult<Clip> {
+        self.insert_streams(media_id, track_id, start, mode, link_sound, None)
+    }
+
+    /// As `insert`, for a file with several sound tracks: one linked sound clip per stream on as many audio tracks,
+    /// or one that plays them all mixed, as `streams` says (None: the project's `audio_stream_layout`); put on an
+    /// audio track, its streams go on that track and the ones below it.
+    pub fn insert_streams(&mut self, media_id: Id, track_id: Id, start: Time, mode: PlaceMode, link_sound: bool,
+                          streams: Option<crate::audio_streams::AudioStreamLayout>) -> EditResult<Clip> {
+        use crate::audio_streams::AudioStreamLayout;
         let item = self.media_item(media_id).ok_or(EditError::NoSuchMedia)?.clone();
         let t = self.track_index(track_id)?;
         if !Project::fits(&item, self.tracks[t].kind) { return Err(EditError::WrongTrackKind); }
@@ -333,8 +342,28 @@ impl Project {
                 .or_else(|| Some(crate::title::default_title(&item.name)));
             clip.graphic = self.placed_graphic(media_id);
         }
+        let layout = streams.unwrap_or(self.settings.audio_stream_layout);
+        let many_streams = item.audio_stream_count() > 1;
         let sounding = (item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio;
         if !(link_sound && self.tracks[t].kind == TrackKind::Video && sounding) {
+            // A picture playing its own sound, or sound alone kept in one clip: every stream, mixed.
+            if many_streams && (self.tracks[t].kind == TrackKind::Video || layout == AudioStreamLayout::Merged || !link_sound) {
+                clip.audio_stream = Some(Clip::ALL_AUDIO_STREAMS);
+            } else if many_streams {
+                // Sound alone, one clip per stream, linked: on this track and the ones below it.
+                clip.link_id = Some(Id::new());
+                return self.transact(|p| {
+                    if mode != PlaceMode::NearestFree {
+                        let all = p.stream_sound_clips(clip, &item, AudioStreamLayout::Separate, Some(t), None);
+                        return Ok(p.place_together(all, mode)?.remove(0));
+                    }
+                    // The first stream finds its place; the others go where it went, on tracks free there.
+                    let first = p.place_together(vec![(clip, t)], mode)?.remove(0);
+                    let rest = p.stream_sound_clips(first.clone(), &item, AudioStreamLayout::Separate, Some(t), Some(first.range()));
+                    p.place_together(rest.into_iter().skip(1).collect(), PlaceMode::NearestFree)?;
+                    Ok(first)
+                });
+            }
             return self.transact(|p| Ok(p.place_together(vec![(clip, t)], mode)?.remove(0)));
         }
         self.transact(|p| {
@@ -343,25 +372,18 @@ impl Project {
             let mut sound = Clip::new(media_id, start, duration);
             sound.link_id = Some(link);
             if mode == PlaceMode::NearestFree {
+                // The picture finds its place first; the sound goes where it went.
                 let picture = p.place_together(vec![(clip, t)], mode)?.remove(0);
                 sound.start = picture.start;
-                let a = p.audio_track_free_over(Some(picture.range()));
-                p.place_together(vec![(sound, a)], PlaceMode::NearestFree)?;
+                let sounds = p.stream_sound_clips(sound, &item, layout, None, Some(picture.range()));
+                p.place_together(sounds, PlaceMode::NearestFree)?;
                 return Ok(picture);
             }
-            let a = p.audio_track_free_over(None);
-            Ok(p.place_together(vec![(clip, t), (sound, a)], mode)?.remove(0))
+            let sounds = p.stream_sound_clips(sound, &item, layout, None, None);
+            let mut items = vec![(clip, t)];
+            items.extend(sounds);
+            Ok(p.place_together(items, mode)?.remove(0))
         })
-    }
-
-    /// The first audio track that isn't locked (and, given a range, has nothing in it), adding one if there is none.
-    fn audio_track_free_over(&mut self, range: Option<TimeRange>) -> usize {
-        if let Some(a) = self.tracks.iter().position(|track| {
-            track.kind == TrackKind::Audio && !track.locked
-                && !range.map_or(false, |r| track.clips.iter().any(|c| c.range().overlaps(&r)))
-        }) { return a; }
-        let id = self.add_track(TrackKind::Audio);
-        self.tracks.iter().position(|t| t.id == id).unwrap_or(self.tracks.len() - 1)
     }
 
     /// Moves a clip to a time, on its own track or another of the same kind. Its linked clips move by the same time.
@@ -865,6 +887,7 @@ impl Project {
                     out.push(format!("clip runs past its media on {}", track.name))
                 }
                 out.extend(Project::remap_problems(clip, if has_length { Some(item.duration) } else { None }));
+                out.extend(Project::audio_stream_problems(clip, item));
             }
         }
         let mut groups: HashMap<Id, Vec<(usize, &Clip)>> = HashMap::new();

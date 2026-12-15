@@ -320,10 +320,10 @@ fn comparable(project: &Project) -> Value {
     v
 }
 
-fn media(rate: Option<(i64, i64)>) -> Value {
+fn media(rate: Option<(i64, i64)>, streams: bool) -> Value {
     let s = Time::PER_SECOND;
     let fr = |r: Option<(i64, i64)>| r.map(|(n, d)| json!({"numerator": n, "denominator": d}));
-    json!([
+    let mut list = json!([
         {"id": Id::new(), "name": "a.mp4", "kind": "video", "fileName": "a.mp4", "duration": 10 * s + 12345,
          "width": 1280, "height": 720, "hasAudio": true, "frameRate": fr(rate)},
         {"id": Id::new(), "name": "b.mov", "kind": "video", "fileName": "b.mov", "duration": 6 * s,
@@ -332,7 +332,15 @@ fn media(rate: Option<(i64, i64)>) -> Value {
          "width": 0, "height": 0, "hasAudio": true},
         {"id": Id::new(), "name": "d.png", "kind": "image", "fileName": "d.png", "duration": 0,
          "width": 800, "height": 600, "hasAudio": false},
-    ])
+    ]);
+    if streams {
+        // A game recording's three sound tracks, and a two-track sound file.
+        let stream = |i: i64, name: &str, channels: i64| json!({"index": i, "trackID": i + 2, "channels": channels, "name": name,
+                                                                "duration": 10 * s, "enabled": true});
+        list[0]["audioStreams"] = json!([stream(0, "Game", 2), stream(1, "Mic", 1), stream(2, "Discord", 2)]);
+        list[2]["audioStreams"] = json!([stream(0, "Music", 2), stream(1, "Voice", 1)]);
+    }
+    list
 }
 
 /// A random request, with its targets still to be resolved on each side.
@@ -368,7 +376,9 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                 1 | 2 => Target::MulticamMedia(rng.below(4)),
                 _ => Target::Media(rng.below(8)),
             };
-            (json!({"op": "place", "time": rng.time(30)}), vec![("mediaID", media)])
+            let mut request = json!({"op": "place", "time": rng.time(30)});
+            if rng.chance(30) { request["streams"] = json!(rng.pick(&["separate", "merged"])); }
+            (request, vec![("mediaID", media)])
         }
         2 | 3 => (json!({"op": "move", "start": rng.time(30), "mode": modes[rng.below(3)]}),
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
@@ -726,7 +736,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(36) {
+    match rng.below(37) {
         // Replace with clip.
         30 => {
             let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
@@ -752,6 +762,12 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
                 request["options"] = options;
             }
             (request, vec![])
+        }
+        // Sound tracks of a file.
+        36 => {
+            let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});
+            if rng.chance(80) { request["audioStream"] = json!(rng.below(5) as i64 - 1); }
+            (request, vec![("clipID", clip)])
         }
         // Paste and remove attributes.
         32 | 33 => {
@@ -972,7 +988,7 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut rust = Session::default();
         let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((60, 1))][rng.below(4)];
-        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate), "time": rng.time(5)})];
+        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate, rng.chance(50)), "time": rng.time(5)})];
         let mut swift_project = Project::new("x");
         for request in &start {
             rust.handle(&request.to_string());
@@ -1043,7 +1059,7 @@ fn a_project_file_reads_and_writes_back_the_same() {
     let Some(mut swift) = Swift::start() else { return };
     let mut rust = Session::default();
     swift.send(&json!({"op": "new", "name": "File"}));
-    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001))), "time": 0}));
+    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001)), true), "time": 0}));
     swift.send(&json!({"op": "addMarker", "time": 3 * Time::PER_SECOND, "name": "Here", "color": "green"}));
     // The newer fields too: marks, a speed ramp with a custom curve, a reversed clip, a freeze frame.
     let s = Time::PER_SECOND;
