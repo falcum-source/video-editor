@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 /// Finished frames kept: the frames drawn ahead of the playhead, and a few back for stepping to and fro.
 const KEEP: usize = 16;
+/// No frame asked for this long: the card renderer lets go of its working pictures.
+const IDLE_TRIM: std::time::Duration = std::time::Duration::from_secs(3);
 /// Frames drawn ahead waiting at most; older ones go first.
 const MAX_WAITING: usize = 12;
 /// Titles drawn and kept (each is the frame's size).
@@ -319,6 +321,22 @@ impl Gpu {
         }
     }
 
+    /// The card renderer's working pictures held, bytes and count.
+    fn pool(&self) -> (u64, usize) {
+        match self {
+            Gpu::Shared(g, _) | Gpu::Headless(g) => g.pool_bytes(),
+            Gpu::None => (0, 0),
+        }
+    }
+
+    /// Lets go of the card renderer's working pictures (frames have stopped for a while).
+    fn trim(&mut self) {
+        match self {
+            Gpu::Shared(g, _) | Gpu::Headless(g) => g.trim(),
+            Gpu::None => {}
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Gpu::Shared(..) => "graphics card",
@@ -335,6 +353,8 @@ pub struct RendererInfo {
     pub name: &'static str,
     pub why: Option<String>,
     pub last: std::time::Duration,
+    /// The card renderer's working pictures kept for reuse: bytes and how many (none on the processor).
+    pub pool: (u64, usize),
 }
 
 /// A frame on the window's graphics card, registered with egui; freed when the last user lets go.
@@ -536,13 +556,29 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
     // Made on the first frame, on this thread.
     let mut gpu: Option<(Gpu, Option<String>)> = None;
     let mut waiting: Vec<Job> = vec![];
+    // Whether the card's working pictures were let go since the last frame.
+    let mut trimmed = true;
     loop {
         if waiting.is_empty() {
-            match rx.recv() {
+            // No frame asked for this long (paused, or a plain picture playing): the card's working pictures go,
+            // and come back in a few milliseconds with the next frame.
+            match rx.recv_timeout(IDLE_TRIM) {
                 Ok(j) => waiting.push(j),
-                Err(_) => return,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    if !trimmed {
+                        if let Some((g, _)) = gpu.as_mut() {
+                            g.trim();
+                            if let Some(r) = done.lock().renderer.as_mut() { r.pool = g.pool(); }
+                        }
+                        trimmed = true;
+                    }
+                    continue;
+                }
+                // The project closed: the renderer and all it holds go with this thread.
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
             }
         }
+        trimmed = false;
         while let Ok(j) = rx.try_recv() { waiting.push(j); }
         let Some(job) = next_job(&mut waiting, |k| done.lock().frames.contains_key(k)) else { continue };
         if luts.as_ref().is_none_or(|(f, _)| *f != job.scene.folder) {
@@ -552,7 +588,7 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let (gpu, why) = gpu.get_or_insert_with(|| if card { Gpu::new() } else { (Gpu::None, Some("off".into())) });
         let began = std::time::Instant::now();
         let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
-        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed() });
+        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed(), pool: gpu.pool() });
         {
             let mut d = done.lock();
             d.frames.insert(job.key, frame);
