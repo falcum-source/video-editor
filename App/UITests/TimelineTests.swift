@@ -19,6 +19,20 @@ final class TimelineTests: XCTestCase {
         if !clip.isSelected { clip.tap() }
         XCTAssertTrue(clip.isSelected)
 
+        let fade = app.descendants(matching: .any)["timeline.fadeIn"]
+        XCTAssertTrue(fade.waitForExistence(timeout: 3))
+        let start = fade.frame.midX
+        let grip = fade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 48, dy: 0)))
+        XCTAssertGreaterThan(fade.frame.midX, start + 20)
+        let faded = XCTAttachment(screenshot: app.screenshot())
+        faded.name = "Fade in"
+        faded.lifetime = .keepAlways
+        add(faded)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(fade.frame.midX, start, accuracy: 2)
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
+
         let handle = app.descendants(matching: .any)["timeline.trimStart"]
         XCTAssertTrue(handle.waitForExistence(timeout: 3))
         let original = handle.frame.midX

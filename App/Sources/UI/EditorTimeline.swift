@@ -15,7 +15,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let headers = UIView()
     private let ruler = TimelineRuler()
     private let playhead = UIView()
-    private let rowHeight: CGFloat = 66
+    private let rowHeight: CGFloat = 92
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
@@ -33,6 +33,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private weak var activeRecognizer: UIGestureRecognizer?
     private lazy var startHandle = makeHandle(true)
     private lazy var endHandle = makeHandle(false)
+    private lazy var fadeIn = makeFadeHandle(true)
+    private lazy var fadeOut = makeFadeHandle(false)
+    private var fading: (clip: Clip, incoming: Bool)?
     private let ghost = UIView()
 
     override init(frame: CGRect) {
@@ -59,14 +62,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ruler.contentMode = .redraw
         playhead.backgroundColor = .systemBlue
         playhead.isUserInteractionEnabled = false
-        [scroll, headers, ruler, playhead, startHandle, endHandle].forEach { addSubview($0) }
+        [scroll, headers, ruler, playhead, startHandle, endHandle, fadeIn, fadeOut].forEach { addSubview($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func update(_ model: EditorModel) {
         // The drag preview follows the finger without rebuilding media views at every frame.
-        guard gesture == nil else { return }
+        guard gesture == nil, fading == nil else { return }
         let changed = self.model !== model
         if changed {
             self.model = model
@@ -152,7 +155,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func followPlayer() {
-        guard let model, gesture == nil, !scrubbing, zoomStart == nil else { return }
+        guard let model, gesture == nil, fading == nil, !scrubbing, zoomStart == nil else { return }
         let next = model.player.time.clamped(.zero, scale.duration)
         guard next != position else { return }
         position = next
@@ -243,6 +246,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                     view.addTarget(self, action: #selector(selectClip(_:)), for: .touchUpInside)
                 }
                 view.frame = frame
+                view.showFades(clip, scale: scale, left: start)
                 view.isSelected = model.selection == clip.id
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
@@ -258,18 +262,92 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func positionHandles() {
         startHandle.isHidden = true
         endHandle.isHidden = true
-        guard gesture == nil, !scrubbing, zoomStart == nil,
+        fadeIn.isHidden = true
+        fadeOut.isHidden = true
+        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
         let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
         let right = scroll.frame.midX + scale.x(clip.end) - scroll.contentOffset.x
         let y = scroll.convert(view.center, to: self).y
-        guard y >= scroll.frame.minY + 22, y <= scroll.frame.maxY - 22 else { return }
+        let first = left + scale.x(clip.fadeIn)
+        let last = right - scale.x(clip.fadeOut)
+        let offset = max(0, (44 - (last - first)) / 2)
+        for (handle, x) in [(fadeIn, first - offset), (fadeOut, last + offset)] {
+            let center = CGPoint(x: x, y: y - 22)
+            guard scroll.frame.insetBy(dx: 0, dy: 22).contains(center) else { continue }
+            handle.center = center
+            handle.isHidden = false
+            let length = handle === fadeIn ? clip.fadeIn : clip.fadeOut
+            handle.accessibilityValue = scale.rate.timecode(length)
+        }
+        guard y >= scroll.frame.minY, y <= scroll.frame.maxY - 44 else { return }
         let spread = max(0, (44 - (right - left)) / 2)
         for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
             guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
-            handle.center = CGPoint(x: x, y: y)
+            handle.center = CGPoint(x: x, y: y + 22)
             handle.isHidden = false
         }
+    }
+
+    private func makeFadeHandle(_ incoming: Bool) -> UIView {
+        let handle = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        let icon = UIImageView(image: UIImage(systemName: incoming ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill"))
+        icon.frame = CGRect(x: 10, y: 0, width: 24, height: 24)
+        icon.backgroundColor = .black
+        icon.layer.cornerRadius = 12
+        icon.tintColor = .systemMint
+        handle.addSubview(icon)
+        handle.isAccessibilityElement = true
+        handle.accessibilityIdentifier = incoming ? "timeline.fadeIn" : "timeline.fadeOut"
+        handle.accessibilityLabel = incoming ? "Fade in" : "Fade out"
+        handle.accessibilityHint = "Drag horizontally or adjust in Effect Controls."
+        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(fadeGesture(_:))))
+        return handle
+    }
+
+    @objc private func fadeGesture(_ pan: UIPanGestureRecognizer) {
+        guard let model else { return }
+        switch pan.state {
+        case .began:
+            guard gesture == nil, fading == nil, model.isOpen, let clip = model.selectedClip,
+                  visible[clip.id]?.isEnabled == true else { return }
+            model.player.pause()
+            fading = (clip, pan.view === fadeIn)
+            activeRecognizer = pan
+            model.beginDrag()
+            fallthrough
+        case .changed, .ended:
+            guard activeRecognizer === pan, let (clip, incoming) = fading else { return }
+            guard model.selection == clip.id else { finishFade(cancel: true); return }
+            let delta = scale.rate.snap(Time(seconds: Double(pan.translation(in: self).x / scale.pointsPerSecond)))
+            model.adjustSelection("Fade") {
+                if incoming {
+                    $0.fadeIn = (clip.fadeIn + delta).clamped(.zero, clip.duration - clip.fadeOut)
+                } else {
+                    $0.fadeOut = (clip.fadeOut - delta).clamped(.zero, clip.duration - clip.fadeIn)
+                }
+            }
+            if pan.state == .ended {
+                finishFade(cancel: false)
+            } else if let current = model.selectedClip, let view = visible[clip.id] {
+                view.showFades(current, scale: scale, left: view.frame.minX - scroll.bounds.width / 2)
+                let length = incoming ? current.fadeIn : current.fadeOut
+                let time = incoming ? current.start + length : current.end - length
+                pan.view?.center.x = scroll.frame.midX + scale.x(time) - scroll.contentOffset.x
+            }
+        case .failed, .cancelled:
+            if activeRecognizer === pan { finishFade(cancel: true) }
+        default: break
+        }
+    }
+
+    private func finishFade(cancel: Bool) {
+        guard fading != nil else { return }
+        fading = nil
+        activeRecognizer = nil
+        if cancel { model?.cancelDrag() } else { model?.endDrag("Fade") }
+        project = nil
+        if let model { update(model) }
     }
 
     private func makeHandle(_ start: Bool) -> UIView {
@@ -300,7 +378,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let point = sender.location(in: self)
         switch sender.state {
         case .began:
-            guard gesture == nil, model.isOpen, zoomStart == nil else { return }
+            guard gesture == nil, fading == nil, model.isOpen, zoomStart == nil else { return }
             let mode: TimelineDrag.Mode
             let id: UUID?
             if let pan = sender as? UIPanGestureRecognizer {
@@ -363,7 +441,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
-        if newWindow == nil { finishEdit(cancel: true) }
+        if newWindow == nil {
+            finishFade(cancel: true)
+            finishEdit(cancel: true)
+        }
         super.willMove(toWindow: newWindow)
     }
 
