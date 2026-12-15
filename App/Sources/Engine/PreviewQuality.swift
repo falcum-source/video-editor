@@ -29,7 +29,9 @@ enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
     /// The size frames are drawn at for a project of `project` pixels, when the preview picture takes up
     /// `viewPixels` on the screen (nil: not known yet, then `.auto` draws the project's size). Never larger than
     /// the project, always even (video frames are made of 2×2 colour blocks) and at least 16 pixels a side.
-    func renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize {
+    /// `adaptive`: `.auto` only, the adaptive quality's share of that size (PerformanceMonitor.swift; 1: none). It
+    /// never takes the picture below a quarter of the project's size, or below the view's size if that is smaller.
+    func renderSize(project: CGSize, viewPixels: CGSize?, adaptive: CGFloat = 1) -> CGSize {
         guard project.width >= 1, project.height >= 1 else { return project }
         let scale: CGFloat
         switch self {
@@ -41,7 +43,9 @@ enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
             // The picture is fitted inside the view (`resizeAspect`), so the side that touches decides.
             let fitted = min(view.width / project.width, view.height / project.height)
             // Nearly the project's size: drawing it whole costs little more and saves scaling it twice.
-            scale = fitted >= 0.9 ? 1 : fitted
+            let usual = fitted >= 0.9 ? 1 : fitted
+            guard adaptive < 1, adaptive > 0 else { scale = usual; break }
+            scale = max(usual * adaptive, min(usual, 0.25))
         }
         return PreviewQuality.scaled(project, by: scale)
     }

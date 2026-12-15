@@ -9,7 +9,7 @@
 //! silent, the export still succeeds, and `missing_files` names those files so the screen can say so.
 //!
 //! How it works: every frame is drawn on the processor (picture.rs) from each clip's frames, decoded in order with
-//! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs); the timeline rules are in plan.rs,
+//! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs, or media::mix with a loudness target, measured first); the timeline rules are in plan.rs,
 //! the same as the iPad app's. Only reading files and encoding are Windows' (windows_media.rs, windows_writer.rs).
 
 // Elsewhere only the platform-neutral parts are built, for their tests: nothing calls them outside the tests.
@@ -17,7 +17,7 @@
 
 mod driver;
 mod picture;
-mod plan;
+pub(crate) mod plan;
 mod sound;
 mod title;
 
@@ -53,6 +53,9 @@ pub struct ExportSettings {
     pub frame_rate: FrameRate,
     pub quality: Quality,
     pub codec: Codec,
+    /// Bring the whole mix to this loudness (under a −1 dBTP true-peak ceiling), as the iPad's
+    /// `ExportSettings.loudnessTarget`. None: the mix as it is. Costs a first pass over the sound.
+    pub loudness_target: Option<crate::media::audio_fx::LoudnessTarget>,
 }
 
 impl ExportSettings {
@@ -64,6 +67,7 @@ impl ExportSettings {
             frame_rate: p.settings.frame_rate,
             quality: Quality::High,
             codec: Codec::H264,
+            loudness_target: None,
         }
         .checked()
     }

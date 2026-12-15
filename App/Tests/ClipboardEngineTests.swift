@@ -71,7 +71,8 @@ final class ClipboardEngineTests: XCTestCase {
             return a.clipboardContents(from: pasteboard)
         }
         let copied = try XCTUnwrap(board)
-        XCTAssertEqual(copied.sourceProject, await MainActor.run { a.rootProject.id })
+        let sourceID = await MainActor.run { a.rootProject.id }
+        XCTAssertEqual(copied.sourceProject, sourceID)
         let done = await b.pasteClips(copied, at: Time(seconds: 30))
         await MainActor.run {
             defer { a.close(); b.close() }

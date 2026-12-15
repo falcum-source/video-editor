@@ -218,7 +218,8 @@ extension Project {
         tracks.flatMap(\.clips) + nested.flatMap { $0.tracks.flatMap(\.clips) }
     }
 
-    /// The ids of media items some clip uses, on any timeline (`unusedMedia` looks at the main one only).
+    /// The ids of media items some clip uses, on any timeline (the main one and every nested sequence, multicam
+    /// angles included). `unusedMedia` (Remove unused media) and `trimmingMedia` (archives) both go by it.
     public var mediaUsedAnywhere: Set<UUID> { Set(everyClip.map(\.mediaID)) }
 
     /// For each video and sound file the timelines use, the one stretch of it that covers every use, widened by

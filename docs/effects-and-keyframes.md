@@ -170,6 +170,7 @@ and silent videos are refused with `EditError.noSound`. Keyframe times are sourc
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
+    case limiter                                     // see "Track effects, submixes and sends"
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
@@ -202,6 +203,8 @@ Parameters (key: range, default, unit):
 - denoise (title "Noise reduction"): amount 0...1, 0.6, "" (0 nothing, 1 up to 30 dB less noise)
 - deEss (title "De-esser"): frequency 2000...12000, 6000, "Hz"; threshold −60...0, −30, "dB"; range 0...24, 8, "dB"
 - deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
+- limiter (title "Limiter"): gain 0...24, 0, "dB" (input gain); ceiling −24...0, −1, "dB"; release 10...1000, 100, "ms".
+  No look-ahead, so no delay (sample peaks, not true peaks); mostly for submixes and the master (next sections)
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
@@ -214,8 +217,8 @@ public var outline: RGBA?; public var outlineWidth: Double          // 0…0.5, 
 public var shadow: RGBA?; public var shadowRadius: Double           // 0…2, default 0.15
 public var shadowOffsetX, shadowOffsetY: Double                     // −1…1, right and down (default 0, 0.06)
 public var uppercase: Bool                                          // shown in capitals; `displayText`
-public var highlight: RGBA?                                         // colour of the word being said
-public var highlightBackground: RGBA?                               // box behind the word being said
+public var highlight: RGBA?                                         // colour of the word being said (crossfades)
+public var highlightBackground: RGBA?                               // box behind the word being said (glides)
 public var emphasisColor: RGBA?                                     // colour (and a little bigger) for emphasised words
 public var animation: TitleAnimation
 public var words: [TitleWord]                                       // timing per word; empty = spread over the clip
@@ -234,6 +237,25 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+```swift
+TitleWordState { opacity, scale, offsetX, offsetY, rotation, emphasis, isCurrent
+                 highlight: Double                 // 0…1, the colour's blend towards `highlight` (`highlighted`: ≥ 0.5)
+                 visibleCharacters: Int?; nextCharacterOpacity: Double }   // typewriter: the next letter fading in
+TitleFrameState { opacity, scale, offsetX, offsetY, words, box: TitleHighlightBox? }
+TitleHighlightBox { from: Int?; to: Int; progress: Double }   // eased; from nil: grows in on the first word
+func forDrawing(_ content: TitleContent) -> TitleFrameState   // drops what the look doesn't draw, rounds blends
+RGBA.mixed(with:amount:)
+```
+Everything is worked out from the time alone and moves smoothly (no value leaps from one frame to the next, tested at
+60 fps and finer for every caption look, also with words of 45 ms): no linear ramps. The highlight colour crossfades
+between words (sine in-out, 0.1 s, 0.06 s at least, less for quick words so a word said in 120 ms still fully lights);
+the box behind the word being said glides from the word before with an ease-out (0.15 s, at most 0.8 of the word's
+time, so it lands before the next), fading across a line break instead and growing in on the first word; it follows
+the word's own pop. Karaoke: the word being said grows with a pop and settles back eased as the next starts; a page
+comes in with a quick fade and rise (0.16 s, at most a quarter of the clip) rather than cutting. Word pop and punch:
+eased fades (opacity in the first 40% / 50% of the pop), punch's shake dies away squared. Typewriter: each letter
+fades in (without timing, the whole text types with a sine in-out over the in-time; with timing, at an even speed
+while each word is said). Whole-title pop and bounce fade in eased.
 
 ## Linked clips: a video's picture and sound (Core: Links.swift, engine: EditorModel+Links.swift)
 
@@ -446,7 +468,10 @@ How it behaves:
   `Cache/Reversed` folder (picture as video, sound as plain samples). Until it is ready the preview steps
   backwards in held frames and is silent; an export waits for it.
 - Slow motion below 1×: frame sampling repeats frames; frame blending mixes each media frame with the next by
-  how near each is; optical flow moves both along their motion before mixing (slower to draw).
+  how near each is; optical flow moves both along their motion before mixing (slower to draw). A slowed clip
+  shows each pair of media frames for several frames, and the next pair starts with this one's second frame, so
+  optical flow keeps the last few small copies of source frames and motion fields (`SlowMotion.flowCache`, keyed
+  by media, frame of the file played, picture size and drawing context) and makes each once.
 
 Suggested screen (interface side): a speed graph under the selected clip, as Premiere's time remapping or
 LumaFusion's speed keyframes. Draw `clip.speed(atClipTime:)` across the clip (a log scale 0.05…20 reads well,
@@ -492,6 +517,70 @@ model.editorScrub(_ time: Time)                  // a finger dragging the playhe
 - Frame timing per frame in the device log (category "frame-timing"): launch argument `-debugFrameTiming YES`.
 - The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
   unset on purpose, so preview and export both run at the project's rate (the first video sets it).
+
+### Observing the player without redrawing too much (for the interface)
+```swift
+model.player.clock: PlayheadClock          // ObservableObject; `time` at the display's rate (up to 120 Hz) while playing
+model.player.$time                         // a publisher of every playhead change (as before)
+model.player                               // ObservableObject: playing, duration, and the playhead at most 15×/s while
+                                           // playing (`PlayerEngine.announcedTimesPerSecond`), every change when paused
+model.performance                          // ObservableObject: `state` (PerformanceState) and `stats` (PlaybackStats)
+model.performanceState: PerformanceState   // = model.performance.state
+model.playbackStats: PlaybackStats         // = model.performance.stats (the player no longer announces them)
+```
+- A view that only needs to know roughly where the playhead is (keyframe buttons, overlays, the inspector) can keep
+  observing `model.player`: it is redrawn at most 15 times a second while playing instead of 60–120. A view that
+  moves with the playhead (a playhead line, a running timecode) observes `model.player.clock`, as small a view as
+  possible. Large views (the editor, the timeline's SwiftUI parts) should observe neither.
+- While playing, the playhead follows the player once per frame of the screen (a display link, up to 120 Hz on
+  ProMotion), so a timeline scrolled from `$time` moves in step with the display. Info.plist has
+  `CADisableMinimumFrameDurationOnPhone` so iPhones with ProMotion get 120 Hz too.
+
+### Nothing reloads the preview while it plays
+- Background work never replaces the player's timeline while it plays: file details read after opening
+  (`amendWithoutUndo`), a proxy or reversed copy that became ready (`reloadPreview`, `rebuildPlayer`), render
+  cache files. The rebuild waits until playing stops. The user's own edits still show at once.
+- A new preview size from the view (a panel or window being moved or resized) is applied only when it differs from
+  the drawn one by more than 8 % a side (`PlayerEngine.sizeSlack`), and while playing only once playing stops.
+- The render cache doesn't render while the preview plays (it shares the decoders and the graphics chip), and the
+  projects list picture (`ProjectThumbnailer`) waits until playing stops.
+
+### Adaptive Automatic quality (Core: AdaptivePreview.swift; engine: PerformanceMonitor.swift)
+- With `.auto`, `AdaptivePreviewPolicy` draws the preview smaller in levels (1, 0.75, 0.5, 0.375 of the usual
+  automatic size; never under a quarter of the project's size) when about a second of playing drops frames (more
+  than one a second, or under 90 % of the wanted rate) or takes longer than a frame's time on average. It goes up
+  one level after 8 s of calm playing with room to spare (under 55 % of a frame's time, nothing dropped); a raise
+  taken back within 20 s doubles that wait, up to 64 s, so a borderline timeline settles instead of switching.
+  Measurements in the 1.5 s after a change or a start of playing are left out. Only at normal speed (not J/K/L).
+- Lowering applies at once, also while playing; raising waits until playing stops (a new drawing restarts the
+  picture). A size the user chose (Full, Half, Quarter) is never changed.
+- Device conditions set a lowest level: heat serious → 1, critical → 2; Low Power Mode → 1; a memory warning → 1
+  for 30 s. While the device is serious or critical, background work waits (`BackgroundWork.shared`): timeline
+  thumbnails, waveforms, analysis (Vision frame reading, sound for beats/sync/silence) and the render cache.
+- A memory warning empties the caches: drawn titles and graphics, decoded stills and animated frames, background
+  removal masks, timeline thumbnails, the analysis sound, the render cache's kept unit plan.
+- In-memory caches are sized by the device's memory (`CacheBudget.forDevice`, together about an eighth of it):
+  stills 64–384 MB, animated frames 32–192 MB, titles 32–128 MB, graphics 24–96 MB, thumbnails 24–96 MB (by bytes
+  now, not only by count), analysis sound 48–192 MB.
+```swift
+struct PerformanceState { var isAutomatic: Bool; var level: Int; var scale: Double
+                          var reason: AdaptivePreviewPolicy.Reason   // .none, .droppedFrames, .slowFrames, .recovered,
+                                                                    // .heat, .lowPower, .memory, .conditionsEased
+                          var changedAt: Date?; var heat: DeviceHeat; var lowPowerMode: Bool
+                          var backgroundWorkPaused: Bool
+                          var summary: String? }   // "Preview at 75%: device hot"; nil when there's nothing to say
+```
+- Suggested indicator (interface side): a small badge over the preview when `summary` isn't nil, observing only
+  `model.performance`.
+- Device log category "performance": each level change and timeline builds over 8 ms.
+
+### Building the timeline during a drag
+- `CompositionBuilder.build` for the drag preview (a slider or gesture changing how clips draw, about 30 times a
+  second) runs off the main thread on a serial queue, one at a time; the newest state is built when one finishes,
+  and a result is dropped if a build on the main thread happened since (`buildGeneration`: the drag ended, an
+  undo). Every other build stays on the main thread, so the player has the new timeline as soon as an edit
+  returns (the screens and tests rely on that); `model.performance.lastBuildMilliseconds` and the log show how
+  long they take.
 
 ## Render cache (Core: RenderCachePlan.swift; engine: RenderCache/, EditorModel+RenderCache.swift)
 Like Premiere's "Render In to Out": heavy stretches are drawn ahead of time, in the background, into small video
@@ -540,7 +629,7 @@ model.renderCache.waiting: Int                  // units asked for (or wanted wh
   renderer (`ExportRenderer`, AVAssetReaderVideoCompositionOutput into AVAssetWriter) over the unit's stretch.
   Least recently used files (any project) go past the limit, never the open project's current units.
 - Order: the unit under the playhead, then those ahead by distance, then those behind; one unit at a time; a
-  hash once. It pauses while a drag goes on, while a heavy stretch that isn't rendered plays, in the background
+  hash once. It pauses while a drag goes on, while the preview plays (any stretch), in the background
   and when the device is hot; an export cancels it (it starts again after). `.whenIdle` starts 3 s after the last
   edit or play, never in Low Power Mode. A unit that failed isn't tried again until asked or the project reopens.
 - Playing: the player's `MediaResolver` carries `rendered` (`EditorModel.previewMedia`). `CompositionBuilder`
@@ -872,7 +961,9 @@ public struct ExportSettings {          // Codable, Hashable; init has defaults 
     var audio: ExportAudio              // .none, .aac(AACBitrate: .kbps128/.kbps192/.kbps256/.kbps320), .pcm (.mov only); .title
     var range: ExportRange              // .whole, .range(TimeRange), .clip(UUID)
     var fileType: ExportFileType        // .mp4, .mov; ProRes, HEVC alpha and PCM always write .mov (`effectiveFileType`)
-    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge (readable)
+    var sizeTarget: ExportSizeTarget?   // at most this many bytes (below); nil: the bitrate as set
+    func resolved(for: Project) throws -> ResolvedExport   // ExportSettingsError: .emptyRange, .tooLarge,
+                                        // .hdrNeedsCodec, .targetSizeTooSmall(target:minimum:) (all readable)
     func estimatedFileSize(duration: Time, project: ProjectSettings) -> Int64
 }
 ResolvedExport: width, height, frameRate, videoBitsPerSecond, keyframeIntervalFrames, range, fileType,
@@ -906,6 +997,190 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+`model.export(settings:to:)` takes a destination URL (the queue uses it); without one the file goes to the temporary
+Export folder as before.
+
+### Target file size (Core: ExportSizeTarget.swift)
+```swift
+ExportSizeTarget(bytes:, lowerResolutionIfNeeded: true, headroom: 0.05, correction: 1)
+ExportSizeTarget.megabytes(10)          // decimal MB (10 000 000 bytes), a little under limits counted in MiB
+settings.sizeTarget = .megabytes(10)    // any export; ignored for ProRes (fixed data rate)
+target.plan(codec:width:height:fps:audio:duration:normalVideoBitsPerSecond:) throws -> ExportSizePlan
+    // width, height, videoBitsPerSecond, audio, loweredResolution, loweredAudio, estimatedBytes
+target.minimumBytes(audio:duration:) -> Int64       // the smallest target that works for this length
+target.corrected(actualBytes:) -> ExportSizeTarget? // the second pass's budget when the file came out too large
+```
+Video bitrate = (bytes × (1 − headroom) × correction × 8 / 1.01 container) / seconds − the sound's bitrate. When
+the sound would take more than an eighth of a tight budget, AAC goes down to 128 kbit/s. Below 150 kbit/s for the
+picture it throws `.targetSizeTooSmall` with the minimum. With `lowerResolutionIfNeeded` the size steps down, keeping
+its shape (4K, 1440p, 1080p, 720p, 540p, 480p, 360p boxes), while the bits per pixel per frame are under 0.035
+(H.264) / 0.021 (HEVC). The target is a ceiling: a short export keeps the settings' own bitrate. "Two pass": the
+encoder can't hit a size exactly, so the queue measures the file and, when it is over, exports once more with the
+budget scaled by target ÷ actual × 0.97 (`ExportQueue.needsSecondPass`). `estimatedFileSize` follows the plan.
+
+### Presets for each site (Core: PlatformPresets.swift)
+```swift
+SocialPlatform: .tikTok, .youTubeShorts, .instagramReels, .youTube, .twitch, .discord, .x   // .title, .isVertical
+PlatformPreset: id, platform, title, settings, maxDuration: Time?, minDuration: Time?, maxFileBytes: Int64?,
+    shape (.vertical/.landscape/.any), note (one line about the site's limits), exportPreset
+PlatformPreset.all / .presets(for: platform) / .preset(id)
+preset.warnings(for: project, settings: nil) -> [PlatformWarning]   // .message, .isBlocking
+model.platformPresets: [PlatformPreset]                // those this device can make
+model.platformWarnings(preset, settings: nil) -> [PlatformWarning]
+```
+| Preset | Size | fps | Video | Sound | Limits warned about |
+|---|---|---|---|---|---|
+| TikTok | 1080×1920 | 60 | H.264 16 Mbit/s | AAC 256 | 3 s – 10 min, 4 GB |
+| YouTube Shorts | 1080×1920 | 60 | H.264 16 | AAC 320 | 3 min |
+| Instagram Reels | 1080×1920 | 30 | H.264 12 | AAC 256 | 3 s – 3 min, 4 GB |
+| YouTube 1080p / 1080p60 | 1080p | 30 / 60 | H.264 10 / 15 | AAC 320 | 12 h |
+| YouTube 4K / 4K60 | 4K | 30 / 60 | HEVC 45 / 68 | AAC 320 | 12 h |
+| Twitch clip | 1080p | 60 | H.264 8 | AAC 192 | 60 s, 10 GB |
+| Discord 10 / 50 / 500 MB | 720p / 1080p / 1080p | 30 / 60 / 60 | H.264 ≤ 12, from the length | AAC 192 (128 when tight) | the target size |
+| X | 1080p | 60 | H.264 12 (≤ 512 MB) | AAC 192 | 0.5 s – 2:20, 512 MB |
+
+The sizes named "1080p"/"4K" keep the project's shape; the tall ones are 1080 × 1920 whatever the project (clips
+laid out again by their fit mode: warned as `.reframed`). Warnings: `.tooLong`, `.fileTooLarge`,
+`.sizeTargetTooSmall`, `.emptyRange` are blocking (the site refuses it); `.tooShort`, `.notVertical`,
+`.notLandscape`, `.reframed`, `.resolutionLowered` are advice. The sites change their limits now and then: the
+numbers are in one place to update.
+
+### Safe zones (Core: SafeZones.swift)
+For the preview to draw over the picture, in fractions of the frame from its top-left corner (y down):
+```swift
+NormalizedRect(x:y:width:height:)       // intersection, union, contains, coveredFraction(by:), area
+model.safeZones(for: platform?, settings: nil) -> SafeZones
+    .covered: [CoveredArea]             // id ("top", "buttons", "bottom"), title (what is there), rect
+    .titleSafe / .actionSafe            // 90% / 93% of the frame (5% / 3.5% in from each side)
+    .clearArea: NormalizedRect?         // the space between the bands, a guide for where text goes
+model.safeZoneWarnings(for: platform?, settings:) -> [SafeZoneWarning]   // .message, .item.clipID, .kind
+Project.textItems(in:width:height:includeCaptions:) -> [SafeZoneItem]    // where each title and caption is drawn
+SafeZones.check(_ items: [SafeZoneItem], tolerance: 0.02) -> [SafeZoneWarning]
+```
+Covered areas exist for TikTok, Shorts and Reels on a tall export only (approximate, from the sites' creator guides
+and common templates; the apps move things now and then). For the others, and wide exports, only title-safe applies.
+A title warns when more than 2% of it is under a covered area (`.covered(platform:areas:)`), else when it pokes out
+of title-safe (`.outsideTitleSafe`). Where a title sits is estimated in the core as the title renderer lays it out
+(centred, wrapped in 88% of the width, letters about 0.55 of their height wide, the clip's position, scale and turn;
+keyframed values use their resting value), so treat it as a close guide.
+
+### Export queue (Core: ExportQueue.swift; engine: Export/ExportQueueRunner.swift, Export/ExportBackgroundTime.swift,
+EditorModel+ExportQueue.swift)
+```swift
+model.queueExport(settings:, title:, presetID: nil) throws -> ExportQueueItem   // range in settings: .whole,
+    // .range(markedRange) for in to out, .clip(id); a snapshot of the project now: later edits don't change it
+model.queueExport(preset: PlatformPreset, range: .whole) throws -> ExportQueueItem
+model.queueExport(projectID:, settings:, title:) throws -> ExportQueueItem    // another project, as saved
+model.exportQueue: ExportQueueRunner    // ObservableObject, the app's one queue
+    .queue: ExportQueue                 // .items (in order), .running, .waiting, .isPaused, .overallProgress
+    .job: ExportJob?                    // the running export: progress, secondsLeft, isPaused…
+    .overallProgress                    // 0…1 over the exports queued together, weighted by length
+    .cancel(id), .remove(id, deleteFile:), .removeDone(), .move(fromOffsets:toOffset:) (for onMove),
+    .retry(id), .pause(), .resume(), .fileURL(for: item) -> URL?   // the finished file, for sharing
+ExportQueueItem: id, projectName, title, presetID, settings, duration, status, progress (0…1), attempts, pass,
+    added, ended
+ExportQueueStatus: .waiting, .running, .finished(fileName:), .failed(String), .cancelled   // isPending, isDone
+```
+One export at a time, in list order. Each renders from its snapshot with a model of its own made only for exporting
+(`EditorModel(project:store:exportOnly: true)`: never saves, no preview, leaves proxies and media alone), so the user
+can go on editing meanwhile. Files go to Documents/Exports ("<project> - <preset>.mp4", numbered when taken), which
+the Files app shows, and stay until the user deletes them. The queue is saved (Application Support/ExportQueue/
+queue.json) after every change and read back at launch: an export that was running when the app ended starts again
+from the beginning (a half-written file can't be continued; its file is removed); after 3 starts it is marked
+failed. It notifies "Export finished / failed" when the app isn't in front (permission asked when the first export
+is queued).
+
+In the background: a UIKit background task covers about half a minute (the gap between exports included). On iOS 26
+and later the queue also asks for a continued-processing task (`BGContinuedProcessingTask`, started from the user's
+tap, strategy `.fail`): the system shows its progress and keeps the app running until the queue is done. Drawing
+needs the graphics chip, which apps may only use in the background with that task's GPU access
+(`BGTaskScheduler.supportedResources.contains(.gpu)`); until the owner turns on the "Background GPU Access"
+capability for the app id and the `com.apple.developer.background-tasks.continued-processing.gpu` entitlement is added
+to App/project.yml, exports pause in the background and go on when the app is back. If the system stops the task, or
+suspends the app and the export fails after it, the export goes back to waiting and starts again. Info.plist:
+`BGTaskSchedulerPermittedIdentifiers` = `com.destinovacall.editor.export.*` (App/project.yml). The continued-processing
+code only builds with Xcode 26; should Apple's names differ, the `DISABLE_CONTINUED_PROCESSING` compilation condition
+switches it off.
+
+### Pro captions: cutting rules, languages, speakers, clean-up (Core: CaptionRules.swift, CaptionTracks.swift; engine: Captions.swift, CaptionTranslation.swift, EditorModel+Captions.swift)
+```swift
+// CaptionStyle gains (all decode from older saved styles with these defaults)
+var mode: CaptionMode = .lines                  // .lines, .shortPhrases (3 words, 1 line), .singleWord; .title
+var maxWordsPerCaption: Int = 0                 // 0: no limit (.shortPhrases then 3)
+var closeGapsUnder: Time = 0.25 s               // a shorter gap between captions is closed (no flicker)
+var keepNamesAndNumbersTogether: Bool = true    // never "New | York", "20 | kills", "$ | 5"; avoid ending on "the"
+var cleanup: CaptionCleanup                     // captions only; the video is never cut here
+var speakerStyles: [CaptionSpeakerStyle]        // speaker, color?, highlight?, verticalPosition?, horizontalPosition?
+func withMode(_:) -> CaptionStyle               // short phrases / one word also set one line
+func withSpeakerColors(count:) -> CaptionStyle  // CaptionSpeakerStyle.palette (white first)
+func look(for speaker: Int?) -> (title, x, y)
+CaptionCleanup(language: "", removeFillers: false, fillers: [String]? = nil, profanity: .off / .mask / .hide,
+               extraProfanity: [], allowedWords: [])   // "word*" = starts with, "*word*" = inside
+    .isProfane(_:), .masked(_:), defaultFillers (sounds only: um, uh, euh, äh…), defaultProfanity (en nl fr de es it pt)
+TranscribedWord.speaker: Int?; TitleWord.speaker: Int?          // only written when set
+
+// Core
+Project.timedCaptionLines(words, style:, frameRate:)            // the one segmenter: burn-in, SRT, VTT, soft track
+Project.cleanedCaptionWords(words, cleanup:) / profanityRanges(words, cleanup:)
+Project.captionWords(_ timelineWords: [TimelineWord]) -> [TranscribedWord]   // with speakers
+Project.wordsByLength(text, over: TimeRange, speaker:) -> [TranscribedWord]
+project.captionTrackWords(trackID:) throws -> [(word, clipID)]
+project.resegmentCaptions(trackID:style:keepLooks: true) throws
+project.setCaptionSpeaker(_ clipID, speaker: Int?, style: CaptionStyle?) throws
+project.addTranslatedCaptions(from: trackID, translations: [clipID: String], language: "fr", style:) throws -> UUID
+project.bleepRanges(trackID:cleanup:) throws -> [TimeRange]     // frames, merged; masked words count
+Project.subtitleCues(words:style:frameRate:speakerNames:)       // cues without a track, same rules
+SubtitleOptions.speakerNames: [Int: String]; SubtitleCue.speaker: String?   // WebVTT `<v Name>`
+
+// Engine (EditorModel)
+static func captionLanguages() -> [RecognitionLanguage]          // id, name, onDevice; the user's own first
+func generateCaptions(locale:style:onDeviceOnly: false) async -> Bool   // a close region is used if needed
+func captionsFromTranscript(style:) -> Bool                      // "Add captions", keeps speakers
+func resegmentCaptions(trackID:style:keepLooks:) -> Bool         // "Caption timing"
+func setCaptionSpeaker(_ clipID, speaker:, style:) -> Bool       // "Caption speaker"
+func assignTranscriptSpeaker(mediaID:words:speaker:) / assignTimelineSpeaker(_ run, speaker:)  // not undo steps
+var captionSpeakerNames: [Int: String]; var targetCaptionTrack: UUID?
+func captionBleepRanges(trackID:cleanup:) -> [TimeRange]; func addBleepMarkers(trackID:cleanup:) -> Int  // red "Bleep"
+func subtitleText(format:track:keepStyling:range:speakerVoices: false) / exportSubtitles(…speakerVoices:)
+static var canTranslateCaptions: Bool                            // iOS 18+
+func captionTranslationLanguages() async -> [(language: Locale.Language, name: String)]
+func captionTranslationStatus(from:to:) async -> CaptionTranslationStatus   // .ready, .needsDownload, .unsupported, .unavailable (+ message)
+@available(iOS 18) func translateCaptions(trackID: UUID? = nil, to: Locale.Language, using: TranslationSession,
+                                          style:) async -> UUID?   // "Translate captions": new track "Captions (fr)"
+```
+Cutting: a new caption after a pause of `gapToSplit`, a sentence's end, a speaker change, or a comma once a line is
+full. When the next word doesn't fit (lines, words, `maxDuration`) the caption ends at the best place in it: a full
+caption, punctuation and pauses score up, a break inside a number or a name scores far down, after "the" a little;
+a short head (under half full) is only taken when the carried words still make a caption. Two lines are balanced
+the same way. At most two lines. Timing as before (on frames, `minDuration`, never overlapping), plus gap closing.
+
+Re-cutting (`resegmentCaptions`) reads the track's words back: a caption whose text still has as many words as its
+timing keeps each word's time with the text as it is now (typed fixes, masks); an edited caption with more or fewer
+words is spread over its clip by length. Line breaks typed by hand are not kept. With `keepLooks`, each new caption
+keeps the look and place (whole transform) of the caption its first word came from. Turning the profanity filter
+off doesn't unmask words already masked (the original words aren't in the captions any more).
+
+Speakers: words from text-based editing's transcripts carry `speaker` (Apple's recogniser gives none: label runs
+with `assignTimelineSpeaker`, or a caption with `setCaptionSpeaker`). A caption takes the speaker of most of its
+words; `restyleCaptions` keeps speaker colours.
+
+Translation: Apple hands out a `TranslationSession` only through SwiftUI. The screen sets
+`TranslationSession.Configuration(source:target:)` and attaches
+`.translationTask(config) { session in await model.translateCaptions(trackID: id, to: target, using: session) }`;
+the system asks to download languages. Each caption is translated whole and keeps its time, look and place; its
+words are spread by length (translated words have no heard timing); lines are re-wrapped, longer if needed rather
+than losing words. On iOS 17 show `CaptionTranslationStatus.unavailable.message`.
+
+Subtitles and soft tracks read the same title clips as the burned-in captions, so they always match;
+`Project.subtitleCues(words:…)` gives the same cues straight from words. Actions: `text.captionsFromTranscript`,
+`text.captionMode` (choice: lines, shortPhrases, singleWord; the selected or top captions track),
+`text.bleepMarkers`.
+
+**Not checked on a device yet**: `SFSpeechRecognizer.supportedLocales()` / `supportsOnDeviceRecognition` per
+language (making a recogniser for each may take a moment), `LanguageAvailability.status(from:to:)` and
+`supportedLanguages`, `TranslationSession.prepareTranslation()` and `translations(from:)` keeping each request's
+`clientIdentifier`, and how the download prompt shows when the session comes from `.translationTask`.
+App/Tests/CaptionEngineTests.swift checks the rest on the simulator.
 
 ## Stills, GIFs, subtitles and chapters (Core: StillExport.swift, SubtitleExport.swift, SoftSubtitles.swift, Chapters.swift; engine: Export/StillRenderer.swift, Export/ExportTextTracks.swift, EditorModel+ExportExtras.swift)
 Every picture is drawn by the same compositor as export (all effects, titles, captions), at exactly the asked
@@ -1022,6 +1297,9 @@ model.setLUTIntensityKeyframeEasing(_ easing: Easing) -> Bool   // the keyframe 
 ```
 Imported files are copied to `<project folder>/LUTs/<id>.cube` (names in `LUTs/index.json`), so a duplicated project
 keeps them and a clip refers to a look only by id. A look whose file is missing draws nothing.
+Drawing: each look's cube (64³ at most, about 4 MB) and each colour match's are made once and kept (`LUTLibrary`
+by look id, 64 MB in all; `CubeCache` by the match's value), each with one CIColorCube filter set up with it
+(`ColorCube`), used under a lock from every compositor thread, so no frame rebuilds or hands over the table.
 
 ### Grade
 ```swift
@@ -1088,7 +1366,8 @@ graphics sit at reference white (203 nits, BT.2408) and HDR highlights go above 
 // Core
 enum TransferFunction { case sdr, hlg, pq }
 struct MediaColorInfo { transfer, primaries (.rec709/.p3/.rec2020), dolbyVision: Bool, bitDepth: Int?; isHDR; title }
-MediaItem.color: MediaColorInfo?    // read at import (videos); nil for older projects (taken as SDR); MediaItem.isHDR
+MediaItem.color: MediaColorInfo?    // read at import (videos); for older projects read on open, no undo step
+                                    // (fillMediaDetails); nil until then (taken as SDR); MediaItem.isHDR
 enum ProjectDynamicRange { case sdr, hlg, pq; title; isHDR }
 ProjectSettings.dynamicRange (default .sdr), .dynamicRangeChosen   // written to the file only when set
 Project.suggestedDynamicRange: ProjectDynamicRange?   // HDR to offer; nil once picked, or when the first video is SDR
@@ -1242,6 +1521,12 @@ model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Doubl
   Rec. 709, every frame at its original time (same frame rate, variable or not, same start), ending where the
   original's picture ends. It holds no sound: the preview plays the original's sound track with it, so the sound
   is the very same.
+- HDR files (HLG or PQ, `VideoTraits.transfer` / `isHDR`) get an HDR proxy instead: HEVC Main10, tagged with the
+  file's own transfer function, primaries and matrix, holding the same HLG / PQ values only scaled (no colour
+  conversion), so in an HDR project (or with tone mapping) a proxied HDR clip looks as the original does. Named
+  apart (`ProxyCacheKey.fileName(hdr: true)`, `…-v1-hdr-1280.mov`): 8-bit proxies made of HDR files before are
+  made anew and removed once the new one is done. Where HEVC can't be written the HDR proxy fails and the preview
+  plays the original.
 - One proxy is made at a time, in the background; progress per item in `proxyStatuses`. Removing a media item
   from the project (or changing its file) cancels its proxy.
 - Cache: `Library/Caches/Proxies/` for the whole app, never in the project's folder, so `ProjectStore.duplicate`
@@ -1414,6 +1699,114 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Track effects, submixes and sends (Core: MixRouting.swift, Mixer.swift; engine: Audio/AudioLaneProgram.swift, Audio/AudioEffectsTap.swift, Audio/AudioMeters.swift, CompositionBuilder.swift, EditorModel+Mixer.swift)
+
+Premiere Pro's audio track mixer past the faders. The sound's way:
+```
+clip volume and fades → clip effects → TRACK effects → track fader → track pan ─┬→ output: a submix … or the master
+                                                                                └→ sends (level, pre or post fader) → a submix …
+submix: its effects → its fader → its pan → its output (another submix or the master)
+master: its effects → the master fader → (export: loudness target gain → true-peak limiter)
+```
+```swift
+// Core
+public enum MixStrip: Hashable, Codable, Sendable { case track(UUID), submix(UUID), master }
+public struct Submix: Identifiable { id, name, effects: [AudioEffect], volume (0…4, 1), pan (−1…1, 0), muted, solo,
+                                     output: UUID?  /* nil: master */ }
+public struct AudioSend: Identifiable { id, submix: UUID, level (0…4, 1), preFader (false) }
+public struct TrackMix { trackID, effects: [AudioEffect], output: UUID?, sends: [AudioSend], isDefault }
+public struct MixRouting { submixes, tracks: [TrackMix], masterEffects, isEmpty, track(_:), submix(_:) }
+Project.mix: MixRouting                      // saved as "mix" only when something is set
+Project.trackMix(_ trackID) -> TrackMix, submix(_:) -> Submix?, mixEffects(_ strip) -> [AudioEffect],
+        submixChain(from: UUID?) -> [Submix], mixPaths(for: Track) -> [MixPath]
+Project.hasSolo (tracks or submixes), isAudible(_ track) (through its output), mixGain(of:) (product of the faders
+        on its output's way, 0 when not heard)
+// Edits (one History step each, allowed on locked tracks; refused edits change nothing)
+@discardableResult addSubmix(name: String? = nil) -> Submix          // "Submix 1", "Submix 2"…
+removeSubmix(_:)            // what went into it goes where it went; sends to it are removed
+renameSubmix(_:to:), moveSubmix(_:to:), setSubmixVolume(_:to:), setSubmixPan(_:to:), setSubmixMuted(_:_:),
+setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to: UUID?)          // a loop: EditError.outOfRange
+setTrackOutput(_ trackID, to: UUID?)
+@discardableResult addSend(from: trackID, to: submixID, level: = 1, preFader: = false) -> AudioSend
+removeSend(_:from:), setSendLevel(_:of:to:), setSendPreFader(_:of:_:)
+@discardableResult addMixEffect(_ kind: AudioEffectKind, to: MixStrip) -> AudioEffect
+removeMixEffect(_:from:), moveMixEffect(_:in:to:), setMixEffectEnabled(_:in:_:)          // false: bypass
+setMixEffectParameter(_ key, of:, in:, to:, at: Time?), setMixEffectKeyframing(_:parameter:of:in:at:),
+setMixEffectKeyframeEasing(_:parameter:of:in:at:), removeMixEffectKeyframe(parameter:of:in:at:),
+hasMixKeyframe(parameter:of:in:at:) -> Bool, setMixNoiseProfile(_:of:in:)
+// What the engine plays (and other ports can use): every way a track reaches the master
+public struct MixStage { role: .strip(MixStrip) | .send(UUID), effects (switched-on), gain, pan, metered }
+public struct MixPath { send: UUID?, stages, gain, hasEffects, foldingGains(), render(_:effect:meter:) }
+public final class PeakLimiter(sampleRate:) { set(ceiling:releaseMs:inputGain:), process, reset, gain }
+
+// Engine (EditorModel, one undo step each; wrap sliders in beginDrag/endDrag)
+addSubmix(name:) -> Submix?, removeSubmix, renameSubmix, moveSubmix, setSubmixVolume, setSubmixPan,
+setSubmixMuted, setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to:), setTrackOutput(_:to:),
+addSend(from:to:level:preFader:) -> AudioSend?, removeSend, setSendLevel, setSendPreFader,
+addMixEffect(_:to:) -> AudioEffect?, removeMixEffect, moveMixEffect, setMixEffectEnabled,
+setMixEffectParameter(_:of:in:to:at: = playhead), setMixEffectKeyframing, setMixEffectKeyframeEasing,
+removeMixEffectKeyframe
+model.audioMeters.level(of: MixStrip) -> AudioLevels   // peak and RMS per side; .master also has momentary LUFS
+model.audioMeters.strips: [MixStrip: AudioLevels]      // published about 20 times a second while playing
+```
+- **Effects**: any `AudioEffectKind` on a track, a submix or the master, in order, with bypass
+  (`enabled`). Settings and keyframes work as on clips, but keyframe times are **timeline times** (they stay put
+  when clips move, like Premiere's track keyframes). Settings change once per audio block (about 10–20 ms).
+- **Order**: clip effects, then the track's effects, then its fader and pan (track effects are pre-fader, as
+  Premiere's inserts). Since this change a clip's effects also work before the track's fader and the master
+  (before, a fader turned down fed a clip's compressor less); it only shows with dynamics effects on clips.
+- **Mute and solo**: a muted submix silences everything going into it (sends from other tracks to other submixes
+  still play). When anything is soloed, a track is heard where it, or a submix on the way, is soloed. A muted
+  track is never heard, sends included. Exclusive solo clears tracks' and submixes' solos.
+- **Sends**: post-fader by default (after the track's fader and pan, so the fader moves them too); pre-fader takes
+  the sound after the track's effects only. For a reverb bus, put a reverb with mix 1 on the submix.
+- **Compound clips**: their content plays through the effects, output and sends of the track the compound clip
+  is on and shows on that track's meter. Routing set on a nested sequence's own tracks isn't used when it plays
+  inside another timeline.
+- **Removed tracks**: their routing entry stays in the file (ignored) so undo brings it back.
+- **Saved files**: nothing is written until something is set, so older files and the Windows app's files read and
+  write back exactly as before. The Windows app (Rust core) doesn't know "mix" yet: it would drop it on save.
+
+**How the engine plays it, and the trade-off.** AVFoundation mixes the composition's audio tracks itself and
+offers no tap on a bus or on the finished mix: only one MTAudioProcessingTap per composition track (the existing
+effects taps). So a submix or the master can't be a real summing point while AVPlayer plays. Instead each track's
+lanes run their whole path in their own tap (`AudioLaneProgram.stages`): the track's effects, fader and pan, then
+each submix's effects, fader and pan on the way, then the master's effects and fader. A send is another copy of
+the track's lanes (the same clips placed again on new composition tracks, so the file is read twice) running the
+send's path. Playback, export and loudness measuring all use the same taps, so **what you hear is what exports**.
+What this means for the owner:
+- Exact: everything linear, as if the sound were really summed first: faders, pans, sends, EQ, high and low pass,
+  echo and reverb (a reverb on a bus sounds the same; each track just runs its own copy of it).
+- Per track instead of on the sum: dynamics and level-dependent effects on a submix or the master (compressor,
+  limiter, noise gate, de-esser, voice enhance, noise reduction). A compressor on a "Dialogue" bus compresses each
+  dialogue track on its own; a master limiter keeps each track under the ceiling, not their sum. For a hard
+  ceiling on the finished file, use the export's loudness target: its true-peak limiter works on the real mix.
+- Cost: each effect on a submix or the master runs once per track lane going into it (two lanes per track, plus
+  two per send). Fine for a few tracks and buses; heavy reverbs on the master of a 20-track project cost CPU.
+- No added delay: every effect here runs in the tap with no look-ahead (the limiter has none; noise reduction
+  delays by its usual 21 ms, as on clips).
+- When nothing on a path has effects (and no clip on the track has effects), its gains go into the clips' volume
+  curves as before and the lane may need no tap at all (export, loudness). While playing, the meters need the
+  gains in the tap.
+- Not verified on a device: whether AVFoundation keeps calling a lane's tap in gaps between clips and after a
+  track's last clip, which decides whether reverb and echo tails on a track or bus ring out there (with clip
+  effects it was already so).
+
+**Meters**: each track and submix strip is metered after its fader and pan (`AudioMeters.strips`, peak and RMS
+per side, no loudness); a track is metered on its own output only, a submix on every lane going into it, added as
+the master is (peaks add, RMS adds as power). The master (`levels`) is unchanged.
+
+**Loudness**: `measureLoudness(.track)` now includes the track's effects but not its submixes, sends or the master's
+effects; `.clip` leaves all mixer effects out; `.mix` and an export's loudness target measure the mix with
+everything, so normalising (which moves the master fader, after the master's effects) stays exact.
+
+Suggested interface (ChatGPT's side), like Premiere's Audio Track Mixer:
+- A strip per track, then one per submix, then the master, each with: an effects rack at the top (five slots,
+  "+" opens the effect list, a long press: bypass, remove, move; tapping one opens its settings with the keyframe
+  buttons used for clip effects, at the playhead), a sends area (submix picker, level knob, pre/post toggle), the
+  output picker ("Master" or a submix; loops are refused, show them greyed out), pan knob, M and S buttons,
+  fader in dB and a meter (`level(of:)`).
+- "Add submix" at the end of the strips; rename by tapping its name; a submix strip in a different tint.
 ## Beats, sync by sound and silence removal (Core: BeatDetection.swift, AudioSync.swift, SilenceRemoval.swift; engine: Audio/AnalysisAudioReader.swift, EditorModel+AudioAnalysis.swift)
 
 Plain-Swift DSP in the core, tested on Linux with made-up click tracks, shifted noise and silences. The engine reads a
@@ -1642,7 +2035,9 @@ public struct EffectPreset: Identifiable, Hashable, Codable, Sendable {
     public struct Key { public var offset: Time; public var value: Double; public var easing: Easing }
     public struct Item { public var kind: EffectKind; public var values: [String: Double]; public var keyframes: [String: [Key]] }
     public var id: String; public var name: String; public var items: [Item]
-    public var isTimed: Bool                           // has keyframes: placed at the playhead
+    public var speedRamp: SpeedRampPreset?             // video clips only; saved presets without it decode
+    public var isTimed: Bool                           // has keyframes or a slow-mo hit: placed at the playhead
+    public static let gamingPack: [EffectPreset]
     public static let builtIn: [EffectPreset]
     public static func builtIn(_ id: String) -> EffectPreset?
 }
@@ -1653,7 +2048,14 @@ extension Project {
 ```
 Built in (id, name): hitShake "Hit shake", glitchHit "Glitch hit", velocityPunch "Velocity punch", flashHit
 "Flash hit", beatPulse "Beat pulse", cinematicBars "Cinematic bars", vhsTape "VHS tape", fisheyeCam "Fisheye cam",
-neonCutout "Neon cut-out". The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
+neonCutout "Neon cut-out". Then the gaming pack (`EffectPreset.gamingPack`, also in `builtIn`): hitFlashShake "Hit flash +
+shake", slowMoPunch "Slow-mo punch" (with a slow-mo hit ramp), slowMoCinematic "Slow-mo cinematic" (ramp, bars,
+vignette, grain), cinematicLook, retroVhsGlitch, glitchTransition (glitch, RGB split and a flash peaking 0.2 s in),
+headshotPop, dreamGlow, invertFlash, warpSpeed, dizzyCam, bodycam, retroArcade, posterPop, beatFlash, mirrorSplit,
+kaleidoTrip (turning), dashBlur, replayLook, heartbeat, powerUp (glow and zoom building for a second to a flash),
+rgbWobble, screenTear. A preset's `speedRamp: SpeedRampPreset?` is put on video clips after the effects (whose
+keyframes are on media time, so they stay on the same moment as the clip stretches), as one edit; other clips get
+the effects alone. A slow-mo hit slows around where the preset is put, so such a preset `isTimed`. The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
 outside the clip counts as its nearest end) and stop at the clip's end. Refused on sound clips, locked tracks and
 empty presets.
 
@@ -1780,21 +2182,75 @@ func setShapeKeyframeEasing(_:_:of:in:at:) -> Bool
 func removeShapeKeyframe(_:of:in:at:) -> Bool
 ```
 
-### Templates
-`GraphicTemplate`: `lowerThird`, `subscribeButton`, `progressBar` (fills over the clip by itself), `countdown`
-(a ring with seconds counting down to 0 at the clip's end), `killFeed` (a gaming kill-feed banner: two names and an
-arrow), `facecamFrame` (a glowing border for a 4:3 camera picture in the lower left, with a label). A template is a
-few ordinary clips: each part on a video track of its own above the lowest one (new tracks on top where none is
-free), at the same place and length, linked, so they move and trim together and each stays editable; with `nest`,
-one compound clip. `TemplateOptions(text:detail:accent:fontName:)` gives the words and colour
-(`TemplateOptions.defaults(for:)`); `duration` nil: the template's own (to the end of the timeline for the progress
-bar and facecam frame).
+### Templates (Core: GraphicTemplates.swift, GraphicTemplateLayout.swift, GraphicTemplateLibrary.swift)
+`GraphicTemplate` is a library of 39 original designs made only of shapes and titles, in eight groups
+(`TemplateCategory`, `title` to show):
+
+- Lower thirds: `lowerThird` (dark bar, accent stripe), `lowerThirdNeon` (glowing outline, second colour line),
+  `lowerThirdSplit` (name block in the accent, role block under it), `lowerThirdMinimal` (a short line and words, no
+  box), `lowerThirdBadge` (a hexagon badge with a tag, name and handle).
+- Social: `subscribeButton`, `followReminder` (pill with a spinning star, channel under it), `likeSubscribeBar`
+  (three pills popping in turn: a row on wide frames, one above the other on tall ones), `socialHandle`.
+- Gaming: `killFeed`, `killFeedStack` (up to three rows, each a moment later), `scoreboard` (two teams, two scores,
+  a round pill), `roundBanner` (a band across the frame), `punchTitle` (a big word on a spinning star burst: "GG",
+  "ACE", "CLUTCH!" style), `victoryBanner` (slanted stripes sliding in, a score), `clipOfTheWeek`, `highlightTag`,
+  `playerCard` (name, title, stats).
+- Timers: `countdown` (ring, seconds to 0 at the clip's end), `countdown321` (big numbers, the ring beats every
+  second), `countUpTimer` (a clock pill with a label), `progressBar` (fills over the clip; along the top on tall
+  frames), `startingSoon` (a full screen with a minutes:seconds countdown).
+- Badges and alerts: `liveBadge` (red pill, blinking dot), `chatBubble` (name and message, broken into lines that
+  fit the bubble, typed in), `followerAlert`.
+- Titles: `introTitle`, `introTitleBold` (accent wipe, slanted block), `chapterHeader`, `sectionDivider`,
+  `quoteCard`.
+- Frames and screens: `facecamFrame`, `webcamNeon`, `webcamCorners` (corner brackets), `webcamNamePlate` (4:3
+  camera frames: in a corner of wide and square frames, across the top of tall ones), `endScreen` (two 16:9 places
+  for videos, a subscribe button and a title; side by side, or stacked on tall frames).
+- Callouts: `arrowCallout`, `circleCallout`, `emojiReaction` (an emoji on a burst, a caption).
+
+Each has `title`, `category`, `tags` (lower-case words to find it by), `defaultDuration` (nil: to the end of the
+timeline: the progress bar, timer and camera frames), `referenceDuration` (the length its moves are designed for),
+`defaultAccent` and `defaultSecondary`, and `fields`: the words it takes (`TemplateField`: `id`, `title` for a form,
+`defaultValue`, `multiline`). Field "text" and "detail" are `TemplateOptions.text` and `detail` (an empty one shows
+nothing); the others are `TemplateOptions.fields[id]` (a missing one shows its default). `TemplateOptions` also has
+`accent`, `secondary` (nil: the template's own) and `fontName`; `options[field: id]` reads and writes any field;
+`TemplateOptions.defaults(for:)` fills them all. Options saved before `secondary` and `fields` still decode.
+
+`GraphicTemplate.all(in:)` lists a group; `GraphicTemplate.search(_:in:)` finds templates whose title, group or tags
+hold every word typed (case and accents ignored, word starts), title matches first.
+
+**Layout for any frame.** A template is designed in units of the frame's shorter side, from its centre, so its
+boxes and letters are the same size in pixels in 16:9, 9:16 and 1:1, and it stays inside the frame's safe area
+(`TemplateAspect` from the frame's width / height: above 1.3 landscape, below 0.77 portrait, else square). Tall
+frames keep clear of the apps' buttons and captions (the bottom 0.42 and top 0.2 short sides). Boxes grow with their
+words, long words get smaller (down to a quarter) to fit, and some designs re-arrange (the like bar stacks, the end
+screen stacks, camera frames move to the top). `Project.addTemplate` uses the project's shape; `parts` takes any.
+
+**Length.** `parts(_:aspect:duration:)` scales every move in and out with the template's length: their own time at
+`referenceDuration`, stretched from half to twice as long, and at most a third of the length each, so in and out
+never meet. Shapes come in and go out by keyframes on their own numbers (reveal, opacity, width and height with a
+little overshoot, position, rotation); words by their `TitleAnimation`. Beats on the clock (the 3-2-1's ring, the
+live dot) stay one a second. A template is a few ordinary clips: each part on a video track of its own above the
+lowest one (new tracks on top where none is free), at the same place and length, linked, so they move and trim
+together and each stays editable; with `nest`, one compound clip. `TemplatePart.field` says which field a part's
+words come from.
 
 ```swift
+public enum GraphicTemplate { …39 cases…; title; category: TemplateCategory; tags: [String]; fields: [TemplateField]
+    defaultDuration: Time?; referenceDuration: Time; defaultAccent: RGBA; defaultSecondary: RGBA
+    static func all(in: TemplateCategory) -> [GraphicTemplate]
+    static func search(_ query: String, in: TemplateCategory? = nil) -> [GraphicTemplate]
+    func parts(_ options: TemplateOptions, aspect: Double = 16 / 9, duration: Time? = nil) -> [TemplatePart] }
+public enum TemplateCategory { lowerThirds, social, gaming, timers, badges, titles, frames, callouts; title }
+public enum TemplateAspect { landscape, portrait, square; ratio; title ("16:9"…); init(ratio:) }
+public struct TemplateField { id; title; defaultValue; multiline }
+public struct TemplateOptions { text; detail; accent; fontName; secondary: RGBA?; fields: [String: String]
+    subscript(field id: String) -> String?; static func defaults(for:) -> TemplateOptions }
+public struct TemplatePart { name; title; graphic; transform; field: String? }
 Project.addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, at: Time, duration: Time? = nil,
                     nest: Bool = false) throws -> [UUID]
-GraphicTemplate.parts(_ options: TemplateOptions, aspect: Double) -> [TemplatePart]   // for a preview
 EditorModel.graphicTemplates: [GraphicTemplate]
+EditorModel.templateCategories: [TemplateCategory]; EditorModel.graphicTemplates(in:); EditorModel.searchTemplates(_:in:)
+func templatePreview(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil) -> [TemplatePart]
 func addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil,
                  nest: Bool = false) -> Bool                           // at the playhead, the first part selected
 ```
@@ -1806,8 +2262,8 @@ animated WebP and HEIC sequences now import as pictures with `MediaItem.animatio
 length, and their frames play by the clip's own clock (`Clip.sourceTime(at:)`: a split clip goes on where it was;
 speed plays them faster), looping as the file says. `Project.animationFrame(of:at:)` gives the frame shown.
 
-Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a grid of the six with
-their names, then a short form for the words and an accent colour, and a "Keep together as one clip" switch for
+Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a search field, the groups as
+tabs and a grid of previews, then a form with the template's `fields`, accent and second colour, and a "Keep together as one clip" switch for
 `nest`), and Sticker (the photo picker or Files, pictures only). The inspector of a graphic: a shape list (add,
 remove, reorder; tap to edit), per shape the kind, fill colour or gradient (two colours, angle, radial switch),
 stroke colour and width, corner radius (rounded rectangle), sides and inner ratio (polygon, star), shadow, and
@@ -1820,7 +2276,8 @@ name; a moving picture with a "GIF" badge.
 ### Scene edit detection (like Premiere's)
 
 Finds the cuts between shots inside one video (a stream recording, a download, a finished edit) and splits the clip
-there, marks them, or lists the shots of a media item for the source viewer.
+there, marks them, makes a subclip of each shot in a new bin, or lists the shots of a media item for the source
+viewer.
 
 ```swift
 // Core
@@ -1837,12 +2294,15 @@ extension Project {
 }
 
 // EditorModel
-model.detectScenes(in: clipID, settings: .standard, split: true, markers: false) async -> Bool   // one undo step
+model.detectScenes(in: clipID, settings: .standard, split: true, markers: false, subclips: false) async -> Bool   // one undo step
 model.analyseScenes(in: clipID) async -> Bool          // read only, for a dialog that previews the cuts first
 model.sceneCuts(in: clipID, settings:) -> [Time]?      // timeline times, instantly, once read (nil: not read yet)
 model.detectScenes(inMedia: mediaID, settings:) async -> [TimeRange]?   // the shots of a whole media item
 model.sceneShots(inMedia: mediaID, settings:) -> [TimeRange]?           // instantly, once read
 model.markShot(_ shot: TimeRange, of: mediaID) -> Bool // source in/out = the shot, then edit.insert / edit.overwrite
+model.makeShotSubclips(of: mediaID, settings:) async -> (bin: UUID?, subclips: [UUID])?  // reads, then a subclip per shot
+model.makeShotSubclips(of: mediaID, shots: [TimeRange]) -> (bin: UUID?, subclips: [UUID])?  // shots already found/picked
+EditorModel.shotBinName(mediaName) -> String           // "<media> shots"
 model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the media item's); model.cancelAnalysis()
 ```
 
@@ -1856,15 +2316,19 @@ model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the 
   slider afterwards is instant (`sceneCuts`, `sceneShots`), and so is detecting again on another clip of the same
   file.
 - Splitting is one undo step and cuts the linked sound clip too; effects, keyframes and everything else stay on
-  each piece. Premiere's "subclips in a bin": there are no bins or subclips in the project yet; `markShot` sets the
-  media item's in and out marks to one shot instead, so it can be inserted on its own.
+  each piece. Premiere's "subclips in a bin": `subclips: true` (a clip: the shots it plays) or `makeShotSubclips`
+  (a whole media item) makes a subclip of each shot, "<media> shot 1", "… shot 2", in a new bin "<media> shots"
+  next to the media in the Project panel (`Project.makeSubclips(of:ranges:names:inNewBin:addedAt:)`, Bins.swift),
+  in the same undo step ("Make subclips from shots" when it is the only thing done). A video of one shot makes
+  none. `markShot` still sets the media item's in and out marks to one shot, to insert it without a subclip.
 
 Suggested interface (ChatGPT's side): "Scene Edit Detection…" in the clip's menu opens a sheet with a sensitivity
-slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change" and "Add
-markers". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
-cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:)`
+slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change", "Add
+markers" and "Make subclips in a new bin". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
+cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:subclips:)`
 (no new reading). In the source viewer, a "Scenes" button lists `detectScenes(inMedia:)` as thumbnails; tapping
-one calls `markShot` and seeks there.
+one calls `markShot` and seeks there; "Make subclips" there calls `makeShotSubclips(of:shots:)`. The Project
+panel's item menu can offer "Make subclips from scenes" (`makeShotSubclips(of:settings:)`).
 
 ### Replace with clip (like Premiere's)
 
@@ -2048,10 +2512,14 @@ EditorAction.catalog                              // = ActionCatalog.standard
   when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
   `slowMoHit`).
 - Effects: `effects.preset.<EffectPreset.id>` (`hitShake`, `glitchHit`, `velocityPunch`, `flashHit`, `beatPulse`,
-  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`).
+  `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`, and the gaming pack: `hitFlashShake`, `slowMoPunch`,
+  `slowMoCinematic`, `cinematicLook`, `retroVhsGlitch`, `glitchTransition`, `headshotPop`, `dreamGlow`,
+  `invertFlash`, `warpSpeed`, `dizzyCam`, `bodycam`, `retroArcade`, `posterPop`, `beatFlash`, `mirrorSplit`,
+  `kaleidoTrip`, `dashBlur`, `replayLook`, `heartbeat`, `powerUp`, `rgbWobble`, `screenTear`).
 - Transitions: `transitions.default` ⌘D (a one-second cross dissolve), `transitions.remove`,
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
-- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
+- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`, `text.captionsFromTranscript`,
+  `text.captionMode` (choice), `text.bleepMarkers`.
 - Colour: `color.auto`, `color.resetGrade`.
 - Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place),
   `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),

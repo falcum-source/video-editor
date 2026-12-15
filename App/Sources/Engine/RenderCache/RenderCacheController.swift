@@ -226,7 +226,10 @@ final class RenderCacheController: ObservableObject {
         let exporting = model.exporter.isExporting
         if exporting, job != nil { cancelJob() }
         let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-        let pause = dragging || exporting || inBackground || hot || playingSomethingHeavy(units)
+            || BackgroundWork.shared.isPaused
+        // Not while playing at all: rendering shares the decoders and the graphics chip with the preview, and a
+        // 1440p60 or 4K timeline needs all of both to play smoothly.
+        let pause = dragging || exporting || inBackground || hot || model.player.isPlaying
         let candidates = queue(units)
         if waiting != candidates.count { waiting = candidates.count }
         if let job {
@@ -246,13 +249,9 @@ final class RenderCacheController: ObservableObject {
             .filter { requested.contains($0.hash) || (idle && $0.needsRender) }
     }
 
-    /// Playing a stretch that the preview draws live and that is heavier than one plain clip.
-    private func playingSomethingHeavy(_ units: [RenderUnit]) -> Bool {
-        guard let model, model.player.isPlaying else { return false }
-        let time = model.player.time
-        guard let unit = units.first(where: { $0.range.contains(time) }) else { return false }
-        return files[unit.hash] == nil && unit.cost > 1
-    }
+    /// A memory warning: forgets the kept unit plan (worked out again when next needed). The opened files stay:
+    /// the player's timeline plays them.
+    func trimMemory() { plan = nil }
 
     /// Takes in a new project (or preview quality): new units, files to open, a job that is no longer wanted.
     private func follow(_ project: Project) {

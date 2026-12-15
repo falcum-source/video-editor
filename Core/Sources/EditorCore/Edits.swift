@@ -689,6 +689,7 @@ extension Project {
         }
         out += linkProblems()
         out += mixerProblems()
+        out += mixRoutingProblems()
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         out += nestedProblems()
         out += graphicProblems()

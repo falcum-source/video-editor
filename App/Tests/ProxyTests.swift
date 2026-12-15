@@ -57,6 +57,44 @@ final class ProxyEngineTests: XCTestCase {
         XCTAssertFalse(FrameTiming.analyze(originalTimes)?.isVariable ?? true)
     }
 
+    func testHDRProxyIsHEVCMain10TaggedAsTheFile() async throws {
+        XCTAssertNil(ProxyMaker.hdrColorProperties(format: nil, transfer: .sdr))
+        XCTAssertNil(ProxyMaker.hdrColorProperties(format: nil, transfer: nil))
+        let pq = try XCTUnwrap(ProxyMaker.hdrColorProperties(format: nil, transfer: .pq))
+        XCTAssertEqual(pq[AVVideoTransferFunctionKey] as? String, AVVideoTransferFunction_SMPTE_ST_2084_PQ)
+        XCTAssertEqual(pq[AVVideoColorPrimariesKey] as? String, AVVideoColorPrimaries_ITU_R_2020)
+        XCTAssertEqual(pq[AVVideoYCbCrMatrixKey] as? String, AVVideoYCbCrMatrix_ITU_R_2020)
+        try XCTSkipUnless(RenderUnitJob.canWriteHEVC, "HEVC can't be written here")
+
+        let source = root.appendingPathComponent("hdr-source.mov")
+        try await SampleMedia.makeVideo(at: source, width: 1920, height: 1080, seconds: 1, fps: 30, color: SampleMedia.demoRed)
+        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let trackFound = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(trackFound)
+        let traitsFound = await ProxyMaker.traits(of: track)
+        var traits = try XCTUnwrap(traitsFound)
+        // The maker goes by the tags it is given (a real HLG file gives these from its own format).
+        traits.transfer = .hlg
+        let hlg = try XCTUnwrap(ProxyMaker.hdrColorProperties(format: nil, transfer: .hlg))
+        let (transform, range) = try await track.load(.preferredTransform, .timeRange)
+        let proxyURL = root.appendingPathComponent("hdr-proxy.mov")
+        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, traits: traits,
+                            longSide: ProxyPolicy.longSide, hdrColor: hlg, to: proxyURL, flag: JobFlag()) { _ in }
+        let proxy = AVURLAsset(url: proxyURL)
+        let proxyTrackFound = try await proxy.loadTracks(withMediaType: .video).first
+        let proxyTrack = try XCTUnwrap(proxyTrackFound)
+        let formats = try await proxyTrack.load(.formatDescriptions)
+        let format = try XCTUnwrap(formats.first)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
+        let info = await MediaLibrary.colorInfo(of: proxyTrack)
+        XCTAssertEqual(info?.transfer, .hlg)
+        XCTAssertEqual(info?.primaries, .rec2020)
+        let proxyTraitsFound = await ProxyMaker.traits(of: proxyTrack)
+        let proxyTraits = try XCTUnwrap(proxyTraitsFound)
+        XCTAssertTrue(proxyTraits.isHDR)
+        XCTAssertEqual(proxyTraits.longSide, 1280)
+    }
+
     func testCancelledProxyLeavesNothing() async throws {
         let source = root.appendingPathComponent("big.mov")
         try await SampleMedia.makeVideo(at: source, width: 2560, height: 1440, seconds: 1, fps: 30, color: SampleMedia.demoBlue)
