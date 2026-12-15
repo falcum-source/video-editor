@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class TimelineClip: UIControl {
+    var grouped = false
     private var linked = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
@@ -73,7 +74,7 @@ final class TimelineClip: UIControl {
             path.close()
         }
         if diamonds.superlayer == nil {
-            diamonds.fillColor = UIColor.systemYellow.cgColor
+            diamonds.fillColor = UIColor(Studio.gold).cgColor
             diamonds.strokeColor = UIColor.black.cgColor
             layer.addSublayer(diamonds)
         }
@@ -94,35 +95,37 @@ final class TimelineClip: UIControl {
         images.removeAll()
         peaks = nil
         cutTime = clip.start
-        title = item.name
+        title = item.animation?.isAnimated == true ? "Animated · " + item.name : item.name
         audioOnly = track.kind == .audio
         words = item.kind == .title ? clip.title?.text : nil
-        if words != nil { title = "Title" }
+        if let graphic = clip.graphic {
+            title = words?.isEmpty == true ? "Graphic" : graphic.name
+            if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
+        } else if words != nil { title = "Title" }
         hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
         linked = clip.linkID != nil
-        accessibilityValue = linked ? "Linked" : nil
+        accessibilityValue = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
         isEnabled = !track.locked
-        backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
-        if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
+        backgroundColor = audioOnly
+            ? UIColor(red: 0.08, green: 0.34, blue: 0.32, alpha: 1)
+            : UIColor(red: 0.10, green: 0.29, blue: 0.46, alpha: 1)
+        if words != nil { backgroundColor = UIColor(red: 0.46, green: 0.26, blue: 0.56, alpha: 1) }
         alpha = track.hidden || track.locked ? 0.55 : 1
         layer.cornerRadius = 4
-        layer.borderColor = UIColor.white.cgColor
+        layer.borderColor = UIColor(Studio.gold).cgColor
         clipsToBounds = true
         setNeedsDisplay()
         guard model.isOpen, words == nil else { return }
 
-        if !audioOnly {
+        if !audioOnly, item.kind == .video || item.kind == .image {
             let count = max(1, Int(ceil(bounds.width / 72)))
-            for index in 0..<count {
-                let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
-                let step = ThumbnailCache.step.flicks
-                let sample = Time(flicks: source.flicks / step * step)
+            Self.thumbnailRuns(in: range, count: count, still: item.kind == .image) { sample, tiles in
                 model.timelineThumbnail(for: item, at: sample) { [weak self] image in
-                    guard let self, self.request == token else { return }
-                    self.images[index] = image
+                    guard let self, self.request == token, let image else { return }
+                    for index in tiles { self.images[index] = image }
                     self.setNeedsDisplay()
                 }
             }
@@ -143,8 +146,33 @@ final class TimelineClip: UIControl {
         if let ready = model.waveforms.waveform(for: item, completion: receive) { receive(ready) }
     }
 
+    // A still has one cached picture. At high zoom several consecutive video tiles also
+    // share one sample. Ask once per run so each picture needs just one callback.
+    private static func thumbnailRuns(in range: TimeRange, count: Int, still: Bool,
+                                      visit: (Time, Range<Int>) -> Void) {
+        if still {
+            visit(.zero, 0..<count)
+            return
+        }
+        let step = ThumbnailCache.step.flicks
+        func sample(_ index: Int) -> Time {
+            let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
+            return Time(flicks: source.flicks / step * step)
+        }
+        var first = 0
+        var current = sample(0)
+        for index in 1..<count {
+            let next = sample(index)
+            guard next != current else { continue }
+            visit(current, first..<index)
+            first = index
+            current = next
+        }
+        visit(current, first..<count)
+    }
+
     override func draw(_ rect: CGRect) {
-        let waveHeight: CGFloat = audioOnly ? 40 : (hasSound ? 16 : 0)
+        let waveHeight: CGFloat = audioOnly ? max(0, bounds.height - 18) : (hasSound ? 16 : 0)
         let width = bounds.width / max(1, ceil(bounds.width / 72))
         for (index, image) in images {
             image.draw(in: CGRect(x: CGFloat(index) * width, y: 18, width: width,
@@ -153,7 +181,7 @@ final class TimelineClip: UIControl {
         if let peaks, let context = UIGraphicsGetCurrentContext() {
             let half = waveHeight / 2
             let mid = bounds.height - half
-            context.setFillColor(UIColor.systemMint.cgColor)
+            context.setFillColor(UIColor(Studio.mint).cgColor)
             for column in peaks.low.indices {
                 let top = mid - half * CGFloat(peaks.high[column])
                 let bottom = mid - half * CGFloat(peaks.low[column])
@@ -166,10 +194,15 @@ final class TimelineClip: UIControl {
                                      attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                                                   .foregroundColor: UIColor.white], context: nil)
         }
-        let textStart: CGFloat = linked ? 23 : 5
+        var textStart: CGFloat = linked ? 23 : 5
         if linked {
             UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+        }
+        if grouped {
+            UIImage(systemName: "square.on.square")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))
+            textStart += 18
         }
         (title as NSString).draw(in: CGRect(x: textStart, y: 1, width: max(0, bounds.width - textStart - 5), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),

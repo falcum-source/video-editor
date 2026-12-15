@@ -1,101 +1,282 @@
+import EditorCore
 import SwiftUI
 
 struct ExportSheet: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var exporter: Exporter
     @Environment(\.dismiss) private var dismiss
-    @State private var quality = Exporter.Quality.h264
-    @State private var job: Task<Void, Never>?
-    @State private var cancelling = false
-    @State private var movie: URL?
-    @State private var message: String?
+    @State private var draft: ExportDraft
+    @State private var audioOnly = false
+    @State private var sound = AudioExportFormat.m4a(.kbps256)
+    @State private var range = ExportRange.whole
+    @State private var showAdvanced = false
+    @State private var job: ExportJob?
+    @State private var burnIn = true
+    @State private var embedSubtitles = false
+    @State private var subtitleTrack: UUID?
+    @State private var embedChapters = false
+
+    init(model: EditorModel, exporter _: Exporter) {
+        self.model = model
+        _draft = State(initialValue: ExportDraft(project: model.rootProject.settings))
+    }
 
     var body: some View {
-        let project = model.project
-        let settings = project.settings
-        NavigationStack {
-            Form {
-                Section(project.name) {
-                    LabeledContent("Picture", value: "\(settings.width) × \(settings.height)")
-                    LabeledContent("Frame rate", value: settings.frameRate.framesPerSecond.formatted(
-                        .number.precision(.fractionLength(0...3))) + " fps")
-                    LabeledContent("Duration", value: settings.frameRate.timecode(project.duration))
-                        .monospacedDigit()
-                }
-                if let movie {
-                    Section {
-                        ShareLink(item: movie) {
-                            Label("Share or save video", systemImage: "square.and.arrow.up")
-                                .frame(minHeight: 44)
+        if let job {
+            ExportProgressScreen(job: job) { self.job = nil }
+        } else {
+            NavigationStack {
+                Form {
+                    Section(model.rootProject.name) {
+                        Picker("Export type", selection: $audioOnly) {
+                            Text("Video").tag(false)
+                            Text("Audio only").tag(true)
                         }
-                    } header: {
-                        Text("Export complete")
-                    } footer: {
-                        Text("Save a copy before closing. The next export replaces this temporary video.")
-                    }
-                } else if job != nil {
-                    Section {
-                        ProgressView(value: exporter.isExporting ? exporter.progress : 0) {
-                            Text(cancelling ? "Cancelling…" : "Exporting video…")
-                        } currentValueLabel: {
-                            Text((exporter.isExporting ? exporter.progress : 0).formatted(.percent.precision(.fractionLength(0))))
-                        }
-                        Button("Cancel export", role: .cancel) {
-                            cancelling = true
-                            job?.cancel()
-                            exporter.cancel()
-                        }
-                        .disabled(cancelling)
-                    }
-                } else {
-                    Section("MP4 format") {
-                        Picker("Encoding", selection: $quality) {
-                            ForEach(Exporter.Quality.allCases) { option in
-                                Text(option.title).tag(option)
+                        .pickerStyle(.segmented)
+                        .frame(minHeight: 44)
+                        if audioOnly {
+                            Picker("Sound file", selection: $sound) {
+                                ForEach(AACBitrate.allCases) { rate in
+                                    let format = AudioExportFormat.m4a(rate)
+                                    Text(format.title).tag(format)
+                                }
+                                Text(AudioExportFormat.wav.title).tag(AudioExportFormat.wav)
                             }
+                            .frame(minHeight: 44)
+                        } else {
+                            presets
                         }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
+                        rangePicker
                     }
-                    Section {
-                        Button(action: renderMovie) {
-                            Label("Start export", systemImage: "film")
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(project.isEmpty || model.isImporting)
-                        if let message { Text(message).foregroundStyle(.secondary) }
+                    if !audioOnly {
+                        advanced
+                        textTracks
+                    }
+                    otherExports
+                    summary
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { exportBar }
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle("Export")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }.frame(minHeight: 44)
                     }
                 }
             }
-            .navigationTitle("Export video")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.disabled(job != nil)
+            .onAppear {
+                if let current = model.exportJob, current.state.isRunning { job = current }
+            }
+        }
+    }
+
+    @ViewBuilder private var rangePicker: some View {
+        if !model.timelinePath.isEmpty {
+            Text("Video, audio, animation and text use the main timeline. Stills use the open sequence.")
+                .font(.footnote).foregroundStyle(.secondary)
+        } else if model.selectedClip != nil || model.markedRange != nil {
+            Picker("Include", selection: $range) {
+                Text("Whole timeline").tag(ExportRange.whole)
+                if let marks = model.markedRange {
+                    Text("In to Out").tag(ExportRange.range(marks))
+                }
+                if let clip = model.selectedClip {
+                    Text("Selected clip’s time span").tag(ExportRange.clip(clip.id))
+                }
+            }
+            .frame(minHeight: 44)
+            if case .clip = range {
+                Text("Includes every visible and audible track during that clip.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var otherExports: some View {
+        Section("Other exports") {
+            NavigationLink {
+                StillExportScreen(model: model, range: range)
+            } label: { destination("Still images", "camera") }
+            NavigationLink {
+                AnimatedExportScreen(model: model, range: range, job: $job)
+            } label: { destination("Animated image", "photo.stack") }
+            NavigationLink {
+                SubtitleExportScreen(model: model, range: range)
+            } label: { destination("Subtitles", "captions.bubble") }
+            NavigationLink {
+                ChapterExportScreen(model: model, range: range)
+            } label: { destination("YouTube chapters", "bookmark") }
+        }
+    }
+
+    private func destination(_ label: String, _ symbol: String) -> some View {
+        Label(label, systemImage: symbol)
+            .frame(minHeight: 44)
+            .accessibilityLabel(label)
+    }
+
+    private var activeTrack: UUID? {
+        let tracks = model.subtitleTracks
+        return tracks.first(where: { $0.id == subtitleTrack })?.id
+            ?? model.rootProject.captionTracks.first?.id ?? tracks.first?.id
+    }
+
+    @ViewBuilder private var textTracks: some View {
+        let file = draft.needsMOV ? ExportFileType.mov : draft.fileType
+        let captions = model.rootProject.captionTracks
+        let tracks = model.subtitleTracks
+        let chapters = !model.rootProject.chapters(range: range).isEmpty
+        let supportsSubtitles = !tracks.isEmpty && model.canEmbedSubtitles(file)
+        let supportsChapters = chapters && model.canEmbedChapters(file)
+        if !captions.isEmpty || supportsSubtitles || supportsChapters {
+            Section("In the video file") {
+                if !captions.isEmpty {
+                    Toggle("Burn in captions", isOn: $burnIn)
+                }
+                if supportsSubtitles {
+                    Toggle("Embed switchable subtitles", isOn: $embedSubtitles)
+                    if embedSubtitles {
+                        Picker("Subtitle track", selection: Binding(get: { activeTrack }, set: { subtitleTrack = $0 })) {
+                            ForEach(tracks) { track in Text(track.name).tag(Optional(track.id)) }
+                        }
+                        if burnIn && captions.contains(where: { $0.id == activeTrack }) {
+                            Text("Turn off Burn in captions to avoid showing the words twice when subtitles are on.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if supportsChapters {
+                    Toggle("Embed marker chapters", isOn: $embedChapters)
+                }
+            }
+            .environment(\.defaultMinListRowHeight, 44)
+        }
+    }
+
+    private var advanced: some View {
+        Section {
+            Button {
+                showAdvanced.toggle()
+            } label: {
+                HStack {
+                    Label("Advanced settings", systemImage: "slider.horizontal.3")
+                    Spacer()
+                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityValue(showAdvanced ? "Expanded" : "Collapsed")
+            if showAdvanced {
+                ExportAdvancedOptions(draft: $draft, codecs: model.exportCodecs)
+            }
+        }
+    }
+
+    private var presets: some View {
+        let presets = model.exportPresets
+        let settings = try? draft.settings()
+        let current = presets.first { $0.settings == settings }
+        let title = settings == ExportSettings() ? "Match project" : current?.title ?? "Custom"
+        return Menu {
+            Button("Match project") { draft = ExportDraft(project: model.rootProject.settings) }
+            ForEach(presets) { preset in
+                Button(preset.title) {
+                    draft = ExportDraft(preset.settings, project: model.rootProject.settings)
+                }
+            }
+        } label: {
+            LabeledContent("Preset") {
+                HStack {
+                    Text(title).multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Export preset")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("Export preset")
+    }
+
+    private var summary: some View {
+        Section("Output") {
+            if let span = range.resolve(in: model.rootProject) {
+                LabeledContent("Duration", value: model.rootProject.settings.frameRate.timecode(span.duration))
+                    .monospacedDigit()
+            }
+            if !audioOnly, case .success(let output) = videoOutput {
+                let video = output.video
+                let fps = video.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))
+                LabeledContent("Picture", value: "\(video.width) × \(video.height) · \(fps) fps")
+                let rate = Double(video.videoBitsPerSecond) / 1_000_000
+                let mbps = rate.formatted(.number.precision(.fractionLength(0...2)))
+                LabeledContent("Video", value: "\(video.codec.title) · \(mbps) Mbps")
+                LabeledContent("Audio", value: video.audio.title)
+                LabeledContent("File", value: video.fileType.title)
+            }
+        }
+    }
+
+    private var exportBar: some View {
+        VStack {
+            if audioOnly {
+                let audio = AudioExportSettings(format: sound, range: range)
+                if let span = try? audio.resolvedRange(for: model.rootProject) {
+                    let bytes = audio.estimatedFileSize(duration: span.duration)
+                    start(bytes: bytes) { model.exportAudio(settings: audio) }
+                } else {
+                    Text(ExportSettingsError.emptyRange.localizedDescription)
+                }
+            } else {
+                switch videoOutput {
+                case .success(let output):
+                    start(bytes: output.video.estimatedFileSize) { model.export(settings: output.settings) }
+                case .failure(let error):
+                    Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
                 }
             }
         }
-        .interactiveDismissDisabled(job != nil)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
     }
 
-    private func renderMovie() {
-        guard job == nil else { return }
-        message = nil
-        cancelling = false
-        job = Task { @MainActor in
-            defer { job = nil }
-            do {
-                let url = try await model.export(quality: quality)
-                try Task.checkCancellation()
-                movie = url
-            } catch {
-                if Task.isCancelled || error is CancellationError {
-                    message = "Export cancelled. You can start again."
-                } else {
-                    message = "Export failed. \(error.localizedDescription)"
-                }
+    private var videoOutput: Result<(settings: ExportSettings, video: ResolvedExport), Error> {
+        Result {
+            var settings = try draft.settings(range: range)
+            settings.includeCaptions = burnIn
+            if embedSubtitles, let trackID = activeTrack, model.canEmbedSubtitles(settings.fileType) {
+                settings.embedSubtitles = true
+                settings.subtitleTrackID = trackID
             }
+            settings.embedChapters = embedChapters && !model.rootProject.chapters(range: range).isEmpty
+                && model.canEmbedChapters(settings.fileType)
+            return (settings, try settings.resolved(for: model.rootProject))
+        }
+    }
+
+    private func start(bytes: Int64, action: @escaping @MainActor () -> ExportJob) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return Group {
+            LabeledContent("Estimated size", value: size)
+                .fontWeight(.semibold)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Estimated size")
+                .accessibilityValue(size)
+                .accessibilityIdentifier("Export estimate")
+            Button {
+                guard job == nil else { return }
+                job = action()
+            } label: {
+                Label("Start export", systemImage: audioOnly ? "waveform" : "film")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.rootProject.isEmpty || model.isImporting)
         }
     }
 }

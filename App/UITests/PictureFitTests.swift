@@ -15,6 +15,7 @@ final class PictureFitTests: XCTestCase {
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
+        app.buttons["Motion settings"].tap()
         let fit = app.buttons["Clip fit"]
         XCTAssertTrue(fit.waitForExistence(timeout: 5))
         fit.tap()

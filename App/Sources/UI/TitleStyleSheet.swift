@@ -14,7 +14,7 @@ struct TitleStyleButton: View {
         } label: {
             Label("Title style", systemImage: "paintpalette").frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(StudioButton())
         .sheet(isPresented: $presented) {
             TitleStyleSheet(look: title, rate: model.project.settings.frameRate) { look in
                 guard model.selection == clipID else { return }

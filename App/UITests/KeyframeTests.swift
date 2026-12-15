@@ -18,6 +18,7 @@ final class KeyframeTests: XCTestCase {
         XCTAssertTrue(red.waitForExistence(timeout: 4))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
+        app.buttons["Motion settings"].tap()
         let addKey = app.buttons["Add Scale keyframe"]
         XCTAssertTrue(addKey.waitForExistence(timeout: 3))
         addKey.tap()
