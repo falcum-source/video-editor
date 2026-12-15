@@ -70,7 +70,7 @@ float4 gradeCurves(sampler src, sampler tone, sampler extra, float3 on, destinat
         c += curved - y;
     }
     if (on.y > 0.5) {
-        float3 k = clamp(c, 0.0, 1.0) * 255.0 + 0.5;
+        float3 k = clamp(c, float3(0.0), float3(1.0)) * 255.0 + 0.5;
         c = float3(tone.sample(tone.transform(float2(k.r, 0.5))).r,
                    tone.sample(tone.transform(float2(k.g, 0.5))).g,
                    tone.sample(tone.transform(float2(k.b, 0.5))).b);

@@ -762,8 +762,7 @@ mod tests {
         let lut = |p: &Project| ColorAdjustment::of(p.clip(id).unwrap()).lut;
         // No look yet: nothing to set.
         assert_eq!(set_lut_intensity(&mut p, id, 0.5, None), Err(EditError::OutOfRange));
-        let mut c = ColorAdjustment::default();
-        c.lut = Some(LutReference::built_in(BuiltInLook::TealOrange));
+        let c = ColorAdjustment { lut: Some(LutReference::built_in(BuiltInLook::TealOrange)), ..Default::default() };
         set_color(&mut p, id, &c).unwrap();
         set_lut_intensity(&mut p, id, 1.5, None).unwrap();
         assert_eq!(lut(&p).unwrap().intensity, 1.0);

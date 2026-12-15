@@ -53,6 +53,9 @@ public enum MulticamSync: Sendable {
     case syncPoints([Time])
     /// Each file's sound: lined up where the sounds match best.
     case audio([Waveform])
+    /// Where each file starts in the first file's time, as `AudioSync.offsets` finds it from the sound itself
+    /// (finer than `.audio`, which only has the waveforms' peaks).
+    case offsets([Time])
 }
 
 /// The sums behind multicam sync. Every function gives where each angle starts in the sequence, the earliest at 0.
@@ -150,6 +153,7 @@ extension Project {
         case .timecode(let t): starts = MulticamSyncMath.starts(timecodes: t)
         case .syncPoints(let t): starts = MulticamSyncMath.starts(syncPoints: t)
         case .audio(let w): starts = MulticamSyncMath.starts(audio: w)
+        case .offsets(let t): starts = MulticamSyncMath.starts(timecodes: t)
         }
         guard starts.count == ids.count else { throw EditError.outOfRange }
         let rate = settings.frameRate
@@ -171,8 +175,10 @@ extension Project {
                 video.append(track)
             }
             if item.kind == .audio || item.hasAudio {
-                let track = Track(kind: .audio, name: name,
-                                  clips: [Clip(mediaID: item.id, start: starts[i], duration: length, linkID: link)])
+                var sound = Clip(mediaID: item.id, start: starts[i], duration: length, linkID: link)
+                // One audio track per angle: a file with several sound tracks plays them all there.
+                if item.audioStreamCount > 1 { sound.audioStream = Clip.allAudioStreams }
+                let track = Track(kind: .audio, name: name, clips: [sound])
                 angle.audioTrackID = track.id
                 audio.append(track)
             }

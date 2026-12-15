@@ -14,6 +14,23 @@ final class MediaLibrary {
         let preferredTransform: CGAffineTransform
         /// How long the file plays.
         let length: Time
+        /// Every sound track of the file, in its order (`MediaItem.audioStreams`); `audio` is the first.
+        var audioTracks: [AVAssetTrack] = []
+
+        /// The file's sound tracks (just `audio` for an entry made without the list).
+        var streams: [AVAssetTrack] { audioTracks.isEmpty ? (audio.map { [$0] } ?? []) : audioTracks }
+
+        /// The sound track a stream index plays (nil when the file has no such track).
+        func audio(stream: Int) -> AVAssetTrack? {
+            let all = streams
+            return all.indices.contains(stream) ? all[stream] : nil
+        }
+
+        /// The sound tracks a clip plays, with their stream indexes (`Clip.audioStream`).
+        func audio(for clip: Clip) -> [(stream: Int, track: AVAssetTrack)] {
+            let all = streams
+            return clip.audioStreams(of: all.count).map { ($0, all[$0]) }
+        }
     }
 
     let folder: URL
@@ -38,17 +55,18 @@ final class MediaLibrary {
             && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
             let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let video = try? await asset.loadTracks(withMediaType: .video).first
-            let audio = try? await asset.loadTracks(withMediaType: .audio).first
+            let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
             let entry = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
             lock.withLock { loaded[item.id] = entry }
         }
     }
 
     /// Reads what the timeline builder needs from an opened file.
-    static func load(_ asset: AVURLAsset, video: AVAssetTrack?, audio: AVAssetTrack?, length: Time) async -> Loaded {
+    static func load(_ asset: AVURLAsset, video: AVAssetTrack?, audio: [AVAssetTrack], length: Time) async -> Loaded {
         var size = CGSize.zero, transform = CGAffineTransform.identity
         if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
-        return Loaded(asset: asset, video: video, audio: audio, naturalSize: size, preferredTransform: transform, length: length)
+        return Loaded(asset: asset, video: video, audio: audio.first, naturalSize: size, preferredTransform: transform,
+                      length: length, audioTracks: audio)
     }
 
     /// Opens a file that isn't part of a project (the black filler video).
@@ -56,8 +74,8 @@ final class MediaLibrary {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let duration = try? await asset.load(.duration), duration.isNumeric, duration > .zero else { return nil }
         let video = try? await asset.loadTracks(withMediaType: .video).first
-        let audio = try? await asset.loadTracks(withMediaType: .audio).first
-        guard video != nil || audio != nil else { return nil }
+        let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        guard video != nil || !audio.isEmpty else { return nil }
         return await load(asset, video: video, audio: audio, length: Time(duration))
     }
 
@@ -105,12 +123,17 @@ final class MediaLibrary {
             else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
             if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
-            return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
+            var item = MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero,
+                                 width: w, height: h)
+            // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
+            item.animation = AnimatedImage.animation(of: source)
+            return item
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
         let video = try await asset.loadTracks(withMediaType: .video).first
-        let audio = try await asset.loadTracks(withMediaType: .audio).first
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let audio = audioTracks.first
         // A file is as long as its longest track. Where the sound runs on a little after the last picture, a clip
         // reaching the file's end would end on frames with nothing in them, so such a video is as long as its
         // picture. A longer stretch of sound alone (a second or more) is kept.
@@ -121,13 +144,72 @@ final class MediaLibrary {
         guard duration.isNumeric, duration > .zero, video != nil || audio != nil else { throw ImportFailure.noPictureOrSound }
         var item = MediaItem(id: id, name: name, kind: video != nil ? .video : .audio, fileName: url.lastPathComponent,
                              duration: Time(duration), hasAudio: audio != nil)
+        // Every sound track (game, microphone, voice chat…), each can be placed on its own (AudioStreams.swift).
+        if !audioTracks.isEmpty { item.audioStreams = await MediaLibrary.audioStreams(of: audioTracks) }
         if let video {
             let (size, transform, rate) = try await video.load(.naturalSize, .preferredTransform, .nominalFrameRate)
             let upright = size.applying(transform)
             item.width = Int(abs(upright.width).rounded()); item.height = Int(abs(upright.height).rounded())
             if rate > 0 { item.frameRate = MediaLibrary.frameRate(rate) }
+            // HDR or not (HLG, PQ, Dolby Vision), for the project's colour suggestion and tone mapping (HDR.swift).
+            item.color = await MediaLibrary.colorInfo(of: video)
         }
         return item
+    }
+
+    /// What each sound track of a file is: its id, channels, name and language where the file gives them, and length.
+    static func audioStreams(of tracks: [AVAssetTrack]) async -> [MediaAudioStream] {
+        var out: [MediaAudioStream] = []
+        for (index, track) in tracks.enumerated() {
+            var stream = MediaAudioStream(index: index, trackID: Int(track.trackID))
+            if let formats = try? await track.load(.formatDescriptions), let format = formats.first,
+               let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+                stream.channels = Int(basic.mChannelsPerFrame)
+            }
+            if let range = try? await track.load(.timeRange), range.duration.isNumeric { stream.duration = Time(range.duration) }
+            if let enabled = try? await track.load(.isEnabled) { stream.enabled = enabled }
+            let tag = (try? await track.load(.extendedLanguageTag)) ?? nil
+            let code = (try? await track.load(.languageCode)) ?? nil
+            // "und" (undetermined) is what most recorders write: no language.
+            if let language = tag ?? code, !language.isEmpty, language != "und" { stream.language = language }
+            stream.name = await trackName(track)
+            out.append(stream)
+        }
+        return out
+    }
+
+    /// A track's name where the file has one (QuickTime's track name, a title, or a handler name other than the
+    /// usual "Core Media Audio" / "SoundHandler").
+    static func trackName(_ track: AVAssetTrack) async -> String? {
+        guard let metadata = try? await track.load(.metadata) else { return nil }
+        let ids: [AVMetadataIdentifier] = [.quickTimeUserDataTrackName, .commonIdentifierTitle,
+                                           .quickTimeMetadataDisplayName, .iTunesMetadataSongName]
+        for id in ids {
+            for entry in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: id) {
+                if let text = try? await entry.load(.stringValue) {
+                    let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let generic = ["core media audio", "soundhandler", "sound handler", "apple sound media handler"]
+                    if !name.isEmpty, !generic.contains(name.lowercased()) { return name }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// What a video track's picture is, from its format description: transfer function, primaries, bit depth,
+    /// and Dolby Vision (a 'dvh1' / 'dvhe' track, or one with a Dolby Vision configuration box, as iPhones write).
+    static func colorInfo(of track: AVAssetTrack) async -> MediaColorInfo? {
+        guard let formats = try? await track.load(.formatDescriptions), let format = formats.first else { return nil }
+        let ext = (CMFormatDescriptionGetExtensions(format) as? [String: Any]) ?? [:]
+        let transfer = ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String
+        let primaries = ext[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
+        let depth = (ext[kCMFormatDescriptionExtension_BitsPerComponent as String] as? NSNumber)?.intValue
+        let atoms = (ext[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]) ?? [:]
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        // 'dvh1' and 'dvhe': Dolby Vision HEVC.
+        let dolbyCodecs: Set<FourCharCode> = [0x6476_6831, 0x6476_6865]
+        let dolby = dolbyCodecs.contains(codec) || ["dvcC", "dvvC", "dvwC"].contains { atoms[$0] != nil }
+        return MediaColorInfo.detect(transferFunction: transfer, primaries: primaries, dolbyVision: dolby, bitDepth: depth)
     }
 
     static func frameRate(_ fps: Float) -> FrameRate {

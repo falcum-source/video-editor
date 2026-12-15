@@ -119,6 +119,7 @@ impl ProjectsScreen {
                 }
                 Action::ImportProject => go = Go::ImportProject,
                 Action::Shortcuts => go = Go::ShowShortcuts,
+                Action::CheckUpdates => crate::update::updater().check_now(),
                 Action::About => self.show_about = true,
                 _ => {}
             }

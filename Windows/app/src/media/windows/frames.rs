@@ -1,10 +1,11 @@
-//! The picture side of the engine: a decoding thread per open file for the preview, one low-priority thread for
-//! timeline thumbnails, and caches of recent pictures. Nothing here makes the caller wait.
+//! The picture side of the engine: decoding threads for the preview (what each one does is decided in
+//! scheduler.rs: read-ahead while playing, getting the next clip ready, dropping stale requests while scrubbing), one
+//! low-priority thread for timeline thumbnails, and caches of recent pictures. Nothing here makes the caller wait.
 
-use super::{com, picture, video::VideoDecoder};
+use super::{card::CardShare, com, picture, video::VideoDecoder};
 use crate::media::maths::{self, FrameCache};
+use crate::media::scheduler::{self, Open, Previews, Shared, Stats, RETRY};
 use crate::media::Frame;
-use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use editor_core::Time;
 use parking_lot::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet};
@@ -14,338 +15,96 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
 
-/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them.
-const CACHE_BYTES: usize = 300 << 20;
 /// Memory for timeline thumbnails (a 160-wide one is about 60 kB).
 const THUMB_BYTES: usize = 64 << 20;
-/// At most this many files have a decoder open at once; the least recently used is closed first.
-const MAX_OPEN: usize = 12;
-/// A file not asked about for this long has its decoder closed.
-const IDLE: Duration = Duration::from_secs(20);
-/// While playing, pictures are decoded this far ahead of the one being shown…
-const AHEAD: Time = Time(Time::PER_SECOND / 2);
-/// …using at most this much memory.
-const AHEAD_BYTES: usize = 96 << 20;
-/// Asked times this far past what's decoded are reached by decoding on rather than seeking (seeking lands on a
-/// key frame and decodes on from there anyway).
-const SCRUB_REACH: Time = Time(Time::PER_SECOND * 3 / 2);
-const PLAY_REACH: Time = Time(Time::PER_SECOND * 3);
-/// After a file fails to decode, wait this long before trying it again.
-const RETRY: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Request {
-    t: Time,
-    playing: bool,
-    max_width: u32,
+/// Media Foundation for the preview's decoding threads (scheduler.rs decides what they do).
+struct MediaFoundation {
+    /// Set: decoders on the graphics chip leave their pictures there (`FrameServer::send_to_card`).
+    card: Arc<Mutex<Option<Arc<CardShare>>>>,
 }
 
-struct Shared {
-    cache: Mutex<FrameCache>,
-    news: AtomicBool,
-    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-}
-
-impl Shared {
-    /// Something new was decoded: flag it and wake the app.
-    fn tell(&self) {
-        self.news.store(true, Ordering::Release);
-        let waker = self.waker.lock().clone();
-        if let Some(w) = waker { w(); }
+impl Open for MediaFoundation {
+    type Decoder = VideoDecoder;
+    fn thread_start(&self) { com::ensure(); }
+    fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<VideoDecoder> {
+        let card = self.card.lock().clone();
+        if let (true, Some(share)) = (gpu, card) {
+            // Files the chip can't hand over as NV12 decode into memory as before.
+            if let Ok(d) = VideoDecoder::open_for_card(path, max_width, share) { return Some(d); }
+        }
+        VideoDecoder::open(path, max_width, gpu).ok()
     }
-}
-
-struct FileWorker {
-    tx: Sender<Request>,
-    last: Option<Request>,
-    used: Instant,
+    fn picture(&self, path: &Path, max_width: u32) -> Option<Frame> { picture::decode(path, max_width).ok() }
 }
 
 pub struct FrameServer {
-    shared: Arc<Shared>,
-    files: Mutex<HashMap<PathBuf, FileWorker>>,
+    previews: Previews<MediaFoundation>,
     thumbs: Arc<Thumbs>,
+    card: Arc<Mutex<Option<Arc<CardShare>>>>,
 }
 
 impl FrameServer {
     pub fn new() -> FrameServer {
-        let shared = Arc::new(Shared {
-            cache: Mutex::new(FrameCache::new(CACHE_BYTES)),
-            news: AtomicBool::new(false),
-            waker: Mutex::new(None),
-        });
+        let card: Arc<Mutex<Option<Arc<CardShare>>>> = Arc::default();
+        let previews = Previews::new(MediaFoundation { card: card.clone() }, Stats::global());
         let thumbs = Arc::new(Thumbs {
             queue: Mutex::new(ThumbQueue::default()),
             wake: Condvar::new(),
             cache: Mutex::new(FrameCache::new(THUMB_BYTES)),
             quit: AtomicBool::new(false),
-            shared: shared.clone(),
+            shared: previews.shared.clone(),
         });
         let t = thumbs.clone();
         // If the thread can't start there are simply no thumbnails.
         let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || t.run());
-        FrameServer { shared, files: Mutex::new(HashMap::new()), thumbs }
+        FrameServer { previews, thumbs, card }
     }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
-        let max_width = maths::width_step(max_width.clamp(16, 8192));
-        let t = if maths::is_picture_path(path) { Time::ZERO } else { t.max(Time::ZERO) };
-        let (found, exact) = {
-            let mut cache = self.shared.cache.lock();
-            match cache.exact(path, t, max_width) {
-                Some(f) => (Some(f), true),
-                None => (cache.nearest(path, t, max_width), false),
-            }
-        };
-        // Nothing to do when the picture is there and nothing needs reading ahead.
-        if !exact || playing { self.ask(path, Request { t, playing, max_width }); }
-        found
+        self.previews.frame(path, t, playing, max_width)
     }
 
-    fn ask(&self, path: &Path, req: Request) {
-        let now = Instant::now();
-        let mut files = self.files.lock();
-        // Close decoders that haven't been asked for in a while (dropping the sender ends the thread).
-        files.retain(|p, w| p == path || now.duration_since(w.used) < IDLE);
-        if !files.contains_key(path) {
-            if files.len() >= MAX_OPEN {
-                if let Some(oldest) = files.iter().min_by_key(|(_, w)| w.used).map(|(p, _)| p.clone()) {
-                    files.remove(&oldest);
-                }
-            }
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let (p, shared) = (path.to_path_buf(), self.shared.clone());
-            let spawned = std::thread::Builder::new()
-                .name("decoder".into())
-                .spawn(move || FileDecoder::new(p, shared).run(rx));
-            if spawned.is_err() { return; }
-            files.insert(path.to_path_buf(), FileWorker { tx, last: None, used: now });
-        }
-        let Some(w) = files.get_mut(path) else { return };
-        w.used = now;
-        if w.last != Some(req) {
-            if w.tx.send(req).is_err() {
-                files.remove(path);
-                return;
-            }
-            w.last = Some(req);
-        }
+    pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) { self.previews.prefetch(path, t, max_width) }
+
+    pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool {
+        com::ensure();
+        let share = device.and_then(CardShare::new).map(Arc::new);
+        let on = share.is_some();
+        *self.card.lock() = share;
+        on || device.is_none()
     }
 
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.thumbs.get(path, t, width) }
 
-    pub fn take_news(&self) -> bool { self.shared.news.swap(false, Ordering::AcqRel) }
+    pub fn take_news(&self) -> bool { self.previews.shared.take_news() }
 
-    pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { *self.shared.waker.lock() = Some(Arc::from(waker)); }
+    pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.previews.shared.set_waker(waker) }
 }
 
 impl Drop for FrameServer {
     fn drop(&mut self) {
-        // Decoder threads end when their senders go; the thumbnail thread when told.
-        self.files.lock().clear();
+        // The preview's threads end when `previews` goes; the thumbnail thread when told.
         self.thumbs.quit.store(true, Ordering::Release);
         self.thumbs.wake.notify_all();
     }
 }
 
-/// What came of serving a request.
-enum Step {
-    Done,
-    /// A newer request arrived that the current decoding can't serve on the way.
-    Newer(Request),
-    /// The server went away.
-    Closed,
+impl scheduler::Sample for super::video::Decoded {
+    fn time(&self) -> Time { self.time }
+    fn duration(&self) -> Time { self.duration }
 }
 
-/// The newest of the waiting requests (only the latest asked time matters), or None.
-fn newest(rx: &Receiver<Request>) -> Result<Option<Request>, ()> {
-    let mut latest = None;
-    loop {
-        match rx.try_recv() {
-            Ok(r) => latest = Some(r),
-            Err(TryRecvError::Empty) => return Ok(latest),
-            Err(TryRecvError::Disconnected) => return if latest.is_some() { Ok(latest) } else { Err(()) },
-        }
-    }
-}
-
-/// One file's decoding thread.
-struct FileDecoder {
-    path: PathBuf,
-    shared: Arc<Shared>,
-    picture: bool,
-    decoder: Option<VideoDecoder>,
-    gpu: bool,
-    failed_at: Option<(Instant, u32)>,
-}
-
-impl FileDecoder {
-    fn new(path: PathBuf, shared: Arc<Shared>) -> FileDecoder {
-        let picture = maths::is_picture_path(&path);
-        FileDecoder { path, shared, picture, decoder: None, gpu: true, failed_at: None }
-    }
-
-    fn run(mut self, rx: Receiver<Request>) {
-        com::ensure();
-        let mut next: Option<Request> = None;
-        loop {
-            let req = match next.take() {
-                Some(r) => r,
-                None => match rx.recv() {
-                    Ok(r) => r,
-                    Err(_) => return,
-                },
-            };
-            let req = match newest(&rx) {
-                Ok(n) => n.unwrap_or(req),
-                Err(()) => return,
-            };
-            match self.serve(req, &rx) {
-                Step::Done => {}
-                Step::Newer(r) => next = Some(r),
-                Step::Closed => return,
-            }
-        }
-    }
-
-    fn cached(&self, t: Time, max_width: u32) -> bool { self.shared.cache.lock().exact(&self.path, t, max_width).is_some() }
-
-    fn publish(&self, frame: Frame, duration: Time, max_width: u32) {
-        self.shared.cache.lock().insert(&self.path, max_width, Arc::new(frame), duration);
-        self.shared.tell();
-    }
-
-    fn serve(&mut self, req: Request, rx: &Receiver<Request>) -> Step {
-        if let Some((at, w)) = self.failed_at {
-            if w == req.max_width && at.elapsed() < RETRY { return Step::Done; }
-        }
-        if self.picture {
-            if !self.cached(Time::ZERO, req.max_width) {
-                match picture::decode(&self.path, req.max_width) {
-                    // A still picture shows for ever.
-                    Ok(f) => self.publish(f, Time(i64::MAX / 4), req.max_width),
-                    Err(_) => self.failed_at = Some((Instant::now(), req.max_width)),
-                }
-            }
-            return Step::Done;
-        }
-        if !req.playing && self.cached(req.t, req.max_width) { return Step::Done; }
-        if self.decoder.as_ref().is_none_or(|d| d.max_width != req.max_width) {
-            self.decoder = None;
-            let opened = if self.gpu { VideoDecoder::open(&self.path, req.max_width, true).ok() } else { None };
-            self.decoder = opened.or_else(|| {
-                self.gpu = false;
-                VideoDecoder::open(&self.path, req.max_width, false).ok()
-            });
-            if self.decoder.is_none() {
-                self.failed_at = Some((Instant::now(), req.max_width));
-                return Step::Done;
-            }
-        }
-        self.failed_at = None;
-        self.decode(req, rx)
-    }
-
-    /// Decodes on (seeking first when that's quicker) until the picture at the asked time is there, and while
-    /// playing, a little further.
-    fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
-        let Some(dec) = self.decoder.as_mut() else { return Step::Done };
-        let path = self.path.as_path();
-        let shared = &self.shared;
-        let max_ahead = (AHEAD_BYTES / dec.frame_bytes().max(1)).clamp(3, 16);
-        // While playing: is the picture at the asked time there, and enough after it?
-        let ahead_enough = |req: &Request, decoded_to: Time| {
-            let mut cache = shared.cache.lock();
-            cache.exact(path, req.t, req.max_width).is_some()
-                && (decoded_to >= req.t + AHEAD || cache.count_from(path, req.t, req.max_width) >= max_ahead)
-        };
-        let reach = if req.playing { PLAY_REACH } else { SCRUB_REACH };
-        let p = dec.position.unwrap_or(Time::ZERO);
-        let needs_seek = if req.playing {
-            // Pictures already shown are no longer needed.
-            shared.cache.lock().drop_before(path, req.t - AHEAD);
-            if ahead_enough(&req, p) { return Step::Done; }
-            let cached = shared.cache.lock().exact(path, req.t, req.max_width).is_some();
-            // Carry on reading ahead from where the decoder is, unless it's far from the asked time.
-            if cached { p + reach < req.t } else { req.t + dec.frame_len < p || req.t > p + reach }
-        } else {
-            req.t + dec.frame_len < p || req.t > p + reach
-        };
-        let mut seek_tries = 0u32;
-        let mut just_sought = false;
-        if needs_seek {
-            if dec.seek(req.t).is_err() { return self.lost(req); }
-            just_sought = true;
-        }
-        let mut last: Option<super::video::Decoded> = None;
-        loop {
-            // Follow the newest request if decoding on reaches it; otherwise start again from it.
-            match newest(rx) {
-                Err(()) => return Step::Closed,
-                Ok(Some(n)) => {
-                    let p = dec.position.unwrap_or(req.t);
-                    let behind = if n.playing { n.t < req.t } else { n.t + dec.frame_len < p };
-                    if n.max_width != req.max_width || n.playing != req.playing || behind || n.t > p + reach {
-                        return Step::Newer(n);
-                    }
-                    req = n;
-                }
-                Ok(None) => {}
-            }
-            let sample = match dec.read() {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    // Asked past the last picture: show the last one there is.
-                    if let Some(s) = last.take() {
-                        if let Ok(f) = dec.picture(&s) {
-                            let d = (req.t - s.time).max(s.duration) + dec.frame_len;
-                            self.publish(f, d, req.max_width);
-                        }
-                    }
-                    return Step::Done;
-                }
-                Err(_) => return self.lost(req),
-            };
-            // Some files seek to the key frame after the asked time: go back further and try again.
-            if just_sought && sample.time > req.t + dec.frame_len && req.t > Time::ZERO && seek_tries < 3 {
-                let back = [1.0, 4.0, 15.0][seek_tries as usize];
-                seek_tries += 1;
-                if dec.seek(req.t - Time::seconds(back)).is_err() { return self.lost(req); }
-                continue;
-            }
-            just_sought = false;
-            // Pictures before the asked time are passed over without being copied out (the expensive part).
-            if !sample.covers(req.t) {
-                last = Some(sample);
-                continue;
-            }
-            let have = shared.cache.lock().exact(path, sample.time, req.max_width).is_some();
-            if !have {
-                match dec.picture(&sample) {
-                    Ok(f) => {
-                        shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration);
-                        shared.tell();
-                    }
-                    Err(_) => return self.lost(req),
-                }
-            }
-            if !req.playing || ahead_enough(&req, sample.time + sample.duration) { return Step::Done; }
-            last = Some(sample);
-        }
-    }
-
-    /// The decoder stopped working (a graphics driver reset, a file that went away): close it and try once more
-    /// without the graphics chip.
-    fn lost(&mut self, req: Request) -> Step {
-        self.decoder = None;
-        if self.gpu {
-            self.gpu = false;
-            Step::Newer(req)
-        } else {
-            self.failed_at = Some((Instant::now(), req.max_width));
-            Step::Done
-        }
-    }
+impl scheduler::Decode for VideoDecoder {
+    type Sample = super::video::Decoded;
+    fn max_width(&self) -> u32 { self.max_width }
+    fn frame_len(&self) -> Time { self.frame_len }
+    fn frame_bytes(&self) -> usize { VideoDecoder::frame_bytes(self) }
+    fn position(&self) -> Option<Time> { self.position }
+    fn seek(&mut self, t: Time) -> Result<(), ()> { VideoDecoder::seek(self, t).map_err(|_| ()) }
+    fn read(&mut self) -> Result<Option<Self::Sample>, ()> { VideoDecoder::read(self).map_err(|_| ()) }
+    fn picture(&self, s: &Self::Sample) -> Result<Frame, ()> { VideoDecoder::picture(self, s).map_err(|_| ()) }
+    fn hardware(&self) -> bool { self.hardware }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

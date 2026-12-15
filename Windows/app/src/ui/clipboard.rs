@@ -76,7 +76,7 @@ mod tests {
     use super::*;
 
     fn demo() -> Project {
-        crate::store::create_demo().unwrap().1
+        crate::store::demo_project().unwrap()
     }
 
     #[test]

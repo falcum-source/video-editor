@@ -146,6 +146,8 @@ public final class EditorSession {
         var lut: LUTReference?
         var grade: ColorGrade?
         var colorMatch: ColorMatch?
+        /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
+        var analysis: AnalysisRequest?
     }
 
     struct State: Encodable {
@@ -176,6 +178,8 @@ public final class EditorSession {
         /// For `importProject`: what was changed or left out, and the files the project still needs.
         var warnings: [String]?
         var imported: [ImportedFile]?
+        /// What `analyze` found.
+        var analysis: AnalysisAnswer?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -575,6 +579,9 @@ public final class EditorSession {
             let points = view.snapPoints(ignoring: r.clipID, extra: r.extra ?? [])
             out.time = Project.snap(try need(r.time), to: points, tolerance: try need(r.tolerance))
             changes = false
+        case "analyze":
+            out.analysis = try analysis(try need(r.analysis))
+            changes = false
         case "problems":
             // For checks: what the core finds wrong with the project, in `error`; ok when nothing.
             let problems = project.problems()
@@ -723,6 +730,8 @@ public final class EditorSession {
         case .noRoom: return "There's no room to go further that way."
         case .noEditPoint: return "A roll needs a clip that touches the next one."
         case .noMarks: return "Set in and out marks on the timeline first."
+        case .notGroupable: return "Choose at least two clips to group."
+        case .nothingToPaste: return "There are no clips to paste."
         }
     }
 

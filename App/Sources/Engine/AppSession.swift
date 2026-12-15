@@ -9,6 +9,9 @@ final class AppSession: ObservableObject {
     let store: ProjectStore
     /// The open project; nil while the projects list shows.
     @Published private(set) var current: EditorModel?
+    /// Projects whose file couldn't be read at launch, each with the newest saved version it can be brought back
+    /// to (AppSession+Archive.swift: `recover`, `dismissRecovery`). Empty almost always.
+    @Published var recoveries: [ProjectRecovery] = []
 
     private let defaults: UserDefaults
     private static let lastProjectKey = "session.lastProjectID"
@@ -35,7 +38,12 @@ final class AppSession: ObservableObject {
     static func launch(demo: Bool) async -> AppSession {
         guard demo else {
             ProjectStore.shared.reload()
-            return AppSession()
+            let session = AppSession()
+            // In the background: it reads every project file, and the list shouldn't wait for that.
+            Task { @MainActor in await session.checkForRecoveries() }
+            // Exports left waiting when the app last ended go on (ExportQueueRunner.swift).
+            ExportQueueRunner.shared.startIfNeeded()
+            return session
         }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Demo-" + UUID().uuidString, isDirectory: true)

@@ -476,8 +476,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         43 => (json!({"op": "setMulticamAudio", "angle": rng.below(4), "followsVideo": rng.chance(40)}),
                vec![("sequenceID", Target::Sequence(rng.below(4)))]),
         44 => {
-            let ids = ["hitShake", "glitchHit", "velocityPunch", "flashHit", "beatPulse", "cinematicBars", "vhsTape",
-                       "fisheyeCam", "neonCutout", "noSuchPreset"];
+            let ids: Vec<&str> = EffectPreset::built_in().iter().map(|p| p.id).chain(["noSuchPreset"]).collect();
             let mut request = json!({"op": "applyEffectPreset", "effectPreset": rng.pick(&ids)});
             if rng.chance(85) { request["time"] = json!(rng.time(30)); }
             (request, vec![("clipID", clip)])

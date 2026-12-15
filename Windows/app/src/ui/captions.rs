@@ -1,0 +1,515 @@
+//! The Captions panel, as the iPad's auto-caption sheet and caption styles (AutoCaptionSheet.swift,
+//! CaptionStyles.swift, EditorModel+Captions.swift): captions heard from the timeline's speech, subtitle files in
+//! and out, ready-made looks, and the caption lines themselves, whose words and times can be typed. Every change is
+//! one undo step; hearing the speech runs in the background with a progress bar and Cancel.
+
+use super::analysis_jobs::{hint, FileAsk, Finished, JobSlot};
+use super::{icons, theme, widgets};
+use crate::analysis::captions::{self, CaptionPreset, CaptionStyle, TimedCaption, TitleWord, TranscribedWord};
+use crate::analysis::speech;
+use crate::editor::looks;
+use crate::editor::Editor;
+use editor_core::{Id, Project, Time};
+use egui::{Color32, RichText};
+use serde_json::{json, Value};
+
+/// Which field of a caption line is being typed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field { Start, End, Text }
+
+/// The words being typed in one field, kept until the field is left (then they become one undo step).
+#[derive(Clone, Debug, PartialEq)]
+struct LineEdit {
+    clip: Id,
+    field: Field,
+    text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind { Import, Srt, Vtt }
+
+/// The panel's own state: the job hearing the speech, the chosen look and caption track, and typing in progress.
+pub struct CaptionsPanel {
+    job: JobSlot<Vec<TimedCaption>>,
+    /// The look the running job's captions get.
+    job_style: Option<CaptionStyle>,
+    preset: &'static str,
+    /// The caption track listed, restyled and exported (None: the first there is).
+    track: Option<Id>,
+    files: FileAsk<FileKind>,
+    editing: Option<LineEdit>,
+    /// Why the last automatic captions didn't come, in plain words.
+    problem: Option<String>,
+}
+
+impl Default for CaptionsPanel {
+    fn default() -> Self {
+        CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
+            editing: None, problem: None }
+    }
+}
+
+impl CaptionsPanel {
+    /// Whether captions are being heard (for a busy mark on the panel's tab).
+    pub fn is_busy(&self) -> bool { self.job.is_running() }
+
+    /// The chosen look.
+    pub fn style(&self) -> CaptionStyle {
+        captions::preset(self.preset).map(|p| p.style).unwrap_or_default()
+    }
+
+    /// Starts hearing the whole timeline in the background ("Auto captions" in the menus can call this too).
+    pub fn start_auto_captions(&mut self, editor: &mut Editor) {
+        if self.job.is_running() { return; }
+        if editor.project().is_empty() { self.problem = Some("Put something with speech on the timeline first.".into()); return; }
+        editor.pause();
+        let folder = editor.media_folder();
+        let style = self.style();
+        self.problem = None;
+        self.job_style = Some(style.clone());
+        self.job.start("Listening to the timeline…", speech::captions_job(editor.project().clone(), move |m| folder.join(&m.file_name), style));
+    }
+
+    /// For the build's screenshot: a few captions on the demo project, the Pop look chosen.
+    pub fn set_up_demo(&mut self, editor: &mut Editor) {
+        let srt = "1\n00:00:00,500 --> 00:00:02,000\nWelcome back to the channel\n\n2\n00:00:02,200 --> 00:00:03,800\nToday we are editing on Windows\n\n\
+                   3\n00:00:04,000 --> 00:00:05,600\nwith automatic captions\n";
+        let style = self.style();
+        self.track = editor.apply_change("Import captions", |p| captions::import_subtitles(p, srt, &style));
+        self.preset = "pop";
+    }
+
+    /// Asks for a subtitle file to import as a new Captions track.
+    pub fn ask_import(&mut self, ctx: &egui::Context) {
+        self.files.ask(ctx, FileKind::Import, || rfd::FileDialog::new().set_title("Import subtitles")
+            .add_filter("Subtitles", &["srt", "vtt"]).pick_file());
+    }
+
+    /// Asks where to save the shown caption track as SRT (`srt`) or WebVTT.
+    pub fn ask_export(&mut self, ctx: &egui::Context, editor: &mut Editor, srt: bool) {
+        if self.current_track(editor.project()).is_none() { editor.show_message("There are no captions to export."); return; }
+        let (kind, ext) = if srt { (FileKind::Srt, "srt") } else { (FileKind::Vtt, "vtt") };
+        let file = format!("{}.{ext}", editor.project().name);
+        self.files.ask(ctx, kind, move || rfd::FileDialog::new().set_title("Export subtitles")
+            .add_filter(ext.to_uppercase(), &[ext]).set_file_name(file).save_file());
+    }
+
+    /// Picks up a finished job and a file dialog's answer. Called by `ui`; also safe to call every frame when the
+    /// panel is hidden, so captions still arrive.
+    pub fn poll(&mut self, editor: &mut Editor) {
+        // A drag takes every change into its own undo step: wait for it to end.
+        if editor.is_dragging() { return; }
+        if let Some(end) = self.job.poll() {
+            let style = self.job_style.take().unwrap_or_default();
+            match end {
+                Finished::Done(lines) => {
+                    if let Some(track) = editor.apply_change("Add captions", |p| captions::add_captions(p, &lines, &style).map_err(|e| e.to_string())) {
+                        self.track = Some(track);
+                        editor.show_message(format!("{} captions added on a new Captions track.", lines.len()));
+                    }
+                }
+                Finished::Cancelled => {}
+                Finished::Failed(why) => self.problem = Some(why),
+            }
+        }
+        if let Some((kind, Some(path))) = self.files.answer() { self.file_chosen(editor, kind, &path); }
+    }
+
+    fn file_chosen(&mut self, editor: &mut Editor, kind: FileKind, path: &std::path::Path) {
+        match kind {
+            FileKind::Import => {
+                let text = match std::fs::read(path) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string(),
+                    Err(e) => { editor.show_message(format!("Couldn't read {}: {e}", path.display())); return; }
+                };
+                let style = self.style();
+                if let Some(track) = editor.apply_change("Import captions", |p| captions::import_subtitles(p, &text, &style)) {
+                    self.track = Some(track);
+                }
+            }
+            FileKind::Srt | FileKind::Vtt => {
+                let Some(track) = self.current_track(editor.project()) else { return };
+                let lines = captions::captions_on_track(editor.project(), track);
+                let text = if kind == FileKind::Srt { captions::write_srt(&lines) } else { captions::write_vtt(&lines, false) };
+                match std::fs::write(path, text) {
+                    Ok(_) => editor.show_message(format!("Saved {} captions to {}.", lines.len(), path.display())),
+                    Err(e) => editor.show_message(format!("Couldn't save {}: {e}", path.display())),
+                }
+            }
+        }
+    }
+
+    /// The caption track shown: the chosen one while it is still a caption track, else the first.
+    fn current_track(&self, project: &Project) -> Option<Id> {
+        let tracks = captions::caption_tracks(project);
+        self.track.filter(|t| tracks.contains(t)).or_else(|| tracks.first().copied())
+    }
+}
+
+/// The Captions panel.
+pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
+    state.poll(editor);
+    let project_empty = editor.project().is_empty();
+
+    widgets::section(ui, "Auto captions");
+    hint(ui, "Turns the timeline's speech into editable captions on a new Captions track. Windows' own speech \
+        recogniser listens, offline, in the language chosen in Windows' speech settings.");
+    if state.job.is_running() {
+        state.job.progress_ui(ui);
+    } else {
+        let r = widgets::accent_button(ui, "Generate captions", "Generate captions from the timeline's speech", !project_empty)
+            .on_disabled_hover_text("Put something with speech on the timeline first");
+        if r.clicked() { state.start_auto_captions(editor); }
+    }
+    if let Some(problem) = &state.problem {
+        ui.label(RichText::new(format!("{} {problem}", icons::ALERT)).size(theme::SMALL_SIZE).color(theme::AMBER));
+    }
+
+    widgets::section(ui, "Style");
+    let track = state.current_track(editor.project());
+    preset_grid(ui, &mut state.preset);
+    ui.horizontal(|ui| {
+        let r = widgets::plain_button(ui, "Apply to track", "Give every caption on the track this look", track.is_some())
+            .on_hover_text("Every caption on the track gets this look; words and times stay");
+        if r.clicked() {
+            if let Some(track) = track {
+                let style = state.style();
+                editor.apply_change("Caption style", |p| captions::restyle_captions(p, track, &style).map_err(|e| e.to_string()));
+            }
+        }
+    });
+
+    widgets::section(ui, "Subtitle files");
+    ui.horizontal_wrapped(|ui| {
+        let busy = state.files.is_open();
+        if widgets::flat_tool(ui, icons::DOWNLOAD, "Import SRT / VTT…", "Import a subtitle file (SRT or WebVTT) as a new Captions track", !busy, true, None).clicked() {
+            state.ask_import(ui.ctx());
+        }
+        for (srt, label) in [(true, "Export SRT…"), (false, "Export VTT…")] {
+            let tip = format!("Save the track's captions as a {} file", if srt { "SRT" } else { "VTT" });
+            if widgets::flat_tool(ui, icons::SHARE, label, &tip, !busy && track.is_some(), true, None).clicked() {
+                state.ask_export(ui.ctx(), editor, srt);
+            }
+        }
+    });
+
+    lines_ui(ui, editor, state, track);
+}
+
+/// The ready-made looks, three to a row, each with a small sample; the chosen one lit.
+fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str) {
+    let presets = captions::presets();
+    let columns = 3;
+    let gap = ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).max(60.0);
+    for row in presets.chunks(columns) {
+        ui.horizontal(|ui| {
+            for preset in row {
+                let on = *chosen == preset.id;
+                if preset_tile(ui, preset, on, width).clicked() { *chosen = preset.id; }
+            }
+        });
+    }
+}
+
+fn preset_tile(ui: &mut egui::Ui, preset: &CaptionPreset, on: bool, width: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::click());
+    let p = ui.painter();
+    let fill = if on { theme::ACCENT_DIM } else if r.hovered() { theme::HOVER } else { theme::RAISED };
+    p.rect_filled(rect, theme::RADIUS, fill);
+    p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if on { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+    // The sample: the look's colours on a dark picture.
+    let title = &preset.style.title;
+    let text = if title.get("uppercase").and_then(Value::as_bool).unwrap_or(false) { "CAPTION" } else { "Caption" };
+    let colour = colour_of(title.get("color")).unwrap_or(Color32::WHITE);
+    let sample = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.min.y + 14.0), egui::vec2(width - 10.0, 18.0));
+    let galley = p.layout_no_wrap(text.into(), egui::FontId::proportional(11.5), colour);
+    let back = colour_of(title.get("background")).filter(|c| c.a() > 0);
+    if let Some(back) = back {
+        let pill = title.get("backgroundStyle").and_then(Value::as_str) == Some("pill");
+        let b = egui::Rect::from_center_size(sample.center(), galley.size() + egui::vec2(10.0, 2.0));
+        p.rect_filled(b, if pill { 9 } else { 2 }, back);
+    }
+    if let Some(outline) = colour_of(title.get("outline")) {
+        for d in [egui::vec2(-1.0, 0.0), egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0), egui::vec2(0.0, 1.0)] {
+            p.galley_with_override_text_color(sample.center() - galley.size() / 2.0 + d, galley.clone(), outline);
+        }
+    }
+    p.galley(sample.center() - galley.size() / 2.0, galley, colour);
+    p.text(egui::pos2(rect.center().x, rect.max.y - 9.0), egui::Align2::CENTER_CENTER, preset.name,
+        egui::FontId::proportional(theme::SMALL_SIZE), if on { Color32::WHITE } else { theme::TEXT_DIM });
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, format!("{} caption style", preset.name)));
+    r.on_hover_text(format!("{} style", preset.name))
+}
+
+/// A colour as the project file writes it ({"red", "green", "blue", "alpha"}, 0…1).
+fn colour_of(v: Option<&Value>) -> Option<Color32> {
+    let v = v?;
+    let c = |k: &str| v.get(k).and_then(Value::as_f64).map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    Some(Color32::from_rgba_unmultiplied(c("red")?, c("green")?, c("blue")?, c("alpha").unwrap_or(255)))
+}
+
+/// The track's caption lines: number (click to go there), start, end and words, each typed and kept on leaving the
+/// field.
+fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, track: Option<Id>) {
+    let tracks = captions::caption_tracks(editor.project());
+    widgets::section(ui, "Caption lines");
+    let Some(track) = track else {
+        hint(ui, "No captions yet: generate them or import a subtitle file.");
+        return;
+    };
+    if tracks.len() > 1 {
+        let name = |p: &Project, id: Id| {
+            let n = p.tracks.iter().position(|t| t.id == id).unwrap_or(0);
+            format!("{} · {}", n + 1, p.track(id).map(|t| t.name.as_str()).unwrap_or(""))
+        };
+        let shown = name(editor.project(), track);
+        let r = egui::ComboBox::from_id_salt("caption-track").selected_text(shown).width(ui.available_width() - 4.0).show_ui(ui, |ui| {
+            for id in &tracks {
+                if ui.selectable_label(*id == track, name(editor.project(), *id)).clicked() { state.track = Some(*id); }
+            }
+        });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Caption track"));
+    }
+    let rate = editor.project().settings.frame_rate;
+    let locked = editor.project().track(track).is_some_and(|t| t.locked);
+    if locked { hint(ui, &format!("{} The track is locked: unlock it to edit its captions.", icons::LOCK)); }
+    let rows: Vec<(Id, Time, Time, String)> = editor.project().track(track).map(|t| t.clips.iter().filter_map(|c| {
+        let text = c.title.as_ref()?.get("text")?.as_str()?.to_string();
+        Some((c.id, c.start, c.end(), text))
+    }).collect()).unwrap_or_default();
+    let playhead = editor.playhead();
+    let mut commit: Option<(Id, Field, String)> = None;
+    let mut go: Option<(Id, Time)> = None;
+    egui::ScrollArea::vertical().id_salt("caption-lines").auto_shrink([false, true]).show(ui, |ui| {
+        for (i, (id, start, end, text)) in rows.iter().enumerate() {
+            let here = *start <= playhead && playhead < *end;
+            let selected = editor.selection == Some(*id);
+            let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 2)).corner_radius(theme::RADIUS)
+                .fill(if selected { theme::ACCENT_DIM } else if here { theme::RAISED } else { Color32::TRANSPARENT });
+            frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let number = ui.add(egui::Button::new(RichText::new(format!("{}", i + 1)).monospace().size(theme::SMALL_SIZE)
+                        .color(if here { theme::ACCENT } else { theme::TEXT_DIM })).frame_when_inactive(false).min_size(egui::vec2(26.0, theme::CONTROL)));
+                    number.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Go to caption {}", i + 1)));
+                    if number.on_hover_text("Go to this caption").clicked() { go = Some((*id, *start)); }
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let s = captions::format_time(*start, '.');
+                            if let Some(t) = field(ui, &mut state.editing, *id, Field::Start, &s, 94.0, false, !locked, &format!("Caption {} start", i + 1)) { commit = Some((*id, Field::Start, t)); }
+                            ui.label(RichText::new(icons::RIGHT).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                            let e = captions::format_time(*end, '.');
+                            if let Some(t) = field(ui, &mut state.editing, *id, Field::End, &e, 94.0, false, !locked, &format!("Caption {} end", i + 1)) { commit = Some((*id, Field::End, t)); }
+                            ui.label(RichText::new(rate.timecode(*end - *start)).monospace().size(theme::SMALL_SIZE - 1.0).color(theme::TEXT_DIM))
+                                .on_hover_text("How long it shows");
+                        });
+                        let width = ui.available_width();
+                        if let Some(t) = field(ui, &mut state.editing, *id, Field::Text, text, width, true, !locked, &format!("Caption {} words", i + 1)) { commit = Some((*id, Field::Text, t)); }
+                    });
+                });
+            });
+        }
+    });
+    if let Some((id, start)) = go {
+        editor.selection = Some(id);
+        editor.seek(start);
+    }
+    if let Some((id, which, text)) = commit {
+        let _ = match which {
+            Field::Text => editor.apply_change("Edit caption", |p| set_caption_text(p, id, &text)),
+            Field::Start => editor.apply_change("Caption start", |p| set_caption_start(p, id, &text)),
+            Field::End => editor.apply_change("Caption end", |p| set_caption_end(p, id, &text)),
+        };
+    }
+}
+
+/// One typed field: shows the project's value until typed in, then the words being typed; gives them when the field
+/// is left with something changed.
+#[allow(clippy::too_many_arguments)]
+fn field(ui: &mut egui::Ui, editing: &mut Option<LineEdit>, clip: Id, which: Field, current: &str, width: f32, multiline: bool,
+         enabled: bool, label: &str) -> Option<String> {
+    let mine = editing.as_ref().is_some_and(|e| e.clip == clip && e.field == which);
+    let mut text = if mine { editing.as_ref().map(|e| e.text.clone()).unwrap_or_default() } else { current.to_string() };
+    let edit = if multiline {
+        egui::TextEdit::multiline(&mut text).desired_rows(1).desired_width(width)
+    } else {
+        egui::TextEdit::singleline(&mut text).desired_width(width).font(egui::TextStyle::Monospace)
+    };
+    let r = ui.add_enabled(enabled, edit.id_salt(("caption-field", clip, which as u8)));
+    r.widget_info(|| egui::WidgetInfo::text_edit(enabled, text.clone(), "", label));
+    if r.has_focus() || r.changed() {
+        *editing = Some(LineEdit { clip, field: which, text: text.clone() });
+    }
+    let leave = r.lost_focus() || (!multiline && r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+    if leave && (mine || r.changed()) {
+        let typed = editing.take().map(|e| e.text).unwrap_or(text);
+        if typed != current { return Some(typed); }
+    }
+    None
+}
+
+// MARK: The edits the lines make (on a project, for undo steps and tests)
+
+fn caption_title(project: &Project, clip_id: Id) -> Result<Value, String> {
+    project.clip(clip_id).ok_or_else(|| "That caption is no longer there.".to_string())?
+        .title.clone().ok_or_else(|| "That clip isn't a caption.".to_string())
+}
+
+fn title_words_of(title: &Value) -> Vec<TitleWord> {
+    title.get("words").cloned().and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default()
+}
+
+/// New words for a caption: its title's text, with the timing of the words it had spread over the new ones (so
+/// word-by-word styles still follow the speech).
+pub fn set_caption_text(project: &mut Project, clip_id: Id, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() { return Err("A caption needs words: to remove it, delete its clip on the timeline.".into()); }
+    let mut title = caption_title(project, clip_id)?;
+    let heard: Vec<TranscribedWord> = title_words_of(&title).into_iter()
+        .map(|w| TranscribedWord::new(&w.text, w.start, w.duration, 1.0)).collect();
+    title["text"] = json!(text);
+    title["words"] = serde_json::to_value(captions::title_words(&heard, text, Time::ZERO)).map_err(|e| e.to_string())?;
+    looks::set_title(project, clip_id, &title).map_err(|e| e.to_string())
+}
+
+fn typed_time(text: &str) -> Result<Time, String> {
+    captions::parse_time(text.trim()).ok_or_else(|| "Write times as hours:minutes:seconds, for example 00:01:02.500.".into())
+}
+
+/// A caption's new start (its end stays), on the frame grid and never over the caption before it. Its words keep
+/// their place on the timeline.
+pub fn set_caption_start(project: &mut Project, clip_id: Id, typed: &str) -> Result<(), String> {
+    let time = typed_time(typed)?;
+    let old = project.clip(clip_id).ok_or("That caption is no longer there.")?.start;
+    let clip = project.trim_start(clip_id, time).map_err(|e| e.to_string())?;
+    let moved = clip.start - old;
+    if moved == Time::ZERO { return Ok(()); }
+    let Some(mut title) = clip.title.clone() else { return Ok(()) };
+    if title.get("words").is_some() {
+        // Words are timed from the clip's start: a later start brings them earlier.
+        let words: Vec<TitleWord> = title_words_of(&title).into_iter().filter_map(|mut w| {
+            let end = w.start + w.duration - moved;
+            if end <= Time::ZERO { return None; }
+            w.start = (w.start - moved).max(Time::ZERO);
+            w.duration = end - w.start;
+            Some(w)
+        }).collect();
+        title["words"] = serde_json::to_value(words).map_err(|e| e.to_string())?;
+        looks::set_title(project, clip_id, &title).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A caption's new end (its start stays), on the frame grid and never over the caption after it.
+pub fn set_caption_end(project: &mut Project, clip_id: Id, typed: &str) -> Result<(), String> {
+    let time = typed_time(typed)?;
+    project.trim_end(clip_id, time, false).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(x: f64) -> Time { Time::seconds(x) }
+
+    /// A project with a Captions track of two captions, words timed.
+    fn captioned() -> (Project, Id, Vec<Id>) {
+        let mut p = Project::new("Captions");
+        let words = vec![TranscribedWord::new("Hello", s(1.0), s(0.4), 0.9), TranscribedWord::new("there", s(1.5), s(0.4), 0.9)];
+        let lines = vec![
+            TimedCaption { text: "Hello there".into(), range: editor_core::TimeRange::new(s(1.0), s(1.0)), words },
+            TimedCaption::new("Second line", editor_core::TimeRange::new(s(3.0), s(1.0))),
+        ];
+        let track = captions::add_captions(&mut p, &lines, &CaptionStyle::default()).unwrap();
+        let ids = p.track(track).unwrap().clips.iter().map(|c| c.id).collect();
+        (p, track, ids)
+    }
+
+    #[test]
+    fn new_words_keep_the_heard_timing_and_name_the_title() {
+        let (mut p, _, ids) = captioned();
+        set_caption_text(&mut p, ids[0], "  Hello, my FRIEND!  ").unwrap();
+        let clip = p.clip(ids[0]).unwrap();
+        let title = clip.title.as_ref().unwrap();
+        assert_eq!(title["text"], json!("Hello, my FRIEND!"));
+        let words = title_words_of(title);
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hello,", "my", "FRIEND!"]);
+        // Three words over two heard ones: each takes the timing of the heard word at the same place.
+        assert_eq!(words[0].start, Time::ZERO);
+        assert_eq!(words[2].start, s(0.5));
+        assert!(words[2].emphasis);
+        // The look is kept.
+        assert_eq!(title["size"], CaptionStyle::default().title["size"]);
+        assert_eq!(p.media_item(clip.media_id).unwrap().name, "Hello, my FRIEND!");
+        assert!(p.problems().is_empty());
+    }
+
+    #[test]
+    fn a_caption_without_words_writes_no_word_timing_and_empty_text_is_refused() {
+        let (mut p, _, ids) = captioned();
+        set_caption_text(&mut p, ids[1], "Two\nlines").unwrap();
+        let title = p.clip(ids[1]).unwrap().title.clone().unwrap();
+        assert_eq!(title["text"], json!("Two\nlines"));
+        assert_eq!(title["words"], json!([]));
+        let before = p.clone();
+        assert!(set_caption_text(&mut p, ids[1], "   ").is_err());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn times_are_typed_snapped_to_frames_and_stop_at_neighbours() {
+        let (mut p, _, ids) = captioned();
+        set_caption_end(&mut p, ids[0], "00:00:02.500").unwrap();
+        assert_eq!(p.clip(ids[0]).unwrap().end(), s(2.5));
+        // Not over the next caption (it starts at 3 s).
+        set_caption_end(&mut p, ids[0], "00:00:09.000").unwrap();
+        assert_eq!(p.clip(ids[0]).unwrap().end(), s(3.0));
+        // Not before the one before.
+        set_caption_start(&mut p, ids[1], "00:00:00.000").unwrap();
+        assert_eq!(p.clip(ids[1]).unwrap().start, s(3.0));
+        // On frames (30 fps by default).
+        let rate = p.settings.frame_rate;
+        set_caption_start(&mut p, ids[1], "00:00:03.517").unwrap();
+        let start = p.clip(ids[1]).unwrap().start;
+        assert_eq!(rate.snap(start), start);
+        assert!(set_caption_start(&mut p, ids[1], "soon").is_err());
+        assert!(p.problems().is_empty());
+    }
+
+    #[test]
+    fn a_later_start_keeps_the_words_where_they_are_said() {
+        let (mut p, _, ids) = captioned();
+        // "Hello" at 0…0.4 s and "there" at 0.5…0.9 s of the clip, which starts at 1 s.
+        set_caption_start(&mut p, ids[0], "00:00:01.200").unwrap();
+        let clip = p.clip(ids[0]).unwrap();
+        assert_eq!(clip.start, s(1.2));
+        let words = title_words_of(clip.title.as_ref().unwrap());
+        assert_eq!(words.len(), 2);
+        assert_eq!((words[0].start, words[0].duration), (Time::ZERO, s(0.2)));
+        assert_eq!((words[1].start, words[1].duration), (s(0.3), s(0.4)));
+        // A start past the first word drops it.
+        set_caption_start(&mut p, ids[0], "00:00:01.500").unwrap();
+        let words = title_words_of(p.clip(ids[0]).unwrap().title.as_ref().unwrap());
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["there"]);
+        assert_eq!(words[0].start, Time::ZERO);
+    }
+
+    #[test]
+    fn the_shown_track_follows_the_project() {
+        let (p, track, _) = captioned();
+        let mut state = CaptionsPanel::default();
+        assert_eq!(state.current_track(&p), Some(track));
+        state.track = Some(Id::new());
+        assert_eq!(state.current_track(&p), Some(track));
+        assert_eq!(state.current_track(&Project::new("Empty")), None);
+        assert_eq!(state.style(), captions::preset("clean").unwrap().style);
+    }
+
+    #[test]
+    fn colours_read_as_the_project_writes_them() {
+        assert_eq!(colour_of(Some(&captions::rgba(1.0, 0.0, 0.0, 0.5))), Some(Color32::from_rgba_unmultiplied(255, 0, 0, 128)));
+        assert_eq!(colour_of(Some(&json!({"red": 1.0}))), None);
+        assert_eq!(colour_of(None), None);
+    }
+}

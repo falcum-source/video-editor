@@ -125,6 +125,9 @@ pub fn effect_parameters(kind: &str) -> Option<&'static [EffectParameter]> {
     EFFECT_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, ps)| *ps)
 }
 
+/// A new effect of a kind with every setting at its default, as JSON (None for a kind this version doesn't know).
+pub fn new_effect(kind: &str) -> Option<Value> { effect_kind(kind).map(|k| Effect::new(k).to_value()) }
+
 /// An effect on a clip's picture. A clip's effects are applied in order, before its transform.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "RawEffect")]
@@ -348,11 +351,19 @@ pub struct PresetItem { pub kind: &'static str, pub values: Vec<(&'static str, f
 
 /// A ready-made set of effects with their settings, some of them animated from where the preset is put.
 #[derive(Clone, Debug, PartialEq)]
-pub struct EffectPreset { pub id: &'static str, pub name: &'static str, pub items: Vec<PresetItem> }
+pub struct EffectPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub items: Vec<PresetItem>,
+    /// A speed ramp put on the clip too (video clips only; others get the effects alone).
+    pub speed_ramp: Option<SpeedRampPreset>,
+}
 
 impl EffectPreset {
     /// Whether any setting is animated (then where the preset is put matters: the playhead).
-    pub fn is_timed(&self) -> bool { self.items.iter().any(|i| !i.keyframes.is_empty()) }
+    pub fn is_timed(&self) -> bool {
+        self.items.iter().any(|i| !i.keyframes.is_empty()) || self.speed_ramp == Some(SpeedRampPreset::SlowMoHit)
+    }
 
     /// The presets that come with the app, in the order to offer them.
     pub fn built_in() -> Vec<EffectPreset> {
@@ -360,8 +371,9 @@ impl EffectPreset {
         fn item(kind: &'static str, values: &[(&'static str, f64)], keyframes: Vec<(&'static str, Vec<PresetKey>)>) -> PresetItem {
             PresetItem { kind, values: values.to_vec(), keyframes }
         }
-        use Easing::{EaseIn, EaseOut, Linear};
-        let preset = |id, name, items| EffectPreset { id, name, items };
+        use Easing::{EaseIn, EaseInOut, EaseOut, Hold, Linear};
+        let preset = |id, name, items| EffectPreset { id, name, items, speed_ramp: None };
+        let ramped = |id, name, items, speed_ramp| EffectPreset { id, name, items, speed_ramp };
         vec![
             preset("hitShake", "Hit shake", vec![
                 item("cameraShake", &[("frequency", 18.0), ("rotation", 3.0)],
@@ -391,6 +403,115 @@ impl EffectPreset {
                 item("removeBackground", &[("background", 1.0), ("blur", 40.0)], vec![]),
                 item("outlineGlow", &[("width", 5.0), ("glow", 30.0), ("hue", 300.0)], vec![]),
             ]),
+            // The gaming pack (`EffectPreset.gamingPack`).
+            ramped("hitFlashShake", "Hit flash + shake", vec![
+                item("flash", &[("rate", 0.0), ("bloom", 0.7)], vec![("amount", vec![k(0.0, 1.2, EaseOut), k(0.2, 0.0, Linear)])]),
+                item("cameraShake", &[("frequency", 20.0), ("rotation", 2.0)], vec![("amount", vec![k(0.0, 45.0, EaseOut), k(0.3, 0.0, Linear)])]),
+            ], None),
+            ramped("slowMoPunch", "Slow-mo punch", vec![
+                item("zoomPunch", &[("rate", 0.0), ("blur", 0.6)], vec![("amount", vec![k(0.0, 0.3, EaseOut), k(0.5, 0.05, EaseInOut), k(1.0, 0.0, Linear)])]),
+                item("flash", &[("rate", 0.0), ("bloom", 0.5)], vec![("amount", vec![k(0.0, 0.6, EaseOut), k(0.25, 0.0, Linear)])]),
+            ], Some(SpeedRampPreset::SlowMoHit)),
+            ramped("slowMoCinematic", "Slow-mo cinematic", vec![
+                item("letterbox", &[("ratio", 2.39)], vec![]),
+                item("vignette", &[("intensity", 0.7)], vec![]),
+                item("filmGrain", &[("amount", 0.12)], vec![]),
+            ], Some(SpeedRampPreset::SlowMoHit)),
+            ramped("cinematicLook", "Cinematic look", vec![
+                item("letterbox", &[("ratio", 2.39)], vec![]),
+                item("vignette", &[("intensity", 0.6), ("radius", 1.1)], vec![]),
+                item("filmGrain", &[("amount", 0.12), ("size", 1.2)], vec![]),
+                item("sharpen", &[("amount", 0.2)], vec![]),
+            ], None),
+            ramped("retroVhsGlitch", "Retro VHS glitch", vec![
+                item("vhs", &[("amount", 0.8), ("scanlines", 0.6)], vec![]),
+                item("glitch", &[("intensity", 0.15), ("rate", 6.0)], vec![]),
+                item("rgbSplit", &[("amount", 4.0)], vec![]),
+            ], None),
+            ramped("glitchTransition", "Glitch transition", vec![
+                item("glitch", &[("rate", 24.0)], vec![("intensity", vec![k(0.0, 0.0, EaseIn), k(0.2, 1.0, EaseOut), k(0.4, 0.0, Linear)])]),
+                item("rgbSplit", &[], vec![("amount", vec![k(0.0, 0.0, EaseIn), k(0.2, 30.0, EaseOut), k(0.4, 0.0, Linear)])]),
+                item("flash", &[("rate", 0.0), ("bloom", 0.3)], vec![("amount", vec![k(0.0, 0.0, EaseIn), k(0.2, 0.5, EaseOut), k(0.35, 0.0, Linear)])]),
+            ], None),
+            ramped("headshotPop", "Headshot pop", vec![
+                item("zoomPunch", &[("rate", 0.0), ("blur", 0.9)], vec![("amount", vec![k(0.0, 0.5, EaseOut), k(0.25, 0.0, Linear)])]),
+                item("flash", &[("rate", 0.0), ("bloom", 0.8)], vec![("amount", vec![k(0.0, 1.0, EaseOut), k(0.15, 0.0, Linear)])]),
+                item("rgbSplit", &[], vec![("amount", vec![k(0.0, 16.0, EaseOut), k(0.25, 0.0, Linear)])]),
+                item("cameraShake", &[("frequency", 24.0), ("rotation", 2.5)], vec![("amount", vec![k(0.0, 40.0, EaseOut), k(0.3, 0.0, Linear)])]),
+            ], None),
+            ramped("dreamGlow", "Dream glow", vec![
+                item("glow", &[("intensity", 1.0), ("radius", 40.0)], vec![]),
+                item("vignette", &[("intensity", 0.5)], vec![]),
+                item("filmGrain", &[("amount", 0.1)], vec![]),
+            ], None),
+            ramped("invertFlash", "Invert flash", vec![
+                item("invert", &[], vec![("amount", vec![k(0.0, 1.0, Hold), k(0.1, 1.0, EaseOut), k(0.25, 0.0, Linear)])]),
+                item("cameraShake", &[("frequency", 18.0), ("rotation", 2.0)], vec![("amount", vec![k(0.0, 30.0, EaseOut), k(0.3, 0.0, Linear)])]),
+            ], None),
+            ramped("warpSpeed", "Warp speed", vec![
+                item("radialBlur", &[("amount", 80.0)], vec![]),
+                item("zoomPunch", &[("amount", 0.15), ("rate", 0.0), ("blur", 0.7)], vec![]),
+                item("lensDistortion", &[("amount", 0.3), ("zoom", 1.15)], vec![]),
+            ], None),
+            ramped("dizzyCam", "Dizzy cam", vec![
+                item("cameraShake", &[("amount", 40.0), ("frequency", 1.5), ("rotation", 6.0)], vec![]),
+                item("directionalBlur", &[("radius", 10.0)], vec![]),
+                item("lensDistortion", &[("amount", 0.2), ("zoom", 1.1)], vec![]),
+            ], None),
+            ramped("bodycam", "Bodycam", vec![
+                item("lensDistortion", &[("amount", 0.6), ("zoom", 1.2)], vec![]),
+                item("cameraShake", &[("amount", 10.0), ("frequency", 6.0), ("rotation", 0.8)], vec![]),
+                item("vignette", &[("intensity", 0.9)], vec![]),
+                item("filmGrain", &[("amount", 0.15)], vec![]),
+            ], None),
+            ramped("retroArcade", "Retro arcade", vec![
+                item("pixelate", &[("size", 6.0)], vec![]),
+                item("posterize", &[("levels", 8.0)], vec![]),
+                item("vhs", &[("amount", 0.2), ("scanlines", 0.7), ("noise", 0.1)], vec![]),
+            ], None),
+            ramped("posterPop", "Poster pop", vec![
+                item("posterize", &[("levels", 5.0)], vec![]),
+                item("sharpen", &[("amount", 0.8)], vec![]),
+                item("glow", &[("intensity", 0.3), ("radius", 15.0)], vec![]),
+            ], None),
+            ramped("beatFlash", "Beat flash", vec![
+                item("zoomPunch", &[("amount", 0.06), ("rate", 2.0), ("decay", 10.0), ("blur", 0.2)], vec![]),
+                item("flash", &[("amount", 0.3), ("rate", 2.0), ("decay", 14.0), ("bloom", 0.3)], vec![]),
+            ], None),
+            ramped("mirrorSplit", "Mirror split", vec![
+                item("mirror", &[("mode", 0.0)], vec![]),
+                item("rgbSplit", &[("amount", 6.0)], vec![]),
+            ], None),
+            ramped("kaleidoTrip", "Kaleido trip", vec![
+                item("kaleidoscope", &[("segments", 8.0)], vec![("angle", vec![k(0.0, 0.0, Linear), k(4.0, 360.0, Linear)])]),
+                item("glow", &[("intensity", 0.5), ("radius", 25.0)], vec![]),
+            ], None),
+            ramped("dashBlur", "Dash blur", vec![
+                item("directionalBlur", &[], vec![("radius", vec![k(0.0, 60.0, EaseOut), k(0.3, 0.0, Linear)])]),
+                item("cameraShake", &[("frequency", 14.0), ("rotation", 1.0)], vec![("amount", vec![k(0.0, 25.0, EaseOut), k(0.3, 0.0, Linear)])]),
+            ], None),
+            ramped("replayLook", "Replay look", vec![
+                item("vhs", &[("amount", 0.25), ("scanlines", 0.3), ("noise", 0.15)], vec![]),
+                item("filmGrain", &[("amount", 0.2)], vec![]),
+                item("vignette", &[("intensity", 0.7)], vec![]),
+            ], None),
+            ramped("heartbeat", "Heartbeat", vec![
+                item("zoomPunch", &[("amount", 0.05), ("rate", 1.2), ("decay", 6.0), ("blur", 0.2)], vec![]),
+                item("vignette", &[("intensity", 1.4), ("radius", 0.9)], vec![]),
+                item("gaussianBlur", &[("radius", 2.0)], vec![]),
+            ], None),
+            ramped("powerUp", "Power up", vec![
+                item("glow", &[("radius", 40.0)], vec![("intensity", vec![k(0.0, 0.0, EaseIn), k(1.0, 1.5, EaseOut), k(1.5, 0.3, Linear)])]),
+                item("zoomPunch", &[("rate", 0.0), ("blur", 0.5)], vec![("amount", vec![k(0.0, 0.0, EaseIn), k(1.0, 0.15, EaseOut), k(1.3, 0.0, Linear)])]),
+                item("flash", &[("rate", 0.0), ("bloom", 0.8)], vec![("amount", vec![k(0.95, 0.0, EaseIn), k(1.0, 1.5, EaseOut), k(1.3, 0.0, Linear)])]),
+            ], None),
+            ramped("rgbWobble", "RGB wobble", vec![
+                item("rgbSplit", &[("amount", 10.0)], vec![("angle", vec![k(0.0, 0.0, Linear), k(2.0, 360.0, Linear)])]),
+                item("lensDistortion", &[("amount", 0.15), ("zoom", 1.05)], vec![]),
+            ], None),
+            ramped("screenTear", "Screen tear", vec![
+                item("glitch", &[("intensity", 0.35), ("blockShift", 120.0), ("sliceShift", 200.0), ("colorJitter", 0.0), ("rate", 8.0)], vec![]),
+            ], None),
         ]
     }
 
@@ -439,6 +560,16 @@ impl Project {
                 effect.parameters.insert((*key).into(), Animatable { value: list[0].value, keyframes: list });
             }
             made.push(effect);
+        }
+        // Slowed after the effects are put on: their keyframes are on the media's own time, so they stay on the same
+        // moment of the picture as the clip is stretched.
+        let is_video = self.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Video);
+        if let (Some(ramp), true) = (preset.speed_ramp, is_video) {
+            return self.transact(|p| {
+                p.tracks[t].clips[c].effects.extend(made.iter().map(Effect::to_value));
+                p.apply_speed_ramp_preset(ramp, clip_id, Some(start))?;
+                Ok(made)
+            });
         }
         self.tracks[t].clips[c].effects.extend(made.iter().map(Effect::to_value));
         Ok(made)

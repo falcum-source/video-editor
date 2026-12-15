@@ -7,9 +7,22 @@ public struct TranscribedWord: Hashable, Codable, Sendable {
     public var duration: Time
     /// How sure the recogniser is, 0…1 (0 when it doesn't say).
     public var confidence: Double
+    /// Who says it (an index into the transcript's speakers); nil when not known.
+    public var speaker: Int?
 
-    public init(text: String, start: Time, duration: Time, confidence: Double = 1) {
+    public init(text: String, start: Time, duration: Time, confidence: Double = 1, speaker: Int? = nil) {
         self.text = text; self.start = start; self.duration = duration; self.confidence = confidence
+        self.speaker = speaker
+    }
+
+    private enum CodingKeys: String, CodingKey { case text, start, duration, confidence, speaker }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(text: try c.decode(String.self, forKey: .text), start: try c.decode(Time.self, forKey: .start),
+                  duration: try c.decode(Time.self, forKey: .duration),
+                  confidence: try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1,
+                  speaker: try c.decodeIfPresent(Int.self, forKey: .speaker))
     }
 
     public var end: Time { start + duration }
@@ -30,13 +43,57 @@ public struct CaptionStyle: Hashable, Codable, Sendable {
     /// Where the captions sit: the title clips' `transform.y`, in frame heights down from the centre (a title is
     /// drawn in the middle of the frame, so 0.38 puts it near the bottom).
     public var verticalPosition: Double
+    /// Full lines, short phrases or one word at a time (CaptionRules.swift).
+    public var mode: CaptionMode
+    /// At most this many words in a caption; 0 for no limit (`.shortPhrases` then shows 3).
+    public var maxWordsPerCaption: Int
+    /// A gap shorter than this between two captions is closed (the first stays up until the next), so the
+    /// captions don't flicker off and on between words.
+    public var closeGapsUnder: Time
+    /// Never break inside a number ("20 kills", "5 million") or a name ("New York"), and avoid ending on "the".
+    public var keepNamesAndNumbersTogether: Bool
+    /// Swear words and filler sounds, in the captions only.
+    public var cleanup: CaptionCleanup
+    /// Per-speaker colour and place, for words with speakers.
+    public var speakerStyles: [CaptionSpeakerStyle]
 
     public init(maxCharactersPerLine: Int = 32, maxLines: Int = 2, minDuration: Time = Time(seconds: 0.8),
                 maxDuration: Time = Time(seconds: 5), gapToSplit: Time = Time(seconds: 0.6),
-                title: TitleContent = CaptionStyle.defaultTitle, verticalPosition: Double = 0.38) {
+                title: TitleContent = CaptionStyle.defaultTitle, verticalPosition: Double = 0.38,
+                mode: CaptionMode = .lines, maxWordsPerCaption: Int = 0, closeGapsUnder: Time = Time(seconds: 0.25),
+                keepNamesAndNumbersTogether: Bool = true, cleanup: CaptionCleanup = CaptionCleanup(),
+                speakerStyles: [CaptionSpeakerStyle] = []) {
         self.maxCharactersPerLine = maxCharactersPerLine; self.maxLines = maxLines
         self.minDuration = minDuration; self.maxDuration = maxDuration; self.gapToSplit = gapToSplit
         self.title = title; self.verticalPosition = verticalPosition
+        self.mode = mode; self.maxWordsPerCaption = maxWordsPerCaption; self.closeGapsUnder = closeGapsUnder
+        self.keepNamesAndNumbersTogether = keepNamesAndNumbersTogether; self.cleanup = cleanup
+        self.speakerStyles = speakerStyles
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case maxCharactersPerLine, maxLines, minDuration, maxDuration, gapToSplit, title, verticalPosition
+        case mode, maxWordsPerCaption, closeGapsUnder, keepNamesAndNumbersTogether, cleanup, speakerStyles
+    }
+
+    // Styles saved before the newer rules open with their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CaptionStyle()
+        self.init(maxCharactersPerLine: try c.decodeIfPresent(Int.self, forKey: .maxCharactersPerLine) ?? d.maxCharactersPerLine,
+                  maxLines: try c.decodeIfPresent(Int.self, forKey: .maxLines) ?? d.maxLines,
+                  minDuration: try c.decodeIfPresent(Time.self, forKey: .minDuration) ?? d.minDuration,
+                  maxDuration: try c.decodeIfPresent(Time.self, forKey: .maxDuration) ?? d.maxDuration,
+                  gapToSplit: try c.decodeIfPresent(Time.self, forKey: .gapToSplit) ?? d.gapToSplit,
+                  title: try c.decodeIfPresent(TitleContent.self, forKey: .title) ?? d.title,
+                  verticalPosition: try c.decodeIfPresent(Double.self, forKey: .verticalPosition) ?? d.verticalPosition,
+                  mode: (try? c.decodeIfPresent(CaptionMode.self, forKey: .mode)) ?? d.mode,
+                  maxWordsPerCaption: try c.decodeIfPresent(Int.self, forKey: .maxWordsPerCaption) ?? d.maxWordsPerCaption,
+                  closeGapsUnder: try c.decodeIfPresent(Time.self, forKey: .closeGapsUnder) ?? d.closeGapsUnder,
+                  keepNamesAndNumbersTogether: try c.decodeIfPresent(Bool.self, forKey: .keepNamesAndNumbersTogether)
+                      ?? d.keepNamesAndNumbersTogether,
+                  cleanup: try c.decodeIfPresent(CaptionCleanup.self, forKey: .cleanup) ?? d.cleanup,
+                  speakerStyles: try c.decodeIfPresent([CaptionSpeakerStyle].self, forKey: .speakerStyles) ?? [])
     }
 
     /// White words, smaller than a title, on a see-through dark box.
@@ -67,11 +124,20 @@ public struct CaptionPreset: Identifiable, Hashable, Sendable {
 
 extension CaptionStyle {
     /// The same captions with another look: this style's cutting rules with `title` and `verticalPosition` of
-    /// another (what a preset changes).
+    /// another (what a preset changes). Mode, clean-up and speakers stay this style's.
     public func withLook(of other: CaptionStyle) -> CaptionStyle {
         var out = self
         out.title = other.title
         out.verticalPosition = other.verticalPosition
+        return out
+    }
+
+    /// The same look with another way of cutting: `.shortPhrases` and `.singleWord` also get one line (CapCut's
+    /// look); `.lines` keeps the lines set.
+    public func withMode(_ mode: CaptionMode) -> CaptionStyle {
+        var out = self
+        out.mode = mode
+        if mode != .lines { out.maxLines = 1 }
         return out
     }
 
@@ -201,39 +267,26 @@ extension Project {
     }
 
     /// Words grouped into readable captions: a new caption after a pause, after the end of a sentence (or a comma
-    /// once a line is full), when the words no longer fit in the lines, or when it would stay too long. On frames,
-    /// in time order, never overlapping.
+    /// once a line is full), when the speaker changes, and when the words no longer fit (lines, words for the
+    /// mode) or it would stay too long; then it ends at the best place near there (punctuation, a pause, never
+    /// inside a number or a name). Filler sounds and swear words are cleaned first (`style.cleanup`). On frames,
+    /// in time order, never overlapping; a short gap between two is closed (`closeGapsUnder`).
     public static func captionLines(_ words: [TranscribedWord], style: CaptionStyle = CaptionStyle(),
                                     frameRate: FrameRate) -> [Caption] {
         timedCaptionLines(words, style: style, frameRate: frameRate).map { (text: $0.text, range: $0.range) }
     }
 
-    /// `captionLines`, each caption with the heard words it was made of.
+    /// `captionLines`, each caption with the heard words it was made of (as shown: cleaned).
     public static func timedCaptionLines(_ words: [TranscribedWord], style: CaptionStyle = CaptionStyle(),
                                          frameRate: FrameRate) -> [TimedCaption] {
-        let perLine = max(1, style.maxCharactersPerLine), lines = max(1, style.maxLines)
-        let words = cleaned(words)
+        let r = style.rules
+        let words = cleanedCaptionWords(cleaned(words), cleanup: style.cleanup)
         guard !words.isEmpty else { return [] }
-
-        var groups: [[TranscribedWord]] = []
-        var group: [TranscribedWord] = []
-        for word in words {
-            if let last = group.last {
-                let text = group.map(\.text) + [word.text]
-                let split = word.start - last.end >= style.gapToSplit
-                    || endsSentence(last.text)
-                    || (endsClause(last.text) && group.map(\.text).joined(separator: " ").count >= perLine)
-                    || wrap(text, perLine: perLine).count > lines
-                    || word.end - group[0].start > style.maxDuration
-                if split { groups.append(group); group = [] }
-            }
-            group.append(word)
-        }
-        if !group.isEmpty { groups.append(group) }
+        let groups = segment(words, rules: r)
 
         let frame = frameRate.frame
-        let shortest = max(frame, frameRate.ceil(style.minDuration))
-        let longest = max(frame, frameRate.floor(style.maxDuration))
+        let shortest = max(frame, frameRate.ceil(r.minDuration))
+        let longest = max(frame, frameRate.floor(r.maxDuration))
         // Starts first, each at least a frame after the one before, so every caption gets a frame or more.
         var starts: [Time] = []
         for g in groups {
@@ -245,12 +298,48 @@ extension Project {
             let start = starts[i]
             var end = max(frameRate.snap(g[g.count - 1].end), start + shortest)
             end = min(end, start + longest)
-            if i + 1 < starts.count { end = min(end, starts[i + 1]) }
+            if i + 1 < starts.count {
+                let next = starts[i + 1]
+                if next > end, next - end < r.closeGaps { end = min(next, start + longest) }
+                end = min(end, next)
+            }
             end = max(end, start + frame)
-            out.append(TimedCaption(text: balanced(g.map(\.text), perLine: perLine).joined(separator: "\n"),
+            out.append(TimedCaption(text: balanced(g.map(\.text), perLine: r.perLine, keepTogether: r.keepTogether)
+                                        .joined(separator: "\n"),
                                     range: TimeRange(start: start, end: end), words: g))
         }
         return out
+    }
+
+    /// Clean words cut into captions' groups (see `timedCaptionLines`).
+    static func segment(_ words: [TranscribedWord], rules r: CaptionRules) -> [[TranscribedWord]] {
+        func fits(_ g: [TranscribedWord]) -> Bool {
+            g.count <= r.maxWords && wrap(g.map(\.text), perLine: r.perLine).count <= r.lines
+                && (g.count == 1 || g[g.count - 1].end - g[0].start <= r.maxDuration)
+        }
+        var groups: [[TranscribedWord]] = []
+        var group: [TranscribedWord] = []
+        for word in words {
+            guard let last = group.last else { group = [word]; continue }
+            let hard = word.start - last.end >= r.gapToSplit
+                || endsSentence(last.text)
+                || last.speaker != word.speaker
+                || (endsClause(last.text) && group.map(\.text).joined(separator: " ").count >= r.perLine)
+            if hard { groups.append(group); group = [word]; continue }
+            let candidate = group + [word]
+            if fits(candidate) { group = candidate; continue }
+            let k = bestBreak(group, next: word, rules: r, before: groups.last?.last)
+            groups.append(Array(group[..<k]))
+            let tail = Array(group[k...]) + [word]
+            if fits(tail) {
+                group = tail
+            } else {
+                if k < group.count { groups.append(Array(group[k...])) }
+                group = [word]
+            }
+        }
+        if !group.isEmpty { groups.append(group) }
+        return groups
     }
 
     /// Puts captions on the timeline: a new video track named "Captions" on top of the others, with each caption a
@@ -262,20 +351,42 @@ extension Project {
 
     /// `addCaptions` with each caption's heard words kept on its title (`TitleContent.words`, timed from the
     /// clip's start), so word-by-word styles and the highlight follow the speech. Words typed with "!" or in
-    /// capitals are marked as emphasised.
+    /// capitals are marked as emphasised. Captions whose words have a speaker get that speaker's look and place
+    /// (`style.speakerStyles`).
     @discardableResult
-    public mutating func addCaptions(timed captions: [TimedCaption], style: CaptionStyle = CaptionStyle()) throws -> UUID {
+    public mutating func addCaptions(timed captions: [TimedCaption], style: CaptionStyle = CaptionStyle(),
+                                     name: String = "Captions") throws -> UUID {
         let rate = settings.frameRate
-        let usable = captions.filter {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && rate.floor($0.range.duration) >= rate.frame && $0.range.end > .zero
+        guard captions.contains(where: { Project.isUsable($0, rate) }) else { throw CaptionError.nothingToCaption }
+        return try transact { p in
+            let trackID = p.addTrack(.video)
+            let t = try p.trackIndex(trackID)
+            p.tracks[t].name = name
+            try p.placeCaptions(captions, style: style, inTrack: trackID)
+            guard !p.tracks[t].clips.isEmpty else { throw CaptionError.nothingToCaption }
+            return trackID
         }
-        guard !usable.isEmpty else { throw CaptionError.nothingToCaption }
-        let trackID = addTrack(.video)
+    }
+
+    static func isUsable(_ caption: TimedCaption, _ rate: FrameRate) -> Bool {
+        !caption.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && rate.floor(caption.range.duration) >= rate.frame && caption.range.end > .zero
+    }
+
+    /// Puts captions as title clips on a video track (over what is there), each in its speaker's look, or in
+    /// `kept[i]` (a look and place kept from before) when given.
+    mutating func placeCaptions(_ captions: [TimedCaption], style: CaptionStyle, inTrack trackID: UUID,
+                                kept: [(title: TitleContent, transform: ClipTransform)?] = []) throws {
+        let rate = settings.frameRate
         let t = try trackIndex(trackID)
-        tracks[t].name = "Captions"
-        for caption in usable.sorted(by: { $0.range.start < $1.range.start }) {
-            var content = style.title
+        let order = captions.indices.sorted { captions[$0].range.start < captions[$1].range.start }
+        for i in order {
+            let caption = captions[i]
+            guard Project.isUsable(caption, rate) else { continue }
+            let speaker = Project.mainSpeaker(caption.words)
+            let look = style.look(for: speaker)
+            let keep = i < kept.count ? kept[i] : nil
+            var content = keep?.title ?? look.title
             content.text = caption.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let start = max(.zero, rate.snap(caption.range.start))
             let end = rate.snap(caption.range.end)
@@ -284,14 +395,29 @@ extension Project {
             // Overwrite: a caption given over the one before cuts that one short, so nothing overlaps.
             let clip = try insertTitle(content, inTrack: trackID, at: start, duration: end - start, mode: .overwrite)
             if let c = tracks[t].clips.firstIndex(where: { $0.id == clip.id }) {
-                tracks[t].clips[c].transform.y = style.verticalPosition.isFinite ? style.verticalPosition : 0
+                if let keep {
+                    tracks[t].clips[c].transform = keep.transform
+                } else {
+                    tracks[t].clips[c].transform.y = look.y.isFinite ? look.y : 0
+                    if let x = look.x, x.isFinite { tracks[t].clips[c].transform.x = x }
+                }
             }
         }
-        return trackID
+    }
+
+    /// The speaker of most of the words (the first of equals); nil when none is known.
+    static func mainSpeaker(_ words: [TranscribedWord]) -> Int? {
+        var counts: [Int: Int] = [:]
+        var first: [Int] = []
+        for w in words { if let s = w.speaker { if counts[s] == nil { first.append(s) }; counts[s, default: 0] += 1 } }
+        var best: Int?
+        for s in first where best.map({ counts[s, default: 0] > counts[$0, default: 0] }) ?? true { best = s }
+        return best
     }
 
     /// Gives every caption (title clip) on a track another look at once, keeping its words, timing and place
-    /// across: the style's `title` look and `verticalPosition`. The captions are not cut again.
+    /// across: the style's `title` look and `verticalPosition`, or its speaker's (`speakerStyles`, for captions
+    /// whose words have a speaker). The captions are not cut again.
     public mutating func restyleCaptions(trackID: UUID, style: CaptionStyle) throws {
         let t = try trackIndex(trackID)
         guard !tracks[t].locked else { throw EditError.trackLocked }
@@ -299,12 +425,15 @@ extension Project {
             tracks[t].clips[$0].title != nil && mediaItem(tracks[t].clips[$0].mediaID)?.kind == .title
         }
         guard !titles.isEmpty else { throw CaptionError.noCaptionsOnTrack }
-        let look = style.title.clamped()
-        let y = style.verticalPosition.isFinite ? style.verticalPosition : 0
         for c in titles {
             guard let title = tracks[t].clips[c].title else { continue }
-            tracks[t].clips[c].title = title.withLook(of: look)
-            tracks[t].clips[c].transform.y = y
+            let speaker = Project.mainSpeaker(title.words.map {
+                TranscribedWord(text: $0.text, start: $0.start, duration: $0.duration, speaker: $0.speaker)
+            })
+            let look = style.look(for: speaker)
+            tracks[t].clips[c].title = title.withLook(of: look.title.clamped())
+            tracks[t].clips[c].transform.y = look.y
+            if let x = look.x { tracks[t].clips[c].transform.x = x }
         }
     }
 
@@ -323,14 +452,14 @@ extension Project {
             let each = Time(flicks: word.duration.flicks / Int64(pieces.count))
             for (k, piece) in pieces.enumerated() {
                 parts.append(TitleWord(text: String(piece), start: word.start + Time(flicks: each.flicks * Int64(k)) - clipStart,
-                                       duration: each))
+                                       duration: each, speaker: word.speaker))
             }
         }
         guard !parts.isEmpty else { return [] }
         return tokens.enumerated().map { i, token in
             let part = parts.count == tokens.count ? parts[i] : parts[min(parts.count - 1, i * parts.count / tokens.count)]
             return TitleWord(text: token, start: max(.zero, part.start), duration: part.duration,
-                             emphasis: TitleContent.isEmphatic(token))
+                             emphasis: TitleContent.isEmphatic(token), speaker: part.speaker)
         }
     }
 
@@ -383,16 +512,23 @@ extension Project {
     }
 
     /// Like `wrap`, but two lines are made about the same length (easier to read than a full line and a short one).
-    static func balanced(_ words: [String], perLine: Int) -> [String] {
+    /// With `keepTogether`, the line break also avoids splitting a number or a name and prefers punctuation.
+    static func balanced(_ words: [String], perLine: Int, keepTogether: Bool = false) -> [String] {
         let greedy = wrap(words, perLine: perLine)
         guard greedy.count == 2, words.count > 1 else { return greedy }
         var best = greedy
-        var bestLongest = greedy.map(\.count).max() ?? 0
+        var bestCost = Double.infinity
         for cut in 1..<words.count {
             let top = words[..<cut].joined(separator: " "), bottom = words[cut...].joined(separator: " ")
             guard top.count <= perLine, bottom.count <= perLine else { continue }
-            let longest = max(top.count, bottom.count)
-            if longest < bestLongest { best = [top, bottom]; bestLongest = longest }
+            var cost = Double(max(top.count, bottom.count))
+            if keepTogether {
+                // In characters: a broken name costs about a line's worth, a comma saves a few.
+                let a = words[cut - 1]
+                cost += breakCost(a, words[cut], before: cut >= 2 ? words[cut - 2] : nil) * Double(perLine) / 4
+                if endsClause(a) || endsSentence(a) { cost -= 3 }
+            }
+            if cost < bestCost { best = [top, bottom]; bestCost = cost }
         }
         return best
     }

@@ -172,7 +172,7 @@ struct UnitBezier {
 
     func x(_ t: Double) -> Double { ((ax * t + bx) * t + cx) * t }
     func y(_ t: Double) -> Double { ((ay * t + by) * t + cy) * t }
-    private func dx(_ t: Double) -> Double { (3 * ax * t + 2 * bx) * t + cx }
+    func dx(_ t: Double) -> Double { (3 * ax * t + 2 * bx) * t + cx }
 
     /// The curve's parameter where its x is `x` (0…1). With x1 and x2 inside 0…1, x only grows with t, so there is
     /// one answer.
@@ -211,33 +211,51 @@ struct UnitBezier {
 
 /// A value at a moment of a clip. The time is the clip's source time (`Clip.sourceTime(at:)`), so cutting, trimming
 /// or changing the speed never moves a keyframe off its picture.
+///
+/// How the value goes on to the next keyframe: `easing` (the curve of the whole stretch, kept on the earlier
+/// keyframe), or, once the keyframes of a setting were edited in the graph, the Premiere-style handles of both
+/// keyframes (`temporal`, KeyframeGraph.swift). A stretch follows the handles only when both of its keyframes have
+/// them; `easing` is then kept as close to them as a curve from 0 to 1 can be, for versions without handles.
 public struct Keyframe: Hashable, Codable, Sendable {
     public var time: Time
     public var value: Double
-    /// How the value goes from here to the next keyframe.
+    /// How the value goes from here to the next keyframe (without `temporal`).
     public var easing: Easing
+    /// Interpolation and Bézier handles in time (graph editing). Nil in files from before: `easing` alone counts.
+    public var temporal: KeyframeTemporal?
+    /// Tangents of the motion path through this point. Only on a clip's Position X keyframes while its position
+    /// follows a motion path (`ClipKeyframes.motionPath`).
+    public var spatial: SpatialTangents?
 
-    public init(time: Time, value: Double, easing: Easing = .linear) {
+    public init(time: Time, value: Double, easing: Easing = .linear, temporal: KeyframeTemporal? = nil,
+                spatial: SpatialTangents? = nil) {
         self.time = time; self.value = value; self.easing = easing.normalized
+        self.temporal = temporal; self.spatial = spatial
     }
 
     /// The value at a source time: before the first keyframe its value, after the last its value, in between by the
-    /// earlier one's easing. `fallback` when there are none.
+    /// earlier one's easing (or both keyframes' handles). `fallback` when there are none.
     static func value(_ keyframes: [Keyframe], at time: Time, fallback: Double) -> Double {
         guard let first = keyframes.first, let last = keyframes.last else { return fallback }
         if time <= first.time { return first.value }
         if time >= last.time { return last.value }
-        // The last keyframe at or before `time`.
+        let low = segmentIndex(keyframes, at: time)
+        let a = keyframes[low], b = keyframes[low + 1]
+        if a.temporal != nil, b.temporal != nil { return CurveSegment(a, b).value(at: time) }
+        let span = Double((b.time - a.time).flicks)
+        let f = span > 0 ? Double((time - a.time).flicks) / span : 1
+        if a.easing == .hold { return a.value }
+        return a.value + (b.value - a.value) * a.easing.progress(f)
+    }
+
+    /// The last keyframe at or before `time` (which is inside first…last), so the stretch is it and the next one.
+    static func segmentIndex(_ keyframes: [Keyframe], at time: Time) -> Int {
         var low = 0, high = keyframes.count - 1
         while low < high {
             let mid = (low + high + 1) / 2
             if keyframes[mid].time <= time { low = mid } else { high = mid - 1 }
         }
-        let a = keyframes[low], b = keyframes[low + 1]
-        let span = Double((b.time - a.time).flicks)
-        let f = span > 0 ? Double((time - a.time).flicks) / span : 1
-        if a.easing == .hold { return a.value }
-        return a.value + (b.value - a.value) * a.easing.progress(f)
+        return min(low, keyframes.count - 2)
     }
 }
 
@@ -245,7 +263,10 @@ extension Array where Element == Keyframe {
     /// Sorted by time with no time twice, every value finite and inside `range`.
     func isSound(in range: ClosedRange<Double>) -> Bool {
         for (a, b) in zip(self, dropFirst()) where a.time >= b.time { return false }
-        return allSatisfy { $0.value.isFinite && range.contains($0.value) && $0.easing.isSound }
+        return allSatisfy {
+            $0.value.isFinite && range.contains($0.value) && $0.easing.isSound && ($0.temporal?.isSound ?? true)
+                && ($0.spatial?.isSound ?? true)
+        }
     }
 
     /// Sets the keyframe at a time: one closer than `tolerance` is changed in place (keeping its time), else a new
@@ -254,11 +275,16 @@ extension Array where Element == Keyframe {
         let easing = easing?.normalized
         if let i = firstIndex(where: { abs(($0.time - time).flicks) < tolerance.flicks }) {
             self[i].value = value
-            if let easing { self[i].easing = easing.normalized }
+            if let easing {
+                self[i].easing = easing.normalized
+                if usesHandles { applyEasingToHandles(at: i) }
+            }
         } else {
             append(Keyframe(time: time, value: value, easing: easing ?? .linear))
             sort { $0.time < $1.time }
+            if usesHandles, let i = firstIndex(where: { $0.time == time }) { giveHandles(at: i) }
         }
+        if usesHandles { resolveHandles() }
     }
 
     /// Changes the easing of the keyframe at a time (within `tolerance`), keeping its value. False if there is none.
@@ -266,11 +292,16 @@ extension Array where Element == Keyframe {
     mutating func setEasing(_ easing: Easing, at time: Time, tolerance: Time) -> Bool {
         guard let i = firstIndex(where: { abs(($0.time - time).flicks) < tolerance.flicks }) else { return false }
         self[i].easing = easing.normalized
+        if usesHandles {
+            applyEasingToHandles(at: i)
+            resolveHandles()
+        }
         return true
     }
 
     mutating func remove(at time: Time, tolerance: Time) {
         removeAll { abs(($0.time - time).flicks) < tolerance.flicks }
+        if usesHandles { resolveHandles() }
     }
 }
 
@@ -324,11 +355,14 @@ public struct ClipKeyframes: Hashable, Codable, Sendable {
     public var x: [Keyframe]
     public var y: [Keyframe]
     public var rotation: [Keyframe]
+    /// Nil: Position X and Y animate on their own (as before). Set: the position follows a motion path through the
+    /// keyframes, curved by their `spatial` tangents (kept on the X keyframes); see KeyframeGraph.swift.
+    public var motionPath: MotionPathSettings?
 
     public init(opacity: [Keyframe] = [], volume: [Keyframe] = [], scale: [Keyframe] = [], x: [Keyframe] = [],
-                y: [Keyframe] = [], rotation: [Keyframe] = []) {
+                y: [Keyframe] = [], rotation: [Keyframe] = [], motionPath: MotionPathSettings? = nil) {
         self.opacity = opacity; self.volume = volume; self.scale = scale; self.x = x; self.y = y
-        self.rotation = rotation
+        self.rotation = rotation; self.motionPath = motionPath
     }
     public static let none = ClipKeyframes()
 
@@ -357,7 +391,7 @@ public struct ClipKeyframes: Hashable, Codable, Sendable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case opacity, volume, scale, x, y, rotation }
+    private enum CodingKeys: String, CodingKey { case opacity, volume, scale, x, y, rotation, motionPath }
 
     // A setting added later opens as not animated.
     public init(from decoder: Decoder) throws {
@@ -368,6 +402,7 @@ public struct ClipKeyframes: Hashable, Codable, Sendable {
         x = try c.decodeIfPresent([Keyframe].self, forKey: .x) ?? []
         y = try c.decodeIfPresent([Keyframe].self, forKey: .y) ?? []
         rotation = try c.decodeIfPresent([Keyframe].self, forKey: .rotation) ?? []
+        motionPath = (try? c.decodeIfPresent(MotionPathSettings.self, forKey: .motionPath)) ?? nil
     }
 }
 
@@ -387,6 +422,10 @@ extension Clip {
     /// A setting at a TIMELINE time, with its animation applied. A curve that overshoots stays inside the
     /// setting's range.
     public func value(of property: ClipProperty, at time: Time) -> Double {
+        if property == .x || property == .y, let p = keyframes.motionPathPosition(atSource: sourceTime(at: time)) {
+            let v = property == .x ? p.x : p.y
+            return min(max(v, property.range.lowerBound), property.range.upperBound)
+        }
         let v = Keyframe.value(keyframes[property], at: sourceTime(at: time), fallback: staticValue(of: property))
         guard !keyframes[property].isEmpty else { return v }
         return min(max(v, property.range.lowerBound), property.range.upperBound)
@@ -437,6 +476,7 @@ extension Project {
         let v = min(max(value, property.range.lowerBound), property.range.upperBound)
         tracks[at.track].clips[at.clip].keyframes[property]
             .set(at: t, value: v, easing: easing, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+        if property == .x || property == .y { tracks[at.track].clips[at.clip].syncMotionPath() }
     }
 
     /// Changes how a clip setting goes on from its keyframe at a timeline time, keeping its value. Nothing happens
@@ -447,8 +487,11 @@ extension Project {
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
-        tracks[at.track].clips[at.clip].keyframes[property]
+        // On a motion path the position's timing is Position X's (along the path).
+        let timed: ClipProperty = property == .y && clip.keyframes.motionPath != nil ? .x : property
+        tracks[at.track].clips[at.clip].keyframes[timed]
             .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+        if property == .x || property == .y { tracks[at.track].clips[at.clip].syncMotionPath() }
     }
 
     /// Removes a clip setting's keyframe at a timeline time, if there is one.
@@ -457,8 +500,13 @@ extension Project {
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
         let clip = tracks[at.track].clips[at.clip]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
-        tracks[at.track].clips[at.clip].keyframes[property]
-            .remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed)
+        tracks[at.track].clips[at.clip].keyframes[property].remove(at: t, tolerance: tolerance)
+        // On a motion path a point is both: it goes from Position X and Y.
+        if property == .x || property == .y, clip.keyframes.motionPath != nil {
+            tracks[at.track].clips[at.clip].keyframes[property == .x ? .y : .x].remove(at: t, tolerance: tolerance)
+            tracks[at.track].clips[at.clip].syncMotionPath()
+        }
     }
 
     /// Stops animating a clip setting: it goes back to its plain value.
@@ -466,5 +514,9 @@ extension Project {
         let at = try located(clipID)
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
         tracks[at.track].clips[at.clip].keyframes[property] = []
+        // A motion path is the two together.
+        if property == .x || property == .y, tracks[at.track].clips[at.clip].keyframes.motionPath != nil {
+            tracks[at.track].clips[at.clip].keyframes[property == .x ? .y : .x] = []
+        }
     }
 }

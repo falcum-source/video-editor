@@ -1,0 +1,73 @@
+import AVFoundation
+import Combine
+import EditorCore
+import Foundation
+
+/// The project's transcripts, one file per media item in the project's "Transcripts" folder (beside the project,
+/// not in it: they are large and nothing in them is undone). Used from the main thread; observe it to redraw the
+/// transcript when one arrives.
+final class TranscriptStore: ObservableObject {
+    let folder: URL
+    /// By media id.
+    @Published private(set) var all: [UUID: Transcript] = [:]
+
+    init(folder: URL) {
+        self.folder = folder
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var found: [UUID: Transcript] = [:]
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file), let transcript = Transcript.decode(data) else { continue }
+            found[transcript.mediaID] = transcript
+        }
+        all = found
+    }
+
+    func transcript(_ mediaID: UUID) -> Transcript? { all[mediaID] }
+
+    private func file(_ mediaID: UUID) -> URL { folder.appendingPathComponent(mediaID.uuidString + ".json") }
+
+    /// Keeps a transcript (replacing the one the file had).
+    func save(_ transcript: Transcript) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try transcript.encoded().write(to: file(transcript.mediaID), options: .atomic)
+        all[transcript.mediaID] = transcript
+    }
+
+    func remove(_ mediaID: UUID) {
+        try? FileManager.default.removeItem(at: file(mediaID))
+        all[mediaID] = nil
+    }
+}
+
+/// Listens to one media file's sound with the same recogniser as the captions (`TimelineTranscriber`), giving its
+/// words timed in the file's own time. The file is put alone in a composition, so nothing else on the timeline
+/// (music, other voices) is heard, and its volume and effects don't matter. `streams`: which of the file's sound
+/// tracks (AudioStreams.swift: a game recording's microphone, `MediaItem.likelyVoiceStreams`); nil, all of them.
+enum MediaTranscriber {
+    static func transcribe(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil,
+                           progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
+        let all = entry.streams
+        let chosen = streams.map { $0.filter(all.indices.contains).map { all[$0] } } ?? all
+        let tracks = chosen.isEmpty ? all : chosen
+        guard !tracks.isEmpty else { throw TimelineTranscriber.Failure.noSound }
+        let composition = AVMutableComposition()
+        var end = CMTime.zero
+        for audio in tracks {
+            var range = CMTimeRange(start: .zero, duration: entry.length.cm)
+            if let own = try? await audio.load(.timeRange), own.duration.isNumeric, own.duration > .zero {
+                range = CMTimeRangeGetIntersection(range, otherRange: own)
+            }
+            guard range.duration.isNumeric, range.duration > .zero else { continue }
+            guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw TimelineTranscriber.Failure.mixdownFailed }
+            // At the same time as in the file, so the words come back in the file's time.
+            try track.insertTimeRange(range, of: audio, at: range.start)
+            end = max(end, range.end)
+        }
+        guard end > .zero else { throw TimelineTranscriber.Failure.noSound }
+        let range = CMTimeRange(start: .zero, end: end)
+        let built = BuiltTimeline(composition: composition, videoComposition: AVMutableVideoComposition(),
+                                  audioMix: AVMutableAudioMix(), duration: Time(range.end))
+        return try await TimelineTranscriber.transcribe(built, locale: locale, progress: progress)
+    }
+}

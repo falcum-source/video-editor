@@ -131,6 +131,13 @@ public struct RemapPiece: Hashable, Sendable {
     public var hold: Bool
     /// `source` is in the reversed copy of the file.
     public var reversedFile: Bool
+
+    public init(timeline: TimeRange, source: TimeRange, hold: Bool, reversedFile: Bool) {
+        self.timeline = timeline
+        self.source = source
+        self.hold = hold
+        self.reversedFile = reversedFile
+    }
 }
 
 extension Clip {
@@ -423,7 +430,7 @@ extension Project {
     /// Changes how a clip group plays its media (`change`, on each clip that plays a piece of a file), keeping the
     /// same piece of the media: the length follows. Linked clips keep one length (the shortest any of them can
     /// have). Later clips make room when it gets longer.
-    private mutating func retime(_ clipID: UUID, _ change: (inout Clip) throws -> Void) throws -> Clip {
+    mutating func retime(_ clipID: UUID, _ change: (inout Clip) throws -> Void) throws -> Clip {
         let group = try timedGroup(clipID)
         var changed: [Clip?] = []
         for (at, length) in group {

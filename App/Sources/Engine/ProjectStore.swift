@@ -277,7 +277,7 @@ final class ProjectStore: ObservableObject {
             ?? .distantPast
     }
 
-    private static var documents: URL {
+    static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
     }

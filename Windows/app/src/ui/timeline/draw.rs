@@ -117,6 +117,24 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
 
 const LANE: Color32 = Color32::from_rgb(17, 20, 27);
 
+/// The render cache's bar along the top of the ruler: red where heavy and not rendered (the preview may stutter),
+/// amber while rendering, green where a rendered file plays.
+pub fn render_bar(painter: &Painter, view: &View, ruler: Rect, bar: &[crate::render_cache::BarSegment]) {
+    use crate::render_cache::RenderStatus;
+    let p = painter.with_clip_rect(ruler);
+    for seg in bar {
+        let colour = match seg.status {
+            RenderStatus::None => continue,
+            RenderStatus::Unrendered => Color32::from_rgb(214, 64, 64),
+            RenderStatus::Rendering => theme::AMBER,
+            RenderStatus::Rendered => Color32::from_rgb(70, 190, 100),
+        };
+        let (x0, x1) = (view.x(seg.range.start), view.x(seg.range.end()));
+        if x1 < ruler.min.x || x0 > ruler.max.x { continue; }
+        p.rect_filled(Rect::from_min_max(egui::pos2(x0, ruler.min.y), egui::pos2(x1.max(x0 + 1.0), ruler.min.y + 3.0)), 0, colour);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Pick { None, Selected, Linked }
 
@@ -145,7 +163,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             let visible = area.intersect(p.clip_rect());
             let first = ((visible.min.x - area.min.x) / w).floor().max(0.0) as i64;
             let last = ((visible.max.x - area.min.x) / w).ceil() as i64;
-            let q = project.frame().max(s.view.span(w as f64));
+            let q = geometry::thumbnail_step(project.frame(), s.view.span(w as f64));
             for i in first..last {
                 let x = area.min.x + i as f32 * w;
                 let slot = Rect::from_min_size(egui::pos2(x, area.min.y), egui::vec2(w, area.height()));
@@ -203,8 +221,25 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, icons::LINK, FontId::proportional(10.0), Color32::from_white_alpha(200));
             x += 14.0;
         }
+        // A compound clip (a nested sequence, multicam too) and an adjustment layer say what they are.
+        let mark = match kind { MediaKind::Sequence => Some(icons::LAYERS), MediaKind::Adjustment => Some(icons::SPARKLES), _ => None };
+        if let Some(mark) = mark {
+            inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, mark, FontId::proportional(10.5), Color32::from_white_alpha(220));
+            x += 15.0;
+        }
+        let angle = project.nested_sequence(clip.media_id).and_then(|n| n.multicam.as_ref())
+            .and_then(|m| m.angles.get(clip.multicam_angle.unwrap_or(0).max(0) as usize)).map(|a| a.name.clone());
+        let name = match angle { Some(a) => format!("{name} · {a}"), None => name };
         let text = if (clip.speed - 1.0).abs() > 1e-6 { format!("{name}  {}×", trim_number(clip.speed)) } else { name };
         inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, text, FontId::proportional(11.5), Color32::WHITE);
+    }
+
+    // A compound clip looks like a stack: two thin edges along its bottom.
+    if kind == MediaKind::Sequence && rect.height() > 14.0 {
+        for (inset, alpha) in [(3.0, 90), (6.0, 55)] {
+            let y = rect.max.y - inset;
+            inner.line_segment([egui::pos2(rect.min.x + 2.0, y), egui::pos2(rect.max.x - 2.0, y)], Stroke::new(1.0_f32, Color32::from_white_alpha(alpha)));
+        }
     }
 
     let outline = match pick {
@@ -293,14 +328,14 @@ fn fade_handles(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
     }
 }
 
-/// The selected clip's keyframes (of its settings, effects and masks): small diamonds along its bottom edge.
+/// The selected clip's keyframes (of its settings, effects and masks) along its bottom edge, each drawn by its
+/// easing (a diamond, a held or eased shape, or a circle for a custom curve).
 fn keyframe_marks(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
     let y = rect.max.y - 7.0;
-    for t in crate::editor::looks::keyframe_times(clip) {
+    for (t, shape) in crate::ui::keyframes::timeline_marks(clip) {
         let x = s.view.x(t).clamp(rect.min.x + 4.0, rect.max.x - 4.0);
         if x < p.clip_rect().min.x - 6.0 || x > p.clip_rect().max.x + 6.0 { continue; }
-        let points = crate::ui::keyframes::diamond_points(egui::pos2(x, y), 4.5);
-        p.add(egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190))));
+        crate::ui::keyframes::paint_key(p, egui::pos2(x, y), 4.5, shape, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190)));
     }
 }
 

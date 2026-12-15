@@ -31,6 +31,46 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertEqual(tiny, CGSize(width: 10, height: 10), "never larger than the project")
     }
 
+    func testAdaptiveScaleOnlyShrinksAutomatic() {
+        let view = CGSize(width: 2000, height: 1200)
+        // Automatic, a level down: three quarters of the usual size.
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: view, adaptive: 0.75),
+                       CGSize(width: 1500, height: 844))
+        // Never under a quarter of the project…
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: view, adaptive: 0.1),
+                       CGSize(width: 960, height: 540))
+        // …or under the view when the view is smaller than that.
+        let small = CGSize(width: 640, height: 360)
+        XCTAssertEqual(PreviewQuality.auto.renderSize(project: uhd, viewPixels: small, adaptive: 0.375), small)
+        // A size the user chose is kept.
+        XCTAssertEqual(PreviewQuality.full.renderSize(project: uhd, viewPixels: view, adaptive: 0.5), uhd)
+        XCTAssertEqual(PreviewQuality.half.renderSize(project: uhd, viewPixels: view, adaptive: 0.5),
+                       CGSize(width: 1920, height: 1080))
+    }
+
+    func testViewSizeSlack() {
+        let drawn = CGSize(width: 2000, height: 1126)
+        XCTAssertTrue(PlayerEngine.near(CGSize(width: 2040, height: 1148), drawn))
+        XCTAssertFalse(PlayerEngine.near(CGSize(width: 2400, height: 1350), drawn))
+        XCTAssertFalse(PlayerEngine.near(CGSize(width: 1600, height: 900), drawn))
+    }
+
+    /// The playhead moving doesn't redraw every view that watches the player while it plays; `$time` and the
+    /// clock still get each change.
+    func testSeekingPausedAnnouncesThePlayhead() {
+        let engine = PlayerEngine(previewQuality: .full)
+        var announced = 0, sent: [Time] = []
+        let a = engine.objectWillChange.sink { announced += 1 }
+        let b = engine.$time.sink { sent.append($0) }
+        // No timeline: the playhead stays at 0 and nothing is announced for it.
+        engine.seek(to: Time(seconds: 2))
+        XCTAssertEqual(engine.time, .zero)
+        XCTAssertEqual(engine.clock.time, .zero)
+        XCTAssertEqual(sent, [.zero])
+        XCTAssertEqual(announced, 0)
+        a.cancel(); b.cancel()
+    }
+
     func testPreviewQualityIsSavedOnTheDevice() {
         let before = PreviewQuality.saved
         defer { PreviewQuality.saved = before }
@@ -62,8 +102,24 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertEqual(s.framesDrawn, 3)
         XCTAssertEqual(s.framesPerSecond, 6, accuracy: 1e-9)
         XCTAssertEqual(s.averageRenderMilliseconds, 5, accuracy: 1e-9)
+        XCTAssertEqual(s.slowestRenderMilliseconds, 6, accuracy: 1e-9)
         // A new window: no frames since.
-        XCTAssertEqual(stats.take(now: 11).framesPerSecond, 0)
+        let next = stats.take(now: 11)
+        XCTAssertEqual(next.framesPerSecond, 0)
+        XCTAssertEqual(next.slowestRenderMilliseconds, 0)
+    }
+
+    /// Every compositor draws with the same two contexts (a new compositor comes with every swapped drawing):
+    /// one for the preview, one for export and the render cache.
+    func testCompositorsShareTheirContexts() {
+        let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+        let preview = FrameInstruction(timeRange: range, layers: [], frame: FrameRate.fps30.frame,
+                                       filler: kCMPersistentTrackID_Invalid)
+        let final = FrameInstruction(timeRange: range, layers: [], frame: FrameRate.fps30.frame,
+                                     filler: kCMPersistentTrackID_Invalid, finalQuality: true)
+        XCTAssertTrue(Compositor.context(for: preview) === Compositor.previewContext)
+        XCTAssertTrue(Compositor.context(for: final) === Compositor.finalContext)
+        XCTAssertFalse(Compositor.previewContext === Compositor.finalContext)
     }
 
     func testPlainLayer() {

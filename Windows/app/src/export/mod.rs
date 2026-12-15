@@ -15,9 +15,14 @@
 // Elsewhere only the platform-neutral parts are built, for their tests: nothing calls them outside the tests.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod audio_only;
 mod driver;
+pub mod encoders;
+mod frame_copy;
+pub mod options;
 mod picture;
 pub(crate) mod plan;
+pub mod smoke;
 mod sound;
 mod title;
 
@@ -26,7 +31,30 @@ mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
 
-use editor_core::{FrameRate, Project};
+// The preview draws its frames with the export's drawer (ui/program.rs).
+pub(crate) use driver::{draw_frame, draw_frame_gpu, Media, VideoSource};
+pub(crate) use picture::Picture;
+pub(crate) use title::TitleLook;
+
+/// Windows' own reading and text drawing, for the preview's titles. Elsewhere: Err.
+#[cfg(windows)]
+pub(crate) fn system_media() -> Result<Box<dyn Media>, String> {
+    windows_media::MfMedia::new().map(|m| Box::new(m) as Box<dyn Media>)
+}
+#[cfg(not(windows))]
+pub(crate) fn system_media() -> Result<Box<dyn Media>, String> { Err("Drawing titles needs Windows.".into()) }
+
+// What the export dialog builds on.
+#[allow(unused_imports)]
+pub use audio_only::{AudioExportSettings, AudioFormat};
+#[allow(unused_imports)]
+pub use encoders::{available_encoders, EncoderInfo};
+#[allow(unused_imports)]
+pub use smoke::{export_smoke, SmokeReport};
+#[allow(unused_imports)]
+pub use options::{AacBitrate, ColourTags, Container, EncodeOptions, EncodePlan, SettingsError, VideoBitrate, VideoSound};
+
+use editor_core::{FrameRate, Project, Time, TimeRange};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -44,6 +72,9 @@ pub enum Codec {
     /// About a third smaller for the same look; needs a recent computer or phone to play. When this computer can't
     /// write it, H.264 is written instead.
     Hevc,
+    /// About half the size of H.264 for the same look; only on graphics chips that have an AV1 encoder (NVIDIA RTX
+    /// 40, Intel Arc, AMD RX 7000 and newer). Elsewhere HEVC, then H.264, is written instead.
+    Av1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +87,8 @@ pub struct ExportSettings {
     /// Bring the whole mix to this loudness (under a −1 dBTP true-peak ceiling), as the iPad's
     /// `ExportSettings.loudnessTarget`. None: the mix as it is. Costs a first pass over the sound.
     pub loudness_target: Option<crate::media::audio_fx::LoudnessTarget>,
+    /// The part of the timeline (in to out, a clip); None: all of it. The file starts at its start.
+    pub range: Option<TimeRange>,
 }
 
 impl ExportSettings {
@@ -68,8 +101,20 @@ impl ExportSettings {
             quality: Quality::High,
             codec: Codec::H264,
             loudness_target: None,
+            range: None,
         }
         .checked()
+    }
+
+    /// The stretch to export, as the iPad's `ExportRange.resolve`: on the project's frames (the start down, the end
+    /// up but not past the timeline's end) and inside the timeline; None when that is empty.
+    pub fn resolved_range(&self, p: &Project) -> Option<TimeRange> {
+        let total = p.duration();
+        let wanted = self.range.unwrap_or(TimeRange::new(Time::ZERO, total));
+        let rate = p.settings.frame_rate;
+        let start = rate.floor(wanted.start).max(Time::ZERO).min(total);
+        let end = rate.ceil(wanted.end()).min(total);
+        (end > start).then(|| TimeRange::new(start, end - start))
     }
 
     /// Sizes encoders accept: even, 16 to 8192 pixels.
@@ -82,7 +127,7 @@ impl ExportSettings {
     pub fn video_bitrate(&self) -> u32 {
         let pixels_per_second = self.width as f64 * self.height as f64 * self.frame_rate.per_second();
         let bits_per_pixel = match self.quality { Quality::High => 0.3, Quality::Medium => 0.15, Quality::Small => 0.07 };
-        let codec = match self.codec { Codec::H264 => 1.0, Codec::Hevc => 0.65 };
+        let codec = match self.codec { Codec::H264 => 1.0, Codec::Hevc => 0.65, Codec::Av1 => 0.5 };
         (pixels_per_second * bits_per_pixel * codec).clamp(1_000_000.0, 150_000_000.0) as u32
     }
 
@@ -100,11 +145,16 @@ pub(crate) struct Shared {
     cancel: AtomicBool,
     result: Mutex<Option<Result<(), String>>>,
     missing: Mutex<Vec<String>>,
+    /// The encoder that is writing the file, once it has started; with notes on what isn't as asked.
+    encoder: Arc<Mutex<Option<String>>>,
 }
 
 impl Shared {
     fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
     fn set_progress(&self, p: f32) { self.progress.store(p.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    /// Where the writer, on a thread of its own, says which encoder it got.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn encoder_slot(&self) -> Arc<Mutex<Option<String>>> { self.encoder.clone() }
 }
 
 /// An export running on its own thread.
@@ -115,12 +165,25 @@ pub struct ExportJob {
 
 impl ExportJob {
     /// Starts exporting `project` (its media files are in `media_folder`) to `output`, replacing a file there.
+    // The dialog uses `start_with`; kept for callers happy with the defaults.
+    #[allow(dead_code)]
     pub fn start(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings) -> ExportJob {
+        ExportJob::start_with(project, media_folder, output, settings, EncodeOptions::default())
+    }
+
+    /// As `start`, with the finer choices (file type, bitrate, key frames, 10-bit, colour tags, sound, hardware).
+    /// Settings `EncodeOptions::resolve` refuses end the job at once with its reason.
+    pub fn start_with(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings, options: EncodeOptions) -> ExportJob {
+        ExportJob::spawn(output, move |output, s| run(&project, &media_folder, output, settings.checked(), options, s))
+    }
+
+    /// Runs `work` on the export's thread: the file at `output` is replaced, and deleted if the work fails.
+    fn spawn(output: PathBuf, work: impl FnOnce(&Path, &Shared) -> Result<(), String> + Send + 'static) -> ExportJob {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("export".into()).spawn(move || {
             let _ = std::fs::remove_file(&output);
-            let result = run(&project, &media_folder, &output, settings.checked(), &s);
+            let result = work(&output, &s);
             if result.is_err() {
                 remove_partial(&output);
             } else {
@@ -149,6 +212,11 @@ impl ExportJob {
     /// Media files that couldn't be read: their clips were exported black and silent. Complete once `is_done`.
     #[allow(dead_code)]
     pub fn missing_files(&self) -> Vec<String> { self.shared.missing.lock().clone() }
+
+    /// Which encoder is writing the file ("NVIDIA HEVC Encoder MFT (graphics chip)"), and anything not as asked;
+    /// None until it has started.
+    #[allow(dead_code)]
+    pub fn encoder(&self) -> Option<String> { self.shared.encoder.lock().clone() }
 }
 
 impl Drop for ExportJob {
@@ -170,14 +238,17 @@ fn remove_partial(output: &Path) {
 }
 
 #[cfg(windows)]
-fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, shared: &Shared) -> Result<(), String> {
+fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
+    let plan = options.resolve(&settings, &available_encoders()).map_err(|e| e.to_string())?;
     let mut media = windows_media::MfMedia::new()?;
-    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings);
-    driver::run(project, folder, &settings, &mut media, encoder, shared)
+    // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
+    let deep = plan.attempts.first().is_some_and(|a| a.ten_bit);
+    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
+    driver::run(project, folder, &settings, &mut media, encoder, shared, deep)
 }
 
 #[cfg(not(windows))]
-fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: &Shared) -> Result<(), String> {
+fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: EncodeOptions, _: &Shared) -> Result<(), String> {
     Err("Exporting a video needs Windows.".into())
 }
 
@@ -197,6 +268,28 @@ mod tests {
         assert_eq!((s.quality, s.codec), (Quality::High, Codec::H264));
         p.settings.width = 3;
         assert_eq!(ExportSettings::for_project(&p).width, 16);
+    }
+
+    #[test]
+    fn ranges_on_frames_inside_the_timeline() {
+        let mut p = Project::new("T");
+        p.settings.frame_rate = FrameRate::FPS25;
+        let item = editor_core::MediaItem { id: Default::default(), name: "a".into(), kind: editor_core::MediaKind::Video,
+            file_name: "a.mp4".into(), duration: Time::seconds(10.0), width: 16, height: 8, frame_rate: None,
+            has_audio: false, extra: Default::default() };
+        p.tracks[0].clips.push(editor_core::Clip::new(item.id, Time::ZERO, Time::seconds(4.0)));
+        p.media.push(item);
+        let mut s = ExportSettings::for_project(&p);
+        assert_eq!(s.resolved_range(&p), Some(TimeRange::new(Time::ZERO, Time::seconds(4.0))));
+        // Off the frames: the start goes down a frame, the end up one.
+        s.range = Some(TimeRange::new(Time::seconds(1.01), Time::seconds(1.0)));
+        assert_eq!(s.resolved_range(&p), Some(TimeRange::new(Time::seconds(1.0), Time::seconds(1.04))));
+        s.range = Some(TimeRange::new(Time::seconds(3.0), Time::seconds(9.0)));
+        assert_eq!(s.resolved_range(&p), Some(TimeRange::new(Time::seconds(3.0), Time::seconds(1.0))));
+        s.range = Some(TimeRange::new(Time::seconds(4.0), Time::seconds(1.0)));
+        assert_eq!(s.resolved_range(&p), None);
+        s.range = Some(TimeRange::new(Time::seconds(2.0), Time::ZERO));
+        assert_eq!(s.resolved_range(&p), None);
     }
 
     #[test]

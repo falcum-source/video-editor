@@ -69,7 +69,7 @@ impl Project {
 
     /// The tracks a lift or extract works on: the chosen ones (every unlocked track when None) and the tracks of
     /// clips linked to clips it cuts. Refused when one of them is locked.
-    fn marked_tracks(&self, track_ids: Option<&[Id]>, range: TimeRange) -> EditResult<BTreeSet<usize>> {
+    pub(crate) fn marked_tracks(&self, track_ids: Option<&[Id]>, range: TimeRange) -> EditResult<BTreeSet<usize>> {
         let mut ts: BTreeSet<usize> = match track_ids {
             Some(ids) => {
                 let ts = ids.iter().map(|&id| self.track_index(id)).collect::<EditResult<BTreeSet<usize>>>()?;

@@ -458,7 +458,7 @@ fn sample(p: &egui::Painter, rect: Rect, look: BuiltInLook) {
         p.rect_filled(Rect::from_min_max(at(0.0, y0), at(1.0, y0 + 0.75 / bands as f32 + 0.01)), 0, colour(c));
     }
     p.circle_filled(at(0.68, 0.3) + egui::vec2(h * 0.17, h * 0.17), h * 0.17, colour([1.0, 0.96, 0.78]));
-    let ridge = vec![at(0.0, 0.65), at(0.26, 0.29), at(0.64, 0.71), at(1.0, 0.53), at(1.0, 1.0), at(0.0, 1.0)];
+    let ridge = [at(0.0, 0.65), at(0.26, 0.29), at(0.64, 0.71), at(1.0, 0.53), at(1.0, 1.0), at(0.0, 1.0)];
     // Drawn as two convex parts, as egui fills convex shapes.
     p.add(egui::Shape::convex_polygon(vec![ridge[0], ridge[1], ridge[2], at(0.64, 1.0), ridge[5]], colour([0.18, 0.23, 0.35]), egui::Stroke::NONE));
     p.add(egui::Shape::convex_polygon(vec![at(0.64, 0.71), ridge[3], ridge[4], at(0.64, 1.0)], colour([0.18, 0.23, 0.35]), egui::Stroke::NONE));

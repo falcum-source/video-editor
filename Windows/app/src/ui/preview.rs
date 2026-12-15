@@ -29,6 +29,16 @@ pub struct Preview {
     drawn: Option<Arc<Frame>>,
     /// Draws clips' looks on a thread of its own (made with the window's waker on first use).
     looks: Option<super::look_worker::LookWorker>,
+    /// Draws full frames (several layers, transitions, blend modes) on a thread of its own.
+    program: Option<super::program::Program>,
+    /// The project the full frames are drawn from, and its change number.
+    project_copy: super::program::ProjectCopy,
+    /// Where the texture was last drawn and how strongly, so it stays on screen while the next frame is drawn.
+    placed: Option<(Rect, f32)>,
+    /// The texture holds a full frame (from `program`), not one clip's picture.
+    texture_is_full: bool,
+    /// The last full frame, kept while it is on screen (a frame on the graphics card is shown from there).
+    full: Option<Arc<super::program::Drawn>>,
     /// The picture asked for and since when, while it hasn't come.
     waiting: Option<(PathBuf, Time, Instant)>,
     files: widgets::FileCheck,
@@ -36,6 +46,10 @@ pub struct Preview {
     /// The playback readout (frames per second, dropped frames) over the picture.
     pub show_stats: bool,
     stats: PlaybackStats,
+    /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
+    pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
+    /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
+    pub cached: Option<crate::render_cache::Cached>,
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -120,7 +134,8 @@ impl Preview {
     /// The picture on screen (for the Color panel's scopes).
     pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
+    /// Gives where the project's frame is drawn (for what is drawn over the picture).
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
         let full = ui.available_rect_before_wrap();
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
@@ -140,6 +155,7 @@ impl Preview {
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
+        area
     }
 
     fn picture(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer) {
@@ -149,20 +165,115 @@ impl Preview {
             painter.text(area.center(), Align2::CENTER_CENTER, "Import media to begin", FontId::proportional(16.0), theme::TEXT_DIM);
             return;
         }
-        let layers = layers_at(project, t);
-        if let Some(clip) = layers.picture {
-            self.draw_clip(ui, painter, area, editor, frames, clip, t);
-        } else {
-            self.waiting = None;
+        let playing = editor.is_playing();
+        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
+        if let Some(cached) = self.cached.clone() {
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+                self.waiting = None;
+                self.show_whole(ui, painter, area, frame);
+                if !cfg!(windows) {
+                    for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+                }
+                return;
+            }
         }
-        for title in layers.titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+        let (copy, timeline, change) = self.project_copy.of(project);
+        let folder = editor.media_folder();
+        // Titles are drawn into the picture by Windows' text engine; elsewhere the window draws them on top.
+        let titles_inside = cfg!(windows);
+        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(path, source, playing, width);
+        let layers = super::program::build_layers(&copy, &timeline, t, &folder, titles_inside, &mut fetch);
+        if playing {
+            // Every layer's next clip gets ready before its cut.
+            for l in &layers { prefetch_next(project, editor, frames, &l.clip, t, width); }
+        }
+        if layers.is_empty() {
+            self.waiting = None;
+        } else if super::program::is_simple(&layers) {
+            let clip = layers[0].clip.clone();
+            self.draw_clip(ui, painter, area, editor, frames, &clip, t);
+        } else {
+            self.draw_full(ui, painter, area, editor, layers, (copy, timeline, change), width);
+        }
+        if !titles_inside {
+            for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+        }
+    }
+
+    /// Several layers, a transition, a blend mode or a turn: the whole frame drawn as the export draws it, on its
+    /// own thread. Until it is ready the picture already on screen stays. While playing it is drawn at half size
+    /// so it keeps up.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_full(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor,
+                 layers: Vec<super::program::LayerInput>,
+                 (project, timeline, change): (Arc<Project>, Arc<crate::export::plan::Timeline>, u64), width: u32) {
+        use super::program::{Canvas, Key, Program, Scene, Shown};
+        let t = editor.playhead();
+        let settings = project.settings;
+        let cw = if editor.is_playing() { (width / 2).max(320).min(width) } else { width };
+        let ch = ((cw as f64 * settings.height.max(1) as f64 / settings.width.max(1) as f64).round() as u32).max(1);
+        let canvas = Canvas { width: cw, height: ch, frame: project.frame() };
+        // A layer still waiting for its exact picture: look again shortly (the decoders also wake the window).
+        let exact = layers.iter().all(|l| l.path.is_none() || l.kind == MediaKind::Image
+            || l.picture.as_ref().is_some_and(|f| (f.time - l.clip.source_time(t)).0.abs() <= project.frame().0));
+        if exact { self.waiting = None; } else { ui.ctx().request_repaint_after(POLL); }
+        let key = Key::new(t, change, canvas, &layers);
+        let ctx = ui.ctx().clone();
+        let program = self.program.get_or_insert_with(|| Program::new(Arc::new(move || ctx.request_repaint())));
+        let folder = editor.media_folder();
+        let read_back = !editor.is_playing();
+        let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        if let Shown::Ready(drawn) = shown {
+            if !self.full.as_ref().is_some_and(|d| Arc::ptr_eq(d, &drawn)) {
+                // Drawn on the window's graphics card: shown from there. Otherwise uploaded.
+                if let (None, Some(frame)) = (&drawn.card, &drawn.frame) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+                    match &mut self.texture {
+                        Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                        None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+                    }
+                    self.drawn = Some(frame.clone());
+                }
+                if let Some(frame) = &drawn.frame { self.shown = Some(frame.clone()); }
+                self.full = Some(drawn);
+                self.texture_is_full = true;
+            }
+            self.placed = Some((area, 1.0));
+        }
+        self.draw_texture(painter, area);
+    }
+
+    /// A picture that is the whole frame (a rendered file's), uploaded and drawn over the frame's area.
+    fn show_whole(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, frame: Arc<Frame>) {
+        if !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &frame)) || self.texture_is_full {
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            match &mut self.texture {
+                Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+            }
+            self.drawn = Some(frame.clone());
+            self.texture_is_full = false;
+        }
+        self.shown = Some(frame);
+        self.placed = Some((area, 1.0));
+        self.draw_texture(painter, area);
+    }
+
+    /// The texture where it was last placed.
+    fn draw_texture(&self, painter: &egui::Painter, area: Rect) {
+        let Some((rect, alpha)) = self.placed else { return };
+        let card = self.full.as_ref().filter(|_| self.texture_is_full).and_then(|d| d.card.as_ref()).map(|c| c.id);
+        let Some(id) = card.or(self.texture.as_ref().map(|t| t.id())) else { return };
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.with_clip_rect(area).image(id, rect, uv, Color32::WHITE.gamma_multiply(alpha));
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time) {
         let project = editor.project();
         let Some(item) = project.media_item(clip.media_id) else { return };
-        let path = editor.media_path(item);
+        let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         if !self.files.exists(&path) {
             self.waiting = None;
             // Low in the frame, so a title over it stays readable.
@@ -174,6 +285,7 @@ impl Preview {
         let source = clip.source_time(t);
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         let frame = frames.frame(&path, source, editor.is_playing(), width);
+        if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
         match &frame {
@@ -188,7 +300,7 @@ impl Preview {
                 if since.elapsed() < WAIT_LIMIT { ui.ctx().request_repaint_after(POLL); }
             }
         }
-        let Some(frame) = frame else { return };
+        let Some(frame) = frame else { self.draw_texture(painter, area); return };
         self.shown = Some(frame.clone());
         // The clip's effects, colour and masks, drawn as the export draws them; until they are, the picture
         // already on screen stays (rather than a flash of the picture without its look).
@@ -209,14 +321,30 @@ impl Preview {
                 None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
             }
             self.drawn = Some(show);
+            self.texture_is_full = false;
         }
-        let Some(tex) = &self.texture else { return };
-        let transform = crate::render::keyframes::transform_at(clip, t);
-        let rect = place_picture(area, frame.width as f32, frame.height as f32, &transform);
-        let alpha = crate::export::plan::strength(clip, t) as f32;
-        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        painter.with_clip_rect(area).image(tex.id(), rect, uv, Color32::WHITE.gamma_multiply(alpha));
+        // A full frame still in the texture (a layer above just ended, and this picture's look is being drawn)
+        // stays where it is until this one is ready.
+        if !self.texture_is_full {
+            let transform = crate::render::keyframes::transform_at(clip, t);
+            let rect = place_picture(area, frame.width as f32, frame.height as f32, &transform);
+            self.placed = Some((rect, crate::export::plan::strength(clip, t) as f32));
+        }
+        self.draw_texture(painter, area);
     }
+}
+
+/// While playing, about a second before a cut: has the next clip's first picture decoded on its own thread, so
+/// the cut doesn't wait for a file to open and seek.
+fn prefetch_next(project: &Project, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time, width: u32) {
+    let lead = Time(Time::PER_SECOND);
+    if clip.end() - t > lead { return; }
+    let Some(track) = project.tracks.iter().find(|tr| tr.clips.iter().any(|c| c.id == clip.id)) else { return };
+    let Some(next) = track.clips.iter().find(|c| c.start >= clip.end()) else { return };
+    if next.start - clip.end() > lead { return; }
+    let Some(item) = project.media_item(next.media_id) else { return };
+    if item.kind != MediaKind::Video { return; }
+    frames.prefetch(&editor.media_path(item), next.source_time(next.start), width);
 }
 
 impl Preview {
@@ -225,8 +353,11 @@ impl Preview {
     fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
         let fps = editor.project().settings.frame_rate.per_second();
         let lines = if self.stats.playing() {
-            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame", self.stats.fps(), fps, self.stats.dropped,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 })
+            let m = crate::media::stats();
+            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+                self.stats.fps(), fps, self.stats.dropped,
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
+                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
         } else {
             "Paused\nplay to measure".to_string()
         };
