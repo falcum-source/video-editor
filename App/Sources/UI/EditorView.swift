@@ -25,6 +25,7 @@ struct EditorView: View {
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
+    @State private var selectionModeProject: UUID?
     @State private var browsePhotos = true
     @State private var compactBrowser: Bool?
 
@@ -298,10 +299,33 @@ struct EditorView: View {
             } else {
                 EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
+                    .padding(.leading, 44)
+                    .overlay(alignment: .leading) { multiSelectButton }
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
             }
         }
+        .environment(\.extendingClipSelection, extendingSelection)
+    }
+
+    private var extendingSelection: Bool { selectionModeProject == model.project.id }
+
+    private var multiSelectButton: some View {
+        Button {
+            selectionModeProject = extendingSelection ? nil : model.project.id
+        } label: {
+            Image(systemName: extendingSelection ? "checkmark.circle.fill" : "checkmark.circle")
+                .foregroundStyle(extendingSelection ? Color.accentColor : Color.primary)
+                .frame(width: 44, height: 44)
+                .background(Color.accentColor.opacity(extendingSelection ? 0.16 : 0), in: .rect(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.isOpen || model.project.isEmpty)
+        .accessibilityLabel("Select multiple clips")
+        .accessibilityValue(extendingSelection ? "On" : "Off")
+        .accessibilityHint("Tap clips to toggle them. Hold an empty area, then drag to select a range.")
+        .accessibilityIdentifier("timeline.multiselect")
     }
 
     private var cannotLeaveProject: Bool {

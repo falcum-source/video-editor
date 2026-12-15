@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class TimelineClip: UIControl {
+    var grouped = false
     private var linked = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
@@ -103,7 +104,7 @@ final class TimelineClip: UIControl {
         accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
         linked = clip.linkID != nil
-        accessibilityValue = linked ? "Linked" : nil
+        accessibilityValue = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
         isEnabled = !track.locked
         backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
         if words != nil { backgroundColor = .systemPurple.withAlphaComponent(0.65) }
@@ -166,10 +167,15 @@ final class TimelineClip: UIControl {
                                      attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                                                   .foregroundColor: UIColor.white], context: nil)
         }
-        let textStart: CGFloat = linked ? 23 : 5
+        var textStart: CGFloat = linked ? 23 : 5
         if linked {
             UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+        }
+        if grouped {
+            UIImage(systemName: "square.on.square")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))
+            textStart += 18
         }
         (title as NSString).draw(in: CGRect(x: textStart, y: 1, width: max(0, bounds.width - textStart - 5), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
