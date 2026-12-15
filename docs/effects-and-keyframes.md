@@ -171,13 +171,17 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
     case limiter                                     // see "Track effects, submixes and sends"
+    case mood                                        // a sound mood, see "Sound moods" below
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
 public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {   // like Effect
     public var id: UUID; public var kind: AudioEffectKind; public var enabled: Bool
     public var parameters: [String: Animatable]
-    public init(kind: AudioEffectKind)
+    public var mood: SoundMood?                     // .mood only (always set there), nil for the others
+    public init(kind: AudioEffectKind)              // a .mood starts as .behindWall
+    public init(mood: SoundMood)
+    public var title: String                        // the mood's title for .mood, else kind.title (use it for names)
     public func value(_ key: String, at sourceTime: Time) -> Double
 }
 public var audioEffects: [AudioEffect]              // on Clip, run in order, after the clip's volume and fades
@@ -192,8 +196,9 @@ public mutating func removeAudioEffectKeyframe(parameter key: String, of effectI
 ```
 Parameters (key: range, default, unit):
 - equalizer: low −24...24, 0, "dB" (shelf at 120 Hz); mid −24...24, 0, "dB"; midFrequency 200...5000, 1000, "Hz"; high −24...24, 0, "dB" (shelf at 8 kHz)
-- highPass: frequency 20...2000, 80, "Hz"
-- lowPass: frequency 500...20000, 8000, "Hz"
+- highPass: frequency 20...2000, 80, "Hz"; resonance 0.5...10, 0.7071, "" (the Q: 0.7071 flat, higher rings at the cutoff)
+- lowPass: frequency (title "Cutoff") 50...20000, 8000, "Hz"; resonance 0.5...10, 0.7071, "" (as high pass). Older
+  files open with a flat resonance; the range used to start at 500 Hz
 - compressor: threshold −60...0, −18, "dB"; ratio 1...20, 4, ""; attack 0.1...200, 10, "ms"; release 10...2000, 150, "ms"; makeup 0...24, 0, "dB"
 - noiseGate: threshold −90...0, −50, "dB"
 - reverb: mix 0...1, 0.3, ""; size 0...1, 0.5, ""
@@ -205,9 +210,64 @@ Parameters (key: range, default, unit):
 - deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
 - limiter (title "Limiter"): gain 0...24, 0, "dB" (input gain); ceiling −24...0, −1, "dB"; release 10...1000, 100, "ms".
   No look-ahead, so no delay (sample peaks, not true peaks); mostly for submixes and the master (next sections)
+- mood (title "Sound mood"; show `effect.title`): amount 0...1, 1, ""; tone −1...1, 0, ""; space 0...2, 1, "";
+  character 0...2, 1, "" (see "Sound moods")
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
+
+### Sound moods (Core: SoundMoods.swift, MoodDSP.swift; engine: Audio/AudioMoods.swift)
+One-tap effects that make a sound seem to come from somewhere or someone else. Each is a designed chain of DSP, not
+one filter, turned by ONE `amount` (0 untouched, 1 the full mood). Keyframe `amount` to fade a mood in and out (muffled
+hearing after an explosion coming back): inside, it is glided over ~15 ms and every block follows it (filters glide
+from wide open to their place on a log scale, bells, gain, pitch, drive, modulation, noise and room grow with it, the
+ringing tone with its square so it dies sooner than the muffle); below 0.25 the result also crossfades to the sound
+itself, and at exactly 0 the sound passes untouched, bit for bit (tested). Advanced: `tone` (−1 darker … +1 brighter:
+moves the filters an octave), `space` (0 dry … 2 twice the room: reverb, echo), `character` (0 … 2: what makes the
+mood: wobble, bubbles, ringing, hiss and squelch, distortion, ring modulation, pitch).
+```swift
+public enum SoundMood: String, Codable, CaseIterable, Sendable {   // menu order; `group`: muffled, devices, places, voices
+    case behindWall, nextRoom, underwater, muffled, earRinging
+    case phoneCall, walkieTalkie, megaphone, carRadio, smallSpeaker
+    case farAway, helmet, smallRoom, bigHall, cave, stadium
+    case slowed, chipmunk, deepVoice, robot, alien, monster
+    var title: String; var summary: String; var symbol: String; var group: Group   // Group.title for headers
+    var fade: [EffectPreset.Key]                    // earRinging: holds 0.5 s, wears off by 4.5 s; others none
+    var recipe: SoundMoodRecipe                     // what the chain is made of
+}
+@discardableResult mutating func addSoundMood(_ mood: SoundMood, to clipID: UUID, at time: Time? = nil) throws -> AudioEffect
+    // after the clip's audio effects; a mood with a `fade` gets amount keyframes from `time` (none without a time)
+mutating func setSoundMood(_ mood: SoundMood, of effectID: UUID, in clipID: UUID) throws   // .mood only; keeps settings
+final class SoundMoodProcessor { init(mood:sampleRate:channels:); set(amount:tone:space:character:); process(_:count:frames:); reset() }
+```
+Engine: `EditorModel.addSoundMood(_:to:)` (the selected clip's sound, undo step named after the mood; earRinging
+fades from the playhead), `setSoundMood(_:of:in:)`. Actions: `audio.mood.<rawValue>` ("Sound Mood: Underwater"…),
+optional clip argument. Also works as a track/submix/master effect (`addMixEffect(.mood, …)` starts as Behind a wall).
+
+How each is built (values at amount 1; LP/HP = 12 dB/octave low/high pass, cascaded when two are listed):
+- Behind a wall: LP 650 Hz (Q 0.55) + LP 1.8 kHz, +4 dB at 180 Hz, small dark room (12 %), −6 dB
+- Next room: LP 1.1 kHz + 3 kHz, +2 dB at 250 Hz, room 25 % with 12 ms pre-delay, dry 0.8, −4 dB
+- Underwater: resonant LP 420 Hz (Q 1.4) + 1 kHz, +4 dB at 250 Hz, 0.7 Hz pitch wobble (3 ms), 2.5 Hz tremolo,
+  bubbles (rising blips, ~3 a second, only while there is sound), dark reverb, −3 dB
+- Muffled: LP 450 + 900 Hz, low shelf +3 dB, −6 dB
+- Ears ringing: LP 350 + 800 Hz, −9 dB, a 3.6 kHz tone at −16 dBFS (× amount²); added with keyframes from the playhead
+- Phone call: HP 320 Hz ×2, LP 3.4 kHz ×2, +4 dB at 1.5 kHz, soft-clip drive 1.8
+- Walkie-talkie: HP 500 ×2, LP 2.7 kHz ×2, +6 dB at 1.8 kHz, drive 5, hiss −34 dB while the carrier is open (held
+  0.15 s through gaps), a squelch burst when it closes after ≥ 0.25 s
+- Megaphone: HP 550 ×2, LP 4.2 + 6 kHz, +8 dB at 2 kHz, drive 3.5, 120 ms slap echo
+- Car radio: HP 110, LP 6 + 9 kHz, +5 dB boom at 120 Hz, −3 dB at 2.5 kHz, drive 1.5, tiny cabin
+- Small speaker: resonant HP 650 Hz (Q 1.3), LP 7.5 kHz, +4 dB at 2.5 kHz, drive 1.3
+- Far away: HP 180, LP 2.2 kHz, reverb 50 % (size 0.7, 60 ms pre-delay), dry 0.35, −8 dB
+- Inside a helmet: HP 120, LP 5 kHz, +6 dB at 500 Hz (Q 2), +3 dB at 1.2 kHz, 1.6 ms comb, tiny reflections
+- Small room / Big hall: reverb 30 % size 0.35 / 40 % size 0.85 (25 ms pre-delay)
+- Cave: reverb 45 % size 0.95 (40 ms) + 320 ms echoes; Stadium: reverb 30 % size 0.9 + 220 ms echoes
+- Slowed and dreamy: −3 semitones, LP 7 kHz, reverb 35 % size 0.8
+- Chipmunk: +7 st (character 2: +12), HP 150; Deep voice: −6 st, low shelf +3 dB
+- Robot: 70 Hz ring modulation (depth 0.8), 5 ms metallic comb, drive 1.2
+- Alien: +3 st, 450 Hz ring modulation (0.5), 5 Hz wobble, reverb; Monster: −8 st, low shelf +5 dB, drive 2.5, reverb
+Distortion takes back half its small-signal gain (in dB), so crunchy moods aren't much louder. Pitch moods delay the
+sound by ~25 ms while they shift (like Pitch) and fade in over 50–100 ms after a seek; while a pitch or echo mood is
+at amount 0 it keeps listening, so turning it up doesn't start from silence.
 
 ## Title and caption styles (Core: Looks.swift, TitleAnimation.swift, Captions.swift)
 `TitleContent` gains (all decode from older files; sizes are fractions of the letters' size unless said):
