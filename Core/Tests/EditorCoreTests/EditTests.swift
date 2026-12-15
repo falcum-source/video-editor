@@ -175,6 +175,64 @@ final class EditTests: XCTestCase {
         XCTAssertEqual(now.start, .zero); XCTAssertEqual(now.transform.x, 0.25)
     }
 
+    func testDuplicate() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let a = try p.append(media: video, toTrack: v1)
+        let b = try p.append(media: video, toTrack: v1)
+        try p.trimEnd(a.id, to: s(4), ripple: true)
+        let copy = try p.duplicate(a.id)
+        XCTAssertNotEqual(copy.id, a.id)
+        XCTAssertEqual(copy.range, TimeRange(start: s(4), duration: s(4)))
+        XCTAssertEqual(p.clip(b.id)!.start, s(8))
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testDetachAudio() throws {
+        var (p, video, audio, image, v1, a1) = makeProject()
+        let clip = try p.insert(media: video, inTrack: v1, at: s(2))
+        try p.trimStart(clip.id, to: s(3))
+        let sound = try p.detachAudio(clip.id)
+        XCTAssertEqual(p.locate(sound.id)!.track, 1)
+        XCTAssertEqual(sound.range, p.clip(clip.id)!.range)
+        XCTAssertEqual(sound.sourceStart, s(1))
+        XCTAssertTrue(p.clip(clip.id)!.muted)
+        XCTAssertFalse(sound.muted)
+        // Its sound is already apart: not a second time.
+        XCTAssertThrowsError(try p.detachAudio(clip.id)) { XCTAssertEqual($0 as? EditError, .noSound) }
+        // A picture has no sound; a sound clip isn't on a video track.
+        let still = try p.append(media: image, toTrack: v1)
+        XCTAssertThrowsError(try p.detachAudio(still.id)) { XCTAssertEqual($0 as? EditError, .noSound) }
+        XCTAssertThrowsError(try p.detachAudio(sound.id)) { XCTAssertEqual($0 as? EditError, .wrongTrackKind) }
+        // The audio track is taken there: a second video's sound gets a new track.
+        try p.insert(media: audio, inTrack: a1, at: s(40))
+        let other = try p.insert(media: video, inTrack: v1, at: s(45))
+        let second = try p.detachAudio(other.id)
+        XCTAssertEqual(p.tracks.map(\.name), ["V1", "A1", "A2"])
+        XCTAssertEqual(p.locate(second.id)!.track, 2)
+        // The detached sound can be cut and moved like any clip, and a video with sound can be put on an audio
+        // track directly.
+        try p.split(second.id, at: s(48))
+        try p.insert(media: video, inTrack: a1, at: s(120))
+        XCTAssertThrowsError(try p.insert(media: image, inTrack: a1, at: s(200))) {
+            XCTAssertEqual($0 as? EditError, .wrongTrackKind)
+        }
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testMoveTrack() throws {
+        var (p, _, _, _, v1, a1) = makeProject()
+        let v2 = p.addTrack(.video), v3 = p.addTrack(.video), a2 = p.addTrack(.audio)
+        XCTAssertEqual(p.tracks.map(\.id), [v1, v2, v3, a1, a2])
+        try p.moveTrack(v1, by: 2)
+        XCTAssertEqual(p.tracks.map(\.id), [v2, v3, v1, a1, a2])
+        try p.moveTrack(v1, by: 5)       // already on top: stays
+        try p.moveTrack(v3, by: -9)      // to the bottom
+        XCTAssertEqual(p.tracks.map(\.id), [v3, v2, v1, a1, a2])
+        try p.moveTrack(a2, by: -1)
+        XCTAssertEqual(p.tracks.map(\.id), [v3, v2, v1, a2, a1])
+        XCTAssertEqual(p.problems(), [])
+    }
+
     func testLockedTrack() throws {
         var (p, video, _, _, v1, _) = makeProject()
         let a = try p.append(media: video, toTrack: v1)
@@ -318,11 +376,11 @@ final class RandomEditTests: XCTestCase {
                 let name = "seed \(seed) step \(step)"
                 do {
                     try h.perform(name) { p in
-                        switch Int.random(in: 0..<11, using: &dice) {
+                        switch Int.random(in: 0..<14, using: &dice) {
                         case 0, 1:
                             let item = media.randomElement(using: &dice)!
-                            let kind = Project.trackKind(for: p.mediaItem(item)!.kind)
-                            let track = p.tracks.filter { $0.kind == kind }.randomElement(using: &dice)!
+                            // Any track: a video on an audio track is its sound alone, a picture there is refused.
+                            let track = p.tracks.randomElement(using: &dice)!
                             let mode = [PlaceMode.nearestFree, .ripple, .overwrite].randomElement(using: &dice)!
                             try p.insert(media: item, inTrack: track.id, at: time, mode: mode)
                         case 2: if let clip { _ = try p.split(clip.id, at: time) }
@@ -338,6 +396,9 @@ final class RandomEditTests: XCTestCase {
                         case 7: if let clip { try p.setSpeed(clip.id, Double.random(in: 0.01...30, using: &dice)) }
                         case 8: p.splitAll(at: time)
                         case 9: if p.tracks.count < 8 { p.addTrack(Bool.random(using: &dice) ? .video : .audio) }
+                        case 10: if let clip { try p.duplicate(clip.id) }
+                        case 11: if let clip, p.tracks.count < 10 { try p.detachAudio(clip.id) }
+                        case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                         default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                         }
                     }

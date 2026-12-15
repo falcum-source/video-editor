@@ -1,7 +1,7 @@
 import Foundation
 
 public enum EditError: Error, Equatable {
-    case noSuchClip, noSuchTrack, noSuchMedia, wrongTrackKind, trackLocked, outOfRange, lastTrack
+    case noSuchClip, noSuchTrack, noSuchMedia, wrongTrackKind, trackLocked, outOfRange, lastTrack, noSound
 }
 
 /// How a clip takes its place when something is already there.
@@ -37,7 +37,17 @@ extension Project {
         return item.duration
     }
 
-    static func trackKind(for media: MediaKind) -> TrackKind { media == .audio ? .audio : .video }
+    /// The kind of track a media file goes on when it is first placed.
+    public static func trackKind(for media: MediaKind) -> TrackKind { media == .audio ? .audio : .video }
+
+    /// Whether a media file can be on a track of this kind: video and pictures on video tracks; on audio tracks
+    /// anything with sound (a video's sound can be used on its own, see `detachAudio`).
+    public static func fits(_ item: MediaItem, on kind: TrackKind) -> Bool {
+        switch kind {
+        case .video: return item.kind != .audio
+        case .audio: return item.kind == .audio || (item.kind == .video && item.hasAudio)
+        }
+    }
 
     // MARK: Tracks
 
@@ -58,6 +68,19 @@ extension Project {
         let i = try trackIndex(id)
         guard tracks.filter({ $0.kind == tracks[i].kind }).count > 1 else { throw EditError.lastTrack }
         tracks.remove(at: i)
+    }
+
+    /// Moves a track up (positive) or down among the tracks of its kind. A higher video track is drawn over a
+    /// lower one.
+    public mutating func moveTrack(_ id: UUID, by offset: Int) throws {
+        let from = try trackIndex(id)
+        let same = tracks.indices.filter { tracks[$0].kind == tracks[from].kind }
+        guard let place = same.firstIndex(of: from) else { throw EditError.noSuchTrack }
+        let target = min(max(place + offset, 0), same.count - 1)
+        guard target != place else { return }
+        let track = tracks.remove(at: from)
+        // Same-kind tracks sit together, so the new place among them is the new place in the whole list.
+        tracks.insert(track, at: same[target])
     }
 
     // MARK: Placing
@@ -131,7 +154,7 @@ extension Project {
                                 mode: PlaceMode = .nearestFree) throws -> Clip {
         guard let item = mediaItem(mediaID) else { throw EditError.noSuchMedia }
         let t = try trackIndex(trackID)
-        guard tracks[t].kind == Project.trackKind(for: item.kind) else { throw EditError.wrongTrackKind }
+        guard Project.fits(item, on: tracks[t].kind) else { throw EditError.wrongTrackKind }
         guard !tracks[t].locked else { throw EditError.trackLocked }
         let length = item.kind == .image ? Project.stillDuration : item.duration
         let duration = max(frame, settings.frameRate.floor(length))
@@ -156,6 +179,46 @@ extension Project {
         var clip = tracks[from.track].clips.remove(at: from.clip)
         clip.start = start
         return place(clip, track: t, mode: mode)
+    }
+
+    /// A copy of a clip right after it on its track; what comes later on that track moves along.
+    @discardableResult
+    public mutating func duplicate(_ clipID: UUID) throws -> Clip {
+        let at = try located(clipID)
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        var copy = tracks[at.track].clips[at.clip]
+        copy.id = UUID()
+        copy.start = copy.end
+        return place(copy, track: at.track, mode: .ripple)
+    }
+
+    /// Puts a video clip's sound on an audio track as a clip of its own, so it can be cut or moved apart from the
+    /// picture, and silences the video clip. Uses the first audio track that is free there, else adds one.
+    @discardableResult
+    public mutating func detachAudio(_ clipID: UUID) throws -> Clip {
+        let at = try located(clipID)
+        guard tracks[at.track].kind == .video else { throw EditError.wrongTrackKind }
+        guard !tracks[at.track].locked else { throw EditError.trackLocked }
+        let clip = tracks[at.track].clips[at.clip]
+        guard let item = mediaItem(clip.mediaID), item.kind == .video, item.hasAudio, !clip.muted else {
+            throw EditError.noSound
+        }
+        var target = tracks.firstIndex { track in
+            track.kind == .audio && !track.locked && !track.clips.contains { $0.range.overlaps(clip.range) }
+        }
+        if target == nil {
+            let id = addTrack(.audio)   // added after every other track, so `at` still points at the video clip
+            target = tracks.firstIndex { $0.id == id }
+        }
+        guard let t = target else { throw EditError.noSuchTrack }
+        var sound = clip
+        sound.id = UUID()
+        sound.opacity = 1
+        sound.transform = .identity
+        tracks[at.track].clips[at.clip].muted = true
+        tracks[t].clips.append(sound)
+        tracks[t].clips.sort { $0.start < $1.start }
+        return sound
     }
 
     // MARK: Cutting
@@ -334,7 +397,7 @@ extension Project {
                     out.append("clip off the frame grid on \(track.name)")
                 }
                 guard let item = mediaItem(clip.mediaID) else { out.append("clip without media on \(track.name)"); continue }
-                if Project.trackKind(for: item.kind) != track.kind { out.append("clip on the wrong kind of track \(track.name)") }
+                if !Project.fits(item, on: track.kind) { out.append("clip on the wrong kind of track \(track.name)") }
                 if clip.sourceStart < .zero { out.append("clip starts before its media on \(track.name)") }
                 // A sliver of slack for rounding to whole flicks.
                 if item.kind != .image, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 64) {
