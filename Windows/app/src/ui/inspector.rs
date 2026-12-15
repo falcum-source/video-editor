@@ -165,6 +165,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             let mut muted = clip.muted;
             if ui.checkbox(&mut muted, "Muted").changed() { editor.adjust_selection("Mute", |c| c.muted = muted); }
         });
+        fold(ui, "Audio effects", true, |ui| super::audio_effects::ui(ui, editor, clip, track.locked));
     } else if has_sound && clip.link_id.is_some() {
         fold(ui, "Volume", false, |ui| {
             ui.label(RichText::new("Its sound is the linked clip on an audio track.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
@@ -406,7 +407,7 @@ fn number(v: f64, unit: &str) -> String {
 }
 
 /// A small on/off switch, lit when on.
-fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> egui::Response {
+pub(super) fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> egui::Response {
     let size = egui::vec2(theme::CONTROL * 1.4, theme::CONTROL * 0.62);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(size.x + 4.0, theme::CONTROL), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let track = egui::Rect::from_center_size(rect.center(), size);

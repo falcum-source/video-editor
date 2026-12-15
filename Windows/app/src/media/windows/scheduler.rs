@@ -20,8 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them.
-pub const CACHE_BYTES: usize = 300 << 20;
+/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them: reading ahead while
+/// playing (at most `AHEAD_BYTES`) and the stretch just played or scrubbed over. Pictures on the graphics card
+/// (`FrameServer::send_to_card`) count at their NV12 size.
+pub const CACHE_BYTES: usize = 224 << 20;
 /// At most this many decoding threads (over all files) at once; the least recently used is closed first.
 const MAX_OPEN: usize = 12;
 /// At most this many decoding threads for one file.
@@ -42,8 +44,54 @@ const NEAR_BEHIND: Time = Time(Time::PER_SECOND / 10);
 const BUSY: Duration = Duration::from_millis(150);
 /// After a file fails to decode, wait this long before trying it again.
 pub const RETRY: Duration = Duration::from_secs(5);
-/// When scrubbing lands far after a key frame, the picture this many frames in is shown meanwhile.
-const STAND_IN_AFTER: u32 = 12;
+/// When scrubbing lands more than this many frames after a key frame, the key frame is shown meanwhile.
+const STAND_IN_AFTER: u32 = 2;
+
+/// A preview picture this close to the asked time is shown as it is while scrubbing; one further away gives way
+/// to a nearer timeline thumbnail until the decoder gets there.
+pub const SCRUB_CLOSE: Time = Time(Time::PER_SECOND / 2);
+
+/// While scrubbing (paused): what to show for `t` until its own picture is decoded. The preview's nearest picture
+/// when it is close; otherwise whichever of it and the file's nearest timeline thumbnail is nearer in time (a small
+/// picture of the right moment at once beats a sharp one of the wrong moment).
+pub fn scrub_stand_in(found: Option<Arc<Frame>>, thumbnail: Option<Arc<Frame>>, t: Time) -> Option<Arc<Frame>> {
+    let gap = |f: &Frame| (f.time - t).0.abs();
+    if found.as_deref().is_some_and(|f| gap(f) <= SCRUB_CLOSE.0) { return found; }
+    match (found, thumbnail) {
+        (Some(f), Some(th)) => Some(if gap(&th) < gap(&f) { th } else { f }),
+        (f, th) => f.or(th),
+    }
+}
+
+/// Small pictures made through a file when it first shows (`FrameServer::warm`): this far apart at most…
+const WARM_STEP: Time = Time(Time::PER_SECOND / 2);
+/// …and at most this many per file (a long file gets them further apart).
+const WARM_MOST: i64 = 120;
+/// Their width: small enough to make quickly, big enough to stand in on the preview for a moment.
+pub const WARM_WIDTH: u32 = 320;
+
+/// Where in a file of `length` the warming pictures are: evenly spaced from the start, `WARM_STEP` apart or
+/// further, at most `WARM_MOST`, in the order to make them (start, end, then filling in halves, so a part made
+/// early is spread over the whole file).
+pub fn warm_times(length: Time) -> Vec<Time> {
+    if length <= Time::ZERO { return vec![Time::ZERO]; }
+    let step = Time(WARM_STEP.0.max(length.0 / WARM_MOST));
+    let n = (length.0 / step.0).clamp(0, WARM_MOST - 1) + 1;
+    let at = |i: i64| Time(step.0 * i);
+    // Coarse to fine: every 2^k-th first.
+    let mut order: Vec<i64> = vec![];
+    let mut stride = 1i64;
+    while stride * 2 < n { stride *= 2; }
+    let mut seen = vec![false; n as usize];
+    loop {
+        for i in (0..n).step_by(stride as usize) {
+            if !seen[i as usize] { seen[i as usize] = true; order.push(i); }
+        }
+        if stride == 1 { break; }
+        stride /= 2;
+    }
+    order.into_iter().map(at).collect()
+}
 
 /// What the screen asked of a file.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,8 +143,21 @@ pub trait Open: Send + Sync + 'static {
 // Numbers for the readout
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Where the time of the last scrub went, in ms from when the decoding thread took it up: the jump to the key
+/// frame (`seek_ms`), the first picture out of the decoder, the stand-in shown (0: none was), the asked picture
+/// ready; and how many pictures were decoded for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrubTiming {
+    pub seek_ms: f32,
+    pub first_sample_ms: f32,
+    pub stand_in_ms: f32,
+    pub exact_ms: f32,
+    pub samples: u32,
+}
+
 /// Counters the decoding threads add to; `snapshot` turns them into rates.
 pub struct Stats {
+    scrub: Mutex<Option<ScrubTiming>>,
     decoded: AtomicU64,
     ready: AtomicU64,
     dropped: AtomicU64,
@@ -125,6 +186,7 @@ const RATE_WINDOW: Duration = Duration::from_millis(500);
 impl Stats {
     pub fn new() -> Stats {
         Stats {
+            scrub: Mutex::new(None),
             decoded: AtomicU64::new(0),
             ready: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -162,6 +224,7 @@ impl Stats {
             buffered: self.buffered.load(Ordering::Relaxed),
             gpu_decoders: self.hardware.load(Ordering::Relaxed),
             cpu_decoders: self.software.load(Ordering::Relaxed),
+            last_scrub: *self.scrub.lock(),
         }
     }
 }
@@ -534,6 +597,7 @@ impl<O: Open> FileDecoder<O> {
         // The first picture that's missing: decode on to it unless the decoder is past it or far before it.
         let want = req.t + Time(frame_len.0 * have as i64);
         let p = dec.position().unwrap_or(Time::ZERO);
+        let begun = std::time::Instant::now();
         let mut seek_tries = 0u32;
         let mut just_sought = false;
         if want < p || want > p + reach {
@@ -543,6 +607,9 @@ impl<O: Open> FileDecoder<O> {
         }
         let mut last: Option<<O::Decoder as Decode>::Sample> = None;
         let mut skipped = 0u32;
+        // Where the time of a scrub goes (for the readout and the self-test).
+        let scrub = !req.playing && !req.prefetch;
+        let mut timing = ScrubTiming { seek_ms: begun.elapsed().as_secs_f32() * 1000.0, ..Default::default() };
         loop {
             // Follow the newest request if decoding on reaches it; otherwise start again from it.
             match newest(rx) {
@@ -575,6 +642,8 @@ impl<O: Open> FileDecoder<O> {
                 Err(()) => return self.lost(req),
             };
             stats.decoded.fetch_add(1, Ordering::Relaxed);
+            timing.samples += 1;
+            if timing.samples == 1 { timing.first_sample_ms = begun.elapsed().as_secs_f32() * 1000.0; }
             // Some files seek to the key frame after the asked time: go back further and try again.
             if just_sought && sample.time() > want + frame_len && want > Time::ZERO && seek_tries < 3 {
                 let back = [1.0, 4.0, 15.0][seek_tries as usize];
@@ -587,12 +656,15 @@ impl<O: Open> FileDecoder<O> {
             // Pictures before the asked time are passed over without being copied out (the expensive part)…
             if !sample.covers(req.t) {
                 skipped += 1;
-                // …except that a long way from a key frame, one is shown meanwhile so scrubbing answers at once.
-                if skipped == STAND_IN_AFTER && !req.playing && !req.prefetch {
+                // …except that a long way from a key frame, the first one (the key frame just sought to) is shown
+                // meanwhile, so scrubbing answers at once instead of after decoding up to the asked picture.
+                let far = req.t - sample.time() > Time(frame_len.0 * STAND_IN_AFTER as i64);
+                if skipped == 1 && far && scrub {
                     if let Ok(f) = dec.picture(&sample) {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                         stats.ready.fetch_add(1, Ordering::Relaxed);
                         shared.tell();
+                        timing.stand_in_ms = begun.elapsed().as_secs_f32() * 1000.0;
                     }
                 }
                 last = Some(sample);
@@ -608,6 +680,10 @@ impl<O: Open> FileDecoder<O> {
                     }
                     Err(()) => return self.lost(req),
                 }
+            }
+            if scrub {
+                timing.exact_ms = begun.elapsed().as_secs_f32() * 1000.0;
+                *stats.scrub.lock() = Some(timing);
             }
             if !req.playing || ready(&req) >= ahead_frames { return Step::Done; }
             last = Some(sample);
@@ -739,20 +815,20 @@ mod tests {
     }
 
     #[test]
-    fn scrubbing_seeks_to_the_key_frame_and_copies_out_only_the_asked_picture() {
+    fn scrubbing_seeks_to_the_key_frame_and_copies_out_only_the_key_frame_and_the_asked_picture() {
         let mut r = rig(15, true);
         r.serve(scrub(100));
         assert_eq!(r.n(&r.log.seeks), 1);
-        // From the key frame at 90 to 100.
+        // From the key frame at 90 to 100: the key frame shown at once, the frames between passed over.
         assert_eq!(r.n(&r.log.reads), 11);
-        assert_eq!(r.n(&r.log.pictures), 1);
-        assert!(r.cached(100) && !r.cached(99) && !r.cached(101));
+        assert_eq!(r.n(&r.log.pictures), 2);
+        assert!(r.cached(90) && r.cached(100) && !r.cached(99) && !r.cached(101));
         // Asked again: already there, nothing decoded.
         r.serve(scrub(100));
         assert_eq!(r.n(&r.log.reads), 11);
-        // A little later: decodes on without seeking.
+        // A little later: decodes on without seeking (the first picture on the way stands in).
         r.serve(scrub(105));
-        assert_eq!((r.n(&r.log.seeks), r.n(&r.log.reads), r.n(&r.log.pictures)), (1, 16, 2));
+        assert_eq!((r.n(&r.log.seeks), r.n(&r.log.reads), r.n(&r.log.pictures)), (1, 16, 4));
         // Back before where the decoder is: seeks again.
         r.serve(scrub(95));
         assert_eq!(r.n(&r.log.seeks), 2);
@@ -773,7 +849,8 @@ mod tests {
         }
         drop(tx);
         thread.join().unwrap();
-        assert_eq!(log.pictures.load(Ordering::Relaxed), 1);
+        // The newest's key frame (a stand-in) and the newest; none of the others.
+        assert_eq!(log.pictures.load(Ordering::Relaxed), 2);
         let mut cache = shared.cache.lock();
         assert!(cache.exact(Path::new("clip.mp4"), at(190), 640).is_some());
         assert!(cache.exact(Path::new("clip.mp4"), at(100), 640).is_none());
@@ -831,11 +908,11 @@ mod tests {
         r.serve(scrub(250));
         // The stand-in and the asked picture.
         assert_eq!(r.n(&r.log.pictures), 2);
-        assert!(r.cached(STAND_IN_AFTER as i64 - 1) && r.cached(250));
+        assert!(r.cached(0) && r.cached(250));
         // Not while playing.
         let mut r = rig(300, true);
         r.serve(play(250));
-        assert!(!r.cached(STAND_IN_AFTER as i64 - 1));
+        assert!(!r.cached(0));
     }
 
     #[test]
@@ -929,6 +1006,39 @@ mod tests {
         assert_eq!(pick_lane(&full, &play(2500), now), Pick::Lane(0));
         // Playing on goes to the lane that's there.
         assert_eq!(pick_lane(&full, &play(905), now), Pick::Lane(1));
+    }
+
+    #[test]
+    fn scrubbing_shows_a_nearer_thumbnail_until_the_picture_comes() {
+        let s = Time::seconds;
+        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, time: s(t) });
+        // The preview's picture is close: it stays.
+        assert_eq!(scrub_stand_in(Some(pic(9.8, 1920)), Some(pic(10.0, 160)), s(10.0)).unwrap().width, 1920);
+        // Far from the asked time: a thumbnail of the right moment instead.
+        assert_eq!(scrub_stand_in(Some(pic(2.0, 1920)), Some(pic(9.9, 160)), s(10.0)).unwrap().width, 160);
+        // Unless the thumbnail is further still.
+        assert_eq!(scrub_stand_in(Some(pic(8.0, 1920)), Some(pic(1.0, 160)), s(10.0)).unwrap().width, 1920);
+        assert_eq!(scrub_stand_in(None, Some(pic(1.0, 160)), s(10.0)).unwrap().width, 160);
+        assert!(scrub_stand_in(None, None, s(10.0)).is_none());
+    }
+
+    #[test]
+    fn warming_pictures_spread_over_the_file_coarse_first() {
+        let s = Time::seconds;
+        let t = warm_times(s(4.0));
+        assert_eq!(t.len(), 9);
+        assert_eq!(t[0], s(0.0));
+        // The first few already cover the whole file.
+        assert!(t[..3].contains(&s(4.0)) || t[..3].contains(&s(2.0)));
+        let mut sorted = t.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 9);
+        assert_eq!(*sorted.last().unwrap(), s(4.0));
+        // A long file: at most WARM_MOST, further apart.
+        let long = warm_times(s(3600.0));
+        assert_eq!(long.len() as i64, WARM_MOST);
+        assert_eq!(warm_times(Time::ZERO), vec![Time::ZERO]);
     }
 
     #[test]

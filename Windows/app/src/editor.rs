@@ -108,6 +108,11 @@ impl Editor {
     pub fn undo_name(&self) -> Option<&str> { self.history.undo_name() }
     pub fn redo_name(&self) -> Option<&str> { self.history.redo_name() }
     pub fn can_undo(&self) -> bool { self.history.can_undo() }
+    /// The History panel's list: the steps done (oldest first) and those redo would put back (next first).
+    pub fn undo_names(&self) -> Vec<&str> { self.history.undo_names() }
+    pub fn redo_names(&self) -> Vec<&str> { self.history.redo_names() }
+    /// Whether every change is written to the project file (it is written moments after each change).
+    pub fn is_saved(&self) -> bool { self.unsaved_since.is_none() }
     pub fn can_redo(&self) -> bool { self.history.can_redo() }
     /// The sound meters (dBFS per channel, loudness, each track): silent while stopped.
     pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
@@ -135,7 +140,9 @@ impl Editor {
         self.message.as_ref().filter(|m| m.shown_at.elapsed() < MESSAGE_TIME)
     }
     pub fn show_message(&mut self, text: impl Into<String>) {
-        self.message = Some(Message { text: text.into(), shown_at: Instant::now() });
+        let text = text.into();
+        crate::applog::line(&format!("Said: {text}"));
+        self.message = Some(Message { text, shown_at: Instant::now() });
     }
 
     /// File → Save: writes what isn't saved yet now rather than after the usual short wait (not during a drag,

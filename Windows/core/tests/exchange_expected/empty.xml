@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4">
+    <sequence id="sequence-1">
+        <name>Empty "quoted" &amp; co</name>
+        <duration>0</duration>
+        <rate>
+            <timebase>30</timebase>
+            <ntsc>FALSE</ntsc>
+        </rate>
+        <timecode>
+            <rate>
+                <timebase>30</timebase>
+                <ntsc>FALSE</ntsc>
+            </rate>
+            <string>01:00:00:00</string>
+            <frame>108000</frame>
+            <displayformat>NDF</displayformat>
+        </timecode>
+        <media>
+            <video>
+                <format>
+                    <samplecharacteristics>
+                        <rate>
+                            <timebase>30</timebase>
+                            <ntsc>FALSE</ntsc>
+                        </rate>
+                        <width>1920</width>
+                        <height>1080</height>
+                        <anamorphic>FALSE</anamorphic>
+                        <pixelaspectratio>square</pixelaspectratio>
+                        <fielddominance>none</fielddominance>
+                    </samplecharacteristics>
+                </format>
+                <track>
+                    <enabled>TRUE</enabled>
+                    <locked>FALSE</locked>
+                </track>
+            </video>
+            <audio>
+                <numOutputChannels>2</numOutputChannels>
+                <format>
+                    <samplecharacteristics>
+                        <depth>16</depth>
+                        <samplerate>48000</samplerate>
+                    </samplecharacteristics>
+                </format>
+                <track premiereTrackType="Stereo">
+                    <enabled>TRUE</enabled>
+                    <locked>FALSE</locked>
+                </track>
+            </audio>
+        </media>
+        <marker>
+            <comment></comment>
+            <name>A &lt;b&gt; &amp; "c"</name>
+            <in>60</in>
+            <out>-1</out>
+        </marker>
+    </sequence>
+</xmeml>

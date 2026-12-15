@@ -68,6 +68,8 @@ pub struct ProjectsScreen {
     prefs: RecentPrefs,
     /// The project that was open when the app last stopped without closing properly (crate::autosave).
     recovery: Option<Recovery>,
+    /// The crash report window's text while it is open.
+    crash_log: Option<String>,
     /// The thumbnails read so far, by project folder (None: it has none, so the card shows initials).
     thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// File → Open archive…
@@ -110,7 +112,7 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, thumbs: Default::default(), opener: Default::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default() }
     }
 
     /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
@@ -135,6 +137,7 @@ impl ProjectsScreen {
         let mut go = None;
         let mut close = false;
         let mut failed = None;
+        let mut crash_log = None;
         egui::TopBottomPanel::top("projects-recovery").show_separator_line(true)
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(58, 46, 24)).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ctx, |ui| {
@@ -155,12 +158,38 @@ impl ProjectsScreen {
                             }
                         }
                     }
+                    let why = widgets::plain_button(ui, "What happened?", "The app's log from that run, to see (or send) what went wrong", true);
+                    if why.clicked() {
+                        crash_log = Some(crate::applog::previous(400).unwrap_or_else(|| "No log was kept of that run.".into()));
+                    }
                     if widgets::icon_button(ui, icons::CLOSE, "Dismiss", true).clicked() { close = true; }
                 });
             });
+        if crash_log.is_some() { self.crash_log = crash_log; }
         if let Some(e) = failed { self.error = Some(e); }
         if close || go.is_some() { self.recovery = None; }
         go
+    }
+
+    /// The crash report: the last lines of the log of the run that ended unexpectedly, to read, copy or find.
+    fn crash_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.crash_log.as_ref() else { return };
+        let mut open = true;
+        egui::Window::new("What happened").open(&mut open).default_size([720.0, 460.0]).collapsible(false).show(ctx, |ui| {
+            ui.label(RichText::new("The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.")
+                .color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                if widgets::plain_button(ui, "Copy", "Copy the log", true).clicked() { ui.ctx().copy_text(text.clone()); }
+                if widgets::plain_button(ui, "Open the logs folder", "Show the log files in File Explorer", true).clicked() {
+                    if let Some(dir) = crate::applog::folder() { let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(dir).spawn(); }
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+        });
+        if !open { self.crash_log = None; }
     }
 
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
@@ -198,6 +227,7 @@ impl ProjectsScreen {
         egui::TopBottomPanel::top("projects-menu").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| { ui.horizontal_centered(|ui| { if let Some(a) = menu::start_bar(ui) { actions.push(a); } }); });
         if let Some(g) = self.recovery_bar(ctx) { go = g; }
+        self.crash_window(ctx);
         for a in actions {
             match a {
                 Action::NewProject => go = Go::NewProject,
@@ -210,7 +240,7 @@ impl ProjectsScreen {
                 Action::ImportProject => go = Go::ImportProject,
                 Action::OpenArchive => self.opener.ask(ctx),
                 Action::Shortcuts => go = Go::ShowShortcuts,
-                Action::CheckUpdates => crate::update::updater().check_now(),
+                Action::CheckUpdates => crate::update::open_check_window(),
                 Action::About => self.show_about = true,
                 _ => {}
             }
@@ -229,6 +259,14 @@ impl ProjectsScreen {
                         self.prefs.save(store);
                         self.reload(store);
                     }
+                    // Which build this is, in the corner; click it to check for updates.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let build = crate::update::build_label(crate::update::current_build());
+                        let label = RichText::new(build).size(theme::SMALL_SIZE).color(theme::TEXT_DIM);
+                        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text("Check for updates").clicked() {
+                            crate::update::open_check_window();
+                        }
+                    });
                 });
             });
         egui::CentralPanel::default()

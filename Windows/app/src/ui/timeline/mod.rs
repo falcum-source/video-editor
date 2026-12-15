@@ -612,6 +612,7 @@ impl Timeline {
                 let fade = if out { c.end() - t } else { t - c.start };
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
+                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, rate.timecode(fade)));
             }
             Drag::Key { clip, property, at, easing } => {
                 if let Some(rect) = self.clip_rect(editor.project(), rows, areas, *clip) {

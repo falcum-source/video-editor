@@ -346,13 +346,8 @@ pub(super) fn slider(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &Col
             }).inner
         }).inner
     }).inner;
-    let bar = ui.scope(|ui| {
-        ui.spacing_mut().slider_width = ui.available_width();
-        ui.spacing_mut().interact_size.y = 18.0;
-        let r = ui.add(egui::Slider::new(&mut slid, range.clone()).show_value(false));
-        r.widget_info(|| egui::WidgetInfo::slider(true, slid, name));
-        r
-    }).inner;
+    let bar = super::widgets::slider(ui, true, &mut slid, range.clone());
+    bar.widget_info(|| egui::WidgetInfo::slider(true, slid, name));
     let write = |editor: &mut Editor, v: f64| {
         let mut next = color.clone();
         set(&mut next, v);
