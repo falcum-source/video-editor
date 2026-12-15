@@ -108,7 +108,7 @@ pub fn apply(ctx: &egui::Context) {
         let s = &mut style.spacing;
         s.item_spacing = egui::vec2(6.0, 3.0);
         s.button_padding = egui::vec2(6.0, 2.0);
-        s.menu_margin = egui::Margin::symmetric(3, 3);
+        s.menu_margin = egui::Margin::symmetric(4, 4);
         s.window_margin = egui::Margin::same(10);
         s.interact_size = egui::vec2(36.0, 18.0);
         s.icon_width = 12.0;

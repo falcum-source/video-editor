@@ -53,6 +53,8 @@ pub struct EditorScreen {
     layout: Layout,
     /// The layout as last written to disk.
     saved_layout: Layout,
+    /// No layout was remembered: the first frame sizes the panels for the window.
+    fresh_layout: bool,
     /// Changed by "Reset layout": the panels get new ids, so their remembered sizes are forgotten.
     generation: u32,
     /// The Speed window's value (percent) while it is open.
@@ -66,11 +68,13 @@ pub struct EditorScreen {
 impl EditorScreen {
     pub fn new(editor: Editor) -> EditorScreen {
         let name = editor.project().name.clone();
-        let layout = Layout::load().unwrap_or_default();
+        let loaded = Layout::load();
+        let fresh_layout = loaded.is_none();
+        let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
             inspector: Inspector, color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
-            layout, saved_layout: layout, generation: 0, speed: None, show_shortcuts: false, show_about: false, go: None,
+            layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_shortcuts: false, show_about: false, go: None,
         }
     }
 
@@ -88,6 +92,7 @@ impl EditorScreen {
         // The build's screenshots always show the usual layout, whatever this machine remembers.
         self.layout = Layout::default();
         self.saved_layout = self.layout;
+        self.fresh_layout = true;
         self.color.set_up_demo();
     }
 
@@ -133,6 +138,9 @@ impl EditorScreen {
         let screen = ctx.content_rect();
         let (w, h) = (screen.width(), screen.height() - theme::MENU_HEIGHT - theme::STATUS_HEIGHT);
         let ranges = Layout::ranges(w, h);
+        if std::mem::take(&mut self.fresh_layout) {
+            self.layout = Layout { preview_quality: self.layout.preview_quality, playback_stats: self.layout.playback_stats, ..Layout::for_window(w, h) };
+        }
         self.layout = self.layout.clamped(w, h);
         let gen = self.generation;
         let pad = theme::PANEL_PAD;
