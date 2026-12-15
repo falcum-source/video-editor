@@ -239,6 +239,8 @@ impl eframe::App for StudioApp {
             Go::ShowShortcuts => self.keys.show(),
         }
         self.keys.ui(ctx);
+        crate::update::check_window(ctx);
+        crate::update::update_notice(ctx);
         let editor = match &mut self.screen { Screen::Editor(e) => Some(&mut e.editor), _ => None };
         if let Some(folder) = self.importer.ui(ctx, editor) { self.open_project(folder, None); }
         self.drawn += 1;
