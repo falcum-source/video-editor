@@ -10,7 +10,12 @@ final class NearbyLink {
     private(set) var supportsBatch = false
     private let invalid = TransferPlan.Failure.invalid
 
-    init(_ stream: NearbyStream) { self.stream = stream }
+    let beginFinalization: () async throws -> Void
+
+    init(_ stream: NearbyStream, beginFinalization: @escaping () async throws -> Void = {}) {
+        self.stream = stream
+        self.beginFinalization = beginFinalization
+    }
 
     private func write(_ bytes: [UInt8]) async throws {
         try Task.checkCancellation()
