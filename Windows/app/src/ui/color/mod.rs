@@ -1,8 +1,8 @@
-//! The Color panel: the iPad's colour grading (pull requests #34 and #35) for the selected clip. From the top:
-//! live scopes of the frame on screen, the basic correction (exposure … tint, with presets), the creative look
-//! (built-in looks and imported `.cube` files, with an intensity that can be animated), Auto, the lift / gamma /
-//! gain wheels, the RGB and luma curves and hue vs saturation, the HSL secondary, colour matching, and resetting
-//! the grade.
+//! The Color panel: the iPad's colour grading (pull requests #34 and #35) for the selected clip, laid out as
+//! Premiere's Lumetri: live scopes of the frame on screen (beside the controls when the panel is wide, else on top),
+//! then the sections Basic correction (exposure … tint, with presets), Creative (built-in looks and imported `.cube`
+//! files, with an intensity that can be animated), Curves (RGB, luma, hue vs saturation), Colour wheels & match
+//! (Auto, lift / gamma / gain, matching another clip), HSL secondary and Vignette, and resetting the grade.
 //!
 //! Every change goes through the editor as one undo step; a drag (a slider, a wheel's puck, a curve's point) is one
 //! step for the whole drag. The clip's `color` is written exactly as the Swift core writes it (model.rs).
@@ -12,6 +12,7 @@ mod hsl;
 mod luts;
 pub mod model;
 mod scopes_view;
+mod vignette;
 mod wheels;
 
 use super::{icons, theme, widgets};
@@ -26,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// How long Auto and Match wait for the frames they measure before saying there is none.
 const MEASURE_WAIT: Duration = Duration::from_secs(5);
+/// From this width on, the scopes stand beside the controls instead of on top of them.
+const SIDE_BY_SIDE: f32 = 640.0;
 /// The width frames are measured at (as the iPad, a small picture is enough).
 const MEASURE_WIDTH: u32 = 480;
 
@@ -60,13 +63,34 @@ impl ColorPanel {
         self.scopes.ui(ui, editor, &mut self.grader, shown);
     }
 
-    /// `shown`: the picture on screen in the program monitor (for the scopes).
+    /// `shown`: the picture on screen in the program monitor (for the scopes). Wide enough, the scopes stand beside
+    /// the controls (as Lumetri's do), so they stay in view while the grade is changed.
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, shown: Option<Arc<Frame>>) {
         self.luts.window(ui.ctx(), editor);
         self.keep_measuring(ui.ctx(), editor, frames);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        if !self.scopes_elsewhere && ui.available_width() >= SIDE_BY_SIDE {
+            ui.horizontal_top(|ui| {
+                let width = (ui.available_width() * 0.42).clamp(260.0, 460.0);
+                ui.allocate_ui_with_layout(egui::vec2(width, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("color-scopes-beside").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_space(6.0);
+                        self.scopes.ui(ui, editor, &mut self.grader, shown);
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| self.controls(ui, editor, None));
+            });
+        } else {
+            let scopes = (!self.scopes_elsewhere).then_some(shown);
+            self.controls(ui, editor, scopes);
+        }
+    }
+
+    /// The sections, scrolling; with the scopes on top when they are given (`Some`).
+    fn controls(&mut self, ui: &mut egui::Ui, editor: &mut Editor, scopes: Option<Option<Arc<Frame>>>) {
+        egui::ScrollArea::vertical().id_salt("color-controls").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(6.0);
-            if !self.scopes_elsewhere { fold(ui, "Scopes", true, |ui| self.scopes.ui(ui, editor, &mut self.grader, shown)); }
+            if let Some(shown) = scopes { fold(ui, "Scopes", true, |ui| self.scopes.ui(ui, editor, &mut self.grader, shown)); }
             let Some(clip) = editor.selected_clip().cloned() else {
                 hint(ui, "Select a video, picture or title clip to grade it.");
                 return;
@@ -85,21 +109,28 @@ impl ColorPanel {
         });
     }
 
+    /// The sections in Lumetri's order: Basic correction, Creative, Curves, Colour wheels & match, HSL secondary,
+    /// Vignette.
     fn clip_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: bool) {
         let color = ColorAdjustment::of(clip);
         fold(ui, "Basic correction", true, |ui| basic(ui, editor, clip.id, &color));
-        fold(ui, "Creative look", true, |ui| self.luts.ui(ui, editor, clip, &color));
-        fold(ui, "Colour wheels", true, |ui| {
+        fold(ui, "Creative", true, |ui| self.luts.ui(ui, editor, clip, &color));
+        fold(ui, "Curves", true, |ui| self.curves.ui(ui, editor, clip.id, &color));
+        fold(ui, "Colour wheels & match", true, |ui| {
             if !title {
                 let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto colour", "Set exposure and balance from the frame at the playhead", true, true, Some(theme::ACCENT));
                 if auto.clicked() { self.start_measuring(editor, clip.id, None); }
             }
             if self.measuring.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Measuring colour…"); }); }
             wheels::ui(ui, editor, clip.id, &color);
+            if !title {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Match").font(theme::bold(12.5)).color(theme::TEXT_DIM));
+                self.match_ui(ui, editor, clip, &color);
+            }
         });
-        fold(ui, "Curves", true, |ui| self.curves.ui(ui, editor, clip.id, &color));
         fold(ui, "HSL secondary", false, |ui| hsl::ui(ui, editor, clip.id, &color));
-        if !title { fold(ui, "Match colour", false, |ui| self.match_ui(ui, editor, clip, &color)); }
+        fold(ui, "Vignette", false, |ui| vignette::ui(ui, editor, clip));
         if color.grade.secondary.is_some_and(|s| s.show_mask) {
             ui.label(RichText::new(format!("{}  The HSL mask shows in exports until you hide it.", icons::ALERT)).color(theme::AMBER).size(12.0));
             if ui.button("Hide HSL mask").clicked() {
