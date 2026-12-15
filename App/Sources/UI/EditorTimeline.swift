@@ -110,6 +110,18 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
         var actions = [toggle("Mute", \.muted), toggle("Lock", \.locked)]
         if track.kind == .video { actions.insert(toggle("Hide", \.hidden), at: 1) }
+        let sameKind = rows.filter { $0.kind == track.kind }
+        if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
+            // Video tracks are displayed topmost first. Audio tracks use project order.
+            for direction in [-1, 1] where sameKind.indices.contains(index + direction) {
+                let name = direction == -1 ? "Move track up" : "Move track down"
+                let offset = track.kind == .video ? -direction : direction
+                let id = track.id
+                actions.append(UIAction(title: name) { [weak self] _ in
+                    self?.model?.edit(name) { try $0.moveTrack(id, by: offset) }
+                })
+            }
+        }
         button.menu = UIMenu(children: actions)
         let flags = [track.muted ? "Muted" : "", track.hidden ? "Hidden" : "", track.locked ? "Locked" : ""]
         button.accessibilityValue = flags.filter { !$0.isEmpty }.joined(separator: ", ")
