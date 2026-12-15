@@ -27,7 +27,6 @@ struct EditorView: View {
 
     @State private var browsePhotos = true
     @State private var compactBrowser: Bool?
-    @State private var selectionModeProject: UUID?
 
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
@@ -308,6 +307,7 @@ struct EditorView: View {
         .environment(\.extendingClipSelection, extendingSelection)
     }
 
+    @State private var selectionModeProject: UUID?
     private var extendingSelection: Bool { selectionModeProject == model.project.id }
 
     private var multiSelectButton: some View {
