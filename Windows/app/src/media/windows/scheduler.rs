@@ -326,6 +326,12 @@ impl<O: Open> Previews<O> {
         found
     }
 
+    /// The picture at `t` if it is decoded at this size already; asks for nothing.
+    pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> {
+        let (t, max_width) = Self::normalise(path, t, max_width);
+        self.shared.cache.lock().exact(path, t, max_width)
+    }
+
     /// Gets the picture at `t` decoded before it is needed (the next clip while playing), on a thread of its own
     /// so playback isn't disturbed.
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {

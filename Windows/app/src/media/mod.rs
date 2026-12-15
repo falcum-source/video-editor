@@ -117,6 +117,16 @@ impl FrameServer {
     /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
 
+    /// The picture of `path` at media time `t` if it is decoded at this size already. Asks the decoders for nothing
+    /// (for drawing frames ahead of the playhead from what reading ahead has decoded). Elsewhere than Windows: None.
+    #[allow(dead_code)]
+    pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> {
+        #[cfg(windows)]
+        return self.inner.cached(path, t, max_width);
+        #[cfg(not(windows))]
+        { let _ = (path, t, max_width); None }
+    }
+
     /// Gets the picture of `path` at media time `t` decoded before it is needed: call it while playing for the
     /// next clip (from about a second before the cut), so the cut doesn't stutter. Runs on a thread of its own, so
     /// it never slows the clip playing now, even when both are parts of the same file. Does nothing when playback
