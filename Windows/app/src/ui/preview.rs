@@ -343,7 +343,7 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
-    level_meter(&mut right, editor.levels());
+    super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
     let redo_tip = editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
     if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }

@@ -28,4 +28,3 @@ pub mod tracking;
 #[cfg(windows)]
 mod windows;
 
-pub use job::{AnalysisError, Cancel, Job};

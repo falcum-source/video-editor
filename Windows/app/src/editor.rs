@@ -1214,6 +1214,50 @@ mod tests {
     }
 
     #[test]
+    fn voice_overs_land_where_recorded_on_a_free_track() {
+        let mut p = Project::new("t");
+        let music = item(MediaKind::Audio, 10, false);
+        p.media.push(music.clone());
+        let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        p.insert(music.id, a1, Time::ZERO, PlaceMode::NearestFree, false).unwrap();
+        let folder = std::env::temp_dir().join(format!("destinova-voice-test-{}", Id::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let recording = |secs: f64| {
+            let id = Id::new();
+            let path = folder.join(format!("{id}.wav"));
+            std::fs::write(&path, b"RIFF").unwrap();
+            media::recording::Recording { id, path, file_name: format!("{id}.wav"), duration: Time::seconds(secs) }
+        };
+        let mut e = temp_editor(p);
+        let tracks = |e: &Editor| e.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).count();
+        let before = tracks(&e);
+
+        // A1 has music there: a new audio track, the clip exactly where recording began, a frame-floored length.
+        let first = recording(2.51);
+        assert!(e.place_voice_over(&first, Time::seconds(1.0)));
+        assert_eq!(tracks(&e), before + 1);
+        let clip = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == first.id).unwrap().clone();
+        assert_eq!(clip.start, Time::seconds(1.0));
+        assert_eq!(clip.duration, e.project().settings.frame_rate.floor(Time::seconds(2.51)));
+        assert_eq!(e.project().media_item(first.id).unwrap().name, "Voice-over 1");
+        assert_eq!(e.undo_name(), Some("Record voice-over"));
+
+        // After the music ends A1 is free: the next one goes there, named one more than the highest.
+        let second = recording(1.0);
+        assert!(e.place_voice_over(&second, Time::seconds(12.0)));
+        assert_eq!(tracks(&e), before + 1);
+        let on_a1 = e.project().track(a1).unwrap().clips.iter().any(|c| c.media_id == second.id);
+        assert!(on_a1);
+        assert_eq!(e.project().media_item(second.id).unwrap().name, "Voice-over 2");
+        assert!(e.project().problems().is_empty());
+
+        // One undo step takes away both the clip and its media item.
+        e.undo();
+        assert!(e.project().media_item(second.id).is_none());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn sound_list_follows_links_and_mutes() {
         let mut p = Project::new("t");
         let video = item(MediaKind::Video, 4, true);

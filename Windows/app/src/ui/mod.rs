@@ -19,6 +19,7 @@ mod shortcuts;
 mod theme;
 mod timeline;
 mod titles;
+mod voice_over;
 mod widgets;
 
 use crate::editor::{Editor, Waker};

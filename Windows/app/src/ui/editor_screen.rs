@@ -44,6 +44,7 @@ pub struct EditorScreen {
     preview: Preview,
     bin: MediaBin,
     inspector: Inspector,
+    voice: super::voice_over::VoiceOver,
     color: super::color::ColorPanel,
     name: String,
     /// A file dialog's answer, which runs on a thread of its own so the window keeps drawing.
@@ -73,7 +74,7 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_shortcuts: false, show_about: false, go: None,
         }
     }
@@ -333,7 +334,7 @@ impl EditorScreen {
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add a track"));
             r.on_hover_text("Add a track");
-            widgets::flat_tool(ui, icons::MIC, "", "Record a voice-over: coming soon on Windows", false, false, None);
+            self.voice.ui(ui, &mut self.editor, waveforms);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(2.0);
                 let empty = self.editor.project().is_empty();

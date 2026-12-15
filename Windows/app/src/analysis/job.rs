@@ -54,9 +54,8 @@ impl ProgressCell {
     pub fn get(&self) -> f64 { f64::from_bits(self.0.load(Ordering::Relaxed)) }
     pub fn set(&self, value: f64) {
         let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { return };
-        let _ = self.0.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-            (value > f64::from_bits(old)).then_some(value.to_bits())
-        });
+        // Non-negative floats order the same as their bit patterns, so the larger bits are the larger value.
+        self.0.fetch_max(value.to_bits(), Ordering::Relaxed);
     }
 }
 
