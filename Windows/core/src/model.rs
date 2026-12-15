@@ -2,6 +2,7 @@
 //! and iPad app. Parts this app doesn't edit yet (effects, keyframes, masks, colour, titles' look) are kept as they
 //! are read, so a project made on an iPad loses nothing when it is saved here.
 
+use crate::easing::Easing;
 use crate::time::{FrameRate, Time, TimeRange};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -154,6 +155,21 @@ pub struct Clip {
     pub audio_effects: Vec<Value>,
     #[serde(rename = "linkID", skip_serializing_if = "Option::is_none", default)]
     pub link_id: Option<Id>,
+    /// Speed that changes over the clip (see remap.rs); None: it plays at `speed` throughout.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub speed_ramp: Option<Vec<SpeedKey>>,
+    /// Plays its piece of the media backwards (`source_start` is still the piece's earliest moment).
+    #[serde(default)]
+    pub reversed: bool,
+    /// A still of one frame of its media (at `source_start`) for its whole length, with no sound.
+    #[serde(default)]
+    pub freeze: bool,
+    /// How it is drawn where it plays slower than its media's frames.
+    #[serde(default)]
+    pub slow_motion_quality: SlowMotionQuality,
+    /// Steadies the picture (Stabilize.swift); made and changed on the iPad only, so kept as it is read.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stabilization: Option<Value>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -166,14 +182,21 @@ impl Clip {
             muted: false, opacity: 1.0, transform: ClipTransform::default(), fade_in: Time::ZERO,
             fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
-            extra: Default::default(),
+            speed_ramp: None, reversed: false, freeze: false, slow_motion_quality: SlowMotionQuality::FrameSampling,
+            stabilization: None, extra: Default::default(),
         }
     }
     pub fn end(&self) -> Time { self.start + self.duration }
     pub fn range(&self) -> TimeRange { TimeRange::new(self.start, self.duration) }
-    pub fn source_duration(&self) -> Time { self.duration.scaled(self.speed) }
-    /// Where in the media a timeline time falls.
-    pub fn source_time(&self, t: Time) -> Time { self.source_start + (t - self.start).scaled(self.speed) }
+    /// How much of the media file it plays (with its speed ramp; none for a freeze frame).
+    pub fn source_duration(&self) -> Time {
+        if self.is_remapped() { self.source_offset(self.duration) } else { self.duration.scaled(self.speed) }
+    }
+    pub fn source_range(&self) -> TimeRange { TimeRange::new(self.source_start, self.source_duration()) }
+    /// Where in the media a timeline time falls (ramps, reverse and freeze frames included, see remap.rs).
+    pub fn source_time(&self, t: Time) -> Time {
+        if self.is_remapped() { self.remapped_source_time(t) } else { self.source_start + (t - self.start).scaled(self.speed) }
+    }
     pub fn title_text(&self) -> Option<&str> { self.title.as_ref()?.get("text")?.as_str() }
 
     /// New ids for its effects, masks and sound effects (a copy of a clip must not share them).
@@ -196,6 +219,63 @@ impl Clip {
         self.blend_mode = normal_blend();
         self.masks.clear();
     }
+}
+
+/// One point of a speed ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeedKey {
+    /// Clip time: since the clip's start on the timeline.
+    pub time: Time,
+    /// Times the media's own speed (`Project::SPEED_MIN`…`SPEED_MAX`).
+    pub speed: f64,
+    /// How the speed goes on to the next key.
+    pub easing: Easing,
+}
+
+/// How a clip slowed down below its media's frame rate is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SlowMotionQuality { #[default] FrameSampling, FrameBlending, OpticalFlow }
+
+impl SlowMotionQuality {
+    pub const ALL: [SlowMotionQuality; 3] =
+        [SlowMotionQuality::FrameSampling, SlowMotionQuality::FrameBlending, SlowMotionQuality::OpticalFlow];
+    pub fn title(self) -> &'static str {
+        match self {
+            SlowMotionQuality::FrameSampling => "Frame sampling",
+            SlowMotionQuality::FrameBlending => "Frame blending",
+            SlowMotionQuality::OpticalFlow => "Optical flow",
+        }
+    }
+}
+
+/// Ready-made speed ramps (`Project::apply_speed_ramp_preset`). Speeds are times the clip's own steady speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedRampPreset { RampUp, RampDown, SpeedUpMiddle, SlowMoHit }
+
+impl SpeedRampPreset {
+    pub const ALL: [SpeedRampPreset; 4] =
+        [SpeedRampPreset::RampUp, SpeedRampPreset::RampDown, SpeedRampPreset::SpeedUpMiddle, SpeedRampPreset::SlowMoHit];
+    pub fn title(self) -> &'static str {
+        match self {
+            SpeedRampPreset::RampUp => "Ramp up",
+            SpeedRampPreset::RampDown => "Ramp down",
+            SpeedRampPreset::SpeedUpMiddle => "Speed up middle",
+            SpeedRampPreset::SlowMoHit => "Slow-mo hit",
+        }
+    }
+}
+
+/// In and out marks in one media file, in the file's own time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceMarks {
+    #[serde(rename = "mediaID")]
+    pub media_id: Id,
+    #[serde(rename = "inPoint", skip_serializing_if = "Option::is_none", default)]
+    pub in_point: Option<Time>,
+    #[serde(rename = "outPoint", skip_serializing_if = "Option::is_none", default)]
+    pub out_point: Option<Time>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -288,6 +368,14 @@ pub struct Project {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// The timeline's in and out marks, on frames; None when not set (marks.rs).
+    #[serde(rename = "inPoint", skip_serializing_if = "Option::is_none", default)]
+    pub in_point: Option<Time>,
+    #[serde(rename = "outPoint", skip_serializing_if = "Option::is_none", default)]
+    pub out_point: Option<Time>,
+    /// In and out marks in media files, one entry per marked file (marks.rs).
+    #[serde(rename = "sourceMarks", default)]
+    pub source_marks: Vec<SourceMarks>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -299,7 +387,7 @@ impl Project {
     pub fn new(name: &str) -> Project {
         Project {
             format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
-            media: vec![], markers: vec![], extra: Default::default(),
+            media: vec![], markers: vec![], in_point: None, out_point: None, source_marks: vec![], extra: Default::default(),
             tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
         }
     }
