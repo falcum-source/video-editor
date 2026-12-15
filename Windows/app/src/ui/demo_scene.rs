@@ -3,7 +3,8 @@
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
 //! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
-//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "track-headers" (track colours, a collapsed
+//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "export-queue" (two exports queued; with
+//! --export-dialog), "track-headers" (track colours, a collapsed
 //! track, solo and record buttons), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.

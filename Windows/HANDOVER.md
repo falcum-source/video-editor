@@ -50,7 +50,7 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 12. ~~Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours~~ [win-docking, done].
 13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display.
 14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters.
-15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports [win-docking].
+15. ~~Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports~~ [win-docking, done].
 16. Proxies: make them in the background with progress, a toggle on the Program monitor, relink to originals.
 17. Captions: style presets, word-by-word highlight (karaoke), burn-in, SRT/VTT round trip.
 18. Colour: Lumetri-like sections (Basic, Creative, Curves, Wheels, HSL secondary, Vignette) with the scopes beside.
