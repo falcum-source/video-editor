@@ -184,7 +184,7 @@ final class TitleStyleTests: XCTestCase {
                      TitleWord(text: "four", start: s(2), duration: s(0.5))]
         let t = title(.wordPop, inDuration: 0.2, words: words)
         let early = t.layout(at: s(0.6), clipDuration: s(3))
-        XCTAssertEqual(early.words[0], TitleWordState(highlighted: false))
+        XCTAssertEqual(early.words[0], TitleWordState())
         XCTAssertEqual(early.words[1].isCurrent, true)
         XCTAssertGreaterThan(early.words[1].opacity, 0)
         XCTAssertLessThan(early.words[1].scale, 1.2)
@@ -228,10 +228,11 @@ final class TitleStyleTests: XCTestCase {
         // Without timing: every character over the in-time.
         let t = title("ab cd", .typewriter, inDuration: 1)
         XCTAssertEqual(t.layout(at: .zero, clipDuration: s(3)).words.map(\.opacity), [0, 0])
-        let half = t.layout(at: s(0.5), clipDuration: s(3))
-        XCTAssertEqual(half.words.map(\.visibleCharacters), [2, 0])
+        let half = t.layout(at: s(0.55), clipDuration: s(3))
+        XCTAssertEqual(half.words.map(\.visibleCharacters), [nil, 0])
         let more = t.layout(at: s(0.75), clipDuration: s(3))
-        XCTAssertEqual(more.words.map(\.visibleCharacters), [2, 1])
+        XCTAssertEqual(more.words.map(\.visibleCharacters), [nil, 1])
+        XCTAssertGreaterThan(more.words[1].nextCharacterOpacity, 0)   // the next letter fading in
         XCTAssertTrue(t.layout(at: s(1), clipDuration: s(3)).isAtRest)
         // With timing: each word typed while it is said.
         let timed = title("abcd ef", .typewriter, words: [TitleWord(text: "abcd", start: s(1), duration: s(1)),
