@@ -115,7 +115,9 @@ fn preview(project: &editor_core::Project, folder: &Path) -> Vec<String> {
     };
     match export::system_media() {
         Ok(mut media) => {
-            let ms = time(&mut || { export::draw_frame(project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media); });
+            // Pictures and titles kept between frames, as the preview keeps them.
+            let mut kept = export::Kept::default();
+            let ms = time(&mut || { export::draw_frame(project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media, &mut kept); });
             lines.push(format!("Processor: {ms:.1} ms a frame ({:.0} frames a second)", 1000.0 / ms.max(1e-6)));
         }
         Err(e) => lines.push(format!("Processor: {e}")),
@@ -124,8 +126,9 @@ fn preview(project: &editor_core::Project, folder: &Path) -> Vec<String> {
     match (card, export::system_media()) {
         (Ok(mut g), Ok(mut media)) => {
             let mut rgba = vec![];
+            let mut kept = export::Kept::default();
             let ms = time(&mut || {
-                let tex = export::draw_frame_gpu(&mut g, project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media);
+                let tex = export::draw_frame_gpu(&mut g, project, &timeline, folder, luts.clone(), w, h, frame, t, &mut *media, &mut kept);
                 g.read_rgba(&tex, &mut rgba);
             });
             lines.push(format!("Graphics card: {ms:.1} ms a frame ({:.0} frames a second), read back included", 1000.0 / ms.max(1e-6)));

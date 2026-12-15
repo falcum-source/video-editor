@@ -185,9 +185,11 @@ impl VideoSource for LayerVideo {
     fn card(&self) -> Option<&crate::media::CardFrame> { self.current.as_deref().and_then(|p| p.card.as_ref()) }
 }
 
-/// Titles drawn by Windows' text engine, kept by their look and size.
+/// Titles drawn by Windows' text engine, kept by their look and size; and what the drawer keeps between frames
+/// (pictures and titles converted and on the card).
 #[derive(Default)]
 struct Titles {
+    kept: export::Kept,
     drawn: HashMap<(u64, u32, u32), Picture>,
     order: VecDeque<(u64, u32, u32)>,
     /// Windows' text engine, made on the drawing thread when first needed; Err where there is none.
@@ -245,10 +247,12 @@ pub struct Scene {
 fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame {
     let mut pictures = Pictures::new();
     collect_pictures(&scene.layers, &mut pictures);
+    let mut kept = std::mem::take(&mut titles.kept);
     let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
     let c = scene.canvas;
     let img = export::draw_frame(&scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
-                                 scene.time, &mut media);
+                                 scene.time, &mut media, &mut kept);
+    titles.kept = kept;
     let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
     img.write_rgba(&mut rgba);
     Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
@@ -376,9 +380,12 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
     let card_frame = |g: &mut crate::render::gpu::GpuRenderer, titles: &mut Titles| {
         let mut pictures = Pictures::new();
         collect_pictures(&scene.layers, &mut pictures);
+        let mut kept = std::mem::take(&mut titles.kept);
         let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
-        export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
-                               scene.time, &mut media)
+        let texture = export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height,
+                                             c.frame, scene.time, &mut media, &mut kept);
+        titles.kept = kept;
+        texture
     };
     let read = |g: &mut crate::render::gpu::GpuRenderer, tex: &wgpu::Texture| {
         let mut rgba = vec![];
@@ -767,6 +774,26 @@ mod tests {
                     layers, canvas: Canvas { width: w, height: h, frame: p.settings.frame_rate.frame() }, time: s(0.5), read_back: false };
                 time(&format!("card, {what} ({w}×{h})"), 5, Box::new(|| { render(&scene, &luts, &mut titles, &mut gpu); }));
             }
+        }
+        // A picture file (a still) on a frame of its own: converted (and sent to the card) once, then kept.
+        {
+            let mut q = project();
+            q.settings.width = 1920;
+            q.settings.height = 1080;
+            let still = item(MediaKind::Image, "still.png");
+            q.tracks[0].clips[0].media_id = still.id;
+            q.media.push(still);
+            let f = frame.clone();
+            let mut fetch = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+            let ls = build_layers(&q, &Timeline::new(&q), s(0.5), Path::new("media"), true, &mut fetch);
+            let scene = Scene { project: Arc::new(q.clone()), timeline: Arc::new(Timeline::new(&q)), folder: "media".into(),
+                layers: ls, canvas: Canvas { width: 960, height: 540, frame: q.settings.frame_rate.frame() }, time: s(0.5), read_back: false };
+            let mut kept = Titles::default();
+            let at = Instant::now();
+            draw_cpu(&scene, &luts, &mut kept);
+            eprintln!("still, first frame on the processor: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+            time("still, later frames on the processor (kept)", 5, Box::new(|| { draw_cpu(&scene, &luts, &mut kept); }));
+            time("still, every frame afresh on the processor (as before)", 3, Box::new(|| { draw_cpu(&scene, &luts, &mut Titles::default()); }));
         }
         // While playing now: pictures decoded at the half size the frame is drawn at.
         let half: Vec<u8> = (0..960 * 540).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 960 % 255) as u8, 255] }).collect();
