@@ -63,6 +63,7 @@ pub struct EditorScreen {
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     stills: super::stills_dialog::StillsDialog,
+    exchange: super::exchange_dialog::ExchangeDialog,
     markers_panel: super::markers_panel::MarkersPanel,
     /// The preview's quality and statistics.
     layout: Layout,
@@ -116,7 +117,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), markers_panel: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), markers_panel: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(),
@@ -219,7 +220,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -262,6 +263,7 @@ impl EditorScreen {
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
+        self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
@@ -680,7 +682,7 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
-            Split | SplitAll | Export | ExportFrame | ExportGif | NextEdit | PreviousEdit => !p.is_empty(),
+            Split | SplitAll | Export | ExportFrame | ExportGif | ExportForEditors | NextEdit | PreviousEdit => !p.is_empty(),
             OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
@@ -744,6 +746,8 @@ impl EditorScreen {
             ArchiveProject => self.archive.open(),
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
+            ExportForEditors => self.exchange.open_editors(),
+            ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
             CloseProject => self.go = Some(Go::BackToProjects),
