@@ -320,6 +320,7 @@ impl Timeline {
         if response.double_clicked_by(egui::PointerButton::Primary) {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                if super::nesting::open_on_double_click(editor, id) { return; }
                 editor.selection = Some(id);
                 self.wants_controls = true;
             }
