@@ -1,0 +1,73 @@
+import EditorCore
+import Foundation
+
+// Keep partial input out of ExportSettings so clearing a field never silently exports its previous value.
+struct ExportDraft {
+    var codec: ExportCodec
+    var resolution: ExportResolution?
+    var width: String
+    var height: String
+    var frameRate: ExportFrameRate
+    var quality: ExportQuality?
+    var mbps = "10"
+    var keyframeInterval: Double
+    var audio: ExportAudio
+    var fileType: ExportFileType
+
+    init(_ settings: ExportSettings = ExportSettings(), project: ProjectSettings) {
+        codec = settings.codec
+        let size = settings.resolution.size(projectWidth: project.width, projectHeight: project.height)
+        width = String(size.width)
+        height = String(size.height)
+        if case .custom = settings.resolution { resolution = nil } else { resolution = settings.resolution }
+        frameRate = settings.frameRate
+        switch settings.bitrate {
+        case .auto(let value): quality = value
+        case .custom(let value):
+            quality = nil
+            mbps = String(value)
+        }
+        keyframeInterval = settings.keyframeInterval
+        audio = settings.audio
+        fileType = settings.fileType
+    }
+
+    var needsMOV: Bool { !codec.fitsMP4 || audio == .pcm }
+
+    enum InputError: LocalizedError {
+        case dimensions, bitrate
+
+        var errorDescription: String? {
+            switch self {
+            case .dimensions: return "Enter even pixel dimensions between 16 and 8192."
+            case .bitrate: return "Enter a bitrate between 0.5 and 500 Mbps."
+            }
+        }
+    }
+
+    func settings(range: ExportRange = .whole) throws -> ExportSettings {
+        let size: ExportResolution
+        if let resolution {
+            size = resolution
+        } else {
+            let limits = ExportResolution.minSide...ExportResolution.maxSide
+            guard let w = Int(width), let h = Int(height), limits.contains(w), limits.contains(h),
+                  w.isMultiple(of: 2), h.isMultiple(of: 2) else { throw InputError.dimensions }
+            size = .custom(width: w, height: h)
+        }
+
+        let bitrate: ExportBitrate
+        if let quality {
+            bitrate = .auto(quality)
+        } else if codec.hasBitrate {
+            guard let value = Double(mbps.replacingOccurrences(of: ",", with: ".")),
+                  ExportBitrate.mbpsRange.contains(value) else { throw InputError.bitrate }
+            bitrate = .custom(mbps: value)
+        } else {
+            bitrate = .auto(.best)
+        }
+        return ExportSettings(codec: codec, resolution: size, frameRate: frameRate, bitrate: bitrate,
+                              keyframeInterval: keyframeInterval, audio: audio, range: range,
+                              fileType: needsMOV ? .mov : fileType)
+    }
+}
