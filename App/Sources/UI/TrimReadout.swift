@@ -50,6 +50,15 @@ final class TrimReadout: UIView {
         }
     }
 
+    func showCopy(_ timecode: String?) {
+        isHidden = false
+        title.isHidden = false
+        first.isHidden = true
+        last.isHidden = true
+        title.textColor = timecode == nil ? .systemRed : .systemMint
+        title.text = timecode.map { "Copy   " + $0 } ?? "Copy · Find empty space on an unlocked track"
+    }
+
     private final class Endpoint: UIView {
         private let picture = UIImageView()
         private let timecode = UILabel()
