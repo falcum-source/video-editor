@@ -67,7 +67,7 @@ impl ClipSound {
     /// Adds this clip's sound to `out` (stereo), whose first sample is the timeline's 48 kHz sample `first`.
     pub fn mix_into(&mut self, out: &mut [f32], first: i64) {
         let mut lowest = i64::MAX;
-        for (i, pair) in out.chunks_exact_mut(2).enumerate() {
+        for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let t = Time((first + i as i64) * FLICKS_PER_SAMPLE);
             let gain = self.envelope.gain(t) as f32;
             if gain <= 0.0 { continue; }

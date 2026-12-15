@@ -65,6 +65,10 @@ impl FrameServer {
 
     /// True when something was decoded since the last call: the screen should be drawn again.
     pub fn take_news(&self) -> bool { self.inner.take_news() }
+
+    /// Called from the decoding threads whenever an asked-for picture or thumbnail arrives, so the app can sleep
+    /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
+    pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
 }
 
 /// One clip's sound in the mix.

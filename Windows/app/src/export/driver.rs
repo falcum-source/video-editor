@@ -167,8 +167,11 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
                 let clip = &project.tracks[s.track].clips[s.clip];
                 let Some(item) = project.media_item(clip.media_id) else { continue };
                 let from = clip.source_time(s.envelope.first).max(Time::ZERO);
-                match media.sound(&folder.join(&item.file_name), from) {
+                let path = folder.join(&item.file_name);
+                match media.sound(&path, from) {
                     Ok(source) => playing.push(ClipSound::new(source, clip, s.envelope)),
+                    // A video file that is there but has no sound isn't missing.
+                    Err(_) if path.exists() => {}
                     Err(_) => { missing.insert(item.file_name.clone()); }
                 }
             }

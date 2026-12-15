@@ -43,6 +43,16 @@ struct Request {
 struct Shared {
     cache: Mutex<FrameCache>,
     news: AtomicBool,
+    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Shared {
+    /// Something new was decoded: flag it and wake the app.
+    fn tell(&self) {
+        self.news.store(true, Ordering::Release);
+        let waker = self.waker.lock().clone();
+        if let Some(w) = waker { w(); }
+    }
 }
 
 struct FileWorker {
@@ -59,7 +69,11 @@ pub struct FrameServer {
 
 impl FrameServer {
     pub fn new() -> FrameServer {
-        let shared = Arc::new(Shared { cache: Mutex::new(FrameCache::new(CACHE_BYTES)), news: AtomicBool::new(false) });
+        let shared = Arc::new(Shared {
+            cache: Mutex::new(FrameCache::new(CACHE_BYTES)),
+            news: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        });
         let thumbs = Arc::new(Thumbs {
             queue: Mutex::new(ThumbQueue::default()),
             wake: Condvar::new(),
@@ -74,7 +88,7 @@ impl FrameServer {
     }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
-        let max_width = max_width.clamp(16, 8192);
+        let max_width = maths::width_step(max_width.clamp(16, 8192));
         let t = if maths::is_picture_path(path) { Time::ZERO } else { t.max(Time::ZERO) };
         let (found, exact) = {
             let mut cache = self.shared.cache.lock();
@@ -121,6 +135,8 @@ impl FrameServer {
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.thumbs.get(path, t, width) }
 
     pub fn take_news(&self) -> bool { self.shared.news.swap(false, Ordering::AcqRel) }
+
+    pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { *self.shared.waker.lock() = Some(Arc::from(waker)); }
 }
 
 impl Drop for FrameServer {
@@ -196,7 +212,7 @@ impl FileDecoder {
 
     fn publish(&self, frame: Frame, duration: Time, max_width: u32) {
         self.shared.cache.lock().insert(&self.path, max_width, Arc::new(frame), duration);
-        self.shared.news.store(true, Ordering::Release);
+        self.shared.tell();
     }
 
     fn serve(&mut self, req: Request, rx: &Receiver<Request>) -> Step {
@@ -308,7 +324,7 @@ impl FileDecoder {
                 match dec.picture(&sample) {
                     Ok(f) => {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration);
-                        shared.news.store(true, Ordering::Release);
+                        shared.tell();
                     }
                     Err(_) => return self.lost(req),
                 }
@@ -361,7 +377,7 @@ struct Thumbs {
 
 impl Thumbs {
     fn get(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> {
-        let width = width.clamp(16, 1024);
+        let width = maths::width_step(width.clamp(16, 1024));
         let t = if maths::is_picture_path(path) { Time::ZERO } else { t.max(Time::ZERO) };
         {
             let mut cache = self.cache.lock();
@@ -407,7 +423,7 @@ impl Thumbs {
                 Some(mut f) => {
                     f.time = t;
                     self.cache.lock().insert(path, width, Arc::new(f), Time(1));
-                    self.shared.news.store(true, Ordering::Release);
+                    self.shared.tell();
                 }
                 None => {
                     self.queue.lock().failed.insert(path.clone(), Instant::now());

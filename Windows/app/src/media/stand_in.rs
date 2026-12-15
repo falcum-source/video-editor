@@ -17,6 +17,7 @@ impl FrameServer {
     pub fn frame(&self, _: &Path, _: Time, _: bool, _: u32) -> Option<Arc<Frame>> { None }
     pub fn thumbnail(&self, _: &Path, _: Time, _: u32) -> Option<Arc<Frame>> { None }
     pub fn take_news(&self) -> bool { false }
+    pub fn set_waker(&self, _: Box<dyn Fn() + Send + Sync>) {}
 }
 
 pub struct AudioPlayer { started: Option<(Instant, Time)> }

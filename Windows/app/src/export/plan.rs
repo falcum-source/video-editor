@@ -269,7 +269,7 @@ impl Envelope {
         }
         let first = rise.map(|r| r.start).unwrap_or(clip.start);
         let last = fall.map(|f| f.end()).unwrap_or(clip.end());
-        if last <= first || !(clip.volume > 0.0) { return None; }
+        if last <= first || clip.volume.is_nan() || clip.volume <= 0.0 { return None; }
         Some(Envelope { first, last, rise, fall, volume: clip.volume.clamp(0.0, 4.0) })
     }
 
@@ -302,7 +302,7 @@ pub fn sounds(project: &Project, timeline: &Timeline) -> Vec<Sound> {
         if track.muted { continue; }
         let played = timeline.transitions(ti);
         for (ci, clip) in track.clips.iter().enumerate() {
-            if clip.muted || !(clip.volume > 0.0) { continue; }
+            if clip.muted || clip.volume.is_nan() || clip.volume <= 0.0 { continue; }
             let Some(item) = project.media_item(clip.media_id) else { continue };
             if !matches!(item.kind, MediaKind::Video | MediaKind::Audio) || !project.plays_own_sound(clip) { continue; }
             let into = played.iter().find(|p| p.incoming == ci).map(|p| p.window);

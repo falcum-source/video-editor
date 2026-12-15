@@ -71,6 +71,9 @@ impl StudioApp {
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
             exit_code,
         };
+        // The decoders wake the window when a picture arrives, so it sleeps until then instead of polling.
+        let ctx = cc.egui_ctx.clone();
+        app.frames.set_waker(Box::new(move || ctx.request_repaint()));
         if args.demo {
             match store::create_demo() {
                 Ok((folder, project)) => {

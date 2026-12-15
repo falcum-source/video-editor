@@ -13,7 +13,8 @@ const TRANSPORT_HEIGHT: f32 = 56.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
-const POLL: Duration = Duration::from_millis(30);
+// Only a fallback: the decoders wake the window themselves (set_waker).
+const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct Preview {

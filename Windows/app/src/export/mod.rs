@@ -12,6 +12,9 @@
 //! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs); the timeline rules are in plan.rs,
 //! the same as the iPad app's. Only reading files and encoding are Windows' (windows_media.rs, windows_writer.rs).
 
+// Elsewhere only the platform-neutral parts are built, for their tests: nothing calls them outside the tests.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod driver;
 mod picture;
 mod plan;

@@ -20,7 +20,7 @@ impl Picture {
     }
 
     pub fn fill(&mut self, bgra: [u8; 4]) {
-        for px in self.bgra.chunks_exact_mut(4) { px.copy_from_slice(&bgra); }
+        for px in self.bgra.as_chunks_mut::<4>().0 { *px = bgra; }
     }
 }
 
@@ -69,7 +69,7 @@ fn draw_sampled(canvas: &mut Picture, pic: &Picture, m: &Affine, look: &Look, th
         x0 = x0.max((from * cw - 0.5).ceil());
         x1 = x1.min((to * cw - 0.5).ceil());
     }
-    if !(x1 > x0) || y1 <= y0 { return; }
+    if x1.is_nan() || x1 <= x0 || y1 <= y0 { return; }
     let (x0, x1) = (x0 as usize, x1 as usize);
     let (kx, ky) = m.scales();
     let job = Job { pic, inv, kx, ky, look: *look, x0, x1 };
@@ -117,7 +117,7 @@ impl Job<'_> {
             let ox = self.x0 as f64 + 0.5;
             let mut u = inv.a * ox + inv.b * oy + inv.tx;
             let mut v = inv.c * ox + inv.d * oy + inv.ty;
-            for px in row[self.x0 * 4..self.x1 * 4].chunks_exact_mut(4) {
+            for px in row[self.x0 * 4..self.x1 * 4].as_chunks_mut::<4>().0 {
                 let (cu, cv) = (u, v);
                 u += inv.a;
                 v += inv.c;
@@ -190,7 +190,7 @@ pub fn reorient<'a>(width: usize, height: usize, orientation: u16, opaque: bool,
         let src = &row(y)[..width * 4];
         if orientation <= 1 || orientation > 8 {
             out.bgra[y * ow * 4..(y + 1) * ow * 4].copy_from_slice(src);
-            if opaque { for px in out.bgra[y * ow * 4..(y + 1) * ow * 4].chunks_exact_mut(4) { px[3] = 255; } }
+            if opaque { for px in out.bgra[y * ow * 4..(y + 1) * ow * 4].as_chunks_mut::<4>().0 { px[3] = 255; } }
             continue;
         }
         for x in 0..width {

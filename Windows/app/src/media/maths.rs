@@ -76,6 +76,13 @@ pub fn fit_width(w: u32, h: u32, max_width: u32) -> (u32, u32) {
     (max, ((nh + 1) & !1).max(2))
 }
 
+/// The decoding width for a picture to be shown `w` pixels wide: one of a few steps at or above it, so that
+/// resizing the window doesn't make every file's decoder start again at each new width.
+pub fn width_step(w: u32) -> u32 {
+    const STEPS: [u32; 14] = [64, 96, 128, 160, 192, 256, 320, 480, 640, 960, 1280, 1920, 2560, 3840];
+    STEPS.iter().copied().find(|&s| s >= w).unwrap_or_else(|| w.div_ceil(512) * 512)
+}
+
 /// The size a picture is seen at once turned by `rotation` degrees.
 pub fn upright_size(w: u32, h: u32, rotation: u32) -> (u32, u32) {
     if rotation % 180 == 90 { (h, w) } else { (w, h) }
@@ -771,6 +778,10 @@ mod tests {
         assert_eq!(decode_size(1920, 1080, 90, 540), (960, 540));
         assert_eq!(upright_size(1920, 1080, 270), (1080, 1920));
         assert_eq!(upright_size(1920, 1080, 180), (1920, 1080));
+        assert_eq!(width_step(1), 64);
+        assert_eq!(width_step(1280), 1280);
+        assert_eq!(width_step(1281), 1920);
+        assert_eq!(width_step(4000), 4096);
         assert!(is_picture_path(Path::new("C:/a/B.JPG")));
         assert!(!is_picture_path(Path::new("a.mp4")));
         assert!(!is_picture_path(Path::new("noext")));

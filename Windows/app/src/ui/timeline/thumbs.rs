@@ -37,7 +37,7 @@ impl Thumbs {
         if view_changed || !self.missing { self.waiting_since = None; }
         if !self.missing { return; }
         let since = *self.waiting_since.get_or_insert_with(Instant::now);
-        if since.elapsed() < WAIT_LIMIT { ctx.request_repaint_after(Duration::from_millis(50)); }
+        if since.elapsed() < WAIT_LIMIT { ctx.request_repaint_after(Duration::from_millis(250)); }
     }
 
     pub fn get(&mut self, ctx: &egui::Context, frames: &FrameServer, path: &Path, t: Time) -> Option<egui::TextureId> {

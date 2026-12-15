@@ -447,7 +447,7 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
     let mut level = 0.0f32;
     let mut target = 1.0f32;
     let mut cursor = 0i64;
-    let mut mix = shared.mix.lock().clone();
+    let mut mix = Arc::new(Mix { gen, voices: Vec::new() });
     let mut buf: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
     let mut started = false;
@@ -601,7 +601,7 @@ fn feed_thread(shared: &Shared) {
                 }
                 my_gen = 0;
                 // Wait for a play (or, while playing without a sound card yet, check again soon).
-                let wait = if ctl.playing { Duration::from_millis(5) } else { Duration::from_secs(1) };
+                let wait = if ctl.playing { Duration::from_millis(10) } else { Duration::from_secs(1) };
                 shared.wake.wait_for(&mut ctl, wait);
                 continue;
             }

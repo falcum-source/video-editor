@@ -6,7 +6,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod editor;
-mod export;
 mod media;
 mod store;
 mod ui;
@@ -162,11 +161,4 @@ mod tests {
         assert!(adapter_rank(DeviceType::Cpu, Backend::Dx12) > adapter_rank(DeviceType::Cpu, Backend::Vulkan));
         assert!(adapter_rank(DeviceType::IntegratedGpu, Backend::Dx12) > adapter_rank(DeviceType::Cpu, Backend::Dx12));
     }
-}
-#[allow(dead_code)]
-fn tmp_use_export(p: editor_core::Project) {
-    let s = export::ExportSettings::for_project(&p);
-    let j = export::ExportJob::start(p, "a".into(), "b".into(), export::ExportSettings { quality: export::Quality::Medium, codec: export::Codec::Hevc, ..s });
-    let _ = (j.progress(), j.is_done(), j.missing_files(), export::Quality::Small, export::Quality::High, export::Codec::H264);
-    j.cancel();
 }
