@@ -26,6 +26,9 @@ impl History {
     pub fn undo_name(&self) -> Option<&str> { self.undo_steps.last().map(|s| s.name.as_str()) }
     pub fn redo_name(&self) -> Option<&str> { self.redo_steps.last().map(|s| s.name.as_str()) }
     pub fn is_dragging(&self) -> bool { self.drag_start.is_some() }
+    /// Every step's name, oldest first: those undo takes back, then those redo puts back (for a History panel).
+    pub fn undo_names(&self) -> Vec<&str> { self.undo_steps.iter().map(|s| s.name.as_str()).collect() }
+    pub fn redo_names(&self) -> Vec<&str> { self.redo_steps.iter().rev().map(|s| s.name.as_str()).collect() }
 
     fn record(&mut self, name: &str, before: Project) {
         if before == self.project { return; }
@@ -71,5 +74,25 @@ impl History {
         let current = std::mem::replace(&mut self.project, step.project);
         self.undo_steps.push(Step { name: step.name, project: current });
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_steps_are_listed_in_the_order_they_were_made() {
+        let mut h = History::new(Project::new("t"));
+        for name in ["One", "Two", "Three"] {
+            h.perform(name, |p| { p.name.push('x'); Ok::<_, ()>(()) }).unwrap();
+        }
+        assert_eq!(h.undo_names(), vec!["One", "Two", "Three"]);
+        assert!(h.redo_names().is_empty());
+        h.undo();
+        h.undo();
+        assert_eq!(h.undo_names(), vec!["One"]);
+        // Redo puts back "Two" first.
+        assert_eq!(h.redo_names(), vec!["Two", "Three"]);
     }
 }

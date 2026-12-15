@@ -12,6 +12,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod applog;
 mod archive;
 mod autosave;
 mod benchmark;
@@ -110,6 +111,8 @@ fn main() {
     // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
     // and not when the preferences say not to).
     update::startup(!screenshot_mode && prefs::get().check_updates);
+    // This run's log (the last run's is kept for the crash report); not for the build's screenshots.
+    if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")

@@ -33,7 +33,8 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 14] = [
+const PANEL_ACTIONS: [(Action, Panel); 15] = [
+    (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
     (Action::ToggleProgramPanel, Panel::Program), (Action::ToggleTimelinePanel, Panel::Timeline),
@@ -107,6 +108,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// The newest backup copy's time, read from the disk now and then (not every frame) for the status bar.
+    backup_seen: Option<(std::time::Instant, Option<std::time::SystemTime>)>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -128,7 +131,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(),
+            preferences: Default::default(), palette: Default::default(), backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -213,6 +216,14 @@ impl EditorScreen {
             "appearance" => {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
+            }
+            "history" => {
+                // A few changes, the last one undone, so the History panel has done and undone steps to show.
+                self.editor.add_marker();
+                self.editor.add_title();
+                self.editor.split_at_playhead();
+                self.editor.undo();
+                self.workspaces.focus(Panel::History);
             }
             // The mixer in a real window of its own.
             "panel-window" => {
@@ -615,6 +626,12 @@ impl EditorScreen {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
+        // The backup copies' folder is looked at every half minute.
+        let stale = self.backup_seen.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(30));
+        if stale {
+            let made = crate::autosave::backups(&self.editor.folder).first().map(|b| b.made);
+            self.backup_seen = Some((std::time::Instant::now(), made));
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if self.editor.importing() > 0 {
@@ -640,6 +657,12 @@ impl EditorScreen {
                     crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
+                    // Whether the project file has every change, and the newest backup copy (Preferences → General).
+                    let backup = this.backup_seen.and_then(|(_, made)| made).map(|m| format!(" · backup {}", crate::autosave::ago(m))).unwrap_or_default();
+                    let (saved, tip) = if this.editor.is_saved() { (format!("{} Saved{backup}", icons::CHECK), "Every change is in the project file") }
+                        else { ("Saving…".to_string(), "Changes are written to the project file moments after they are made") };
+                    ui.label(dim(saved)).on_hover_text(tip);
+                    ui.separator();
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
                     ui.separator();
                     ui.label(dim(widgets::rate_text(s.frame_rate)));
@@ -904,7 +927,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -1215,6 +1238,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
             }
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
+            Panel::History => super::history_panel::ui(ui, &mut s.editor),
             Panel::Templates => s.templates.ui(ui, &mut s.editor),
             Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames, waveforms),
