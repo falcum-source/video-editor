@@ -26,14 +26,45 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
     public var temperature: Double = 0
     /// −1 (greener)…1 (more magenta).
     public var tint: Double = 0
+    /// A creative look (a `.cube` table or a built-in look), applied after the basic correction; nil for none.
+    public var lut: LUTReference? = nil
+    /// Lumetri-style grading after the look: curves, colour wheels, HSL secondary (ColorGrade.swift).
+    public var grade: ColorGrade = .identity
 
     public init(exposure: Double = 0, contrast: Double = 1, saturation: Double = 1, temperature: Double = 0,
-                tint: Double = 0) {
+                tint: Double = 0, lut: LUTReference? = nil, grade: ColorGrade = .identity) {
         self.exposure = exposure; self.contrast = contrast; self.saturation = saturation
-        self.temperature = temperature; self.tint = tint
+        self.temperature = temperature; self.tint = tint; self.lut = lut; self.grade = grade
     }
     public static let identity = ColorAdjustment()
     public var isIdentity: Bool { self == .identity }
+    /// Only the basic correction (exposure … tint) is set.
+    public var isBasicOnly: Bool { lut == nil && grade.isIdentity }
+
+    // Files saved before looks and grading have neither; files saved with them leave out what isn't set.
+    private enum CodingKeys: String, CodingKey { case exposure, contrast, saturation, temperature, tint, lut, grade }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 1
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 1
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        lut = try c.decodeIfPresent(LUTReference.self, forKey: .lut)
+        grade = try c.decodeIfPresent(ColorGrade.self, forKey: .grade) ?? .identity
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(exposure, forKey: .exposure)
+        try c.encode(contrast, forKey: .contrast)
+        try c.encode(saturation, forKey: .saturation)
+        try c.encode(temperature, forKey: .temperature)
+        try c.encode(tint, forKey: .tint)
+        try c.encodeIfPresent(lut, forKey: .lut)
+        if grade != .identity { try c.encode(grade, forKey: .grade) }
+    }
 
     func clamped() -> ColorAdjustment {
         func c(_ v: Double, _ low: Double, _ high: Double, _ normal: Double) -> Double {
@@ -41,12 +72,18 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
         }
         return ColorAdjustment(exposure: c(exposure, -3, 3, 0), contrast: c(contrast, 0, 2, 1),
                                saturation: c(saturation, 0, 2, 1), temperature: c(temperature, -1, 1, 0),
-                               tint: c(tint, -1, 1, 0))
+                               tint: c(tint, -1, 1, 0), lut: lut?.clamped(), grade: grade.clamped())
     }
 }
 
 public enum TransitionKind: String, Codable, CaseIterable, Sendable {
     case crossDissolve, dipToBlack, dipToWhite, wipeLeft, wipeRight
+    // Gaming and short-form transitions (their names and looks: GamingTransitions.swift). Directions are the way
+    // the pictures move.
+    case zoomIn, zoomOut, spin, glitch, flash, lightLeak, lumaFade
+    case whipPanLeft, whipPanRight, whipPanUp, whipPanDown
+    case slideLeft, slideRight, slideUp, slideDown
+    case pushLeft, pushRight, pushUp, pushDown
 
     public var title: String {
         switch self {
@@ -55,7 +92,14 @@ public enum TransitionKind: String, Codable, CaseIterable, Sendable {
         case .dipToWhite: return "Dip to white"
         case .wipeLeft: return "Wipe left"
         case .wipeRight: return "Wipe right"
+        default: return gamingTitle ?? rawValue
         }
+    }
+
+    // A name this version doesn't know (saved by a newer one) opens as a cross dissolve.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = TransitionKind(rawValue: raw) ?? .crossDissolve
     }
 }
 
@@ -64,8 +108,33 @@ public enum TransitionKind: String, Codable, CaseIterable, Sendable {
 public struct Transition: Hashable, Codable, Sendable {
     public var kind: TransitionKind
     public var duration: Time
-    public init(kind: TransitionKind = .crossDissolve, duration: Time = Time(seconds: 1)) {
-        self.kind = kind; self.duration = duration
+    /// How the change speeds up and slows down over its length (`kind.defaultEasing` unless set).
+    public var easing: Easing
+    public init(kind: TransitionKind = .crossDissolve, duration: Time = Time(seconds: 1), easing: Easing? = nil) {
+        self.kind = kind; self.duration = duration; self.easing = (easing ?? kind.defaultEasing).normalized
+    }
+
+    // Saved so that versions without the newer kinds (and the Windows app) still open the project: `kind` holds
+    // one they know (`kind.olderKind`) and `style` the real one, which they skip. The easing is only written when
+    // it isn't the kind's own, so transitions made before look the same in the file as they did.
+    private enum CodingKeys: String, CodingKey { case kind, style, duration, easing }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let older = try c.decode(TransitionKind.self, forKey: .kind)
+        // A style this version doesn't know falls back to `kind`.
+        let style = (try? c.decodeIfPresent(String.self, forKey: .style)).flatMap { $0 }.flatMap(TransitionKind.init(rawValue:))
+        kind = style ?? older
+        duration = try c.decode(Time.self, forKey: .duration)
+        easing = ((try? c.decodeIfPresent(Easing.self, forKey: .easing)).flatMap { $0 } ?? kind.defaultEasing).normalized
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind.olderKind, forKey: .kind)
+        if kind.olderKind != kind { try c.encode(kind.rawValue, forKey: .style) }
+        try c.encode(duration, forKey: .duration)
+        if easing != kind.defaultEasing { try c.encode(easing, forKey: .easing) }
     }
 }
 
@@ -251,6 +320,8 @@ public struct Marker: Identifiable, Hashable, Codable, Sendable {
 /// A transition as it is actually played: where it happens, between which two clips of a track.
 public struct PlayedTransition: Hashable, Sendable {
     public var kind: TransitionKind
+    /// How the change speeds up and slows down (`easedProgress`).
+    public var easing: Easing = .linear
     /// The clip going out and the one coming in (the later one, which holds the transition).
     public var outgoing: Clip
     public var incoming: Clip
@@ -263,6 +334,9 @@ public struct PlayedTransition: Hashable, Sendable {
         guard window.duration > .zero else { return 1 }
         return min(max(Double((time - window.start).flicks) / Double(window.duration.flicks), 0), 1)
     }
+
+    /// `progress` through the transition's easing, 0…1.
+    public func easedProgress(at time: Time) -> Double { TransitionKind.ease(progress(at: time), easing) }
 }
 
 extension Project {
@@ -294,7 +368,7 @@ extension Project {
             while d > .zero, rate.floor(Time(flicks: d.flicks / 2)) > free { d -= rate.frame }
             guard d >= rate.frame else { continue }
             let start = clips[i].start - rate.floor(Time(flicks: d.flicks / 2))
-            out.append(PlayedTransition(kind: transition.kind, outgoing: clips[i - 1], incoming: clips[i],
+            out.append(PlayedTransition(kind: transition.kind, easing: transition.easing, outgoing: clips[i - 1], incoming: clips[i],
                                         window: TimeRange(start: start, duration: d), trackIndex: t))
         }
         return out
@@ -311,6 +385,7 @@ extension Project {
         guard before.end == clip.start else { throw LookError.nothingBefore }
         let rate = settings.frameRate
         transition.duration = max(rate.frame, rate.floor(min(transition.duration, before.duration, clip.duration)))
+        transition.easing = transition.easing.normalized
         tracks[at.track].clips[at.clip].transitionIn = transition
     }
 

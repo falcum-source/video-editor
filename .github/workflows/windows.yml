@@ -1,0 +1,183 @@
+# The Windows app (all of Windows/). Two jobs:
+# - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
+#   and must end with the same project; a change to one side without the other turns this red.
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
+#   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
+name: Windows
+on:
+  push:
+    branches: [main]
+    paths: ['Windows/**', 'Core/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['Windows/**', 'Core/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+# A newer push to the same branch or pull request takes the place of a run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+jobs:
+  rules:
+    name: Rust rules agree with Swift
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift
+        run: |
+          set -euo pipefail
+          if ! command -v swift >/dev/null 2>&1; then
+            # Not on this machine: the toolchain from swift.org, as in a cloud session.
+            v=6.1.2
+            . /etc/os-release
+            os="ubuntu${VERSION_ID}"
+            url="https://download.swift.org/swift-$v-release/${os//./}/swift-$v-RELEASE/swift-$v-RELEASE-$os.tar.gz"
+            echo "Swift isn't installed; downloading $url"
+            curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/swift-$v-RELEASE-$os/usr/bin" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/swift-$v-RELEASE-$os/usr/bin:$PATH"
+          fi
+          swift --version
+      - name: Rust
+        run: rustup show active-toolchain && rustc --version && cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: Core/.build
+          key: swift-${{ runner.os }}-${{ hashFiles('Core/Package.swift', 'Core/Package.resolved', 'Core/Sources/**') }}
+          restore-keys: swift-${{ runner.os }}-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Windows/target
+          key: cargo-rules-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-${{ hashFiles('Windows/core/**') }}
+          restore-keys: |
+            cargo-rules-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-
+            cargo-rules-${{ runner.os }}-
+      - name: Build the Swift helper
+        working-directory: Core
+        run: swift build --product EditorService
+      - name: Compare the Rust rules with the Swift ones
+        working-directory: Windows
+        env:
+          REQUIRE_SWIFT: '1'
+          AGREE_RUNS: '400'
+        run: |
+          export SWIFT_EDITOR_SERVICE="$GITHUB_WORKSPACE/Core/.build/debug/EditorService"
+          test -x "$SWIFT_EDITOR_SERVICE"
+          cargo test --locked --release -p editor-core
+
+  build:
+    name: Build and start the app on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup show active-toolchain; rustc --version; cargo --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Windows/target
+          key: cargo-build-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-${{ hashFiles('Windows/**/*.rs', 'Windows/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-build-${{ runner.os }}-${{ hashFiles('Windows/Cargo.lock') }}-
+            cargo-build-${{ runner.os }}-
+      # The comparison with Swift skips itself here (no Swift helper on Windows); the rules job above runs it.
+      - name: Test
+        working-directory: Windows
+        run: cargo test --locked --workspace --release
+      - name: Build the app
+        working-directory: Windows
+        run: cargo build --locked --release -p destinova-studio
+      # Starts the app twice: the projects screen, then the demo project in the editor. Each run saves a picture of
+      # its window and quits. This machine has no graphics card, so the app draws with Windows' software one (WARP).
+      - name: Start the app and take screenshots
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/release/DestinovaStudio.exe').Path
+          $shots = (New-Item -ItemType Directory -Force -Path shots).FullName
+          $failed = $false
+          $runs = @(
+            @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
+            @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
+          )
+          foreach ($run in $runs) {
+            $name = $run.Name
+            $png = Join-Path $shots "$name.png"
+            $out = Join-Path $shots "$name-output.log"
+            $err = Join-Path $shots "$name-errors.log"
+            Write-Host "== ${name}: DestinovaStudio.exe $($run.Args -join ' ')"
+            $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $shots `
+              -RedirectStandardOutput $out -RedirectStandardError $err
+            # Without this the exit code reads as empty once the process has ended.
+            $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) {
+              Write-Host "::error::The app ($name) didn't finish within 120 seconds."
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              $failed = $true
+            } else {
+              $p.WaitForExit()
+              Write-Host "Exit code: $($p.ExitCode)"
+              if ($p.ExitCode -ne 0) {
+                Write-Host "::error::The app ($name) ended with exit code $($p.ExitCode)."
+                $failed = $true
+              }
+            }
+            if (-not (Test-Path $png) -or (Get-Item $png).Length -eq 0) {
+              Write-Host "::error::The app ($name) didn't save $png."
+              $failed = $true
+            }
+            foreach ($log in @($out, $err)) {
+              if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) {
+                Write-Host "-- $log"
+                Get-Content $log
+              }
+            }
+          }
+          Get-ChildItem shots | Format-Table Name, Length
+          if ($failed) { exit 1 }
+      - name: Put the download together
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'dist/Destinova Studio'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item 'Windows/target/release/DestinovaStudio.exe' $dir
+          $lines = @(
+            'Destinova Studio for Windows',
+            '',
+            'Double-click DestinovaStudio.exe to start it. Nothing needs installing.',
+            '',
+            'Windows may say "Windows protected your PC", because the app is not signed yet.',
+            'Click "More info", then "Run anyway".',
+            '',
+            'Your projects are kept in Documents\Destinova Studio\Projects.',
+            "Built from commit $env:GITHUB_SHA."
+          )
+          Set-Content -Path "$dir/How to run.txt" -Value $lines -Encoding utf8
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Destinova-Studio-Windows
+          path: dist
+          if-no-files-found: error
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-screenshots
+          path: Windows/shots
+          if-no-files-found: ignore

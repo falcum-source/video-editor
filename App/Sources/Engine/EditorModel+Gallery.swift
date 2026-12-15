@@ -2,7 +2,8 @@ import EditorCore
 import Foundation
 import Photos
 
-/// How far bringing items in from the photo gallery has got (`model.galleryImport`). Used from the main thread.
+/// How far bringing items in from the photo gallery (`model.galleryImport`), or pasting or dropping them from other
+/// apps (`model.pasteProgress`), has got. Used from the main thread.
 final class GalleryImportProgress: ObservableObject {
     /// Items are being copied in (iCloud downloads included).
     @Published private(set) var isRunning = false
@@ -12,23 +13,23 @@ final class GalleryImportProgress: ObservableObject {
     @Published private(set) var current = 0
     @Published private(set) var total = 0
 
-    fileprivate func begin(_ count: Int) {
+    func begin(_ count: Int) {
         total = count; current = 0; fraction = 0; isRunning = true
     }
 
-    fileprivate func item(_ index: Int) {
+    func item(_ index: Int) {
         current = index + 1
         set(Double(index) / Double(max(total, 1)))
     }
 
     /// One item's own progress, 0…1.
-    fileprivate func within(_ index: Int, _ part: Double) {
+    func within(_ index: Int, _ part: Double) {
         // A report that arrives late, after the next item started or the import ended, is dropped.
         guard isRunning, index + 1 == current else { return }
         set((Double(index) + min(max(part, 0), 1)) / Double(max(total, 1)))
     }
 
-    fileprivate func end() {
+    func end() {
         isRunning = false; fraction = 1
     }
 

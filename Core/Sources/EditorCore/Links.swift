@@ -100,7 +100,7 @@ extension Project {
             throw EditError.notLinkable
         }
         for a in clips {
-            for b in clips where a.mediaID == b.mediaID && (a.sourceStart != b.sourceStart || a.speed != b.speed) {
+            for b in clips where a.mediaID == b.mediaID && !a.playsSameTime(as: b) {
                 throw EditError.notLinkable
             }
         }
@@ -145,7 +145,7 @@ extension Project {
             out.append("linked clips out of step")
         }
         for a in clips {
-            if clips.contains(where: { $0.mediaID == a.mediaID && ($0.sourceStart != a.sourceStart || $0.speed != a.speed) }) {
+            if clips.contains(where: { $0.mediaID == a.mediaID && !$0.playsSameTime(as: a) }) {
                 out.append("linked picture and sound out of sync")
                 break
             }

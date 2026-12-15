@@ -17,6 +17,8 @@ final class MediaLibrary {
     }
 
     let folder: URL
+    /// Reversed copies of files, for reversed clips (ReverseProxy.swift).
+    let reversed = ReversedMedia()
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
 
@@ -29,9 +31,11 @@ final class MediaLibrary {
         return loaded[id]
     }
 
-    /// Opens every video and audio file of the project that isn't open yet.
+    /// Opens every video and audio file of the project that isn't open yet, or whose file changed (an optimised
+    /// copy took its place, or that was undone).
     func open(_ items: [MediaItem]) async {
-        for item in items where (item.kind == .video || item.kind == .audio) && entry(item.id) == nil {
+        for item in items where (item.kind == .video || item.kind == .audio)
+            && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
             let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let video = try? await asset.loadTracks(withMediaType: .video).first
             let audio = try? await asset.loadTracks(withMediaType: .audio).first
@@ -101,7 +105,11 @@ final class MediaLibrary {
             else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
             if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
-            return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
+            var item = MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero,
+                                 width: w, height: h)
+            // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
+            item.animation = AnimatedImage.animation(of: source)
+            return item
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)

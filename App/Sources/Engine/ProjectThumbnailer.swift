@@ -17,7 +17,7 @@ final class ProjectThumbnailer {
 
     /// Makes the open project's picture `delay` seconds from now, unless it is saved again first.
     func schedule(_ model: EditorModel) {
-        let id = model.project.id
+        let id = model.rootProject.id
         pending[id]?.cancel()
         // Keeps hold of the model: a project closed right after an edit still gets its picture.
         let work = DispatchWorkItem { [weak self] in
@@ -31,11 +31,11 @@ final class ProjectThumbnailer {
     /// Makes the picture now when one is waiting or there is none yet (a project being closed).
     @MainActor
     func flush(_ model: EditorModel) async {
-        let id = model.project.id
+        let id = model.rootProject.id
         let waiting = pending.removeValue(forKey: id)
         waiting?.cancel()
         let none = !FileManager.default.fileExists(atPath: model.store.thumbnailURL(id).path)
-        guard waiting != nil || (none && !model.project.isEmpty) else { return }
+        guard waiting != nil || (none && !model.rootProject.isEmpty) else { return }
         await make(model)
     }
 
@@ -47,7 +47,7 @@ final class ProjectThumbnailer {
 
     @MainActor
     func make(_ model: EditorModel) async {
-        let id = model.project.id
+        let id = model.rootProject.id
         // One at a time per project; a newer request takes over from an older one.
         making[id]?.cancel()
         let task = Task { @MainActor in await self.render(model) }
@@ -58,7 +58,7 @@ final class ProjectThumbnailer {
 
     @MainActor
     private func render(_ model: EditorModel) async {
-        let store = model.store, project = model.project, id = project.id
+        let store = model.store, project = model.rootProject, id = project.id
         let url = store.thumbnailURL(id)
         guard store.contains(id) else { return }
         guard !project.isEmpty else {
@@ -109,7 +109,7 @@ final class ProjectThumbnailer {
     /// The picture of the first clip that has one (the timeline's thumbnails), when the timeline can't be drawn.
     @MainActor
     private func firstClipPicture(_ model: EditorModel) async -> CGImage? {
-        let project = model.project
+        let project = model.rootProject
         let clips = project.videoTracks.flatMap(\.clips).sorted { $0.start < $1.start }
         for clip in clips {
             guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .image else { continue }

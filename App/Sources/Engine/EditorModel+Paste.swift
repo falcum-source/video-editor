@@ -1,0 +1,149 @@
+import EditorCore
+import Foundation
+import UIKit
+import UniformTypeIdentifiers
+
+// Pasting and dropping media from other apps: a GIF or picture copied in Safari, Discord, Messages or Photos, a
+// video copied in Files or Photos, or any of them dragged in from Split View or Slide Over, straight into the project
+// without saving it to Photos first. The kinds and the reading are MediaTransfer.swift's.
+// docs/effects-and-keyframes.md, "Paste and drop media".
+//
+// The paste-permission prompt ("Allow Paste"): iOS asks the user the first time an app READS another app's
+// clipboard contents (`itemProviders`, `image`, `string`, `url`, `items`…) on its own. Checking what KINDS are there
+// (`hasImages`, `hasURLs`, `types`, `contains(pasteboardTypes:)`, `detectPatterns`) asks nothing. A paste the user
+// starts with the system's own paste control (`UIPasteControl`, SwiftUI `PasteButton`), the Edit menu's Paste or a
+// ⌘V key command doesn't ask either. So `canPasteMedia` only checks kinds, and the screens read the clipboard only
+// from one of those.
+extension EditorModel {
+    /// The type identifiers paste and drop take: for `UIPasteConfiguration(acceptableTypeIdentifiers:)`, SwiftUI's
+    /// `PasteButton(supportedContentTypes:)` (`acceptedMediaTypes`) and `.onDrop(of:)`.
+    static var pasteableTypeIdentifiers: [String] { MediaTransfer.acceptedTypes.map(\.identifier) }
+    static var acceptedMediaTypes: [UTType] { MediaTransfer.acceptedTypes }
+
+    /// Whether the clipboard seems to hold media (a picture, video, sound, or a link that may lead to one). Cheap
+    /// and shows no prompt: it only looks at the kinds, never the contents. A link to a web page also counts; its
+    /// paste then says it isn't media.
+    var canPasteMedia: Bool { canPasteMedia(from: .general) }
+
+    func canPasteMedia(from pasteboard: UIPasteboard) -> Bool {
+        if pasteboard.hasImages || pasteboard.hasURLs { return true }
+        let types = (pasteboard.types(forItemSet: nil) ?? []).flatMap { $0 }.compactMap(UTType.init)
+        return types.contains { type in MediaTransfer.acceptedTypes.contains { type.conforms(to: $0) } }
+    }
+
+    /// Brings in every picture, video or sound on the clipboard and puts it on the timeline at the playhead, as one
+    /// undo step (linked sound, fit and the first video's frame rate as for any import). Gives the new media items'
+    /// ids, in the clipboard's order. Reads the clipboard: call it only from a paste the user started (⌘V, the
+    /// Edit menu), or iOS asks them to allow it; `UIPasteControl` and `PasteButton` hand their items to
+    /// `pasteMedia(_:)` instead. `pasteProgress` shows how far it got; `message` says what couldn't be pasted.
+    @MainActor
+    @discardableResult
+    func pasteMedia(from pasteboard: UIPasteboard = .general) async -> [UUID] {
+        let providers = pasteboard.itemProviders
+        guard !providers.isEmpty else {
+            message = "Nothing to paste."
+            return []
+        }
+        return await pasteMedia(providers)
+    }
+
+    /// The same for items the system's paste control (`UIPasteControl`'s `paste(itemProviders:)`, SwiftUI's
+    /// `PasteButton`) handed over.
+    @MainActor
+    @discardableResult
+    func pasteMedia(_ providers: [NSItemProvider]) async -> [UUID] {
+        await transfer(providers, at: nil, track: nil, verb: .paste)
+    }
+
+    /// Media dragged in from another app (`.onDrop`, `dropDestination`, `UIDropInteraction`): placed at `time` on
+    /// `track` (where it was dropped on the timeline), or at the playhead on the first free tracks when nil (dropped
+    /// on the media panel or the preview). A track of the wrong kind or a locked one is passed over for the first
+    /// that takes the media. Several items follow each other. Gives the new media items' ids.
+    @MainActor
+    @discardableResult
+    func importDropped(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> [UUID] {
+        await transfer(providers, at: time, track: track, verb: .drop)
+    }
+
+    enum TransferVerb {
+        case paste, drop
+
+        var namePrefix: String { self == .paste ? "Pasted" : "Dropped" }
+        var word: String { self == .paste ? "paste" : "add" }
+    }
+
+    @MainActor
+    private func transfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb) async -> [UUID] {
+        guard !providers.isEmpty else {
+            if verb == .paste { message = "Nothing to paste." }
+            return []
+        }
+        // A task of its own, so it runs to its end even if the screen that started it goes away.
+        return await Task { @MainActor in await self.runTransfer(providers, at: time, track: track, verb: verb) }.value
+    }
+
+    @MainActor
+    private func runTransfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb) async -> [UUID] {
+        imports += 1
+        defer { imports -= 1 }
+        let progress = pasteProgress
+        progress.begin(providers.count)
+        defer { progress.end() }
+        var used = Set(rootProject.media.map(\.name))
+        var added: [MediaItem] = []
+        var failures: [Error] = []
+        for (index, provider) in providers.enumerated() {
+            if isGone { break }
+            progress.item(index)
+            // The names are worked out here, on the main thread, before the reading goes off it.
+            var names: [MediaTransfer.Kind: String] = [:]
+            for kind in MediaTransfer.Kind.allCases {
+                names[kind] = EditorModel.freeName("\(verb.namePrefix) \(kind.title)", used: used)
+            }
+            let chosen = names
+            let file: MediaTransfer.File
+            do {
+                file = try await MediaTransfer.load(provider, name: { chosen[$0] ?? verb.namePrefix }) { part in
+                    Task { @MainActor in progress.within(index, part) }
+                }
+            } catch {
+                let types = provider.registeredTypeIdentifiers.joined(separator: ", ")
+                importLog.error("\(verb.namePrefix, privacy: .public) item failed (\(types, privacy: .public)): \(String(describing: error), privacy: .public)")
+                failures.append(error)
+                continue
+            }
+            used.insert(file.name)
+            // Our own temporary copy: moved in, not copied a second time. A file that can't be read says so itself.
+            if let media = await importOne(at: file.url, name: file.name, moving: true) { added.append(media) }
+            file.remove()
+        }
+        if !failures.isEmpty { message = EditorModel.transferMessage(failures, of: providers.count, verb: verb) }
+        await add(added, at: time, track: track)
+        return added.map(\.id)
+    }
+
+    /// "Pasted GIF 1", or the next number not taken.
+    static func freeName(_ base: String, used: Set<String>) -> String {
+        var n = 1
+        while used.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    private static func transferMessage(_ failures: [Error], of count: Int, verb: TransferVerb) -> String {
+        let all = failures.count == count
+        let unsupported = failures.allSatisfy {
+            guard let failure = $0 as? MediaTransfer.Failure, case .unsupported = failure else { return false }
+            return true
+        }
+        if all, unsupported {
+            return verb == .paste ? "Nothing to paste: what is copied isn't a picture, video or sound."
+                : "Nothing to add: what was dropped isn't a picture, video or sound."
+        }
+        let reason = failures.first.map { error -> String in
+            if EditorModel.isOutOfSpace(error) { return "the storage is full" }
+            return error.localizedDescription
+        } ?? ""
+        let what = count == 1 ? "it" : (all ? "them" : "one of the items")
+        return "Couldn't \(verb.word) \(what): \(reason)."
+    }
+}

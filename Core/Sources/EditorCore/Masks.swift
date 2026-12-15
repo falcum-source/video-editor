@@ -120,6 +120,9 @@ public struct Mask: Identifiable, Hashable, Codable, Sendable {
     public var feather: Animatable
     public var roundness: Animatable
     public var opacity: Animatable
+    /// Cut (an ordinary mask), or blur / pixelate inside it (Tracking.swift); `amount` is their size.
+    public var mode: MaskMode = .cut
+    public var amount: Double = Mask.defaultAmount
 
     /// Every number at its default: a shape half the picture's size in the middle.
     public init(id: UUID = UUID(), shape: MaskShape, inverted: Bool = false) {
@@ -219,6 +222,7 @@ public struct Mask: Identifiable, Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, shape, inverted, centerX, centerY, width, height, rotation, feather, roundness, opacity
+        case mode, amount
     }
 
     // A number added to masks later opens at its default.
@@ -234,6 +238,8 @@ public struct Mask: Identifiable, Hashable, Codable, Sendable {
         width = try d(.width, .width); height = try d(.height, .height)
         rotation = try d(.rotation, .rotation); feather = try d(.feather, .feather)
         roundness = try d(.roundness, .roundness); opacity = try d(.opacity, .opacity)
+        mode = try c.decodeIfPresent(MaskMode.self, forKey: .mode) ?? .cut
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? Mask.defaultAmount
     }
 
     /// Every number finite and inside its range (keyframes too), for `updateMask`.
@@ -247,6 +253,7 @@ public struct Mask: Identifiable, Hashable, Codable, Sendable {
             a.keyframes = old[p].keyframes
             out[p] = a
         }
+        out.amount = amount.isFinite ? min(max(amount, Mask.amountRange.lowerBound), Mask.amountRange.upperBound) : old.amount
         return out
     }
 }
@@ -317,7 +324,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             animatable.keyframes.set(at: try keyframeTime(clip, time), value: parameter.clamp(value), easing: nil,
-                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].masks[at.mask][parameter] = animatable
     }
@@ -332,7 +339,18 @@ extension Project {
         let t = try keyframeTime(clip, time)
         tracks[at.track].clips[at.clip].masks[at.mask][parameter].keyframes
             .set(at: t, value: parameter.clamp(value), easing: easing,
-                 tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                 tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
+    }
+
+    /// Changes how a mask's number goes on from its keyframe at a timeline time, keeping its value. Nothing happens
+    /// when there is no keyframe there.
+    public mutating func setMaskKeyframeEasing(_ easing: Easing, _ parameter: MaskParameter, of maskID: UUID,
+                                               in clipID: UUID, at time: Time) throws {
+        let at = try locatedMask(maskID, in: clipID)
+        let clip = tracks[at.track].clips[at.clip]
+        let t = clip.sourceTime(at: settings.frameRate.snap(time))
+        tracks[at.track].clips[at.clip].masks[at.mask][parameter].keyframes
+            .setEasing(easing, at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
     }
 
     /// Removes a mask number's keyframe at a timeline time, if there is one. The last one going stops the animation
@@ -344,7 +362,7 @@ extension Project {
         var animatable = clip.masks[at.mask][parameter]
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         let last = animatable.keyframes.count == 1 ? animatable.keyframes[0].value : nil
-        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         if animatable.keyframes.isEmpty, let last { animatable.value = last }
         tracks[at.track].clips[at.clip].masks[at.mask][parameter] = animatable
     }

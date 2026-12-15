@@ -1,0 +1,22 @@
+# The Windows app, all in Rust. `core` is the editor's model and edit rules (a copy of the Swift core in Core/,
+# kept the same by the check in core/tests/agrees_with_swift.rs); `app` is the app itself.
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Fast enough to use while developing: the app decodes video, which is slow without optimisation.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
