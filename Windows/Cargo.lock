@@ -831,6 +831,7 @@ dependencies = [
  "editor-core",
  "eframe",
  "egui",
+ "flate2",
  "image",
  "parking_lot",
  "rayon",
