@@ -491,4 +491,122 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try send(["op": "importProject", "path": folder.appendingPathComponent("gone.edl").path])["ok"] as? Bool, false)
         XCTAssertEqual(session.project.name, "Session Cut", "a refused import changes nothing")
     }
+
+    // MARK: Groups, the clipboard, bins, transcript edits, scene cuts and graphics
+
+    func testGroupsMoveTogetherAndPasteAsANewGroup() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4, sound: false), video(seconds: 4, sound: false)], "time": 0])
+        let clips = session.project.videoTracks[0].clips
+        XCTAssertEqual(clips.count, 2)
+        let ids = clips.map(\.id.uuidString)
+        let grouped = try ok(["op": "group", "clipIDs": ids])
+        let group = try XCTUnwrap(grouped["itemID"] as? String)
+        XCTAssertEqual(session.project.videoTracks[0].clips.map { $0.groupID?.uuidString }, [group, group])
+        try ok(["op": "moveGrouped", "clipID": ids[1], "trackID": v1.uuidString, "start": 6 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips.map(\.start), [Time(seconds: 2), Time(seconds: 6)])
+        XCTAssertEqual(try undoName(), "Move")
+
+        try ok(["op": "copy", "clipIDs": [ids[0]]])
+        let pasted = try ok(["op": "paste", "time": 20 * second])
+        let copies = try XCTUnwrap(pasted["clipIDs"] as? [String])
+        XCTAssertEqual(copies.count, 2, "a copied clip brings its group along")
+        let groups = Set(session.project.videoTracks[0].clips.compactMap(\.groupID))
+        XCTAssertEqual(groups.count, 2, "pasted clips are a new group")
+        XCTAssertEqual(try undoName(), "Paste")
+
+        try ok(["op": "ungroup", "clipIDs": [ids[0]]])
+        try ok(["op": "removeClips", "clipIDs": [ids[0], ids[1]], "ripple": true])
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 2)
+        try ok(["op": "ungroup", "clipIDs": [copies[0]]])
+        XCTAssertEqual(try send(["op": "group", "clipIDs": [copies[0]]])["ok"] as? Bool, false, "one clip is no group")
+    }
+
+    func testCutPastesWhereAsked() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4)], "time": 0])
+        let id = firstClip.id.uuidString
+        try ok(["op": "cut", "clipIDs": [id]])
+        XCTAssertTrue(session.project.isEmpty, "a cut takes the linked sound too")
+        try ok(["op": "paste", "time": 3 * second, "mode": "ripple"])
+        XCTAssertEqual(firstClip.start, Time(seconds: 3))
+        XCTAssertEqual(session.project.audioTracks[0].clips.count, 1)
+        XCTAssertEqual(try undoName(), "Paste insert")
+        try ok(["op": "duplicateClips", "clipIDs": [firstClip.id.uuidString], "start": 10 * second])
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 2)
+    }
+
+    func testBinsSubclipsAndSmartBins() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)]])
+        let media = session.project.media[0].id.uuidString
+        let bin = try XCTUnwrap(try ok(["op": "addBin", "name": "Shots"])["itemID"] as? String)
+        try ok(["op": "moveToBin", "itemIDs": [media], "binID": bin])
+        let made = try ok(["op": "makeSubclips", "mediaID": media, "ranges": [["start": 0, "duration": 2 * second],
+                                                                              ["start": 4 * second, "duration": 3 * second]],
+                           "binName": "Scenes"])
+        XCTAssertEqual((made["itemIDs"] as? [String])?.count, 2)
+        XCTAssertEqual(session.project.panel.bins.count, 2)
+        try ok(["op": "setRating", "itemIDs": [media], "rating": 9])
+        XCTAssertEqual(session.project.panel.entry(UUID(uuidString: media)!)?.rating, 5)
+        let sub = try XCTUnwrap((made["itemIDs"] as? [String])?.last)
+        try ok(["op": "insertItem", "itemID": sub, "trackID": v1.uuidString, "time": 0])
+        XCTAssertEqual(firstClip.sourceStart, Time(seconds: 4))
+        XCTAssertEqual(firstClip.duration, Time(seconds: 3))
+        try ok(["op": "addSmartBin", "name": "Good", "filter": ["minRating": 4]])
+        XCTAssertEqual(session.project.panel.smartBins.count, 1)
+        XCTAssertEqual(try send(["op": "removePanelItems", "itemIDs": [media]])["ok"] as? Bool, false, "used media stays")
+        try ok(["op": "removeBin", "binID": bin])
+        XCTAssertEqual(session.project.panel.bins.count, 1)
+    }
+
+    func testWordsAndSilencesComeOutAndScenesSplit() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let cut = try ok(["op": "extractRanges", "ranges": [["start": 2 * second, "duration": second]]])
+        XCTAssertEqual((cut["ranges"] as? [Any])?.count, 1)
+        XCTAssertEqual(session.project.duration, Time(seconds: 9))
+        XCTAssertEqual(session.project.audioTracks[0].clips.count, 2, "the linked sound is cut too")
+        try ok(["op": "liftRanges", "ranges": [["start": 0, "duration": second]]])
+        XCTAssertEqual(firstClip.start, Time(seconds: 1))
+        let pieces = try ok(["op": "splitAtSceneCuts", "clipID": firstClip.id.uuidString, "times": [Int64(1.5 * Double(second))]])
+        XCTAssertEqual((pieces["clipIDs"] as? [String])?.count, 2)
+    }
+
+    func testGraphicsAndTheirShapes() throws {
+        try ok(["op": "new"])
+        let added = try ok(["op": "insertGraphic", "shapeKind": "star", "trackID": v1.uuidString, "time": 0])
+        let clip = try XCTUnwrap(added["clipID"] as? String)
+        let shape = try XCTUnwrap(firstClip.graphic?.shapes.first?.id.uuidString)
+        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "shapeParameter": "opacity", "value": 3])
+        XCTAssertEqual(firstClip.graphic?.shapes[0].value(.opacity), 1, "kept in range")
+        try ok(["op": "setShapeKeyframing", "clipID": clip, "shapeID": shape, "shapeParameter": "x", "on": true, "time": 0])
+        try ok(["op": "setShapeParameter", "clipID": clip, "shapeID": shape, "shapeParameter": "x", "value": 0.5, "time": 2 * second])
+        XCTAssertEqual(firstClip.graphic?.shapes[0].parameters["x"]?.keyframes.count, 2)
+        try ok(["op": "setGraphic", "clipID": clip, "graphic": NSNull()])
+        XCTAssertNil(firstClip.graphic)
+        XCTAssertEqual(try undoName(), "Edit graphic")
+    }
+
+    func testReplaceClipAndAttributes() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4), video(seconds: 8)], "time": 0])
+        let first = firstClip.id.uuidString, second = session.project.videoTracks[0].clips[1].id.uuidString
+        let other = session.project.media[1].id.uuidString
+        let replaced = try ok(["op": "replaceClipMedia", "clipID": first, "mediaID": other])
+        XCTAssertEqual((replaced["clipIDs"] as? [String])?.count, 2, "its linked sound follows")
+        XCTAssertEqual(firstClip.mediaID.uuidString, other)
+        XCTAssertEqual(try undoName(), "Replace with clip")
+
+        try ok(["op": "setClip", "clip": try JSONSerialization.jsonObject(with: JSONEncoder().encode({ () -> Clip in
+            var c = firstClip; c.opacity = 0.5; c.fadeIn = Time(seconds: 1); return c }()))])
+        try ok(["op": "copy", "clipIDs": [first]])
+        try ok(["op": "pasteAttributes", "clipIDs": [second], "attributes": ClipAttributes([.opacity, .fades]).rawValue])
+        let pasted = try XCTUnwrap(session.project.clip(UUID(uuidString: second)!))
+        XCTAssertEqual(pasted.opacity, 0.5)
+        XCTAssertEqual(pasted.fadeIn, Time(seconds: 1))
+        try ok(["op": "removeAttributes", "clipIDs": [second], "attributes": ClipAttributes.all.rawValue])
+        XCTAssertEqual(session.project.clip(UUID(uuidString: second)!)?.opacity, 1)
+        XCTAssertEqual(try undoName(), "Remove attributes")
+    }
 }

@@ -199,7 +199,10 @@ impl<'a> Drawer<'a> {
             Visual::Video(v) => {
                 v.advance(clip.source_time(t));
                 let p = v.picture()?;
-                Some(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))
+                Some(match &p.deep {
+                    Some(deep) => Image::from_rgba16(p.width as usize, p.height as usize, deep),
+                    None => Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra),
+                })
             }
             Visual::Still(img) => Some((**img).clone()),
             Visual::Nothing => None,

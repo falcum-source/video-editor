@@ -5,6 +5,7 @@ struct BeatControls: View {
     @ObservedObject var model: EditorModel
     let sound: Clip
     @ObservedObject var progress: AudioAnalysisProgress
+    @State private var tools = false
     @State private var clearing = false
 
     var body: some View {
@@ -58,6 +59,22 @@ struct BeatControls: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("beats.detect")
+            }
+            Button {
+                model.player.pause()
+                tools = true
+            } label: {
+                Label("Beat cuts", systemImage: "scissors")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .accessibilityIdentifier("beats.tools")
+            .disabled(progress.isRunning || model.isDragging)
+            .popover(isPresented: $tools) {
+                BeatCutPanel(model: model, source: sound, progress: progress)
+                    .frame(idealWidth: 350, idealHeight: 408)
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationDetents([.height(408), .large])
+                    .preferredColorScheme(.dark)
             }
         }
         .font(.footnote)

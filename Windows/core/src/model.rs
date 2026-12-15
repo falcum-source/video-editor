@@ -70,6 +70,16 @@ pub struct MediaItem {
 }
 
 impl MediaItem {
+    /// A media item with nothing read from a file yet (no size, frame rate or sound).
+    pub fn new(name: &str, kind: MediaKind, file_name: &str, duration: Time) -> MediaItem {
+        MediaItem { id: Id::new(), name: name.into(), kind, file_name: file_name.into(), duration, width: 0, height: 0,
+                    frame_rate: None, has_audio: false, extra: Default::default() }
+    }
+    /// For a moving picture (an animated GIF, APNG or WebP): its frames' timing (still.rs); None for everything
+    /// else. Kept in `extra` as the iPad writes it (as are `beats` and HDR's `color`, which only the iPad reads).
+    pub fn animation(&self) -> Option<crate::still::StillAnimation> {
+        serde_json::from_value(self.extra.get("animation")?.clone()).ok()
+    }
     /// No file behind it: a title, an adjustment layer or a nested sequence.
     pub fn has_file(&self) -> bool { !matches!(self.kind, MediaKind::Title | MediaKind::Adjustment | MediaKind::Sequence) }
     /// Can be stretched to any length (a new clip of it gets `Project::STILL_DURATION`).
@@ -170,6 +180,12 @@ pub struct Clip {
     /// Steadies the picture (Stabilize.swift); made and changed on the iPad only, so kept as it is read.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub stabilization: Option<Value>,
+    /// For a graphic (a title clip drawn as shapes, graphics.rs): its shapes, under the title's words.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub graphic: Option<crate::graphics::GraphicContent>,
+    /// Clips with the same group id are one group (groups.rs); None: not grouped.
+    #[serde(rename = "groupID", skip_serializing_if = "Option::is_none", default)]
+    pub group_id: Option<Id>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -183,7 +199,8 @@ impl Clip {
             fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
             speed_ramp: None, reversed: false, freeze: false, slow_motion_quality: SlowMotionQuality::FrameSampling,
-            multicam_angle: None, stabilization: None, extra: Default::default(),
+            multicam_angle: None, stabilization: None, graphic: None, group_id: None,
+            extra: Default::default(),
         }
     }
     pub fn end(&self) -> Time { self.start + self.duration }
@@ -377,6 +394,21 @@ pub struct ProjectSettings {
     /// False while the size is only the default nobody picked: the first video then gives it its own.
     pub size_chosen: bool,
     pub default_fit: FitMode,
+    /// What the picture is drawn and exported in (HDR.swift); written only when not SDR.
+    #[serde(skip_serializing_if = "DynamicRange::is_sdr")]
+    pub dynamic_range: DynamicRange,
+    /// False until the user picks the dynamic range; written only when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_range_chosen: bool,
+}
+
+/// What a project's picture is drawn and exported in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DynamicRange { #[default] Sdr, Hlg, Pq }
+
+impl DynamicRange {
+    pub fn is_sdr(&self) -> bool { *self == DynamicRange::Sdr }
 }
 
 impl ProjectSettings {
@@ -385,18 +417,21 @@ impl ProjectSettings {
 }
 impl Default for ProjectSettings {
     fn default() -> Self {
-        ProjectSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS30, size_chosen: false, default_fit: FitMode::Fit }
+        ProjectSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS30, size_chosen: false, default_fit: FitMode::Fit,
+                          dynamic_range: DynamicRange::Sdr, dynamic_range_chosen: false }
     }
 }
 impl<'de> Deserialize<'de> for ProjectSettings {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
-        struct Raw { width: i64, height: i64, frame_rate: FrameRate, size_chosen: Option<bool>, default_fit: Option<FitMode> }
+        struct Raw { width: i64, height: i64, frame_rate: FrameRate, size_chosen: Option<bool>, default_fit: Option<FitMode>,
+                     dynamic_range: Option<DynamicRange>, dynamic_range_chosen: Option<bool> }
         let r = Raw::deserialize(d)?;
         // Older project files count as chosen.
         Ok(ProjectSettings { width: r.width, height: r.height, frame_rate: r.frame_rate,
-            size_chosen: r.size_chosen.unwrap_or(true), default_fit: r.default_fit.unwrap_or_default() })
+            size_chosen: r.size_chosen.unwrap_or(true), default_fit: r.default_fit.unwrap_or_default(),
+            dynamic_range: r.dynamic_range.unwrap_or_default(), dynamic_range_chosen: r.dynamic_range_chosen.unwrap_or(false) })
     }
 }
 
@@ -425,6 +460,10 @@ pub struct Project {
     /// The mix's master fader, after every track (mixer.rs).
     #[serde(rename = "masterVolume", default = "one")]
     pub master_volume: f64,
+    /// The Project panel's bins, labels, ratings, notes, subclips and smart bins (bins.rs); None, and not saved,
+    /// while there is none. Read and change it through `panel()` and `set_panel`.
+    #[serde(rename = "panel", skip_serializing_if = "Option::is_none", default)]
+    pub panel_store: Option<crate::bins::ProjectPanel>,
     /// Set (and never saved) on a project made by `focused`: `tracks` are then this nested sequence's tracks.
     #[serde(skip)]
     pub focused_sequence: Option<Id>,
@@ -440,7 +479,7 @@ impl Project {
         Project {
             format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
             media: vec![], markers: vec![], in_point: None, out_point: None, source_marks: vec![], nested: vec![],
-            master_volume: 1.0, focused_sequence: None, extra: Default::default(),
+            master_volume: 1.0, focused_sequence: None, panel_store: None, extra: Default::default(),
             tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
         }
     }

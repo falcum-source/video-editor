@@ -64,16 +64,21 @@ pub struct Editor {
     /// Inside a nested sequence, the timeline being edited: a view of the project whose `tracks` are that
     /// sequence's (`Project::focused`), made again after every change.
     view: Option<Project>,
+    /// When the next backup copy is due (crate::autosave, Preferences → General).
+    backups: crate::autosave::BackupClock,
 }
 
 impl Editor {
     pub fn new(folder: PathBuf, project: Project, audio: AudioPlayer, waker: Waker) -> Editor {
         let (imports_tx, imports_rx) = crossbeam_channel::unbounded();
         let saver = Saver::start(folder.clone(), waker.clone());
+        // Found at the next start if the app doesn't get to `close`: then the start page offers this project back.
+        crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
+            backups: Default::default(),
         }
     }
 
@@ -83,6 +88,7 @@ impl Editor {
         self.history.cancel_drag();
         if self.unsaved_since.is_some() { self.saver.save(&self.history.project().encode()); }
         self.saver.finish();
+        crate::autosave::mark_closed();
         self.audio
     }
 
@@ -215,9 +221,22 @@ impl Editor {
         }
     }
 
+    /// Deletes the selected clip with the clips linked and grouped with it.
     pub fn delete_selection(&mut self, ripple: bool) {
         let Some(id) = self.selection else { return };
-        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove(id, ripple));
+        self.edit(if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove_clips(&[id], ripple));
+    }
+
+    /// Makes the selected clips one group: they move, trim at the outer edges, copy and delete together.
+    pub fn group_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Group", |p| p.group(&ids));
+    }
+
+    /// Takes apart the groups the selected clips are in.
+    pub fn ungroup_selection(&mut self) {
+        let ids = self.selected_ids();
+        self.edit("Ungroup", |p| p.ungroup(&ids));
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -291,7 +310,8 @@ impl Editor {
     pub fn add_title(&mut self) {
         let at = self.playhead;
         let mut made = None;
-        if self.edit("Add title", |p| looks::add_title(p, at).map(|id| made = Some(id))) {
+        let placed = |p: &mut Project| looks::add_title(p, at).inspect(|&id| { fit_stills(p, &[id]); made = Some(id); });
+        if self.edit("Add title", placed) {
             self.selection = made;
         } else {
             self.show_message("Couldn't add a title here.");
@@ -332,7 +352,10 @@ impl Editor {
         let mut placed = None;
         let ok = self.edit("Add clip", |p| {
             p.match_first_video(&item);
-            p.insert(media, track, start, PlaceMode::NearestFree, true).map(|c| placed = Some(c.id))
+            let id = p.insert(media, track, start, PlaceMode::NearestFree, true)?.id;
+            fit_stills(p, &[id]);
+            placed = Some(id);
+            Ok(())
         });
         if ok { self.selection = placed; }
     }
@@ -368,7 +391,10 @@ impl Editor {
         let mut left_out = vec![];
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
+            let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             left_out = p.place_all(&items, playhead);
+            let new: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).filter(|id| !before.contains(id)).collect();
+            fit_stills(p, &new);
             Ok(())
         });
         if let Some(kind) = left_out.first().and_then(|id| self.project().media_item(*id)).map(|i| i.kind) {
@@ -458,6 +484,12 @@ impl Editor {
                 }
             }
         }
+        // A backup copy now and then (never in the middle of a drag, whose changes aren't one step yet).
+        if !self.history.is_dragging() && self.backups.take_due() {
+            let keep = crate::prefs::get().autosave_keep;
+            if let Err(e) = crate::autosave::write_backup(&self.folder, self.history.project(), keep) { self.show_message(e); }
+        }
+        if let Some(w) = self.backups.wait() { wake = Some(wake.map_or(w, |x| x.min(w))); }
         if let Some(m) = &self.message {
             let left = MESSAGE_TIME.saturating_sub(m.shown_at.elapsed());
             if left > Duration::ZERO { wake = Some(wake.map_or(left, |w| w.min(left))); }
@@ -532,6 +564,7 @@ impl Editor {
         if !self.sequence_path.is_empty() { self.refresh_view(); }
         if let Some(id) = self.selection { if self.project().clip(id).is_none() { self.selection = None; } }
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
+        self.backups.changed(crate::prefs::get().autosave_minutes);
         if self.playing {
             let mix = sound_clips(self.project(), &store::media_folder(&self.folder));
             if mix != self.sound_given {
@@ -557,11 +590,15 @@ pub mod looks {
 
     type EditResult<T> = Result<T, EditError>;
 
-    /// The effects the effects panel offers, in its order (the first nine kinds; `editor_core::effects::EFFECTS`
-    /// has them all).
-    pub static EFFECT_KINDS: [EffectKind; 9] = {
+    /// The effects the effects panel offers, in its order: every kind of `editor_core::effects::EFFECTS` but the last,
+    /// Remove background, which needs a segmentation model the Windows app doesn't have yet.
+    pub const EFFECT_COUNT: usize = editor_core::effects::EFFECTS.len() - 1;
+    pub static EFFECT_KINDS: [EffectKind; EFFECT_COUNT] = {
         let k = editor_core::effects::EFFECTS;
-        [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]]
+        let mut out = [k[0]; EFFECT_COUNT];
+        let mut i = 0;
+        while i < EFFECT_COUNT { out[i] = k[i]; i += 1; }
+        out
     };
 
     // MARK: Keyframes and animated values
@@ -758,6 +795,19 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see
 /// `media::sound_clips`).
+/// Gives pictures, titles and adjustment layers just placed the length the Preferences ask for (the core places
+/// them at `Project::STILL_DURATION`), as far as there is room: a longer one stops at the next clip.
+pub fn fit_stills(p: &mut Project, ids: &[Id]) {
+    let length = crate::prefs::still_length(p.settings.frame_rate);
+    for &id in ids {
+        let Some(clip) = p.clip(id).cloned() else { continue };
+        let still = p.media_item(clip.media_id).is_some_and(|m| m.has_no_length());
+        if !still || clip.duration == length { continue; }
+        // Can't fail half way: `trim_end` changes nothing when it can't be done.
+        let _ = p.trim_end(id, clip.start + length, false);
+    }
+}
+
 /// One undo step, made inside the open nested sequence when there is one: on a view whose tracks are that
 /// sequence's, written back with `absorb` (as the session's `perform` in core/src/session.rs).
 fn perform<T>(history: &mut History, open: Option<Id>, name: &str, change: impl FnOnce(&mut Project) -> Result<T, EditError>)

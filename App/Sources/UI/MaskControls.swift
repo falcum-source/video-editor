@@ -40,6 +40,10 @@ struct MaskControls: View {
             if let kind = model.project.mediaItem(clip.mediaID)?.kind, kind == .video || kind == .image {
                 RotoscopeInspector(model: model, clip: clip)
                     .id(clip.id)
+                if kind == .video, !clip.freeze {
+                    MaskAnalysisButton(model: model, clip: clip, mask: nil, progress: model.analysis)
+                        .id("faces-\(clip.id)")
+                }
             }
             Menu {
                 ForEach(MaskShape.allCases, id: \.self) { shape in
@@ -54,6 +58,10 @@ struct MaskControls: View {
                 Label("Add mask", systemImage: "plus.circle").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(StudioButton())
+            if clip.masks.contains(where: { $0.mode != .cut }) {
+                Text("Review every frame before sharing. Tracked masks can miss faces or move off target.")
+                    .font(.caption).foregroundStyle(Studio.gold)
+            }
             ForEach(clip.masks) { mask in
                 card(mask)
             }
@@ -80,7 +88,7 @@ struct MaskControls: View {
                 Button {
                     if expanded { editing.wrappedValue = nil } else { open(mask.id) }
                 } label: {
-                    Label(name, systemImage: expanded ? "chevron.down" : "chevron.right")
+                    Label(mask.mode == .cut ? name : name + " · " + mask.mode.title, systemImage: expanded ? "chevron.down" : "chevron.right")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -94,6 +102,11 @@ struct MaskControls: View {
                 .accessibilityLabel("Remove \(name) mask")
             }
             if expanded {
+                MaskTreatment(model: model, clipID: clip.id, mask: mask)
+                if mask.mode != .cut && mask.inverted {
+                    Text("Inverted. The inside of this mask stays visible.")
+                        .font(.caption).foregroundStyle(Studio.gold)
+                }
                 Toggle("Invert mask", isOn: Binding(
                     get: { mask.inverted },
                     set: { inverted in
@@ -106,7 +119,7 @@ struct MaskControls: View {
                 Text("Drag on the preview to move. Pinch or twist with two fingers to resize or rotate.")
                     .font(.caption).foregroundStyle(.secondary)
                 if !clip.freeze, let item = model.project.mediaItem(clip.mediaID), item.kind == .video {
-                    MaskTrackingControl(model: model, clip: clip, mask: mask, progress: model.analysis)
+                    MaskAnalysisButton(model: model, clip: clip, mask: mask, progress: model.analysis)
                         .disabled(item.fileName.isEmpty || !model.isOpen)
                 }
                 ForEach(MaskParameter.allCases, id: \.self) { parameter in
@@ -118,90 +131,6 @@ struct MaskControls: View {
         }
         .padding(6)
         .background(Studio.card, in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-private struct MaskTrackingControl: View {
-    let model: EditorModel
-    let clip: Clip
-    let mask: EditorCore.Mask
-    @ObservedObject var progress: AnalysisProgress
-    @State private var showing = false
-    @State private var followSize = true
-    @State private var running = false
-
-    private var replacesKeys: Bool {
-        mask.centerX.isAnimated || mask.centerY.isAnimated ||
-            (followSize && (mask.width.isAnimated || mask.height.isAnimated))
-    }
-
-    var body: some View {
-        Button {
-            model.player.pause()
-            guard (clip.start..<clip.end).contains(model.player.time) else {
-                model.message = "Move the playhead inside this clip before tracking."
-                return
-            }
-            showing = true
-        } label: {
-            Label("Track mask", systemImage: "viewfinder")
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
-        }
-        .disabled(progress.isRunning || model.isDragging)
-        .sheet(isPresented: $showing) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if running {
-                            ProgressView("Tracking mask", value: progress.fraction)
-                            Button("Cancel tracking") { model.cancelAnalysis() }
-                                .frame(minHeight: 44)
-                                .disabled(progress.kind != .track || progress.clipID != clip.id)
-                        } else {
-                            Text("Follow the subject in both directions from the playhead. Check playback afterwards. Tracking can stop early if the subject leaves view.")
-                            Toggle("Follow size", isOn: $followSize).frame(minHeight: 44)
-                            if replacesKeys {
-                                Text(followSize ? "Tracking replaces position and size keyframes in the tracked range."
-                                                : "Tracking replaces position keyframes in the tracked range.")
-                                    .foregroundStyle(.orange)
-                            }
-                            Button(action: start) {
-                                Text("Start tracking").fontWeight(.semibold)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
-                            }
-                            .disabled(progress.isRunning)
-                        }
-                    }
-                    .font(.subheadline)
-                    .padding()
-                }
-                .navigationTitle("Track mask")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if !running {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showing = false }.frame(minHeight: 44)
-                        }
-                    }
-                }
-            }
-            .preferredColorScheme(.dark)
-            .presentationDetents([.medium, .large])
-            .interactiveDismissDisabled(running)
-        }
-    }
-
-    private func start() {
-        guard !running, !progress.isRunning, !model.isDragging, model.selection == clip.id else { return }
-        let time = model.player.time
-        running = true
-        Task { @MainActor in
-            await model.trackMask(clipID: clip.id, maskID: mask.id, from: time, followSize: followSize)
-            showing = false
-            running = false
-        }
     }
 }
 

@@ -12,11 +12,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod archive;
+mod autosave;
 mod benchmark;
 mod editor;
 mod export;
 mod import_project;
 mod media;
+mod prefs;
 mod render;
 mod render_cache;
 mod scopes;
@@ -94,8 +97,15 @@ fn main() {
     };
     let exit_code = Arc::new(AtomicI32::new(0));
     let screenshot_mode = args.screenshot.is_some();
-    // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots).
-    update::startup(!screenshot_mode);
+    // The build's screenshots show the defaults, whatever this PC's preferences say.
+    if screenshot_mode {
+        prefs::use_defaults();
+        // The demo isn't the person's project: no backup copies, and no crash note to find next time.
+        autosave::turn_off();
+    }
+    // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
+    // and not when the preferences say not to).
+    update::startup(!screenshot_mode && prefs::get().check_updates);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")

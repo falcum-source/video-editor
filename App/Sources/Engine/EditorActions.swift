@@ -444,7 +444,17 @@ extension EditorAction {
             return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
                 guard let track = m.targetCaptionTrack,
                       let mode = CaptionMode(rawValue: a?.text ?? CaptionMode.shortPhrases.rawValue) else { return false }
-                return m.resegmentCaptions(trackID: track, style: CaptionStyle().withMode(mode))
+                let style = CaptionStyle().withMode(mode)
+                let preview = CaptionTimingPreview(.init(project: m.project, trackID: track, style: style))
+                if let issue = preview.issue {
+                    m.message = issue
+                    return false
+                }
+                guard preview.estimated == 0 else {
+                    m.message = "Review estimated word timings in Auto captions before regrouping."
+                    return false
+                }
+                return m.resegmentCaptions(trackID: track, style: style)
             }
         case "text.bleepMarkers":
             return now({ m, _ in !m.project.captionTracks.isEmpty }) { m, _ in m.addBleepMarkers() > 0 }
