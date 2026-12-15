@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -45,39 +46,54 @@ extension EditorModel {
     private func transcribeAll(_ ids: [UUID], locale: Locale) async -> Bool {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
+        let localOnly = CaptionSpeechPrivacy.localOnly()
         let original = transcripts.all
+        let routes = Dictionary(uniqueKeysWithValues: Set(ids).map { ($0, transcripts.sourceStreams($0) ?? []) })
         defer { progress.end() }
         guard await TimelineTranscriber.requestPermission() else {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
             return false
         }
         await open()
+        await fillAudioStreams()
         let report = progress.reporter()
         var made = 0
         for (k, id) in ids.enumerated() {
-            guard !progress.isCancelled else { return false }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard let item = rootProject.mediaItem(id), item.kind == .video || item.kind == .audio, item.hasAudio,
-                  let entry = library.entry(id) else {
+                  let entry = library.entry(id),
+                  entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                 if ids.count == 1 { message = TimelineTranscriber.Failure.noSound.errorDescription }
                 continue
             }
             let share = 1 / Double(ids.count), done = Double(k) * share
             // A game recording's microphone alone where the file has one (AudioStreams.swift), else all its sound.
-            let voice = item.likelyVoiceStreams
+            let recorded = routes[id] ?? []
+            let voice = recorded.isEmpty ? item.likelyVoiceStreams : recorded
+            let indices = voice.isEmpty ? Array(entry.streams.indices) : voice
             let job = Task {
-                try await MediaTranscriber.transcribe(entry, locale: locale, streams: voice.isEmpty ? nil : voice) {
+                try await MediaTranscriber.listen(entry, locale: locale, streams: indices,
+                                                  onDeviceOnly: localOnly || !recorded.isEmpty || CaptionSpeechPrivacy.localOnly()) {
                     report(done + share * $0)
                 }
             }
             progress.attach(job)
             do {
-                let words = try await job.value
+                let outcome = try await withTaskCancellationHandler {
+                    try await job.value
+                } onCancel: { job.cancel() }
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard transcripts.transcript(id) == original[id], rootProject.mediaItem(id)?.fileName == item.fileName else {
+                guard transcripts.transcript(id) == original[id], (transcripts.sourceStreams(id) ?? []) == recorded,
+                      rootProject.mediaItem(id)?.fileName == item.fileName else {
                     message = "The recording or transcript changed. Nothing was replaced for this file."
                     return false
                 }
-                try transcripts.save(Transcript(mediaID: id, locale: locale.identifier, heard: words))
+                let result = Transcript(mediaID: id, locale: outcome.locale.identifier, heard: outcome.words)
+                guard !result.words.isEmpty else { throw TimelineTranscriber.Failure.silent }
+                try transcripts.save(result, streams: indices)
+                if let gap = outcome.firstPossibleGap {
+                    message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."
+                }
                 made += 1
             } catch is CancellationError {
                 return false
