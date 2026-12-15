@@ -85,7 +85,8 @@ enum ExportError: LocalizedError {
 /// `EditorModel.export(settings:)` and `exportAudio(settings:)`; the screens observe it.
 @MainActor
 final class ExportJob: ObservableObject, Identifiable {
-    enum Kind { case video, audio }
+    /// `.animated`: a GIF, APNG or WebP (StillRenderer.swift), made without ExportRenderer.
+    enum Kind { case video, audio, animated }
 
     enum State: Equatable {
         /// Opening the media and checking the settings and free space.
@@ -169,6 +170,41 @@ final class ExportJob: ObservableObject, Identifiable {
         }
     }
 
+    /// What a job that isn't a video or sound render needs (animated pictures): where the file goes, about how
+    /// large it gets, and the work, which reports 0…1 and writes the file. Cancelling cancels its task.
+    struct PreparedWork {
+        let url: URL
+        let estimatedBytes: Int64
+        let run: @MainActor (_ progress: @escaping @Sendable (Double) -> Void) async throws -> Void
+    }
+
+    /// `start` for such work. Called once, by whoever made the job.
+    func start(work prepare: @escaping @MainActor () async throws -> PreparedWork) {
+        guard task == nil, state == .preparing else { return }
+        task = Task { @MainActor in
+            do {
+                let prepared = try await prepare()
+                if cancelAsked { throw CancellationError() }
+                estimatedFileSize = prepared.estimatedBytes
+                try ExportJob.checkSpace(url: prepared.url, estimate: prepared.estimatedBytes)
+                state = .exporting
+                started = ProcessInfo.processInfo.systemUptime
+                try await prepared.run { [weak self] value in
+                    Task { @MainActor in self?.update(value) }
+                }
+                if cancelAsked || Task.isCancelled { throw CancellationError() }
+                outputURL = prepared.url
+                progress = 1
+                secondsLeft = 0
+                state = .finished
+                let waiting = waiters; waiters = []
+                waiting.forEach { $0.resume(returning: prepared.url) }
+            } catch {
+                end(error)
+            }
+        }
+    }
+
     /// Ends a job that was never started with an error (another export is going on…).
     func fail(_ error: Error) {
         guard task == nil, state == .preparing else { return }
@@ -197,16 +233,20 @@ final class ExportJob: ObservableObject, Identifiable {
     /// Adds the finished video to the photo library (asks for add-only access the first time).
     func saveToPhotos() async throws {
         guard state == .finished, let url = outputURL else { throw ExportError.notFinished }
-        guard kind == .video else { throw ExportError.photosNeedVideo }
+        guard kind != .audio else { throw ExportError.photosNeedVideo }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { throw ExportError.photosDenied }
-        guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(url.path) else { throw ExportError.photosCantTake }
+        if kind == .video {
+            guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(url.path) else { throw ExportError.photosCantTake }
+        }
+        // A GIF or other animated picture goes in as a photo.
+        let resource: PHAssetResourceType = kind == .animated ? .photo : .video
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let options = PHAssetResourceCreationOptions()
                 // A copy: the file stays for sharing.
                 options.shouldMoveFile = false
-                PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
+                PHAssetCreationRequest.forAsset().addResource(with: resource, fileURL: url, options: options)
             }
         } catch {
             throw ExportError.failed("Saving to Photos failed. \((error as NSError).localizedDescription)")
@@ -244,9 +284,13 @@ final class ExportJob: ObservableObject, Identifiable {
     }
 
     private static func checkSpace(_ prepared: Prepared) throws {
-        let folder = prepared.request.url.deletingLastPathComponent()
+        try checkSpace(url: prepared.request.url, estimate: prepared.estimatedBytes)
+    }
+
+    private static func checkSpace(url: URL, estimate: Int64) throws {
+        let folder = url.deletingLastPathComponent()
         guard let free = ExportCapabilities.freeSpace(at: folder) else { return }
-        let needed = ExportCapabilities.spaceNeeded(estimate: prepared.estimatedBytes)
+        let needed = ExportCapabilities.spaceNeeded(estimate: estimate)
         if free < needed { throw ExportError.notEnoughSpace(needed: needed, free: free) }
     }
 

@@ -36,6 +36,10 @@ final class EditorModel: ObservableObject {
     let voiceOver = VoiceOverRecorder()
     /// How far making captions has got; see EditorModel+Captions.swift.
     let captionProgress = CaptionProgress()
+    /// How far transcribing media files has got; see EditorModel+Transcripts.swift.
+    let transcriptProgress = CaptionProgress()
+    /// The media files' transcripts, kept beside the project; see EditorModel+Transcripts.swift.
+    let transcripts: TranscriptStore
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
     /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
@@ -127,6 +131,7 @@ final class EditorModel: ObservableObject {
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
+        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true))
         history = History(project)
         // So the compositor finds the project's stabilisation analyses.
         StabilizationLibrary.shared.register(folder: store.folder(project.id)
