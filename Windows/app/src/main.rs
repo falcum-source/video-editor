@@ -115,7 +115,11 @@ fn main() {
     if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Destinova Studio")
+            // Which build this is, in the title bar: "Destinova Studio — build 33".
+            .with_title(match update::current_build().number() {
+                Some(n) => format!("Destinova Studio — build {n}"),
+                None => "Destinova Studio — dev build".to_string(),
+            })
             // The app's mark in the title bar and taskbar (assets/icon.svg; the exe's own icon is assets/icon.ico).
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default())
             .with_app_id("DestinovaStudio")

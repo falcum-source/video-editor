@@ -240,7 +240,7 @@ impl ProjectsScreen {
                 Action::ImportProject => go = Go::ImportProject,
                 Action::OpenArchive => self.opener.ask(ctx),
                 Action::Shortcuts => go = Go::ShowShortcuts,
-                Action::CheckUpdates => crate::update::updater().check_now(),
+                Action::CheckUpdates => crate::update::open_check_window(),
                 Action::About => self.show_about = true,
                 _ => {}
             }
@@ -259,6 +259,14 @@ impl ProjectsScreen {
                         self.prefs.save(store);
                         self.reload(store);
                     }
+                    // Which build this is, in the corner; click it to check for updates.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let build = crate::update::build_label(crate::update::current_build());
+                        let label = RichText::new(build).size(theme::SMALL_SIZE).color(theme::TEXT_DIM);
+                        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text("Check for updates").clicked() {
+                            crate::update::open_check_window();
+                        }
+                    });
                 });
             });
         egui::CentralPanel::default()

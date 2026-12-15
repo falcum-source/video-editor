@@ -654,7 +654,6 @@ impl EditorScreen {
             }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
                     // Whether the project file has every change, and the newest backup copy (Preferences → General).
@@ -663,6 +662,13 @@ impl EditorScreen {
                         else { ("Saving…".to_string(), "Changes are written to the project file moments after they are made") };
                     ui.label(dim(saved)).on_hover_text(tip);
                     ui.separator();
+                    // Which build this is, at the far right; click it to check for updates.
+                    let build = crate::update::build_label(crate::update::current_build());
+                    if ui.add(egui::Label::new(dim(build)).sense(egui::Sense::click())).on_hover_text("Check for updates").clicked() {
+                        crate::update::open_check_window();
+                    }
+                    ui.separator();
+                    crate::update::update_banner(ui, &mut crate::update::updater());
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
                     ui.separator();
                     ui.label(dim(widgets::rate_text(s.frame_rate)));
@@ -959,7 +965,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
-            CheckUpdates => crate::update::updater().check_now(),
+            CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }

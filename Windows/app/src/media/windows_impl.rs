@@ -21,7 +21,7 @@ mod sound_file;
 #[path = "windows/video.rs"]
 mod video;
 
-pub use capture::start_capture;
+pub use capture::{microphones, start_capture};
 pub(crate) use card::CardShare;
 pub use frames::FrameServer;
 pub use probe::probe;
