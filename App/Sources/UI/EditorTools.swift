@@ -110,7 +110,7 @@ struct EditorTools: View {
             }
         }
         .sheet(isPresented: $showExport) {
-            ExportSheet(model: model, exporter: model.exporter)
+            ExportSheet(model: model)
         }
     }
 
