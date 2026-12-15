@@ -52,8 +52,7 @@ final class EditorLayoutTests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
 
-
-            let clips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.'"))
+            let clips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red'"))
             let first = clips.firstMatch
             guard first.waitForExistence(timeout: 5) else {
                 XCTFail("No demo clip visible")
