@@ -480,13 +480,19 @@ fn beats_check(r: &mut Report, folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The pattern video changes colour at 1, 2 and 3 s: three cuts, found and split at.
+/// A clip that changes colour at 1, 2 and 3 s: three cuts, found and split at.
 fn scenes_check(r: &mut Report, _folder: &Path, made: &Made) -> Result<(), String> {
     use editor_core::scenes::SceneDetectionSettings;
-    let video = super::win::item("pattern", &made.files.video, &made.video);
-    let (vid, length) = (video.id, made.video.duration);
+    // Whole-picture colour changes: in the pattern clip only a corner changes colour at each second, which is no
+    // bigger a change than its own counter makes, and rightly isn't taken for a cut.
+    let path = made.media.join("colour-cuts.mp4");
+    // SAFETY: Media Foundation calls on objects made there; started by the first part of the self-test.
+    unsafe { super::win::write_cuts_mp4(&path) }.map_err(|e| e.message())?;
+    let probe = media::probe(&path)?;
+    let video = super::win::item("colour-cuts", &path, &probe);
+    let (vid, length) = (video.id, probe.duration);
     let t = Instant::now();
-    let signal = analysis::scenes::detect_scenes(made.files.video.clone(), vid, TimeRange::new(Time::ZERO, length)).wait().map_err(|e| format!("{e:?}"))?;
+    let signal = analysis::scenes::detect_scenes(path.clone(), vid, TimeRange::new(Time::ZERO, length)).wait().map_err(|e| format!("{e:?}"))?;
     r.check("scenes: frames read", signal.count() >= 100, format!("{} frames in {:.1} s", signal.count(), t.elapsed().as_secs_f64()));
     let cuts = signal.cuts(&SceneDetectionSettings::default(), None);
     let found: Vec<f64> = cuts.iter().map(|c| c.time.as_seconds()).collect();
