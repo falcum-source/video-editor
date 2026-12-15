@@ -34,7 +34,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod proxies; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod clip_tools; mod relink; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};

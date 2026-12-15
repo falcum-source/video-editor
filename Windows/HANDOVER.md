@@ -40,14 +40,14 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 2. On-preview transform handles (position, scale, rotation, anchor) and mask drawing on the Program monitor [win-curves].
 3. Keyframe graph editor with bezier handles (value and speed graphs, like Premiere) [win-looks-core + win-curves].
 4. Audio effects UI and a microphone picker [win-mixer-nesting-ui].
-5. Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink [win-analysis-ui].
+5. ~~Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink~~ [win-analysis-ui].
 6. Still/GIF export, FCPXML/EDL export, chapters, burn-in [win-core-analysis].
 7. Command palette, Source as its own dock panel, real OS windows for floating panels [win-docking].
 8. Blend mode picker, speed ramp/freeze controls, marquee select, trim readout [win-parity].
 9. Bins, edit by transcript, graphics templates browser [win-screens].
 10. Every effect and transition on the card [win-gpu-render]; 4K playback, scrub latency, A/V sync [win-gpu-decode].
 11. Graphics templates, audio streams, censors, chapters, ActionList in Windows/core [win-core-edits].
-12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours.
+12. Track headers: height drag, collapse, solo/mute/lock/record buttons like Premiere; track colours [win-analysis-ui].
 13. Timeline: ripple/roll/slip/slide tools' on-screen readouts, a snap indicator line, J/K/L shuttle speed display.
 14. Project panel: icon view with hover-scrub thumbnails, list/icon toggle, column sorting, a search that filters.
 15. Export presets (YouTube, TikTok 9:16, Instagram 1:1, ProRes-like master), a queue of several exports.
