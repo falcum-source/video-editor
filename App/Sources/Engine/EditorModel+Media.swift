@@ -42,6 +42,7 @@ extension EditorModel {
     @discardableResult
     func removeUnusedMedia() -> Int {
         var removed: [MediaItem] = []
+        if !project.unusedMedia.isEmpty { snapshotBefore("Remove unused media") }
         guard edit("Remove unused media", { removed = $0.removeUnusedMedia() }), !removed.isEmpty else { return 0 }
         mediaManager.markForRemoval(removed.map { ($0.fileName, $0.id) })
         return removed.count

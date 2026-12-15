@@ -53,6 +53,8 @@ final class EditorModel: ObservableObject {
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
     let audioMeters = AudioMeters()
     let loudnessProgress = LoudnessProgress()
+    /// The project's saved versions (automatic, before risky operations, and named); see EditorModel+Versions.swift.
+    let versionKeeper: VersionKeeper
 
     /// The nested sequences opened for editing, outermost first; empty on the main timeline. Changed only by
     /// `openSequence` / `closeSequence` (EditorModel+Nesting.swift).
@@ -133,6 +135,7 @@ final class EditorModel: ObservableObject {
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
         transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true))
         history = History(project)
+        versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.
         StabilizationLibrary.shared.register(folder: store.folder(project.id)
             .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
@@ -591,6 +594,7 @@ final class EditorModel: ObservableObject {
             if isGone { throw ProjectStore.Failure.noSuchProject }
             try store.save(rootProject)
             wasSaved = true
+            versionKeeper.projectSaved(rootProject)
             store.thumbnailer.schedule(self)
         } catch {
             message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
