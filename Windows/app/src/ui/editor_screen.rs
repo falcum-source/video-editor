@@ -649,6 +649,7 @@ impl EditorScreen {
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
+            MarkClip => clip.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
@@ -769,6 +770,7 @@ impl EditorScreen {
             PreviousMarker => e.go_to_marker(false),
             MarkIn => { e.edit("Mark in", |p: &mut Project| { p.set_in_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
             MarkOut => { e.edit("Mark out", |p: &mut Project| { p.set_out_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
+            MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
             ClearInOut => {
                 e.edit("Clear in and out", |p: &mut Project| { p.set_in_point(None); p.set_out_point(None); Ok::<_, editor_core::EditError>(()) });
             }
