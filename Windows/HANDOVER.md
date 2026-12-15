@@ -69,7 +69,7 @@ piece done, merge origin/main into your branch so it merges cleanly; the lead on
 Done: 15 export presets and queue, 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
 and win-design), 7 (win-docking).
 - win-parity: 15 done; multicam polish (angle names and meters, clean live cuts, click to switch, flatten), then a LUT browser.
-- win-screens: 17 captions (style presets, word highlight, SRT/VTT round trip); then keyframes on shape parameters.
+- win-screens: 17 and shape keyframes done; a music and sound-effects Library panel, then saved effect presets.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: 20 undo history panel, autosave status, crash-report window; 21 shortcut editor; keys in separate windows.
 - win-core-analysis: 6 (FCPXML/EDL/XMEML export, chapters); then 19 loudness, ducking, noise reduction.
