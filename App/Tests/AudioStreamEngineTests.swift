@@ -94,6 +94,39 @@ final class AudioStreamEngineTests: XCTestCase {
 
     // MARK: Tests
 
+    @MainActor
+    func testDelayedStreamScanUsesOriginalFileWhenRelinkIsUndone() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Delayed scan")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let original = root.appendingPathComponent("Voice.m4a")
+        let replacement = root.appendingPathComponent("Other.m4a")
+        try SampleMedia.makeTone(at: original, seconds: 1)
+        try SampleMedia.makeTone(at: replacement, seconds: 3)
+        var item = try await library.importFile(at: original)
+        let expected = try XCTUnwrap(item.audioStreams)
+        item.audioStreams = nil // legacy project
+        project.media.append(item)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.library.open([item])
+        let pending = model.rootProject.media
+        let result = await model.relink(mediaID: item.id, to: replacement)
+        XCTAssertNotNil(result)
+        let changed = try XCTUnwrap(model.rootProject.mediaItem(item.id))
+        XCTAssertNotEqual(changed.audioStreams, expected)
+        XCTAssertEqual(model.library.entry(item.id)?.asset.url.lastPathComponent, changed.fileName)
+
+        // Resume an earlier scan after the replacement is already open under the same media ID.
+        await model.fillAudioStreams(for: pending)
+        XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
+        model.undo()
+        XCTAssertEqual(model.rootProject.mediaItem(item.id)?.audioStreams, expected)
+        model.redo()
+        XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
+    }
+
     func testImportNotesEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         XCTAssertEqual(item.kind, .video)

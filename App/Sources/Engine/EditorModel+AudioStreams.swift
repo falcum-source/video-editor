@@ -86,24 +86,35 @@ extension EditorModel {
     /// clips go on playing the first stream. Runs after opening and before captions.
     @MainActor
     func fillAudioStreams() async {
-        let missing = rootProject.media.filter { item in
+        await fillAudioStreams(for: rootProject.media)
+    }
+
+    /// The project can be relinked while the previous item in this snapshot is loading.
+    /// A media ID is stable across a relink, but its stream metadata belongs to the file.
+    @MainActor
+    func fillAudioStreams(for snapshot: [MediaItem]) async {
+        let missing = snapshot.filter { item in
             item.audioStreams == nil && item.hasFile && (item.kind == .video || item.kind == .audio)
         }
         guard !missing.isEmpty else { return }
         var found: [(id: UUID, fileName: String, streams: [MediaAudioStream])] = []
         for item in missing {
             if isGone { return }
+            let expected = library.url(item)
+            let asset: AVURLAsset
             let tracks: [AVAssetTrack]
-            if let entry = library.entry(item.id) {
+            if let entry = library.entry(item.id), entry.asset.url.standardizedFileURL == expected.standardizedFileURL {
+                asset = entry.asset
                 tracks = entry.streams
             } else {
-                let asset = AVURLAsset(url: library.url(item))
+                asset = AVURLAsset(url: expected, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 // Don't permanently record a failed or offline read as a silent file.
                 guard let loaded = try? await asset.loadTracks(withMediaType: .audio) else { continue }
                 tracks = loaded
             }
             guard !tracks.isEmpty || !item.hasAudio else { continue }
-            found.append((item.id, item.fileName, await MediaLibrary.audioStreams(of: tracks)))
+            let streams = await MediaLibrary.audioStreams(of: tracks)
+            withExtendedLifetime(asset) { found.append((item.id, item.fileName, streams)) }
         }
         guard !isGone else { return }
         amendWithoutUndo { project in
