@@ -68,12 +68,13 @@ public struct PreviousCensor: Hashable, Sendable {
 
 extension Project {
     public func previousCensors(_ transcripts: [UUID: Transcript], cleanup: CaptionCleanup,
-                                clipID: UUID? = nil) -> [PreviousCensor] {
+                                clipID: UUID? = nil, sourceStreams: [UUID: [Int]] = [:]) -> [PreviousCensor] {
         var result: [PreviousCensor] = []
         for (clip, _) in transcribedClips() {
             guard clipID == nil || clip.id == clipID, let edits = clip.censors,
                   let file = transcripts[clip.mediaID], !file.words.isEmpty else { continue }
-            let streams = censorStreams(clip)
+            let streams = censorStreams(clip, sourceStreams: sourceStreams)
+            guard !streams.isEmpty else { continue }
             let current = Set(file.words.compactMap { cleanup.isProfane($0.text) ? $0.range : nil })
             for edit in edits where streams.contains(edit.stream) && !current.contains(edit.source) {
                 guard let interval = edit.interval(in: clip), !interval.isEmpty else { continue }
@@ -84,16 +85,26 @@ extension Project {
         return result.sorted { $0.timeline.start < $1.timeline.start }
     }
 
-    /// Unknown multi-stream layouts stay untouched. Let the user confirm the mic before touching these.
-    public func censorStreams(_ clip: Clip) -> [Int] {
+    /// A confirmed route belongs to the source recording, even after its linked tracks are split or
+    /// merged. Reject the entire route if stale. Only recordings without a route use voice detection.
+    public func censorStreams(_ clip: Clip, sourceStreams: [UUID: [Int]] = [:]) -> [Int] {
         guard let item = mediaItem(clip.mediaID) else { return [] }
-        let streams = audioStreams(of: clip)
-        return item.audioStreamCount > 1 ? streams.filter(item.likelyVoiceStreams.contains) : streams
+        let count = item.audioStreamCount
+        let streams = clip.audioStreams(of: count)
+        if let route = sourceStreams[clip.mediaID] {
+            let selected = Set(route)
+            guard !selected.isEmpty, selected.count == route.count,
+                  selected.allSatisfy((0..<count).contains) else { return [] }
+            return streams.filter(selected.contains)
+        }
+        return count > 1 ? streams.filter(item.likelyVoiceStreams.contains) : streams
     }
 
-    public func censorHits(_ transcripts: [UUID: Transcript], cleanup: CaptionCleanup, clipID: UUID? = nil) -> [TimelineWord] {
+    public func censorHits(_ transcripts: [UUID: Transcript], cleanup: CaptionCleanup, clipID: UUID? = nil,
+                           sourceStreams: [UUID: [Int]] = [:]) -> [TimelineWord] {
         let eligible = Set(transcribedClips().compactMap { pair -> UUID? in
-            guard clipID == nil || pair.clip.id == clipID, !censorStreams(pair.clip).isEmpty else { return nil }
+            guard clipID == nil || pair.clip.id == clipID,
+                  !censorStreams(pair.clip, sourceStreams: sourceStreams).isEmpty else { return nil }
             return pair.clip.id
         })
         return timelineWords(transcripts).filter {
@@ -105,10 +116,11 @@ extension Project {
     public mutating func autoCensor(_ transcripts: [UUID: Transcript], choices: [String: WordCensor.Sound],
                                     cleanup: CaptionCleanup, pitch: Double, level: Double,
                                     replacements: [String: [Int: Data]] = [:],
-                                    removing: Set<PreviousCensor> = []) throws {
-        let hits = censorHits(transcripts, cleanup: cleanup).filter { choices[$0.id] != nil }
+                                    removing: Set<PreviousCensor> = [], sourceStreams: [UUID: [Int]] = [:]) throws {
+        let hits = censorHits(transcripts, cleanup: cleanup, sourceStreams: sourceStreams).filter { choices[$0.id] != nil }
         guard !hits.isEmpty || !removing.isEmpty, hits.count == choices.count, pitch.isFinite, level.isFinite,
-              removing.isEmpty || removing.isSubset(of: previousCensors(transcripts, cleanup: cleanup))
+              removing.isEmpty || removing.isSubset(of: previousCensors(transcripts, cleanup: cleanup,
+                                                                         sourceStreams: sourceStreams))
         else { throw EditError.outOfRange }
         let removals = Dictionary(grouping: removing, by: \.clipID)
         let groups = Dictionary(grouping: hits, by: \.clipID)
@@ -123,12 +135,13 @@ extension Project {
                     for prior in removals[clip.id] ?? [] {
                         edits.removeAll { $0.stream == prior.stream && $0.source == prior.source && $0.sound == prior.sound }
                     }
+                    let streams = censorStreams(clip, sourceStreams: sourceStreams)
                     var added = Set<TimeRange>()
                     for hit in matches {
                         guard let sound = choices[hit.id] else { continue }
                         let source = words[hit.index].range
                         guard added.insert(source).inserted else { throw EditError.noRoom }
-                        for stream in censorStreams(clip) {
+                        for stream in streams {
                             let pcm = replacements[hit.id]?[stream]
                             if sound == .reverse || sound == .custom {
                                 guard let pcm, !pcm.isEmpty, pcm.count.isMultiple(of: 2) else { throw EditError.noSound }

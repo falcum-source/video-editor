@@ -57,8 +57,6 @@ final class RenderCacheController: ObservableObject {
     }
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
-    /// Seconds with no edit and no playing before `whenIdle` starts.
-    static let idleDelay: TimeInterval = 3
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
     static let rendererVersion = "r2"
 
@@ -82,11 +80,11 @@ final class RenderCacheController: ObservableObject {
     private var followed: (project: Project, settings: RenderCacheSettings)?
     /// The last placements a build made, pinned during a drag (`RenderedUnits.pinned`).
     private var placements: [RenderPlacement] = []
-    private var lastChange = ProcessInfo.processInfo.systemUptime
-    private var playerNeedsFiles = false
+    private var activity = RenderCacheActivity(now: ProcessInfo.processInfo.systemUptime)
     private var inBackground = false
     private var timer: Timer?
     private var watching: Set<AnyCancellable> = []
+    private var pausedSeeks: AnyCancellable?
 
     init(model: EditorModel, root: URL = RenderCacheStore.sharedRoot) {
         self.model = model
@@ -94,8 +92,17 @@ final class RenderCacheController: ObservableObject {
         onDisk = store.hashesOnDisk()
         refreshBytes()
         model.player.$isPlaying.removeDuplicates().sink { [weak self] playing in
-            if playing { self?.lastChange = ProcessInfo.processInfo.systemUptime }
-            DispatchQueue.main.async { self?.tick() }
+            guard let self else { return }
+            // A long run is not idle time. Count from the stop and any subsequent scrubs,
+            // without subscribing to display ticks during playback.
+            self.activity.interacted(at: ProcessInfo.processInfo.systemUptime)
+            self.pausedSeeks = nil
+            if !playing, let player = self.model?.player {
+                self.pausedSeeks = player.$time.dropFirst().sink { [weak self] _ in
+                    self?.activity.interacted(at: ProcessInfo.processInfo.systemUptime)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in self?.tick() }
         }.store(in: &watching)
         model.exporter.$isExporting.removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { self?.tick() }
@@ -134,7 +141,11 @@ final class RenderCacheController: ObservableObject {
         if model.isDragging {
             units.pinned = placements
         } else {
-            units.placed = { [weak self] placed in self?.placements = placed }
+            units.placed = { [weak self] placed in
+                self?.placements = placed
+                // A normal edit already rebuilt the player with these files.
+                self?.activity.filesApplied()
+            }
         }
         return units
     }
@@ -185,6 +196,7 @@ final class RenderCacheController: ObservableObject {
 
     /// Stops rendering what was asked for (and what is rendering now). `whenIdle` starts again by itself.
     func stop() {
+        activity.interacted(at: ProcessInfo.processInfo.systemUptime)
         requested = []
         cancelJob()
         tick()
@@ -196,7 +208,7 @@ final class RenderCacheController: ObservableObject {
         cancelJob()
         opening.removeAll()
         pendingOpen.removeAll()
-        playerNeedsFiles = false
+        activity.filesApplied()
         waiting = 0
         store.deleteAll()
         onDisk = []
@@ -225,21 +237,25 @@ final class RenderCacheController: ObservableObject {
         guard let followed else { return }
         if barNeedsRefresh, !dragging, !model.player.isPlaying { refreshBar() }
 
-        // A file finished or opened while playing or dragging: the player gets it once that's over.
-        if playerNeedsFiles, !dragging, !model.player.isPlaying {
-            playerNeedsFiles = false
-            model.rebuildPlayer()
-        }
-
         let exporting = model.exporter.isExporting
-        if exporting, job != nil { cancelJob() }
+        let busy = dragging || exporting || inBackground || model.player.isPlaying
+        let now = ProcessInfo.processInfo.systemUptime
+        if activity.takeUpdate(at: now, busy: busy) { model.rebuildPlayer() }
+
+        if let job, exporting || (!requested.contains(job.unit.hash) && (auto == .off || !requested.isEmpty)) {
+            // A paused automatic unit must not block a different explicitly requested range.
+            cancelJob()
+        }
         let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
             || BackgroundWork.shared.isPaused
         // Not while playing at all: rendering shares the decoders and the graphics chip with the preview, and a
         // 1440p60 or 4K timeline needs all of both to play smoothly.
-        let pause = dragging || exporting || inBackground || hot || model.player.isPlaying
+        let pause = busy || hot
         if pause { preparing = nil }
-        job?.job.setPaused(pause)
+        if let job {
+            // A suspended automatic render must observe the same delay as a new one.
+            job.job.setPaused(pause || !canRender(at: now, requested: requested.contains(job.unit.hash)))
+        }
         // Sorting a long timeline on every timer tick steals frames even with Auto Render off.
         // The current job and paused queues don't need another decision about what to run.
         guard !pause, job == nil, preparing == nil, !model.reverseProgress.isRunning else {
@@ -248,18 +264,24 @@ final class RenderCacheController: ObservableObject {
             }
             return
         }
-        let candidates = queue(followedUnits)
+        guard canRender(at: now, requested: !requested.isEmpty) else {
+            if waiting != 0 { waiting = 0 }
+            return
+        }
+        let candidates = queue(followedUnits, at: now)
         if waiting != candidates.count { waiting = candidates.count }
         guard let next = candidates.first else { return }
         start(next, project: followed.project, settings: followed.settings)
     }
 
-    private func queue(_ units: [RenderUnit]) -> [RenderUnit] {
+    private func canRender(at now: TimeInterval, requested: Bool) -> Bool {
+        activity.canRender(at: now, requested: requested,
+                           automatic: auto == .whenIdle && !ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
+    private func queue(_ units: [RenderUnit], at now: TimeInterval) -> [RenderUnit] {
         guard let model else { return [] }
-        let now = ProcessInfo.processInfo.systemUptime
-        let idle = auto == .whenIdle && !ProcessInfo.processInfo.isLowPowerModeEnabled && !model.player.isPlaying
-            && now - lastChange >= RenderCacheController.idleDelay
-        guard idle || !requested.isEmpty else { return [] }
+        let idle = canRender(at: now, requested: false)
         let wanted = units.filter {
             (requested.contains($0.hash) || (idle && $0.needsRender)) && !onDisk.contains($0.hash) && !failed.contains($0.hash)
         }
@@ -275,7 +297,7 @@ final class RenderCacheController: ObservableObject {
         let settings = self.settings(for: project)
         if let followed, followed.settings == settings, followed.project == project { return }
         followed = (project, settings)
-        lastChange = ProcessInfo.processInfo.systemUptime
+        activity.interacted(at: ProcessInfo.processInfo.systemUptime)
         let units = self.units(project, settings: settings)
         let hashes = Set(units.map(\.hash))
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
@@ -307,7 +329,7 @@ final class RenderCacheController: ObservableObject {
                 if let file {
                     self.files[hash] = file
                     DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
-                    self.playerNeedsFiles = true
+                    self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
                 } else {
                     self.onDisk.remove(hash)
                     store.delete(hash)
@@ -341,7 +363,8 @@ final class RenderCacheController: ObservableObject {
                 guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
                       !model.exporter.isExporting, !self.inBackground, !BackgroundWork.shared.isPaused,
                       !model.reverseProgress.isRunning, model.project == project, self.settings(for: project) == settings,
-                      self.requested.contains(unit.hash) || self.auto == .whenIdle else { return }
+                      self.canRender(at: ProcessInfo.processInfo.systemUptime,
+                                     requested: self.requested.contains(unit.hash)) else { return }
                 guard let made else {
                     self.failed.insert(unit.hash)
                     self.requested.remove(unit.hash)
@@ -418,7 +441,7 @@ final class RenderCacheController: ObservableObject {
             let keep = Set(followedUnits.map(\.hash))
             let gone = store.evict(limit: RenderCacheController.limitBytes, keep: keep)
             for hash in gone { onDisk.remove(hash); files[hash] = nil }
-            if !gone.isEmpty { playerNeedsFiles = true }
+            if !gone.isEmpty { activity.filesChanged(at: ProcessInfo.processInfo.systemUptime) }
             refreshBytes()
         }
         refreshBar()

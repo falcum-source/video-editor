@@ -34,7 +34,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod proxies; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; mod clip_tools; mod relink; mod track_headers; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -131,6 +131,7 @@ impl StudioApp {
         app.frames.set_waker(Box::new(move || ctx.request_repaint()));
         let ctx = cc.egui_ctx.clone();
         app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
+        if let (Some(file), false, Screen::Projects(p)) = (args.open.clone(), args.demo, &mut app.screen) { p.open_archive_file(file); }
         if args.demo {
             match if args.large { store::create_large_demo() } else { store::create_demo() } {
                 Ok((folder, project)) => {
@@ -190,6 +191,8 @@ impl StudioApp {
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
+        // A project archive the app was started with is unpacked and opened first; the picture is of that.
+        let opening = matches!(&self.screen, Screen::Projects(p) if p.is_opening());
         let Some(shot) = &mut self.shot else { return };
         let picture = ctx.input(|i| {
             i.raw.events.iter().find_map(|e| match e {
@@ -216,7 +219,7 @@ impl StudioApp {
             return;
         }
         let after = self.clicks.iter().map(|c| c.frame + 6).max().unwrap_or(0).max(SCREENSHOT_AFTER_FRAMES);
-        if shot.frames >= after && !shot.asked {
+        if shot.frames >= after && !shot.asked && !opening {
             shot.asked = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }

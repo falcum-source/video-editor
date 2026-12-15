@@ -221,12 +221,16 @@ enum TimelineTranscriber {
     /// tried once more with Apple's server, unless `onDeviceOnly` (then a language that needs the server is refused
     /// with `notOnDevice`).
     static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
-                       progress: @escaping (Double) -> Void) async throws -> Outcome {
+                       watchPrivacy: Bool = false, progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
         let recognizer = found.0, used = found.1
         let onDevice = recognizer.supportsOnDeviceRecognition
-        if onDeviceOnly, !onDevice { throw Failure.notOnDevice }
+        // The shared setting may tighten while waiting for permission or processing earlier chunks.
+        func requiresDevice() -> Bool {
+            onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
+        }
+        if requiresDevice(), !onDevice { throw Failure.notOnDevice }
         guard recognizer.isAvailable else {
             throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
         }
@@ -266,12 +270,13 @@ enum TimelineTranscriber {
                 pieces.append((chunk: chunk, words: []))
             } else {
                 do {
+                    if !onDevice && requiresDevice() { throw Failure.notOnDevice }
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
                 } catch {
                     try Task.checkCancellation()
                     var answer: [TranscribedWord] = []
                     var failure: Error? = isNoSpeech(error) ? nil : error
-                    if onDevice, !onDeviceOnly, failure != nil {
+                    if onDevice, !requiresDevice(), failure != nil {
                         // The device's recogniser failed: Apple's server may do better (needs the internet).
                         if let again = try? await recognize(url, with: recognizer, onDevice: false) {
                             answer = again

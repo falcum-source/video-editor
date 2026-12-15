@@ -153,6 +153,14 @@ pub struct ArchiveOpener {
 impl ArchiveOpener {
     pub fn is_busy(&self) -> bool { self.picking.is_some() || self.running.is_some() }
 
+    /// Unpacks a file the app was started with (a double-clicked archive) as if it had been picked.
+    pub fn open_file(&mut self, file: PathBuf) {
+        if self.is_busy() { return; }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = tx.send(Some(file));
+        self.picking = Some(rx);
+    }
+
     pub fn ask(&mut self, ctx: &egui::Context) {
         if self.is_busy() { return; }
         let (tx, rx) = crossbeam_channel::bounded(1);

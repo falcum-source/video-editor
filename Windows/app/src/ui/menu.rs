@@ -61,15 +61,16 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
             Some(CloseProject), None, Some(Exit)], o));
-        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
+        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteAttributes), Some(RemoveAttributes), None,
             Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
             Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), None, Some(AutoCaptions), Some(Stabilize),
-            Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource)], o));
+            Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), None, Some(Group), Some(Ungroup),
+            Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
                 Some(ClearInOut), Some(Lift), Some(Extract), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);

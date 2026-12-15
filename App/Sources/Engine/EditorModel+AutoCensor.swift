@@ -5,11 +5,12 @@ extension EditorModel {
     @MainActor
     func autoCensor(_ choices: [String: WordCensor.Sound], cleanup: CaptionCleanup,
                     pitch: Double, level: Double, blur: Bool, custom: [String: UUID],
-                    removing: Set<PreviousCensor>, reviewed: Project, reviewedFiles: [UUID: Transcript]) async -> Bool {
+                    removing: Set<PreviousCensor>, reviewed: Project, reviewedFiles: [UUID: Transcript],
+                    sourceStreams: [UUID: [Int]]) async -> Bool {
         let files = transcripts.all
         let original = project
-        guard files == reviewedFiles, original == reviewed else {
-            message = "The transcript or timeline changed. Review these words again."
+        guard files == reviewedFiles, original == reviewed, transcripts.confirmedMicrophones == sourceStreams else {
+            message = "The transcript, microphones or timeline changed. Review these words again."
             return false
         }
         var pcm: [String: [Int: Data]] = [:]
@@ -19,7 +20,7 @@ extension EditorModel {
             let flag = AnalysisCancelFlag()
             let read = Task.detached(priority: .userInitiated) { () -> [String: [Int: Data]]? in
                 var rendered: [String: [Int: Data]] = [:]
-                for hit in original.censorHits(files, cleanup: cleanup) {
+                for hit in original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams) {
                     guard let sound = choices[hit.id], sound == .reverse || sound == .custom else { continue }
                     guard let clip = original.clip(hit.clipID), let word = files[hit.mediaID]?.words[hit.index],
                           let id = sound == .custom ? custom[hit.id] : hit.mediaID,
@@ -29,7 +30,7 @@ extension EditorModel {
                         ? TimeRange(start: .zero, duration: min(entry.length, hit.range.duration))
                         : TimeRange(start: max(word.start, clip.sourceRange.start), end: min(word.end, clip.sourceRange.end))
                     guard !span.isEmpty, span.duration <= Time(seconds: 30) else { return nil }
-                    for stream in original.censorStreams(clip) {
+                    for stream in original.censorStreams(clip, sourceStreams: sourceStreams) {
                         guard let track = entry.audio(stream: sound == .custom ? 0 : stream),
                               let signal = AnalysisAudioReader.read(entry.asset, track: track, length: span.duration,
                                                                     rate: WordCensor.rate, range: span,
@@ -51,7 +52,7 @@ extension EditorModel {
         var masks: [(UUID, TimeRange, TrackedPath)] = []
         if blur {
             var processed: [UUID: Set<TimeRange>] = [:]
-            for hit in original.censorHits(files, cleanup: cleanup) where choices[hit.id] != nil {
+            for hit in original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams) where choices[hit.id] != nil {
                 let video = original.linkedClips(of: hit.clipID).first { clip in
                     guard let at = original.locate(clip.id) else { return false }
                     return original.tracks[at.track].kind == .video && original.mediaItem(clip.mediaID)?.kind == .video
@@ -74,12 +75,24 @@ extension EditorModel {
                 masks.append((video.id, span, stabilized(path, in: video.id)))
             }
         }
-        guard !Task.isCancelled, original == project, files == transcripts.all else { return false }
+        guard !Task.isCancelled else { return false }
+        guard original == project, files == transcripts.all, sourceStreams == transcripts.confirmedMicrophones else {
+            message = "The transcript, microphones or timeline changed. Review these words again."
+            return false
+        }
+        // Another editor window can replace the saved microphone choices without changing the words.
+        do {
+            try transcripts.checkCurrent(Set(original.transcribedClips().map { $0.clip.mediaID }))
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+        guard !Task.isCancelled else { return false }
         var conflict = false
         let done = proEdit("Auto censor") { p in
             do {
                 try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level,
-                                 replacements: pcm, removing: removing)
+                                 replacements: pcm, removing: removing, sourceStreams: sourceStreams)
             } catch EditError.noRoom {
                 conflict = true
                 throw EditError.noRoom

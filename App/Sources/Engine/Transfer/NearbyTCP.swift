@@ -8,7 +8,8 @@ final class NearbyTCP: NearbyStream {
 
     init(_ connection: NWConnection) {
         self.connection = connection
-        timeout.setEventHandler { [weak connection] in connection?.cancel() }
+        // A graceful close can wait on the same stalled write that triggered this deadline.
+        timeout.setEventHandler { [weak connection] in connection?.forceCancel() }
         timeout.resume()
     }
 

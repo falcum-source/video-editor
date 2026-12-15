@@ -9,7 +9,7 @@ use crate::analysis;
 use crate::export::{ExportJob, ExportSettings};
 use crate::media::{self, FrameServer};
 use crate::render_cache::{CacheSettings, CacheStore, RenderCache};
-use editor_core::{FrameRate, PlaceMode, Project, Time, TimeRange, TrackKind};
+use editor_core::{FrameRate, MediaKind, PlaceMode, Project, Time, TimeRange, TrackKind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +43,17 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("scenes", |r| scenes_check(r, folder, made));
     report.step("silences", |r| silences_check(r, folder, made));
     report.step("sound sync", |r| sync_by_sound_check(r, folder, made));
+
+    report.group("groups, bins, paste attributes");
+    report.step("groups", |r| groups_check(r, folder, made));
+    report.step("bins", |r| bins_check(r, folder, made));
+    report.step("paste attributes", |r| paste_attributes_check(r, folder, made));
+
+    report.group("source edits and lift / extract");
+    report.step("source edits", |r| source_edit_check(r, folder, made));
+
+    report.group("archive round trip");
+    report.step("archive", |r| archive_check(r, folder, made));
 
     report.group("render cache in the preview path");
     report.step("preview cache", |r| preview_cache_check(r, folder, made));
@@ -659,5 +670,215 @@ fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(),
     ui.delete_all();
     r.check("preview cache: deleting render files stops the lookup", ui.cached_at(&editor, secs(0.5)).is_none(), "");
     editor.close();
+    Ok(())
+}
+
+// MARK: Groups, bins, attributes, source edits, archives
+
+/// A project of the pattern video: `parts` clips of one second each, back to back from the first second of the
+/// file, on the first video track (no sound).
+fn pattern_project(made: &Made, name: &str, parts: u32) -> Result<(Project, Vec<editor_core::Id>), String> {
+    let mut p = Project::new(name);
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let mut ids = vec![];
+    for n in 0..parts {
+        let c = p.insert(vid, v1, secs(n as f64), PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+        p.trim_end(c, secs(n as f64 + 1.0), false).map_err(|e| format!("trim: {e:?}"))?;
+        p.slip_to_source_start(c, secs(n as f64)).map_err(|e| format!("slip: {e:?}"))?;
+        ids.push(c);
+    }
+    Ok((p, ids))
+}
+
+/// A grouped pair moves, trims and comes apart together, and the export shows it.
+fn groups_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let (mut p, ids) = pattern_project(made, "Groups", 2)?;
+    let (a, b) = (ids[0], ids[1]);
+    let v1 = p.tracks[0].id;
+    let g = p.group(&[a, b]).map_err(|e| format!("group: {e:?}"))?;
+    r.check("groups: grouped", p.group_of(a) == Some(g) && p.group_of(b) == Some(g) && p.grouped_clips(a).len() == 2, format!("{g:?}"));
+    p.move_grouped(a, v1, secs(0.5), PlaceMode::NearestFree).map_err(|e| format!("move: {e:?}"))?;
+    let (sa, sb) = (p.clip(a).map(|c| c.start.as_seconds()), p.clip(b).map(|c| c.start.as_seconds()));
+    r.check("groups: a grouped drag moves both", sa.is_some_and(|x| (x - 0.5).abs() < 0.04) && sb.is_some_and(|x| (x - 1.5).abs() < 0.04) && p.problems().is_empty(), format!("{sa:?} {sb:?} {:?}", p.problems()));
+    let out = folder.join("export-groups.mp4");
+    run_export(r, "groups export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    match exact_frame(&server, &out, 0.7, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, "groups export 0.7 s", &f, 6, 1.0, 40.0), Err(e) => { r.check("groups export 0.7 s", false, e); } }
+    match exact_frame(&server, &out, 1.7, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, "groups export 1.7 s", &f, 36, 1.0, 40.0), Err(e) => { r.check("groups export 1.7 s", false, e); } }
+    match exact_frame(&server, &out, 0.2, SRC_W, SRC_FPS) {
+        Ok(f) => { let bright = f.rgba.chunks_exact(4).map(|q| q[0].max(q[1]).max(q[2])).max().unwrap_or(0); r.check("groups export: black before the group", bright < 40, format!("{bright}")); }
+        Err(e) => { r.check("groups export 0.2 s", false, e); }
+    }
+    p.ungroup(&[b]).map_err(|e| format!("ungroup: {e:?}"))?;
+    r.check("groups: ungroup frees both", !p.is_grouped(a) && !p.is_grouped(b), "");
+    // One group of two clips can't be made from one clip.
+    r.check("groups: a single clip can't be grouped", p.group(&[a]).is_err(), "");
+    Ok(())
+}
+
+/// Bins and a subclip on the real media; they survive saving and opening.
+fn bins_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::bins::MediaSort;
+    let mut p = made.project.clone();
+    let vid = p.media.iter().find(|m| m.kind == MediaKind::Video).map(|m| m.id).ok_or("no video item")?;
+    let parent = p.add_bin("Footage", None).map_err(|e| format!("{e:?}"))?;
+    let child = p.add_bin("Day one", Some(parent)).map_err(|e| format!("{e:?}"))?;
+    p.move_to_bin(&[vid], Some(child)).map_err(|e| format!("{e:?}"))?;
+    let sub = p.make_subclip(vid, Some(TimeRange::new(secs(1.0), secs(2.0))), "Second and third", Some(child), None).map_err(|e| format!("{e:?}"))?;
+    let inside = p.bin_contents(Some(child), MediaSort::default());
+    let names: Vec<String> = inside.items.iter().map(|i| i.name.clone()).collect();
+    r.check("bins: the footage and its subclip are in the bin", inside.items.iter().any(|i| i.id == vid) && inside.items.iter().any(|i| i.id == sub && i.is_subclip), format!("{names:?}"));
+    let sub_len = inside.items.iter().find(|i| i.id == sub).map(|i| i.duration.as_seconds());
+    r.check("bins: the subclip is 2 s of the file", sub_len.is_some_and(|d| (d - 2.0).abs() < 0.04), format!("{sub_len:?}"));
+    r.check("bins: the bin tree", p.bin_contents(Some(parent), MediaSort::default()).bins.len() == 1 && p.bin_contents(None, MediaSort::default()).bins.len() == 1, "");
+    r.check("bins: a bin can't go inside itself", p.move_bin(parent, Some(child)).is_err(), "");
+    // Saved and opened again.
+    let f = folder.join("bins-project");
+    let _ = std::fs::remove_dir_all(&f);
+    std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
+    crate::store::save(&f, &p)?;
+    let back = crate::store::open(&f)?;
+    let again = back.bin_contents(Some(child), MediaSort::default());
+    r.check("bins: kept in the saved project", again.items.len() == inside.items.len() && back.problems().is_empty(), format!("{} items, {:?}", again.items.len(), back.problems()));
+    // Taking a bin away hands its things to the bin it was in.
+    p.remove_bin(child).map_err(|e| format!("{e:?}"))?;
+    r.check("bins: removing a bin keeps its items, one level up", p.bin_contents(Some(parent), MediaSort::default()).items.iter().any(|i| i.id == vid), "");
+    Ok(())
+}
+
+/// Colour and an effect copied from one clip to another, drawn in the export; then removed again.
+fn paste_attributes_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::ClipAttributes;
+    let (mut p, ids) = pattern_project(made, "Attributes", 2)?;
+    let (a, b) = (ids[0], ids[1]);
+    p.add_effect("vignette", a).map_err(|e| format!("{e:?}"))?;
+    if let Some((t, c)) = p.locate(a) { p.tracks[t].clips[c].color = serde_json::json!({"exposure": 0.0, "contrast": 1.0, "saturation": 0.0, "temperature": 0.0, "tint": 0.0}); }
+    let board = p.copy_clips(&[a]).map_err(|e| format!("{e:?}"))?;
+    let set = ClipAttributes(ClipAttributes::COLOR.0 | ClipAttributes::EFFECTS.0);
+    r.check("attributes: the copied clip has colour and effects", { let found = p.attributes_set(a); found.0 & set.0 == set.0 }, format!("{:?}", p.attributes_set(a)));
+    let opacity_before = p.clip(b).map(|c| c.opacity);
+    p.paste_attributes(set, &board, &[b]).map_err(|e| format!("{e:?}"))?;
+    let cb = p.clip(b).cloned().ok_or("lost b")?;
+    let ca = p.clip(a).cloned().ok_or("lost a")?;
+    r.check("attributes: colour and effects arrive, opacity doesn't", cb.color == ca.color && cb.effects.len() == 1 && cb.opacity == opacity_before.unwrap_or(1.0), format!("{} effects", cb.effects.len()));
+    let (ea, eb) = (ca.effect_list().into_iter().flatten().next().map(|e| e.id), cb.effect_list().into_iter().flatten().next().map(|e| e.id));
+    r.check("attributes: the effect has its own id", ea.is_some() && eb.is_some() && ea != eb, format!("{ea:?} {eb:?}"));
+    r.check("attributes: no problems", p.problems().is_empty(), format!("{:?}", p.problems()));
+    let out = folder.join("export-attributes.mp4");
+    run_export(r, "attributes export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    // Clip b at 1.5 s shows source 1.5 s (frame 45): desaturated like a, with a darkened corner.
+    let (got, src) = (exact_frame(&server, &out, 1.5, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, 1.5, SRC_W, SRC_FPS)?);
+    let px = |f: &media::Frame, x: u32, y: u32| { let i = ((y * f.width + x) * 4) as usize; [f.rgba[i] as i32, f.rgba[i + 1] as i32, f.rgba[i + 2] as i32] };
+    let c = px(&got, 320, 180);
+    let spread = c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0);
+    r.check("attributes: the pasted colour is in the picture (saturation 0)", spread < 25, format!("centre {c:?}"));
+    let (corner_got, corner_src) = (px(&got, 6, 6), px(&src, 6, 6));
+    // Desaturated, the source corner would be grey at its brightness; the vignette makes it clearly darker.
+    let luma = 0.2126 * corner_src[0] as f64 + 0.7152 * corner_src[1] as f64 + 0.0722 * corner_src[2] as f64;
+    let seen = corner_got.iter().sum::<i32>() as f64 / 3.0;
+    r.check("attributes: the pasted vignette darkens the corner", seen < luma * 0.75, format!("corner {corner_got:?}, its colour from the file grey would be {luma:.0}"));
+    p.remove_attributes(ClipAttributes::EFFECTS, &[b]).map_err(|e| format!("{e:?}"))?;
+    r.check("attributes: remove takes the effects away again", p.clip(b).is_some_and(|c| c.effects.is_empty() && c.color == ca.color), "");
+    Ok(())
+}
+
+/// Insert, overwrite, lift and extract with the source's marks and the timeline's.
+fn source_edit_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::marks::SourceEditMode;
+    let mut p = Project::new("Source edits");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+    let e = |what: &'static str| move |err: editor_core::EditError| format!("{what}: {err:?}");
+    p.set_source_in(vid, Some(secs(1.0))).map_err(e("in"))?;
+    p.set_source_out(vid, Some(secs(3.0))).map_err(e("out"))?;
+    let placed = p.source_edit(vid, SourceEditMode::Insert, Time::ZERO, Some(v1), Some(a1), false).map_err(e("insert 1"))?;
+    r.check("source edit: marks 1–3 s put 2 s on the timeline from the in mark", placed.len() == 2 && (p.duration().as_seconds() - 2.0).abs() < 0.04 && placed[0].link_id.is_some() && placed[0].link_id == placed[1].link_id,
+            format!("{} clips, {:.3} s", placed.len(), p.duration().as_seconds()));
+    // The same again in the middle of it: the first clip is cut and its rest pushed later.
+    p.source_edit(vid, SourceEditMode::Insert, secs(1.0), Some(v1), Some(a1), false).map_err(e("insert 2"))?;
+    let starts: Vec<(f64, f64)> = p.tracks[0].clips.iter().map(|c| (c.start.as_seconds(), c.duration.as_seconds())).collect();
+    r.check("source edit: insert in the middle cuts and pushes", starts.len() == 3 && (p.duration().as_seconds() - 4.0).abs() < 0.04 && p.problems().is_empty(), format!("{starts:?}, {:?}", p.problems()));
+    let out = folder.join("export-source-edit.mp4");
+    run_export(r, "source edit export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    // Timeline 0.5 s: file 1.5 s (frame 45). 1.5 s: the inserted piece at file 1.5 s (45). 3.5 s: the pushed rest, file 2.5 s (75).
+    for (t, n) in [(0.5, 45), (1.5, 45), (3.5, 75)] {
+        match exact_frame(&server, &out, t, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, &format!("source edit export {t} s"), &f, n, 1.0, 40.0), Err(err) => { r.check(&format!("source edit export {t} s"), false, err); } }
+    }
+    // Overwrite 0.5 s of the file over the timeline from 2.0 s: nothing is pushed.
+    p.set_source_in(vid, Some(secs(0.0))).map_err(e("in 2"))?;
+    p.set_source_out(vid, Some(secs(0.5))).map_err(e("out 2"))?;
+    let before = p.duration();
+    p.source_edit(vid, SourceEditMode::Overwrite, secs(2.0), Some(v1), Some(a1), false).map_err(e("overwrite"))?;
+    r.check("source edit: overwrite replaces and pushes nothing", p.duration() == before && p.problems().is_empty(), format!("{:.3} s, {:?}", p.duration().as_seconds(), p.problems()));
+    // Lift 1–2 s (a gap stays), then extract 1–2 s (the rest closes up).
+    p.set_in_point(Some(secs(1.0)));
+    p.set_out_point(Some(secs(2.0)));
+    let lifted = p.lift(None).map_err(e("lift"))?;
+    let gap_free = p.tracks[0].clips.iter().all(|c| c.end() <= secs(1.0) || c.start >= secs(2.0));
+    r.check("source edit: lift leaves a gap and the length", lifted.duration == secs(1.0) && gap_free && p.duration() == before && p.problems().is_empty(), format!("{:.3} s", p.duration().as_seconds()));
+    let mut q = p.clone();
+    q.extract(None).map_err(e("extract"))?;
+    r.check("source edit: extract closes the gap", (q.duration().as_seconds() - (before.as_seconds() - 1.0)).abs() < 0.04 && q.problems().is_empty(), format!("{:.3} s from {:.3} s", q.duration().as_seconds(), before.as_seconds()));
+    Ok(())
+}
+
+/// A project with real media packed into a `.destinova` file and unpacked as a new project: the same timeline, the
+/// media there, and an export of it looks and sounds the same.
+fn archive_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::archive::{export_archive, import_archive, read_manifest};
+    use editor_core::archive::project_archive::ArchiveMediaMode;
+    use std::sync::atomic::AtomicBool;
+    let root = folder.join("archive-test");
+    let _ = std::fs::remove_dir_all(&root);
+    let source = root.join("source");
+    let media_dir = crate::store::media_folder(&source);
+    std::fs::create_dir_all(&media_dir).map_err(|e| e.to_string())?;
+    for f in std::fs::read_dir(&made.media).map_err(|e| e.to_string())?.flatten() {
+        if f.path().is_file() { std::fs::copy(f.path(), media_dir.join(f.file_name())).map_err(|e| e.to_string())?; }
+    }
+    crate::store::save(&source, &made.project)?;
+    let dest = root.join("test.destinova");
+    let cancel = AtomicBool::new(false);
+    let t = Instant::now();
+    let done = export_archive(&made.project, &source, &dest, ArchiveMediaMode::All, &cancel, &mut |_| {})?;
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    r.check("archive: exported", size > 10_000, format!("{size} bytes in {:.1} s, {} media, notes {:?}", t.elapsed().as_secs_f64(), done.manifest.media.len(), done.notes));
+    let manifest = read_manifest(&dest)?;
+    r.check("archive: the manifest names the media", manifest.media.iter().filter(|m| m.is_included()).count() == made.project.media.iter().filter(|m| m.has_file()).count(), format!("{} included", manifest.media.iter().filter(|m| m.is_included()).count()));
+    let projects = root.join("projects");
+    std::fs::create_dir_all(&projects).map_err(|e| e.to_string())?;
+    let imported = import_archive(&dest, &projects, &mut |_| {})?;
+    r.check("archive: imported as a new project", imported.folder.starts_with(&projects) && imported.unlinked.is_empty() && imported.project.problems().is_empty(), format!("{} unlinked, {:?}", imported.unlinked.len(), imported.project.problems()));
+    let clips = |p: &Project| p.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+    r.check("archive: the same timeline", clips(&imported.project) == clips(&made.project) && imported.project.duration() == made.project.duration(), format!("{} clips, {:.3} s", clips(&imported.project), imported.project.duration().as_seconds()));
+    // The imported project's own media gives the same export.
+    let out = folder.join("export-archive.mp4");
+    let imported_media = crate::store::media_folder(&imported.folder);
+    run_export(r, "archive export", ExportJob::start(imported.project.clone(), imported_media, out.clone(), ExportSettings::for_project(&imported.project)))?;
+    super::win::export_frames_check(r, &FrameServer::new(), &out);
+    if let Err(e) = super::win::export_sound_check(r, &out) { r.check("archive export sound", false, e); }
+    // Without media: the other side relinks.
+    let bare = root.join("bare.destinova");
+    export_archive(&made.project, &source, &bare, ArchiveMediaMode::None, &cancel, &mut |_| {})?;
+    let bare_projects = root.join("bare-projects");
+    std::fs::create_dir_all(&bare_projects).map_err(|e| e.to_string())?;
+    let bare_in = import_archive(&bare, &bare_projects, &mut |_| {})?;
+    r.check("archive: without media, every file comes in unlinked", bare_in.unlinked.len() == made.project.media.iter().filter(|m| m.has_file()).count() && bare_in.project.problems().is_empty(), format!("{} unlinked", bare_in.unlinked.len()));
+    // Not an archive.
+    let junk = root.join("junk.destinova");
+    std::fs::write(&junk, b"not a zip").map_err(|e| e.to_string())?;
+    r.check("archive: a file that isn't one is refused in plain words", import_archive(&junk, &projects, &mut |_| {}).is_err(), "");
+    let leftovers = std::fs::read_dir(&projects).map(|d| d.flatten().filter(|f| f.file_name().to_string_lossy().starts_with(".import")).count()).unwrap_or(0);
+    r.check("archive: a refused file leaves no half project", leftovers == 0, format!("{leftovers}"));
     Ok(())
 }

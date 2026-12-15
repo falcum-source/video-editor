@@ -726,7 +726,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(34) {
+    match rng.below(36) {
         // Replace with clip.
         30 => {
             let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
@@ -739,6 +739,20 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip), ("mediaID", Target::Media(rng.below(6)))])
         }
         31 => (json!({"op": "replaceMediaEverywhere"}), vec![("mediaIDs", Target::Medias(1 << rng.below(5) | 1 << rng.below(5)))]),
+        // Graphic templates: every design, sometimes with words and colours of its own.
+        34 | 35 => {
+            let names: Vec<&str> = editor_core::templates::GraphicTemplate::ALL.iter().map(|t| t.raw()).collect();
+            let mut request = json!({"op": "addTemplate", "time": rng.time(30), "nest": rng.chance(20), "template": rng.pick(&names)});
+            if rng.chance(50) { request["duration"] = json!(rng.time(12)); }
+            if rng.chance(50) {
+                let words = ["", "Ann", "Two\nlines here", "A MUCH LONGER NAME THAN USUAL FOR THIS", "🔥", "Éclair 42"];
+                let mut options = json!({"text": rng.pick(&words), "detail": rng.pick(&words), "accent": colour(rng), "fontName": "Futura"});
+                if rng.chance(50) { options["secondary"] = colour(rng); }
+                if rng.chance(50) { options["fields"] = json!({rng.pick(&["tag", "third", "second", "score1", "round", "stats", "video1"]): rng.pick(&words)}); }
+                request["options"] = options;
+            }
+            (request, vec![])
+        }
         // Paste and remove attributes.
         32 | 33 => {
             let attributes = if rng.chance(30) { 1023 } else { rng.below(1024) as i64 };
