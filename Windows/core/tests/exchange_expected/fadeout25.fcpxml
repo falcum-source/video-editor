@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.10">
+    <resources>
+        <format id="r1" frameDuration="1/25s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+        <format id="r7" name="FFVideoFormatRateUndefined" width="800" height="600" colorSpace="1-1-1 (Rec. 709)"/>
+        <effect id="r4" name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"/>
+        <effect id="r5" name="Audio Crossfade" uid="FFAudioTransition"/>
+        <effect id="r8" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>
+        <asset id="r2" name="Beach" start="0s" duration="72s" hasVideo="1" format="r1" videoSources="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="Media/Beach.mov"/>
+        </asset>
+        <asset id="r3" name="City.mov" start="0s" duration="72s" hasVideo="1" format="r1" videoSources="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="Media/City.mov"/>
+        </asset>
+        <asset id="r6" name="logo" start="0s" duration="0s" hasVideo="1" format="r7" videoSources="1">
+            <media-rep kind="original-media" src="Media/logo.png"/>
+        </asset>
+        <asset id="r9" name="song" start="0s" duration="120s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="Media/song.m4a"/>
+        </asset>
+    </resources>
+    <library>
+        <event name="Trip &amp; &lt;Friends&gt;">
+            <project name="Trip &amp; &lt;Friends&gt;">
+                <sequence format="r1" duration="360/25s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                    <spine>
+                        <asset-clip ref="r2" offset="0s" name="Beach" duration="6s" start="30/25s">
+                            <asset-clip ref="r6" lane="1" offset="90/25s" name="logo" duration="30/25s" start="0s">
+                                <adjust-transform position="17.7778 20" scale="0.5 0.5" rotation="-30"/>
+                                <adjust-blend amount="0.75"/>
+                            </asset-clip>
+                            <title ref="r8" lane="2" offset="40/25s" name="Hello world" duration="40/25s" start="0s">
+                                <text>
+                                    <text-style ref="ts1">Hello world</text-style>
+                                </text>
+                                <text-style-def id="ts1">
+                                    <text-style font="Helvetica Neue" fontSize="108" fontFace="Bold" fontColor="1 0 0 1" alignment="center"/>
+                                </text-style-def>
+                            </title>
+                            <spine lane="-2" offset="60/25s">
+                                <transition name="Cross Dissolve" offset="60/25s" duration="15/25s">
+                                    <filter-video ref="r4" name="Cross Dissolve"/>
+                                    <filter-audio ref="r5" name="Audio Crossfade"/>
+                                </transition>
+                                <asset-clip ref="r9" offset="60/25s" name="song" duration="120/25s" start="0s"/>
+                            </spine>
+                            <marker start="3s" duration="1/25s" value="Wave"/>
+                            <chapter-marker start="120/25s" duration="1/25s" value="Chapter" posterOffset="0s"/>
+                        </asset-clip>
+                        <transition name="Cross Dissolve" offset="135/25s" duration="30/25s">
+                            <filter-video ref="r4" name="Cross Dissolve"/>
+                            <filter-audio ref="r5" name="Audio Crossfade"/>
+                        </transition>
+                        <asset-clip ref="r3" offset="6s" name="City.mov" duration="90/25s" start="12s">
+                            <adjust-volume amount="-6.0206dB"/>
+                        </asset-clip>
+                        <gap name="Gap" offset="240/25s" start="240/25s" duration="60/25s"/>
+                        <asset-clip ref="r2" offset="12s" name="Beach" duration="60/25s" start="0s">
+                            <timeMap>
+                                <timept time="0s" value="24s" interp="linear"/>
+                                <timept time="60/25s" value="720/25s" interp="linear"/>
+                            </timeMap>
+                        </asset-clip>
+                        <transition name="Cross Dissolve" offset="14s" duration="10/25s">
+                            <filter-video ref="r4" name="Cross Dissolve"/>
+                            <filter-audio ref="r5" name="Audio Crossfade"/>
+                        </transition>
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>
