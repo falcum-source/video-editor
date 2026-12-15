@@ -121,6 +121,7 @@ struct EditorView: View {
         .environment(\.editingMask, $activeMask)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
+        .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
             if value == .background {

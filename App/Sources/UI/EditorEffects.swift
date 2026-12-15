@@ -189,6 +189,7 @@ struct EditorEffects: View {
         }
         ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
         action("Duplicate clip", id: clip.id, detach: false)
+        ClipAttributesMenu(model: model)
     }
 
     private func colourSlider(_ name: String, _ path: WritableKeyPath<ColorAdjustment, Double>,
