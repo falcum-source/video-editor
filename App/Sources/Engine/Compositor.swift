@@ -13,18 +13,15 @@ struct FrameLayer {
         case title(TitleContent)
     }
     var source: Source
-    var transform: ClipTransform
-    var opacity: Double
-    var color: ColorAdjustment = .identity
-    /// Where the clip is on the timeline, for its fades.
-    var range: TimeRange = TimeRange(start: .zero, duration: .zero)
-    var fadeIn: Time = .zero
-    var fadeOut: Time = .zero
+    /// The clip as it is on the timeline: where it is, its settings and their keyframes, its colour and effects.
+    /// Its start, sourceStart and speed turn a timeline time into the media's own (`clip.sourceTime(at:)`).
+    var clip: Clip
     var transition: RenderSegment.LayerTransition? = nil
 
-    /// How much of the layer shows at a time: its opacity, faded in and out.
+    /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
-        var a = opacity
+        var a = clip.opacity(at: time)
+        let range = clip.range, fadeIn = clip.fadeIn, fadeOut = clip.fadeOut
         if fadeIn > .zero, time < range.start + fadeIn {
             a *= min(max(Double((time - range.start).flicks) / Double(fadeIn.flicks), 0), 1)
         }
@@ -44,10 +41,13 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     /// Lowest first.
     let layers: [FrameLayer]
+    /// One frame of the project, for motion blur's shutter.
+    let frame: Time
 
-    init(timeRange: CMTimeRange, layers: [FrameLayer], filler: CMPersistentTrackID) {
+    init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID) {
         self.timeRange = timeRange
         self.layers = layers
+        self.frame = frame
         var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
         ids = Array(Set(ids)).sorted()
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
@@ -87,6 +87,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// another thread than the drawing queue).
     private var cancels = 0
     private let lock = NSLock()
+    /// Optical flow for motion blur. Only touched on `queue`.
+    private let motion = MotionTracker()
 
     private var cancelCount: Int {
         lock.lock(); defer { lock.unlock() }
@@ -108,7 +110,11 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let frame = CGRect(origin: .zero, size: size)
             let time = Time(request.compositionTime)
             var image = CIImage(color: .black).cropped(to: frame)
+            defer { self.motion.endFrame() }
             for layer in instruction.layers {
+                // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
+                if self.cancelCount != asked { request.finishCancelledRequest(); return }
+                let clip = layer.clip
                 var strength = layer.strength(at: time)
                 // A dip shows the outgoing clip in its first half and the incoming one in its second.
                 var dip: (CIColor, Double)?
@@ -128,8 +134,21 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     }
                 }
                 guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size) else { continue }
-                picture = Compositor.adjust(picture, layer.color)
-                picture = Compositor.place(picture, in: size, layer.transform)
+                // Effects and their keyframes run on the media's own time.
+                let sourceTime = clip.sourceTime(at: time)
+                if clip.effects.contains(where: \.enabled) {
+                    var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size),
+                                                         sourceTime: sourceTime)
+                    if case .track(let id, _) = layer.source,
+                       let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
+                        context.motion = self.motion.field(for: picture, track: id, clip: clip, time: time,
+                                                           frame: instruction.frame, quality: quality, context: self.context)
+                    }
+                    picture = EffectRenderer.apply(clip.effects, to: picture, context)
+                }
+                picture = Compositor.adjust(picture, clip.color)
+                picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
+                                           shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime))
                 if let dip, dip.1 > 0 {
                     let color = dip.0
                     picture = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
@@ -194,12 +213,26 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let extent = picture.extent
         guard extent.width > 0, extent.height > 0 else { return picture }
         let fit = min(size.width / extent.width, size.height / extent.height) * CGFloat(t.scale)
+        return picture.transformed(by: placement(extent, in: size, t), highQualityDownsample: fit < 0.5)
+    }
+
+    /// Where `place` puts a picture with this extent.
+    static func placement(_ extent: CGRect, in size: CGSize, _ t: ClipTransform) -> CGAffineTransform {
+        let fit = min(size.width / extent.width, size.height / extent.height) * CGFloat(t.scale)
         var m = CGAffineTransform(translationX: -extent.midX, y: -extent.midY)
         m = m.concatenating(CGAffineTransform(scaleX: fit, y: fit))
         // Core Image's y axis points up; the editor's turns are clockwise and its y points down.
         m = m.concatenating(CGAffineTransform(rotationAngle: -CGFloat(t.rotation) * .pi / 180))
         m = m.concatenating(CGAffineTransform(translationX: size.width * (0.5 + CGFloat(t.x)), y: size.height * (0.5 - CGFloat(t.y))))
-        return picture.transformed(by: m, highQualityDownsample: fit < 0.5)
+        return m
+    }
+
+    /// The picture's pixels per pixel of a 1080-high frame, where it fits in the frame (the clip's own scale
+    /// aside, so a blur grows with the clip when it is zoomed in, as if it were part of the picture).
+    static func pixelScale(_ extent: CGRect, in size: CGSize) -> CGFloat {
+        guard extent.width > 0, extent.height > 0, size.height > 0 else { return 1 }
+        let fit = min(size.width / extent.width, size.height / extent.height)
+        return size.height / 1080 / fit
     }
 
     /// Which way up a video track's frames are, from its preferred transform (iPhone videos are stored sideways).

@@ -1,0 +1,175 @@
+import CoreImage
+import EditorCore
+import Foundation
+
+/// Draws a clip's effects onto its picture, in the clip's order, before the picture is placed in the frame. Safe
+/// from any thread: it keeps no state of its own beyond the kernels, which are loaded once.
+enum EffectRenderer {
+    struct Context {
+        /// The picture's pixels per pixel of a 1080-high frame: pixel sizes in effects are given at 1080.
+        var pixelScale: CGFloat
+        /// Where in the clip's media the frame is: effect values are keyframed in source time.
+        var sourceTime: Time
+        /// How the picture's content moves over one frame, when known (for motion blur).
+        var motion: MotionField? = nil
+    }
+
+    static func apply(_ effects: [Effect], to image: CIImage, _ context: Context) -> CIImage {
+        var out = image
+        for effect in effects where effect.enabled {
+            out = apply(effect, to: out, context)
+        }
+        return out
+    }
+
+    /// The first switched-on motion blur's shutter angle (degrees) at a source time; 0 for none.
+    static func shutterAngle(_ effects: [Effect], at sourceTime: Time) -> Double {
+        guard let blur = effects.first(where: { $0.enabled && $0.kind == .motionBlur }) else { return 0 }
+        return blur.value("shutterAngle", at: sourceTime)
+    }
+
+    /// The optical-flow quality the clip's motion blur wants (2 or 3), or nil when it blurs only the clip's own
+    /// movement (quality 1) or there is none.
+    static func flowQuality(_ effects: [Effect], at sourceTime: Time) -> Int? {
+        guard let blur = effects.first(where: { $0.enabled && $0.kind == .motionBlur }),
+              blur.value("shutterAngle", at: sourceTime) > 0 else { return nil }
+        let quality = Int(blur.value("quality", at: sourceTime).rounded())
+        return quality >= 2 ? min(quality, 3) : nil
+    }
+
+    private static func apply(_ effect: Effect, to image: CIImage, _ c: Context) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return image }
+        func v(_ key: String) -> Double { effect.value(key, at: c.sourceTime) }
+        func px(_ key: String) -> CGFloat { CGFloat(v(key)) * c.pixelScale }
+
+        switch effect.kind {
+        case .motionBlur:
+            // The clip's own movement is blurred where it is placed (MotionBlur.place); here only its content.
+            guard let field = c.motion else { return image }
+            let quality = Int(v("quality").rounded())
+            return flowBlur(image, field, shutter: v("shutterAngle"), maxTaps: quality >= 3 ? 24 : 12)
+
+        case .gaussianBlur:
+            let r = px("radius")
+            guard r >= 0.3 else { return image }
+            // Clamped first so the edges don't fade to clear.
+            return image.clampedToExtent().applyingGaussianBlur(sigma: Double(r)).cropped(to: extent)
+
+        case .directionalBlur:
+            let r = px("radius")
+            guard r >= 0.5 else { return image }
+            // The editor's angles turn clockwise; Core Image's y points up.
+            return image.clampedToExtent().applyingFilter("CIMotionBlur", parameters: [
+                kCIInputRadiusKey: r,
+                kCIInputAngleKey: -v("angle") * .pi / 180,
+            ]).cropped(to: extent)
+
+        case .sharpen:
+            let amount = v("amount")
+            guard amount > 0.001 else { return image }
+            return image.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: max(0.5, 2.5 * c.pixelScale),
+                kCIInputIntensityKey: amount,
+            ]).cropped(to: extent)
+
+        case .vignette:
+            let intensity = v("intensity")
+            guard intensity > 0.001 else { return image }
+            return image.applyingFilter("CIVignette", parameters: [
+                kCIInputIntensityKey: intensity,
+                kCIInputRadiusKey: v("radius"),
+            ]).cropped(to: extent)
+
+        case .glow:
+            let intensity = v("intensity"), r = px("radius")
+            guard intensity > 0.001, r >= 0.5 else { return image }
+            return image.clampedToExtent().applyingFilter("CIBloom", parameters: [
+                kCIInputRadiusKey: r,
+                kCIInputIntensityKey: intensity,
+            ]).cropped(to: extent)
+
+        case .chromaKey:
+            guard let kernel = chromaKernel else { return image }
+            return kernel.apply(extent: extent, arguments: [
+                image, v("hue") / 360, v("tolerance"), v("softness"), v("spill"),
+            ]) ?? image
+
+        case .filmGrain:
+            let amount = v("amount")
+            guard amount > 0.001 else { return image }
+            return grain(image, amount: amount, size: CGFloat(v("size")) * c.pixelScale, seed: c.sourceTime)
+
+        case .pixelate:
+            let size = px("size")
+            guard size >= 1.5 else { return image }
+            return image.clampedToExtent().applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: size,
+                // Blocks start at the picture's corner rather than its centre.
+                kCIInputCenterKey: CIVector(x: extent.minX, y: extent.minY),
+            ]).cropped(to: extent)
+        }
+    }
+
+    // MARK: - Kernels
+
+    /// The app's compiled Metal kernels (EffectKernels.metal).
+    private static let library: Data? = {
+        guard let url = Bundle(for: Compositor.self).url(forResource: "default", withExtension: "metallib") else { return nil }
+        return try? Data(contentsOf: url)
+    }()
+
+    private static let chromaKernel: CIColorKernel? = library.flatMap {
+        try? CIColorKernel(functionName: "chromaKey", fromMetalLibraryData: $0)
+    }
+
+    private static let flowKernel: CIKernel? = library.flatMap {
+        try? CIKernel(functionName: "flowBlur", fromMetalLibraryData: $0)
+    }
+
+    /// Blurs the picture along its optical flow, over the shutter's share of a frame.
+    private static func flowBlur(_ image: CIImage, _ field: MotionField, shutter: Double, maxTaps: Int) -> CIImage {
+        guard shutter > 0, let kernel = flowKernel else { return image }
+        let extent = image.extent
+        // A limit on how far one pixel is smeared, so the area read around each tile stays bounded.
+        let maxLength = max(extent.width, extent.height) * 0.15
+        let reach = maxLength + 2
+        let scale = field.scale * CGFloat(shutter / 360)
+        let blurred = kernel.apply(extent: extent, roiCallback: { index, rect in
+            index == 0 ? rect.insetBy(dx: -reach, dy: -reach) : rect.insetBy(dx: -2, dy: -2)
+        }, arguments: [image.clampedToExtent(), field.image, scale, maxLength, Double(maxTaps)])
+        return blurred?.cropped(to: extent) ?? image
+    }
+
+    // MARK: - Film grain
+
+    /// Endless random pixels, made once (an image is only a recipe, so this costs nothing to keep).
+    private static let noise: CIImage = CIFilter(name: "CIRandomGenerator")?.outputImage
+        ?? CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+
+    /// Grain that changes every frame: the picture's colour multiplied by 1 ± amount / 2, so clear parts stay clear.
+    private static func grain(_ image: CIImage, amount: Double, size: CGFloat, seed: Time) -> CIImage {
+        let extent = image.extent
+        // A different part of the noise for every moment of the media.
+        var h = UInt64(bitPattern: seed.flicks) &* 0x9E37_79B9_7F4A_7C15
+        h ^= h >> 29
+        let dx = CGFloat(h % 4096), dy = CGFloat((h >> 20) % 4096)
+        let grainSize = max(1, size)
+        let a = CGFloat(amount)
+        let pattern = noise
+            .transformed(by: CGAffineTransform(translationX: -dx, y: -dy))
+            .transformed(by: CGAffineTransform(scaleX: grainSize, y: grainSize))
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+            .applyingFilter("CIColorMatrix", parameters: [
+                // One grey: every colour channel follows the noise's red.
+                "inputRVector": CIVector(x: a, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: a, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: a, y: 0, z: 0, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 1 - a / 2, y: 1 - a / 2, z: 1 - a / 2, w: 1),
+            ])
+            .cropped(to: extent)
+        return pattern.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: image])
+            .cropped(to: extent)
+    }
+}

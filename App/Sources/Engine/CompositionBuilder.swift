@@ -104,11 +104,10 @@ enum CompositionBuilder {
                     source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
                 case .audio: return nil
                 }
-                return FrameLayer(source: source, transform: clip.transform, opacity: clip.opacity, color: clip.color,
-                                  range: clip.range, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
-                                  transition: layer.transition)
+                return FrameLayer(source: source, clip: clip, transition: layer.transition)
             }
-            return FrameInstruction(timeRange: segment.range.cm, layers: layers, filler: fillerID)
+            return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
+                                    filler: fillerID)
         }
 
         let videoComposition = AVMutableVideoComposition()
