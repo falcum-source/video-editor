@@ -42,8 +42,10 @@ final class PreviewQualityTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 30), .completed)
         play.tap()
         let overlay = app.staticTexts["preview.stats"].firstMatch
-        let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'fps'"),
-                                                 object: overlay)
+        // The demo timeline runs at 30 fps. Actual throughput varies with the simulator.
+        let reading = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                  "target 30 frames per second", "slowest", "Dropped frames")
+        let measured = XCTNSPredicateExpectation(predicate: reading, object: overlay)
         XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 8), .completed)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Playback stats"
@@ -57,7 +59,12 @@ final class PreviewQualityTests: XCTestCase {
         }
         let rotated = XCTNSPredicateExpectation(predicate: landscape, object: app.windows.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 5), .completed)
-        XCTAssertTrue(overlay.exists)
+        let stillMeasured = XCTNSPredicateExpectation(predicate: reading, object: overlay)
+        XCTAssertEqual(XCTWaiter.wait(for: [stillMeasured], timeout: 5), .completed)
+        let wide = XCTAttachment(screenshot: app.screenshot())
+        wide.name = "Playback stats in landscape"
+        wide.lifetime = .keepAlways
+        add(wide)
         if UIDevice.current.userInterfaceIdiom == .phone {
             app.buttons["Layout"].tap()
         }

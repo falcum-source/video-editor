@@ -41,24 +41,46 @@ struct PreviewQualityMenu: View {
 
 struct PlaybackStatsOverlay: View {
     let model: EditorModel
-    @State private var latest: PlaybackStats?
+    @State private var reading = PlaybackReadout()
 
     var body: some View {
-        let stats = latest ?? model.playbackStats
-        Group {
-            if stats.framesDrawn == 0 {
-                Text("Play to measure performance")
-            } else {
-                Text("\(stats.framesPerSecond, specifier: "%.1f") fps · \(stats.averageRenderMilliseconds, specifier: "%.1f") ms · \(stats.droppedFrames) dropped")
-            }
+        Text(verbatim: reading.text)
+            .font(.caption2.monospacedDigit())
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 5))
+            .accessibilityLabel(reading.spoken)
+            .accessibilityIdentifier("preview.stats")
+            // Subscribe to the measurement window, not the player's frame-by-frame time updates.
+            .onReceive(model.player.$stats) { reading = PlaybackReadout($0) }
+    }
+}
+
+private struct PlaybackReadout {
+    let text: String
+    let spoken: String
+
+    init(_ stats: PlaybackStats = PlaybackStats()) {
+        guard stats.framesDrawn > 0 else {
+            text = "Play to measure performance"
+            spoken = text
+            return
         }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(.white)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityIdentifier("preview.stats")
-        // The player publishes playhead changes every frame. Only refresh this label for new measurements.
-        .onReceive(model.player.$stats) { latest = $0 }
+
+        let fps = stats.framesPerSecond.formatted(.number.precision(.fractionLength(1)))
+        let target = stats.targetFramesPerSecond > 0
+            ? stats.targetFramesPerSecond.formatted(.number.precision(.fractionLength(0...2))) : nil
+        let average = stats.averageRenderMilliseconds.formatted(.number.precision(.fractionLength(1)))
+        let peak = stats.slowestRenderMilliseconds.formatted(.number.precision(.fractionLength(1)))
+        let drops = stats.droppedFrames.formatted()
+
+        let rate = target.map { "\(fps) / \($0) fps" } ?? "\(fps) fps"
+        text = "\(rate) · \(drops) dropped\n\(average) ms avg · \(peak) ms peak"
+        let goal = target.map { "target \($0) frames per second" } ?? "target unavailable"
+        spoken = "\(fps) frames per second, \(goal). Average \(average) milliseconds, " +
+            "slowest \(peak) milliseconds. Dropped frames in total, \(drops)."
     }
 }
