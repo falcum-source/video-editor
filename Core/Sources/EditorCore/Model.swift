@@ -27,19 +27,54 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Where a clip's picture sits in the frame. Position is in frame widths/heights from the centre; scale 1 fits the
-/// picture inside the frame.
+/// How a clip's picture is sized to the project's frame before its own scale is applied.
+public enum FitMode: String, Codable, CaseIterable, Sendable {
+    /// The whole picture inside the frame, with bars where the shapes differ.
+    case fit
+    /// The frame covered, the picture's edges cut off where the shapes differ.
+    case fill
+    /// Pulled to the frame's shape exactly, so the picture is squashed or stretched.
+    case stretch
+    /// One pixel of the file is one pixel of the project's frame (a small picture stays small).
+    case original
+
+    public var title: String {
+        switch self {
+        case .fit: return "Fit"
+        case .fill: return "Fill"
+        case .stretch: return "Stretch"
+        case .original: return "Original size"
+        }
+    }
+}
+
+/// Where a clip's picture sits in the frame. Position is in frame widths/heights from the centre; scale 1 is the
+/// picture sized by `fit` (by default the whole picture inside the frame).
 public struct ClipTransform: Hashable, Codable, Sendable {
     public var x: Double = 0
     public var y: Double = 0
     public var scale: Double = 1
     /// Degrees, clockwise.
     public var rotation: Double = 0
+    /// How the picture is sized to the frame before `scale`.
+    public var fit: FitMode = .fit
 
-    public init(x: Double = 0, y: Double = 0, scale: Double = 1, rotation: Double = 0) {
-        self.x = x; self.y = y; self.scale = scale; self.rotation = rotation
+    public init(x: Double = 0, y: Double = 0, scale: Double = 1, rotation: Double = 0, fit: FitMode = .fit) {
+        self.x = x; self.y = y; self.scale = scale; self.rotation = rotation; self.fit = fit
     }
     public static let identity = ClipTransform()
+
+    private enum CodingKeys: String, CodingKey { case x, y, scale, rotation, fit }
+
+    // Projects saved before fit modes existed open with `.fit`, which is how they were drawn.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        scale = try c.decode(Double.self, forKey: .scale)
+        rotation = try c.decode(Double.self, forKey: .rotation)
+        fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .fit
+    }
 }
 
 /// A piece of a media file placed on a track. A video clip carries its own sound (as in LumaFusion), so picture and
@@ -157,12 +192,34 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
 }
 
 public struct ProjectSettings: Hashable, Codable, Sendable {
+    public static let defaultWidth = 1920, defaultHeight = 1080
+
     public var width: Int
     public var height: Int
     public var frameRate: FrameRate
+    /// False while the size is only the default one nobody picked: the first video put in the empty project then
+    /// gives it its own size (`Project.matchFirstVideo`). Older project files count as chosen.
+    public var sizeChosen: Bool
+    /// How new clips are sized to the frame when they are placed.
+    public var defaultFit: FitMode
 
-    public init(width: Int = 1920, height: Int = 1080, frameRate: FrameRate = .fps30) {
+    /// `sizeChosen` left out: chosen unless the size is the default 1920 × 1080, which the first video may change.
+    public init(width: Int = ProjectSettings.defaultWidth, height: Int = ProjectSettings.defaultHeight,
+                frameRate: FrameRate = .fps30, sizeChosen: Bool? = nil, defaultFit: FitMode = .fit) {
         self.width = width; self.height = height; self.frameRate = frameRate
+        self.sizeChosen = sizeChosen ?? (width != ProjectSettings.defaultWidth || height != ProjectSettings.defaultHeight)
+        self.defaultFit = defaultFit
+    }
+
+    private enum CodingKeys: String, CodingKey { case width, height, frameRate, sizeChosen, defaultFit }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        width = try c.decode(Int.self, forKey: .width)
+        height = try c.decode(Int.self, forKey: .height)
+        frameRate = try c.decode(FrameRate.self, forKey: .frameRate)
+        sizeChosen = try c.decodeIfPresent(Bool.self, forKey: .sizeChosen) ?? true
+        defaultFit = try c.decodeIfPresent(FitMode.self, forKey: .defaultFit) ?? .fit
     }
 }
 
