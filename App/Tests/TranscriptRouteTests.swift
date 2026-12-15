@@ -50,4 +50,18 @@ final class TranscriptRouteTests: XCTestCase {
         XCTAssertTrue(store.all.isEmpty)
         XCTAssertTrue(TranscriptStore(folder: folder).all.isEmpty)
     }
+
+    func testOnlyExplicitMicrophonesCanOverrideCensorRouting() throws {
+        let a = UUID(), b = UUID()
+        let files = [a: Transcript(mediaID: a, locale: "en", words: []),
+                     b: Transcript(mediaID: b, locale: "en", words: [])]
+        let store = TranscriptStore(folder: folder)
+        try store.saveDetected(files, streams: [a: [1], b: [0, 1]], chosen: [a])
+        try store.saveDetected(files)
+        let reopened = TranscriptStore(folder: folder)
+        XCTAssertEqual(reopened.confirmedMicrophones, [a: [1]])
+        try reopened.save(try XCTUnwrap(files[a]), streams: [0])
+        XCTAssertTrue(reopened.confirmedMicrophones.isEmpty)
+        XCTAssertThrowsError(try store.saveDetected(files))
+    }
 }
