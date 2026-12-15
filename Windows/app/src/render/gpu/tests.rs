@@ -180,6 +180,23 @@ fn hdr_clips_are_read_and_tone_mapped_alike() {
 }
 
 #[test]
+fn titles_animate_on_the_card_alike() {
+    use crate::render::title_motion::{words_centre, TitleState};
+    let luts = LutLibrary::new(None);
+    // Words: a block off the middle, on clear.
+    let mut img = Image::new(96, 64);
+    for y in 20..34 { for x in 30..80 { img.px[y * 96 + x] = [0.7, 0.6 * ((x % 7) as f32 / 7.0), 0.2, 1.0]; } }
+    let look = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    for state in [TitleState { opacity: 0.6, scale: 1.0, offset_y: 0.0 }, TitleState { opacity: 1.0, scale: 0.55, offset_y: 0.0 },
+                  TitleState { opacity: 0.8, scale: 1.3, offset_y: 0.7 }, TitleState { opacity: 1.0, scale: 1.0, offset_y: -1.2 }] {
+        let mut l = layer(&img, &look, &luts, SIZE);
+        l.title_motion = TitleMotion::new(&state, 10.0, words_centre(&img));
+        assert!(l.title_motion.is_some());
+        check(&format!("title {state:?}"), &[l], SIZE, 0.002);
+    }
+}
+
+#[test]
 fn colour_is_drawn_alike() {
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 3);

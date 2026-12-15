@@ -73,6 +73,10 @@ enum Visual {
     Nothing,
 }
 
+/// A picture file or title kept on the card: the picture (so its address stays its own), its texture, and a
+/// title's words' middle (for its animation).
+type KeptStill = (Arc<Image>, wgpu::Texture, Option<(f32, f32)>);
+
 /// Draws the frames: every clip's picture with its look (src/render), placed, through its transition, mixed over
 /// what is under it by its blend mode, in linear light as the iPad's compositor does (`Compositor.draw`). Keeps the
 /// files it has open from one frame to the next.
@@ -95,7 +99,7 @@ struct Drawer<'a> {
     missing: HashSet<String>,
     /// Pictures and still titles on the card, by the picture's address (the picture is kept so the address stays
     /// its own), and the ones used in this frame.
-    gpu_stills: HashMap<usize, (Arc<Image>, wgpu::Texture)>,
+    gpu_stills: HashMap<usize, KeptStill>,
     used_stills: HashSet<usize>,
 }
 
@@ -280,8 +284,8 @@ enum GpuPicture {
     Video(Id),
     /// A picture file or a still title, kept on the card.
     Kept(wgpu::Texture),
-    /// A title in its own animation: this frame's picture.
-    Animated(Image),
+    /// A title in its own animation: its kept picture, moved on the card.
+    Animated(wgpu::Texture, crate::render::gpu::TitleMotion),
     Canvas,
     Nested(Vec<Prepared>),
 }
@@ -349,17 +353,23 @@ impl<'a> Drawer<'a> {
             Visual::Still(img) => {
                 let img = img.clone();
                 let size = (img.width as u32, img.height as u32);
-                if item.kind == MediaKind::Title {
-                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
-                    if !state.is_at_rest() {
-                        let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
-                        return Some((GpuPicture::Animated(title_motion::animate(&img, &state, font)), size));
-                    }
-                }
                 // By the picture itself: a file shared by several clips is sent to the card once.
                 let key = Arc::as_ptr(&img) as usize;
                 self.used_stills.insert(key);
-                let texture = self.gpu_stills.entry(key).or_insert_with(|| (img.clone(), gpu.upload_still(&img))).1.clone();
+                let is_title = item.kind == MediaKind::Title;
+                let (_, texture, centre) = self.gpu_stills.entry(key).or_insert_with(|| {
+                    // A title's words' middle, for its animation, found once.
+                    let centre = if is_title { title_motion::words_centre(&img) } else { None };
+                    (img.clone(), gpu.upload_still(&img), centre)
+                });
+                let (texture, centre) = (texture.clone(), *centre);
+                if is_title {
+                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                    let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
+                    if let Some(m) = crate::render::gpu::TitleMotion::new(&state, font, centre) {
+                        return Some((GpuPicture::Animated(texture, m), size));
+                    }
+                }
                 Some((GpuPicture::Kept(texture), size))
             }
             Visual::Nothing => None,
@@ -383,12 +393,14 @@ impl<'a> Drawer<'a> {
                     _ => return None,
                 },
                 GpuPicture::Kept(texture) => LayerSource::Texture { texture, encoding: Encoding::Linear },
-                GpuPicture::Animated(img) => LayerSource::Linear(img),
+                GpuPicture::Animated(texture, _) => LayerSource::Texture { texture, encoding: Encoding::Linear },
                 GpuPicture::Canvas => LayerSource::Canvas,
                 GpuPicture::Nested(inner) => LayerSource::Nested(self.inputs(inner, t)),
             };
-            LayerInput::for_clip(source, p.size, &p.clip, &p.look, &self.luts, t, frame, p.original, self.frame,
-                                 p.transition.as_ref())
+            let mut layer = LayerInput::for_clip(source, p.size, &p.clip, &p.look, &self.luts, t, frame, p.original, self.frame,
+                                                 p.transition.as_ref())?;
+            if let GpuPicture::Animated(_, m) = &p.picture { layer.title_motion = Some(*m); }
+            Some(layer)
         }).collect()
     }
 }

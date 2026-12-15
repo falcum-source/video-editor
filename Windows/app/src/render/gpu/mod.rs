@@ -83,6 +83,26 @@ pub struct Moving {
     pub time: Time,
 }
 
+/// A title's own in/out animation (`title_motion::animate`), done on the card to its kept picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleMotion {
+    /// The middle of the words (`title_motion::words_centre`), in the picture's pixels.
+    pub centre: (f32, f32),
+    pub scale: f32,
+    /// Pixels down.
+    pub offset_y: f32,
+    pub opacity: f32,
+}
+
+impl TitleMotion {
+    /// From the title's state; None at rest. `centre`: None for a title with no words drawn.
+    pub fn new(state: &super::title_motion::TitleState, font_size: f32, centre: Option<(f32, f32)>) -> Option<TitleMotion> {
+        if state.is_at_rest() { return None; }
+        Some(TitleMotion { centre: centre.unwrap_or((0.0, 0.0)), scale: state.scale as f32,
+                           offset_y: state.offset_y as f32 * font_size, opacity: state.opacity as f32 })
+    }
+}
+
 /// One layer of a frame.
 pub struct LayerInput<'a> {
     pub source: LayerSource<'a>,
@@ -101,6 +121,8 @@ pub struct LayerInput<'a> {
     pub wipe: Option<(f64, f64)>,
     /// Opacity, fades and dissolves together, 0…1.
     pub strength: f32,
+    /// A title's own animation, done to its picture before anything else.
+    pub title_motion: Option<TitleMotion>,
 }
 
 impl<'a> LayerInput<'a> {
@@ -126,7 +148,7 @@ impl<'a> LayerInput<'a> {
         Some(LayerInput {
             source, look, luts, source_time, pixel_scale, placements, moving,
             dip: tr.dip.filter(|d| d.1 > 0.0).map(|(white, k)| (white, k, !look.masks.is_empty())),
-            wipe: tr.wipe, strength: strength as f32,
+            wipe: tr.wipe, strength: strength as f32, title_motion: None,
         })
     }
 }
@@ -269,7 +291,8 @@ impl GpuRenderer {
     fn draw(&mut self, layers: &[LayerInput], mut canvas: Tex, size: (u32, u32)) -> Tex {
         for l in layers {
             if l.strength <= 0.001 { continue; }
-            let Some(src) = self.source(l, canvas, size) else { continue };
+            let Some(mut src) = self.source(l, canvas, size) else { continue };
+            if let Some(m) = l.title_motion { src = layer::title_motion(&mut self.engine, src, &m); }
             let src = self.process(src, l);
             let mut placed = layer::place(&mut self.engine, src, &l.placements, size);
             if let Some(m) = l.moving {
