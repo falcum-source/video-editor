@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
-    let docked: Bool
     let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
@@ -65,7 +64,6 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add title")
 
-            if !docked { AutoCaptionButton(model: model, showsLabel: wide) }
             Button(action: model.splitAtPlayhead) { tool("Split", "rectangle.split.2x1", wide: wide) }
                 .accessibilityLabel("Split at playhead")
                 .accessibilityHint("Divides the clip in two and keeps both parts.")
