@@ -27,13 +27,14 @@ final class NearbyTransfer: ObservableObject {
         // the actual publication result. Do not start a second session in the meantime.
         if finalizing {
             status = "Checking transfer result…"
-            link?.cancel()
+            link?.forceCancel()
+            link = nil
             return
         }
         stop("Transfer stopped. Choose the same files in the same order to resume.")
     }
 
-    private func stop(_ message: String) {
+    private func stop(_ message: String, drain: Bool = false) {
         finalizing = false
         promptTimeout?.cancel()
         promptTimeout = nil
@@ -41,7 +42,8 @@ final class NearbyTransfer: ObservableObject {
         answer = nil
         task?.cancel()
         task = nil
-        link?.cancel()
+        // Let a successful transfer's final confirmation drain before closing TCP.
+        if drain { link?.cancel() } else { link?.forceCancel() }
         link = nil
         browser?.cancel()
         browser = nil
@@ -187,7 +189,7 @@ final class NearbyTransfer: ObservableObject {
                     finishReceiving(result)
                     return
                 }
-                stop("\(count) sent.")
+                stop("\(count) sent.", drain: true)
             } catch NearbyError.unconfirmed {
                 if !Task.isCancelled { stop("No final confirmation. Check the receiving device before retrying.") }
             } catch NearbyError.singleOnly {
@@ -207,7 +209,7 @@ final class NearbyTransfer: ObservableObject {
     func finishReceiving(_ result: NearbyLink.Receipt) {
         received = result.files
         stop(result.confirmed ? "Saved in Files under Destinova Studio."
-             : "Saved in Files. The sender may not have received confirmation.")
+             : "Saved in Files. The sender may not have received confirmation.", drain: result.confirmed)
     }
 
     private func review(_ batch: TransferBatch) async throws {
