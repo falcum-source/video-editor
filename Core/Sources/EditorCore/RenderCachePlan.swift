@@ -107,7 +107,10 @@ public enum RenderCachePlan {
     /// The timeline cut into cache units: each render segment (`RenderPlan.videoSegments`), longer ones cut every
     /// `maxUnitDuration` counted from the segment's start (a gap stays whole), so a stretch that moves along the
     /// timeline keeps its cuts and its hashes. Covers the timeline from zero to its end without holes, in time order.
-    public static func units(_ project: Project, settings: RenderCacheSettings) -> [RenderUnit] {
+    /// `hashing`: only units whose range it accepts get their hash worked out (the others have ""), for a quick
+    /// look at a few stretches while a drag goes on.
+    public static func units(_ project: Project, settings: RenderCacheSettings,
+                             hashing: ((TimeRange) -> Bool)? = nil) -> [RenderUnit] {
         let frame = project.settings.frameRate.frame
         let step = Time(flicks: max(frame.flicks, settings.maxUnitDuration.flicks / frame.flicks * frame.flicks))
         var out: [RenderUnit] = []
@@ -119,7 +122,8 @@ public enum RenderCachePlan {
             while at < segment.range.end {
                 let end = min(segment.range.end, at + step)
                 let range = TimeRange(start: at, end: end)
-                out.append(RenderUnit(range: range, hash: hash(segment, range: range, in: project, settings: settings),
+                let named = hashing?(range) ?? true
+                out.append(RenderUnit(range: range, hash: named ? hash(segment, range: range, in: project, settings: settings) : "",
                                       cost: cost, isEmpty: segment.layers.isEmpty))
                 at = end
             }

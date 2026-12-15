@@ -72,6 +72,10 @@ final class RenderCacheTests: XCTestCase {
             TimeRange(start: s(15), end: s(20)), TimeRange(start: s(20), end: s(30)), TimeRange(start: s(30), end: s(34)),
         ])
         XCTAssertTrue(list[4].isEmpty)
+        // Only some hashed: the same units, the others nameless.
+        let some = RenderCachePlan.units(p, settings: settings) { $0.start == s(5) }
+        XCTAssertEqual(some.map(\.range), list.map(\.range))
+        XCTAssertEqual(some.map(\.hash), list.map { $0.range.start == s(5) ? $0.hash : "" })
         XCTAssertFalse(list[0].isEmpty)
         // The same picture in each 5 s piece of the clip is still a different stretch of the media.
         XCTAssertEqual(Set(list.prefix(4).map(\.hash)).count, 4)
