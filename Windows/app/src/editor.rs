@@ -39,6 +39,8 @@ pub struct Editor {
     /// primary clip, so code that picks one clip with `selection = Some(..)` drops them without knowing about them.
     pub extra_selection: Vec<Id>,
     extra_for: Option<Id>,
+    /// The audio track armed for recording in its header (Premiere's record button): voice-overs go there.
+    pub record_track: Option<Id>,
     playhead: Time,
     playing: bool,
     audio: AudioPlayer,
@@ -75,7 +77,7 @@ impl Editor {
         // Found at the next start if the app doesn't get to `close`: then the start page offers this project back.
         crate::autosave::mark_open(&folder);
         Editor {
-            history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
+            history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, record_track: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
@@ -323,7 +325,8 @@ impl Editor {
     /// step. If it can't be placed its file is deleted. Gives whether it was placed.
     pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
         let open = self.open_sequence();
-        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start));
+        let armed = self.record_track;
+        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start, armed));
         match placed {
             Ok(_) => { self.changed(); true }
             Err(_) => {
@@ -764,7 +767,7 @@ pub mod looks {
 }
 
 /// The voice-over's media item and clip, in one change of the project (see `Editor::place_voice_over`). Gives the clip.
-fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time) -> Result<Id, EditError> {
+fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> Result<Id, EditError> {
     let prefix = "Voice-over ";
     let highest = project.media.iter().filter_map(|m| m.name.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
     let item = MediaItem {
@@ -778,8 +781,9 @@ fn place_voice_over(project: &mut Project, recording: &media::recording::Recordi
     let free = project.tracks.iter()
         .find(|t| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range)))
         .map(|t| t.id);
-    let track = match free { Some(t) => t, None => project.add_track(TrackKind::Audio) };
-    // The track is free there, so nothing is cut: it lands exactly where it was recorded.
+    // An armed track takes it, over whatever is there (as Premiere records); else a free track, so nothing is cut.
+    let armed = armed.filter(|id| project.track(*id).is_some_and(|t| t.kind == TrackKind::Audio && !t.locked));
+    let track = match (armed, free) { (Some(t), _) | (None, Some(t)) => t, (None, None) => project.add_track(TrackKind::Audio) };
     Ok(project.insert(recording.id, track, start, PlaceMode::Overwrite, false)?.id)
 }
 
@@ -982,6 +986,13 @@ mod tests {
         // One undo step takes away both the clip and its media item.
         e.undo();
         assert!(e.project().media_item(second.id).is_none());
+
+        // An armed track (its header's record button) takes the recording even where music plays, over it.
+        e.record_track = Some(a1);
+        let third = recording(1.0);
+        assert!(e.place_voice_over(&third, Time::seconds(2.0)));
+        assert!(e.project().track(a1).unwrap().clips.iter().any(|c| c.media_id == third.id));
+        assert!(e.project().problems().is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
