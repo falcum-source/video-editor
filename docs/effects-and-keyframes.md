@@ -1849,7 +1849,8 @@ name; a moving picture with a "GIF" badge.
 ### Scene edit detection (like Premiere's)
 
 Finds the cuts between shots inside one video (a stream recording, a download, a finished edit) and splits the clip
-there, marks them, or lists the shots of a media item for the source viewer.
+there, marks them, makes a subclip of each shot in a new bin, or lists the shots of a media item for the source
+viewer.
 
 ```swift
 // Core
@@ -1866,12 +1867,15 @@ extension Project {
 }
 
 // EditorModel
-model.detectScenes(in: clipID, settings: .standard, split: true, markers: false) async -> Bool   // one undo step
+model.detectScenes(in: clipID, settings: .standard, split: true, markers: false, subclips: false) async -> Bool   // one undo step
 model.analyseScenes(in: clipID) async -> Bool          // read only, for a dialog that previews the cuts first
 model.sceneCuts(in: clipID, settings:) -> [Time]?      // timeline times, instantly, once read (nil: not read yet)
 model.detectScenes(inMedia: mediaID, settings:) async -> [TimeRange]?   // the shots of a whole media item
 model.sceneShots(inMedia: mediaID, settings:) -> [TimeRange]?           // instantly, once read
 model.markShot(_ shot: TimeRange, of: mediaID) -> Bool // source in/out = the shot, then edit.insert / edit.overwrite
+model.makeShotSubclips(of: mediaID, settings:) async -> (bin: UUID?, subclips: [UUID])?  // reads, then a subclip per shot
+model.makeShotSubclips(of: mediaID, shots: [TimeRange]) -> (bin: UUID?, subclips: [UUID])?  // shots already found/picked
+EditorModel.shotBinName(mediaName) -> String           // "<media> shots"
 model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the media item's); model.cancelAnalysis()
 ```
 
@@ -1885,15 +1889,19 @@ model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the 
   slider afterwards is instant (`sceneCuts`, `sceneShots`), and so is detecting again on another clip of the same
   file.
 - Splitting is one undo step and cuts the linked sound clip too; effects, keyframes and everything else stay on
-  each piece. Premiere's "subclips in a bin": there are no bins or subclips in the project yet; `markShot` sets the
-  media item's in and out marks to one shot instead, so it can be inserted on its own.
+  each piece. Premiere's "subclips in a bin": `subclips: true` (a clip: the shots it plays) or `makeShotSubclips`
+  (a whole media item) makes a subclip of each shot, "<media> shot 1", "… shot 2", in a new bin "<media> shots"
+  next to the media in the Project panel (`Project.makeSubclips(of:ranges:names:inNewBin:addedAt:)`, Bins.swift),
+  in the same undo step ("Make subclips from shots" when it is the only thing done). A video of one shot makes
+  none. `markShot` still sets the media item's in and out marks to one shot, to insert it without a subclip.
 
 Suggested interface (ChatGPT's side): "Scene Edit Detection…" in the clip's menu opens a sheet with a sensitivity
-slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change" and "Add
-markers". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
-cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:)`
+slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change", "Add
+markers" and "Make subclips in a new bin". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
+cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:subclips:)`
 (no new reading). In the source viewer, a "Scenes" button lists `detectScenes(inMedia:)` as thumbnails; tapping
-one calls `markShot` and seeks there.
+one calls `markShot` and seeks there; "Make subclips" there calls `makeShotSubclips(of:shots:)`. The Project
+panel's item menu can offer "Make subclips from scenes" (`makeShotSubclips(of:settings:)`).
 
 ### Replace with clip (like Premiere's)
 
