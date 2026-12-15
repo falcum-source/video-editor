@@ -26,6 +26,9 @@ pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
 
 fn scene() -> Option<String> { std::env::var("DESTINOVA_DEMO_SCENE").ok() }
 
+/// Whether the build is showing this screenshot scene.
+pub fn scene_is(name: &str) -> bool { scene().as_deref() == Some(name) }
+
 /// Whether a card of Effect Controls starts folded for the screenshot.
 pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
 

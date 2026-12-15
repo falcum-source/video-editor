@@ -4,6 +4,7 @@
 //! can be drawn as its words. Each change is one undo step; a colour picked while dragging is one step for the drag.
 
 use super::inspector::param;
+use super::keyframes::Target;
 use super::{theme, widgets};
 use crate::editor::Editor;
 use editor_core::graphics::{CounterFormat, CounterMode, GraphicCounter, GraphicParameter, ShapeKind};
@@ -103,7 +104,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Graph
             let value = shape.value(p, at_time) * scale;
             let text = move |v: f64| if p == GraphicParameter::Rotation { format!("{v:.0}°") } else { format!("{v:.1}%") };
             param(ui, editor, p.title(), value, lo..=hi, p.default_value() * scale, text,
-                move |proj, v| proj.set_shape_parameter(p, sid, id, v / scale, Some(playhead)).map_err(to_edit), None);
+                move |proj, v| proj.set_shape_parameter(p, sid, id, v / scale, Some(playhead)).map_err(to_edit),
+                Some((clip, Target::Shape { shape: sid, parameter: p })));
         }
         // Fill and outline colours.
         if !shape.kind.is_open() {
@@ -250,6 +252,33 @@ mod tests {
         change(&mut e, "Remove shape", id, |c| { c.shapes.remove(last); });
         assert_eq!(count(&e), before);
         assert!(e.project().problems().is_empty() && e.project().graphic_problems().is_empty(), "{:?}", e.project().graphic_problems());
+        let _ = std::fs::remove_dir_all(&e.folder);
+    }
+
+    #[test]
+    fn a_shape_value_can_be_animated_moved_and_cleared_through_the_keyframe_target() {
+        let (mut e, id) = editor_with_graphic();
+        // A fresh shape: the template's own are animated already.
+        change(&mut e, "Add shape", id, |c| c.shapes.push(GraphicContent::shape(ShapeKind::Star, Some(Rgba::WHITE)).shapes.remove(0)));
+        let clip = e.project().clip(id).unwrap().clone();
+        let shape = clip.graphic.as_ref().unwrap().shapes.last().unwrap().id;
+        let target = Target::Shape { shape, parameter: GraphicParameter::Opacity };
+        assert!(target.keys(&clip).is_empty());
+        let rate = e.project().settings.frame_rate;
+        let (a, b) = (rate.snap(clip.start + Time::seconds(1.0)), rate.snap(clip.start + Time::seconds(2.0)));
+        // First keyframe turns the animation on, the next ones add keys.
+        assert!(e.edit("k", |p| p.set_shape_keyframing(true, GraphicParameter::Opacity, shape, id, a).map_err(to_edit)));
+        assert!(e.edit("k", |p| p.set_shape_parameter(GraphicParameter::Opacity, shape, id, 0.2, Some(b)).map_err(to_edit)));
+        let clip = e.project().clip(id).unwrap().clone();
+        assert_eq!(target.keys(&clip).len(), 2);
+        assert!((target.value(&clip, b) - 0.2).abs() < 1e-9);
+        assert!(crate::editor::looks::all_keyframes(&clip).len() >= 2, "drawn on the timeline too");
+        // Moved by the value graph's rule, keeping its easing.
+        let key = target.keys(&clip)[1];
+        assert!(e.edit("m", crate::ui::value_graph::move_key(target, id, b, b, 0.6, key.easing)));
+        assert!((Target::value(target, e.project().clip(id).unwrap(), b) - 0.6).abs() < 1e-9);
+        assert!(e.edit("c", |p| p.set_shape_keyframing(false, GraphicParameter::Opacity, shape, id, a).map_err(to_edit)));
+        assert!(target.keys(e.project().clip(id).unwrap()).is_empty());
         let _ = std::fs::remove_dir_all(&e.folder);
     }
 }

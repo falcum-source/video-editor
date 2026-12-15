@@ -7,8 +7,8 @@
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use crate::media::FrameServer;
-use editor_core::{Clip, FrameRate, Id, MediaKind, MulticamSync, PlaceMode, Project, Time, TrackKind};
+use crate::media::{waveform::Waveforms, FrameServer};
+use editor_core::{Clip, FrameRate, Id, MediaKind, MulticamSync, PlaceMode, Project, Time, TimeRange, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,7 +43,61 @@ fn angle_source(view: &Project, clip: &Clip, angle: usize, time: Time) -> Option
     Some((shown.media_id, shown.source_time(inside)))
 }
 
+/// Where an angle's sound comes from at a time of the multicam clip: the file and the time in it. None when the
+/// angle has no sound track or nothing plays there.
+fn angle_sound(view: &Project, clip: &Clip, angle: usize, time: Time) -> Option<(Id, Time)> {
+    let info = view.nested_sequence(clip.media_id)?.multicam.as_ref()?;
+    let track_id = info.angles.get(angle)?.audio_track_id?;
+    let inside = clip.source_time(time);
+    let track = view.sequence_tracks(clip.media_id)?.iter().find(|t| t.id == track_id)?;
+    let shown = track.clip_at(inside)?;
+    Some((shown.media_id, shown.source_time(inside)))
+}
+
+/// How loud an angle's sound is now, 0…1 on a scale of decibels (−60 dB empty, 0 dB full): the loudest sample in
+/// the last tenth of a second. None while the file's waveform isn't ready or the angle has no sound.
+fn angle_level(view: &Project, editor: &Editor, waveforms: &Waveforms, clip: &Clip, angle: usize, time: Time) -> Option<f32> {
+    let (media, at) = angle_sound(view, clip, angle, time)?;
+    let path = editor.media_path(view.media_item(media)?);
+    let wave = waveforms.waveform(&path)?;
+    let from = (at - Time::seconds(0.1)).max(Time::ZERO);
+    let peak = wave.peak(TimeRange::new(from, (at - from).max(Time::seconds(0.02))));
+    Some(((20.0 * peak.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0))
+}
+
 // MARK: Switching
+
+/// Shows another angle in the whole multicam clip (its cuts stay where they are): the way to change an angle of a
+/// cut that is already made. One undo step "Switch angle".
+pub fn set_clip_angle(editor: &mut Editor, clip_id: Id, angle: usize) -> bool {
+    let Some(start) = editor.project().clip(clip_id).map(|c| c.start) else { return false };
+    editor.edit("Switch angle", |p| p.switch_angle(clip_id, angle as i64, start).map(|_| ()))
+}
+
+/// Turns every multicam clip of the same multicam as `clip_id` into the plain clips of the angles it shows (what
+/// Unnest does for one), so the cut can be edited like any other footage. One undo step "Flatten multicam".
+pub fn flatten_multicam(editor: &mut Editor, clip_id: Id) -> bool {
+    let project = editor.project();
+    let Some(media) = project.clip(clip_id).map(|c| c.media_id) else { return false };
+    if project.nested_sequence(media).is_none_or(|s| s.multicam.is_none()) { return false; }
+    editor.edit("Flatten multicam", |p| flatten_in(p, media))
+}
+
+/// `flatten_multicam` on a project: every clip of the multicam sequence `media`, in time order.
+fn flatten_in(p: &mut Project, media: Id) -> Result<(), editor_core::EditError> {
+    let mut ids: Vec<(Time, Id)> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id == media).map(|c| (c.start, c.id)).collect();
+    ids.sort();
+    for (_, id) in ids {
+        // A sound clip linked to a picture was already turned into plain clips with it.
+        if p.clip(id).is_some() { p.unnest(id)?; }
+    }
+    Ok(())
+}
+
+/// Whether the clip is a multicam clip.
+pub fn is_multicam_clip(project: &Project, clip: &Clip) -> bool {
+    project.nested_sequence(clip.media_id).is_some_and(|s| s.multicam.is_some())
+}
 
 /// Cuts to another angle at the playhead on `multicam_clip_at_playhead`; the angle shown from there on is
 /// selected. One undo step "Switch angle". `angle` counts from 0.
@@ -87,7 +141,7 @@ pub struct MulticamViewer {
 /// The multicam angle viewer: every angle of the multicam clip under the playhead in a grid, the one shown framed
 /// in the accent colour, the one heard marked with a speaker; click one to cut to it at the playhead. Above the
 /// grid, which angle's sound plays.
-pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Editor, frames: &FrameServer) {
+pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Editor, frames: &FrameServer, waveforms: &Waveforms) {
     let time = editor.playhead();
     let view = editor.project().clone();
     let Some(clip) = multicam_clip_at_playhead(&view, editor.selection, time) else {
@@ -108,7 +162,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
         ui.label(RichText::new(icons::GRID).color(theme::TEXT_DIM));
         let name = view.nested_sequence(clip.media_id).map_or(String::new(), |s| s.name.clone());
         ui.label(RichText::new(name).font(theme::bold(theme::TEXT_SIZE)));
-        ui.label(RichText::new("· click an angle or press 1–9 to cut to it").color(theme::TEXT_DIM));
+        ui.label(RichText::new("· click an angle or press 1–9 to cut to it; Shift+click changes this whole cut").color(theme::TEXT_DIM));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let current = if info.audio_follows_video { "Follows the angle shown".to_string() }
                 else { info.angles.get(heard).map_or("–".into(), |a| a.name.clone()) };
@@ -137,6 +191,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
     let origin = area.center() - grid / 2.0;
     let playing = editor.is_playing();
     let mut clicked = None;
+    let whole = ui.input(|i| i.modifiers.shift);
     for (i, angle) in info.angles.iter().enumerate() {
         let (col, row) = (i % cols, i / cols);
         let rect = Rect::from_min_size(origin + Vec2::new(col as f32 * (cell.x + gap), row as f32 * (cell.y + gap)), cell);
@@ -168,6 +223,14 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
         let caption = format!("{}  {}", i + 1, angle.name);
         painter.text(Pos2::new(band.left() + 6.0, band.center().y), Align2::LEFT_CENTER, caption, FontId::proportional(theme::SMALL_SIZE),
             if i == shown { theme::ACCENT } else { theme::TEXT });
+        // A level meter down the cell's right edge, for the angles that have sound.
+        if let Some(level) = angle_level(&view, editor, waveforms, &clip, i, time) {
+            let meter = Rect::from_min_max(Pos2::new(rect.right() - 7.0, rect.top() + 3.0), Pos2::new(rect.right() - 3.0, band.top() - 3.0));
+            painter.rect_filled(meter, CornerRadius::same(1), Color32::from_black_alpha(150));
+            let lit = Rect::from_min_max(Pos2::new(meter.left(), meter.bottom() - meter.height() * level), meter.max);
+            let colour = if level > 0.92 { theme::DANGER } else if level > 0.75 { theme::AMBER } else { Color32::from_rgb(110, 210, 130) };
+            painter.rect_filled(lit, CornerRadius::same(1), colour);
+        }
         if i == heard && angle.audio_track_id.is_some() {
             painter.text(Pos2::new(band.right() - 6.0, band.center().y), Align2::RIGHT_CENTER, icons::VOLUME,
                 FontId::proportional(theme::SMALL_SIZE), theme::AMBER);
@@ -177,7 +240,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
     }
     ui.allocate_rect(area, Sense::hover());
     viewer.textures.retain(|&i, _| i < info.angles.len());
-    if let Some(i) = clicked { switch_angle(editor, i); }
+    if let Some(i) = clicked { if whole { set_clip_angle(editor, clip.id, i); } else { switch_angle(editor, i); } }
 }
 
 /// An angle's picture as a texture (the newest the decoder has), made again only when the picture changed.
@@ -466,5 +529,25 @@ mod tests {
         let shown = p.switch_angle(clip.id, 1, Time::seconds(5.0)).unwrap();
         assert_eq!(p.clip(shown).unwrap().multicam_angle, Some(1));
         assert!(multicam_clip_at_playhead(&p, None, Time::seconds(30.0)).is_none());
+    }
+
+    #[test]
+    fn flattening_leaves_plain_clips_of_the_angles_shown() {
+        let mut p = Project::new("Test");
+        let (a, b) = (video("A"), video("B"));
+        p.media.extend([a.clone(), b.clone()]);
+        let seq = p.create_multicam(&[a.id, b.id], &MulticamSync::Start, None).unwrap();
+        let track = p.track_for(MediaKind::Sequence).unwrap();
+        let clip = p.insert(seq, track, Time::ZERO, PlaceMode::NearestFree, true).unwrap();
+        p.switch_angle(clip.id, 1, Time::seconds(5.0)).unwrap();
+        flatten_in(&mut p, seq).unwrap();
+        let clips: Vec<&Clip> = p.tracks.iter().flat_map(|t| &t.clips).collect();
+        assert!(clips.iter().all(|c| c.media_id != seq), "no compound clip is left");
+        // First half angle A, second half angle B, each on picture tracks.
+        let first: Vec<_> = clips.iter().filter(|c| c.start < Time::seconds(5.0) && c.media_id == a.id).collect();
+        let second: Vec<_> = clips.iter().filter(|c| c.start >= Time::seconds(5.0) && c.media_id == b.id).collect();
+        assert!(!first.is_empty() && !second.is_empty());
+        assert!(!clips.iter().any(|c| c.start < Time::seconds(5.0) && c.media_id == b.id));
+        assert!(p.problems().is_empty(), "{:?}", p.problems());
     }
 }

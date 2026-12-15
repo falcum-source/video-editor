@@ -84,8 +84,8 @@ impl RelinkDialog {
         }));
     }
 
-    /// The window, each frame while open.
-    pub fn ui(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+    /// The window, each frame while open. `has_proxy`: a proxy stands in for a missing item (it is said).
+    pub fn ui(&mut self, ctx: &egui::Context, editor: &mut Editor, has_proxy: impl Fn(Id) -> bool) {
         if !editor.is_dragging() {
             if let Some(end) = self.job.poll() {
                 match end {
@@ -143,6 +143,9 @@ impl RelinkDialog {
                                 ui.label(RichText::new(&m.name).color(egui::Color32::WHITE));
                                 let file = if m.file_name.is_empty() { "No file yet".to_string() } else { m.file_name.clone() };
                                 ui.label(RichText::new(file).size(theme::SMALL_SIZE).color(theme::AMBER));
+                                if has_proxy(m.id) {
+                                    ui.label(RichText::new("Its proxy plays meanwhile; exporting needs the original.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                                }
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if widgets::plain_button(ui, "Locate…", &format!("Choose the file for {}", m.name), !busy).clicked() {
