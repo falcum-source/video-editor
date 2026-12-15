@@ -6,6 +6,8 @@ struct EditorView: View {
     let showProjects: () -> Void
     @Environment(\.scenePhase) private var phase
 
+    @State private var showVoiceOver = false
+
     private enum Tab: String {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
     }
@@ -68,13 +70,28 @@ struct EditorView: View {
                 }
             }
             .background(Color(uiColor: .secondarySystemBackground))
+            .allowsHitTesting(!showVoiceOver)
+            .accessibilityHidden(showVoiceOver)
+            .overlay {
+                // Leave the preview playing and keep the timeline's scroll and zoom underneath.
+                if showVoiceOver {
+                    let edge: Alignment = sideBySide ? (timelineFirst ? .leading : .trailing) : (timelineFirst ? .top : .bottom)
+                    VoiceOverPanel(model: model) { showVoiceOver = false }
+                        .frame(width: sideBySide ? max(0, size.width - width - 3) : nil,
+                               height: sideBySide ? nil : max(0, size.height - height - 3))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
+                }
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
-            if value == .background { model.close() }
+            if value == .background {
+                showVoiceOver = false
+                model.close()
+            }
         }
         .alert("Destinova Studio", isPresented: Binding(
             get: { model.message != nil },
@@ -170,7 +187,7 @@ struct EditorView: View {
             if !docked && (tab == .effects || tab == .controls) {
                 effects
             } else {
-                EditorTools(model: model, showsTitles: !compact)
+                EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model)
