@@ -22,6 +22,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let scroll = TimelineScroll()
     private let headers = UIView()
     private let ruler = TimelineRuler()
+    private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
     private let markers = MarkerRibbon()
     private let playhead = UIView()
@@ -73,6 +74,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         headers.clipsToBounds = true
         ruler.backgroundColor = .tertiarySystemBackground
         ruler.contentMode = .redraw
+        ruler.addSubview(renderStrip)
         ruler.addSubview(markers)
         addMarker.setImage(UIImage(systemName: "bookmark.fill"), for: .normal)
         addMarker.accessibilityLabel = "Add marker"
@@ -97,6 +99,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let changed = self.model !== model
         if changed {
             self.model = model
+            renderStrip.observe(model)
             subscription = model.player.$time.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.followPlayer()
             }
@@ -181,6 +184,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         headers.frame = CGRect(x: 0, y: 44, width: gutter, height: height)
         scroll.frame = CGRect(x: gutter, y: 44, width: max(0, bounds.width - gutter), height: height)
         ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 44)
+        renderStrip.frame = CGRect(x: 0, y: ruler.bounds.height - 4, width: ruler.bounds.width, height: 4)
         markers.frame = ruler.bounds
         playhead.frame = CGRect(x: scroll.frame.midX - 1, y: 0, width: 2, height: bounds.height)
         for (i, header) in headers.subviews.enumerated() {
@@ -265,6 +269,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let padding = scroll.bounds.width / 2
         let left = scroll.contentOffset.x - padding
         ruler.update(scale, left: left)
+        renderStrip.update(scale, left: left)
         markers.update(model.project.markers, scale: scale, left: left)
         // Render long clips in bounded sections. Advancing one pixel doesn't start new media requests.
         let lower = floor(left / 256) * 256
