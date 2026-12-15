@@ -19,20 +19,22 @@ enum MotionBlur {
 
     /// Places the picture in the frame, blurred along the clip's movement while the shutter is open (`shutter`
     /// degrees of a frame, centred on `time`). Without movement it is placed once, as without the effect.
-    static func place(_ picture: CIImage, in size: CGSize, clip: Clip, at time: Time, frame: Time, shutter: Double) -> CIImage {
+    /// `original`: see `FrameLayer.original`.
+    static func place(_ picture: CIImage, in size: CGSize, clip: Clip, at time: Time, frame: Time, shutter: Double,
+                      original: CGFloat = 0) -> CIImage {
         let still = clip.transform(at: time)
         let extent = picture.extent
         guard shutter > 0, clip.keyframes.animatesPlacement, extent.width > 0, extent.height > 0 else {
-            return Compositor.place(picture, in: size, still)
+            return Compositor.place(picture, in: size, still, original: original)
         }
         let open = frame.scaled(by: shutter / 360)
         let first = time - open.scaled(by: 0.5)
         func at(_ share: Double) -> ClipTransform { clip.transform(at: first + open.scaled(by: share)) }
 
         // How far the picture's corners travel while the shutter is open (through the middle, for turns).
-        let a = Compositor.placement(extent, in: size, at(0))
-        let m = Compositor.placement(extent, in: size, at(0.5))
-        let b = Compositor.placement(extent, in: size, at(1))
+        let a = Compositor.placement(extent, in: size, at(0), original: original)
+        let m = Compositor.placement(extent, in: size, at(0.5), original: original)
+        let b = Compositor.placement(extent, in: size, at(1), original: original)
         let corners = [CGPoint(x: extent.minX, y: extent.minY), CGPoint(x: extent.maxX, y: extent.minY),
                        CGPoint(x: extent.minX, y: extent.maxY), CGPoint(x: extent.maxX, y: extent.maxY)]
         var travel: CGFloat = 0
@@ -42,16 +44,16 @@ enum MotionBlur {
         }
         // About one copy every two pixels of travel.
         let count = min(maxSamples, Int((travel / 2).rounded(.up)))
-        guard count > 1 else { return Compositor.place(picture, in: size, still) }
+        guard count > 1 else { return Compositor.place(picture, in: size, still, original: original) }
 
         // The copies added up, then divided by their number. Pictures are premultiplied, so where only some copies
         // cover a pixel it becomes partly see-through, as a moving edge should.
         var sum: CIImage?
         for i in 0..<count {
-            let copy = Compositor.place(picture, in: size, at((Double(i) + 0.5) / Double(count)))
+            let copy = Compositor.place(picture, in: size, at((Double(i) + 0.5) / Double(count)), original: original)
             sum = sum.map { copy.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? copy
         }
-        guard let sum else { return Compositor.place(picture, in: size, still) }
+        guard let sum else { return Compositor.place(picture, in: size, still, original: original) }
         let k = 1 / CGFloat(count)
         return sum.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
