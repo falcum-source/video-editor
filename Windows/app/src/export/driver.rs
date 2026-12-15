@@ -67,7 +67,7 @@ struct Drawer<'a> {
     size: (usize, usize),
     /// One frame of the export: a motion blur's shutter is a share of it.
     frame: Time,
-    luts: LutLibrary,
+    luts: Arc<LutLibrary>,
     /// By clip id (a compound clip's content has ids of its own, made from the compound clip's).
     visuals: HashMap<Id, Visual>,
     stills: HashMap<PathBuf, Arc<Image>>,
@@ -80,7 +80,11 @@ struct Drawer<'a> {
 
 impl<'a> Drawer<'a> {
     fn new(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), frame, luts: LutLibrary::for_media_folder(folder),
+        Drawer::with_luts(project, folder, width, height, frame, Arc::new(LutLibrary::for_media_folder(folder)))
+    }
+
+    fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
+        Drawer { project, folder, size: (width as usize, height as usize), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
                  missing: HashSet::new() }
     }
@@ -217,6 +221,16 @@ impl<'a> Drawer<'a> {
             Arc::new((inner, timeline))
         }).clone()
     }
+}
+
+/// For the preview: the whole frame at `t`, drawn exactly as the export draws it, `width` × `height`, with the
+/// pictures `media` gives (opaque, linear light). `timeline` is `Timeline::new(project)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_frame(project: &Project, timeline: &Timeline, folder: &Path, luts: Arc<LutLibrary>, width: u32, height: u32,
+                         frame: Time, t: Time, media: &mut dyn Media) -> Image {
+    let mut canvas = Image::new(width as usize, height as usize);
+    Drawer::with_luts(project, folder, width, height, frame, luts).frame(timeline, t, &mut canvas, media);
+    canvas
 }
 
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.

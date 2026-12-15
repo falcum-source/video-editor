@@ -30,6 +30,19 @@ mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
 
+// The preview draws its frames with the export's drawer (ui/program.rs).
+pub(crate) use driver::{draw_frame, Media, VideoSource};
+pub(crate) use picture::Picture;
+pub(crate) use title::TitleLook;
+
+/// Windows' own reading and text drawing, for the preview's titles. Elsewhere: Err.
+#[cfg(windows)]
+pub(crate) fn system_media() -> Result<Box<dyn Media>, String> {
+    windows_media::MfMedia::new().map(|m| Box::new(m) as Box<dyn Media>)
+}
+#[cfg(not(windows))]
+pub(crate) fn system_media() -> Result<Box<dyn Media>, String> { Err("Drawing titles needs Windows.".into()) }
+
 // What the export dialog builds on.
 #[allow(unused_imports)]
 pub use audio_only::{AudioExportSettings, AudioFormat};
