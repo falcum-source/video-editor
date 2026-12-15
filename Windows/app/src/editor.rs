@@ -35,6 +35,10 @@ pub struct Editor {
     history: History,
     pub folder: PathBuf,
     pub selection: Option<Id>,
+    /// The other selected clips (multi-select, `ui/multi_select.rs`); they only count while `extra_for` is still the
+    /// primary clip, so code that picks one clip with `selection = Some(..)` drops them without knowing about them.
+    pub extra_selection: Vec<Id>,
+    extra_for: Option<Id>,
     playhead: Time,
     playing: bool,
     audio: AudioPlayer,
@@ -67,7 +71,7 @@ impl Editor {
         let (imports_tx, imports_rx) = crossbeam_channel::unbounded();
         let saver = Saver::start(folder.clone(), waker.clone());
         Editor {
-            history: History::new(project), folder, selection: None, playhead: Time::ZERO, playing: false, audio,
+            history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
         }
@@ -101,6 +105,21 @@ impl Editor {
     pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
     /// Where the project's media files are kept (a voice-over is recorded straight into it).
     pub fn media_folder(&self) -> PathBuf { store::media_folder(&self.folder) }
+    /// Every selected clip that is still there: the primary one first.
+    pub fn selected_ids(&self) -> Vec<Id> {
+        let Some(primary) = self.selection else { return vec![] };
+        let mut ids = vec![primary];
+        if self.extra_for == Some(primary) {
+            ids.extend(self.extra_selection.iter().copied().filter(|&id| id != primary && self.project().clip(id).is_some()));
+        }
+        ids
+    }
+    /// Selects `primary` and `extra` together.
+    pub fn set_selection(&mut self, primary: Option<Id>, extra: Vec<Id>) {
+        self.selection = primary;
+        self.extra_for = primary;
+        self.extra_selection = if primary.is_some() { extra } else { vec![] };
+    }
     pub fn selected_clip(&self) -> Option<&editor_core::Clip> { self.selection.and_then(|id| self.project().clip(id)) }
     pub fn media_path(&self, item: &MediaItem) -> PathBuf { store::media_folder(&self.folder).join(&item.file_name) }
 

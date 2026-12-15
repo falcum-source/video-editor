@@ -23,16 +23,38 @@ impl Clipboard {
         Clipboard { clips }
     }
 
+    /// Several clips (and everything linked to them), the earliest first, each keeping its place relative to it.
+    pub fn of_many(project: &Project, ids: &[Id]) -> Clipboard {
+        let mut clips: Vec<(editor_core::Clip, Id, TrackKind)> = vec![];
+        for &id in ids {
+            for (clip, home, kind) in Clipboard::of(project, id).clips {
+                if !clips.iter().any(|(c, _, _)| c.id == clip.id) { clips.push((clip, home, kind)); }
+            }
+        }
+        clips.sort_by_key(|(c, _, _)| c.start);
+        Clipboard { clips }
+    }
+
+    /// Where the first (earliest) copied clip starts: what `paste`'s `start` refers to.
+    pub fn first_start(&self) -> Option<Time> { self.clips.first().map(|(c, _, _)| c.start) }
+
     /// Puts a copy in at `start` (the copied clip's start; linked clips keep their place beside it), over whatever
     /// is there. With `track`, the copied clip goes on that track (of its kind) instead of its own. Gives the new
     /// clip's id.
+    #[cfg(test)]
     pub fn paste(&self, p: &mut Project, start: Time, track: Option<Id>) -> Result<Id, EditError> {
+        self.paste_many(p, start, track).map(|ids| ids[0])
+    }
+
+    /// As `paste`, giving the id of every clip put in (the copied clips first, in their order).
+    pub fn paste_many(&self, p: &mut Project, start: Time, track: Option<Id>) -> Result<Vec<Id>, EditError> {
         let Some((first, _, _)) = self.clips.first() else { return Err(EditError::NoSuchClip) };
         let start = p.settings.frame_rate.snap(start).max(Time::ZERO);
         // Linked clips that would start before zero push the whole group later.
         let earliest = self.clips.iter().map(|(c, _, _)| start + (c.start - first.start)).min().unwrap_or(start);
         let shift = start - first.start + (Time::ZERO - earliest).max(Time::ZERO);
-        let link = first.link_id.map(|_| Id::new());
+        // Each group of linked clips gets its own new link.
+        let mut links: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
         let (marks_in, marks_out) = (p.in_point, p.out_point);
         let mut placed = vec![];
         for (i, (clip, home, kind)) in self.clips.iter().enumerate() {
@@ -44,7 +66,7 @@ impl Clipboard {
             let mut copy = clip.clone();
             copy.id = Id::new();
             copy.start = clip.start + shift;
-            copy.link_id = link;
+            copy.link_id = clip.link_id.map(|old| *links.entry(old).or_default());
             copy.transition_in = None;
             for list in [&mut copy.effects, &mut copy.masks, &mut copy.audio_effects] {
                 for item in list.iter_mut() {
@@ -67,7 +89,7 @@ impl Clipboard {
             t.clips.push(copy);
             t.clips.sort_by_key(|c| c.start);
         }
-        Ok(placed[0].0.id)
+        Ok(placed.iter().map(|(c, _)| c.id).collect())
     }
 }
 

@@ -117,11 +117,13 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
 
     report.group("voice-over-style recording");
     report.step("voice-over", |r| voice_over_check(r, folder, made));
+
+    super::extra::run_checks(folder, report, made);
 }
 
 // MARK: Exporting and reading back
 
-fn run_export(r: &mut Report, name: &str, job: ExportJob) -> Result<String, String> {
+pub(super) fn run_export(r: &mut Report, name: &str, job: ExportJob) -> Result<String, String> {
     let t = Instant::now();
     let result = loop {
         if let Some(result) = job.is_done() { break result; }
@@ -138,7 +140,7 @@ fn run_export(r: &mut Report, name: &str, job: ExportJob) -> Result<String, Stri
     result.map(|_| encoder)
 }
 
-fn video_export(r: &mut Report, name: &str, project: &Project, media: &Path, out: &Path, codec: Codec, options: EncodeOptions) -> Result<String, String> {
+pub(super) fn video_export(r: &mut Report, name: &str, project: &Project, media: &Path, out: &Path, codec: Codec, options: EncodeOptions) -> Result<String, String> {
     let settings = ExportSettings { codec, ..ExportSettings::for_project(project) };
     run_export(r, name, ExportJob::start_with(project.clone(), media.to_path_buf(), out.to_path_buf(), settings, options))
 }
@@ -203,7 +205,7 @@ fn boxes(data: &[u8]) -> Vec<(String, &[u8])> {
 
 /// B-frames show as composition offsets (a `ctts` box); without an edit list (`elst`) to undo them, players show
 /// the picture late.
-fn no_b_frames(r: &mut Report, path: &Path) {
+pub(super) fn no_b_frames(r: &mut Report, path: &Path) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match std::fs::read(path) {
         Ok(data) => {
@@ -220,7 +222,7 @@ fn no_b_frames(r: &mut Report, path: &Path) {
 }
 
 /// All of a file's sound, interleaved stereo at its rate, numbered from the file's start.
-fn read_sound(path: &Path) -> Result<(Vec<f32>, u32), String> {
+pub(super) fn read_sound(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let mut source = media::open_sound_source(path, Time::ZERO)?;
     let rate = source.rate();
     let mut samples: Vec<f32> = vec![];
@@ -383,7 +385,7 @@ fn looks_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String>
 }
 
 /// The mean difference per channel of two RGBA pictures the same size, and the worst 8×8 block's mean.
-fn difference(a: &[u8], b: &[u8]) -> (f64, f64) {
+pub(super) fn difference(a: &[u8], b: &[u8]) -> (f64, f64) {
     if a.len() != b.len() || a.is_empty() { return (255.0, 255.0); }
     let (w, h) = (SRC_W as usize, a.len() / 4 / SRC_W as usize);
     let total: f64 = a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (x, y))| (*x as f64 - *y as f64).abs()).sum();
