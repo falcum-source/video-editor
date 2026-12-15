@@ -3,7 +3,7 @@
 //! and opacity, its fill and outline colours, a polygon's corners and a star's points, and the clock (counter) that
 //! can be drawn as its words. Each change is one undo step; a colour picked while dragging is one step for the drag.
 
-use super::inspector::{fold, param};
+use super::inspector::param;
 use super::{theme, widgets};
 use crate::editor::Editor;
 use editor_core::graphics::{CounterFormat, CounterMode, GraphicCounter, GraphicParameter, ShapeKind};
