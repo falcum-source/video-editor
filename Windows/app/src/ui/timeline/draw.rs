@@ -203,8 +203,25 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, icons::LINK, FontId::proportional(10.0), Color32::from_white_alpha(200));
             x += 14.0;
         }
+        // A compound clip (a nested sequence, multicam too) and an adjustment layer say what they are.
+        let mark = match kind { MediaKind::Sequence => Some(icons::LAYERS), MediaKind::Adjustment => Some(icons::SPARKLES), _ => None };
+        if let Some(mark) = mark {
+            inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, mark, FontId::proportional(10.5), Color32::from_white_alpha(220));
+            x += 15.0;
+        }
+        let angle = project.nested_sequence(clip.media_id).and_then(|n| n.multicam.as_ref())
+            .and_then(|m| m.angles.get(clip.multicam_angle.unwrap_or(0).max(0) as usize)).map(|a| a.name.clone());
+        let name = match angle { Some(a) => format!("{name} · {a}"), None => name };
         let text = if (clip.speed - 1.0).abs() > 1e-6 { format!("{name}  {}×", trim_number(clip.speed)) } else { name };
         inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, text, FontId::proportional(11.5), Color32::WHITE);
+    }
+
+    // A compound clip looks like a stack: two thin edges along its bottom.
+    if kind == MediaKind::Sequence && rect.height() > 14.0 {
+        for (inset, alpha) in [(3.0, 90), (6.0, 55)] {
+            let y = rect.max.y - inset;
+            inner.line_segment([egui::pos2(rect.min.x + 2.0, y), egui::pos2(rect.max.x - 2.0, y)], Stroke::new(1.0_f32, Color32::from_white_alpha(alpha)));
+        }
     }
 
     let outline = match pick {

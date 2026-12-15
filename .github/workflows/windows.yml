@@ -1,7 +1,7 @@
 # The Windows app (all of Windows/). Three jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
-# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves screenshots,
 #   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
 # - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
 #   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
@@ -107,8 +107,9 @@ jobs:
       - name: Build the app
         working-directory: Windows
         run: cargo build --locked --release -p destinova-studio
-      # Starts the app twice: the projects screen, then the demo project in the editor. Each run saves a picture of
-      # its window and quits. This machine has no graphics card, so the app draws with Windows' software one (WARP).
+      # Starts the app several times: the projects screen, then the demo project in the editor and some of its
+      # screens (DESTINOVA_DEMO_SCENE). Each run saves a picture of its window and quits. This machine has no graphics
+      # card, so the app draws with Windows' software one (WARP).
       - name: Start the app and take screenshots
         working-directory: Windows
         shell: pwsh
@@ -120,13 +121,18 @@ jobs:
           $runs = @(
             @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
             @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
-            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") },
+            @{ Name = 'mixer';    Scene = 'mixer';    Args = @('--demo', '--screenshot', "$shots\mixer.png") },
+            @{ Name = 'multicam'; Scene = 'multicam'; Args = @('--demo', '--screenshot', "$shots\multicam.png") },
+            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name
             $png = Join-Path $shots "$name.png"
             $out = Join-Path $shots "$name-output.log"
             $err = Join-Path $shots "$name-errors.log"
+            # A screen set up for the picture (demo_scene.rs); the app inherits this.
+            if ($run.Scene) { $env:DESTINOVA_DEMO_SCENE = $run.Scene } else { Remove-Item Env:DESTINOVA_DEMO_SCENE -ErrorAction SilentlyContinue }
             Write-Host "== ${name}: DestinovaStudio.exe $($run.Args -join ' ')"
             $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $shots `
               -RedirectStandardOutput $out -RedirectStandardError $err

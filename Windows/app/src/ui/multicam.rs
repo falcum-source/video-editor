@@ -368,8 +368,6 @@ impl MulticamDialog {
 
 /// For the build's screenshot (the demo project): a multicam sequence of the demo's video files after the end of
 /// the timeline, the playhead in it and angle 2 switched to there. Gives whether it worked.
-// For a build screenshot scene (demo_scene.rs, not wired yet).
-#[allow(dead_code)]
 pub fn set_up_demo(editor: &mut Editor) -> bool {
     let videos: Vec<Id> = editor.project().media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
     if videos.is_empty() { return false; }

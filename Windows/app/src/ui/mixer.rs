@@ -205,8 +205,6 @@ impl Mixer {
 
     /// For the build's screenshot (the demo project): a second audio track, faders, pans, a solo and a mute set,
     /// made-up levels as if playing, one clip light lit and a loudness measurement.
-    // For a build screenshot scene (demo_scene.rs, not wired yet).
-    #[allow(dead_code)]
     pub fn set_up_demo(&mut self, editor: &mut Editor) {
         self.demo = true;
         editor.edit("Demo", |p| {

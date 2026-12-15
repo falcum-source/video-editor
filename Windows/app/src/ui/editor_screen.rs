@@ -112,6 +112,12 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
+        if scene.mixer {
+            self.mixer.set_up_demo(&mut self.editor);
+            self.layout.right_open = true;
+            self.mixer_tab = true;
+        }
+        self.multicam_view = scene.multicam_view;
     }
 
     /// Opens the Export window (also for the build's screenshot of it).
