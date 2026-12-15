@@ -3,7 +3,7 @@
 //! start page, and the project's saved versions (automatic ones every few minutes, named ones, put back in place or
 //! as a copy). The work is crate::archive's; archives run on a thread of their own.
 
-use super::{theme, widgets};
+use super::{icons, theme, widgets};
 use crate::archive::{self, ArchiveDone, Imported, VersionKeeper};
 use crate::editor::Editor;
 use crate::store;
@@ -44,7 +44,7 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 fn modal_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4)
+    widgets::dialog_frame(ctx)
 }
 
 // MARK: Archive project…
@@ -262,9 +262,15 @@ impl VersionsWindow {
             });
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                if versions.is_empty() { ui.label(RichText::new("No versions yet.").color(theme::TEXT_DIM)); }
+                if versions.is_empty() {
+                    ui.set_min_height(140.0);
+                    widgets::empty_state(ui, icons::LAYERS, "No versions yet", "A copy is kept every few minutes of editing; name one with Save version.");
+                }
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for v in &versions {
-                    ui.horizontal(|ui| {
+                    // Each version on a row card.
+                    widgets::card().show(ui, |ui| ui.horizontal(|ui| {
+                        ui.set_width(ui.available_width());
                         let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(v.created.max(0.0));
                         let kind = match v.kind { VersionKind::Manual => "★", VersionKind::BeforeOperation => "◆", VersionKind::Automatic => "·" };
                         ui.label(RichText::new(kind).color(theme::ACCENT));
@@ -291,7 +297,7 @@ impl VersionsWindow {
                                 self.confirm_restore = Some(v.clone());
                             }
                         });
-                    });
+                    }));
                 }
             });
             ui.add_space(8.0);

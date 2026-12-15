@@ -33,7 +33,8 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 14] = [
+const PANEL_ACTIONS: [(Action, Panel); 15] = [
+    (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
     (Action::ToggleProgramPanel, Panel::Program), (Action::ToggleTimelinePanel, Panel::Timeline),
@@ -109,6 +110,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// The newest backup copy's time, read from the disk now and then (not every frame) for the status bar.
+    backup_seen: Option<(std::time::Instant, Option<std::time::SystemTime>)>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -130,7 +133,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(),
+            preferences: Default::default(), palette: Default::default(), backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -211,6 +214,19 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
+            // High contrast at 120 %, with Preferences open on Appearance.
+            "appearance" => {
+                crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
+                self.preferences.open_on_appearance();
+            }
+            "history" => {
+                // A few changes, the last one undone, so the History panel has done and undone steps to show.
+                self.editor.add_marker();
+                self.editor.add_title();
+                self.editor.split_at_playhead();
+                self.editor.undo();
+                self.workspaces.focus(Panel::History);
+            }
             // The mixer in a real window of its own.
             "panel-window" => {
                 self.mixer.set_up_demo(&mut self.editor);
@@ -295,7 +311,8 @@ impl EditorScreen {
         self.workspace_area(ctx, frames, waveforms);
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
-        self.relink.ui(ctx, &mut self.editor);
+        let proxies = &self.analysis.proxies;
+        self.relink.ui(ctx, &mut self.editor, |id| proxies.is_offline(id));
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
@@ -420,7 +437,7 @@ impl EditorScreen {
     fn save_workspace_window(&mut self, ctx: &egui::Context) {
         let Some(mut name) = self.new_workspace.take() else { return };
         let (mut save, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("save-workspace")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("save-workspace")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.label(RichText::new("New workspace").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(6.0);
@@ -470,12 +487,16 @@ impl EditorScreen {
     }
 
     /// The program monitor: its toolbar (multicam, statistics, quality) and the picture.
-    fn program_panel(&mut self, ui: &mut egui::Ui, frames: &FrameServer) {
+    fn program_panel(&mut self, ui: &mut egui::Ui, frames: &FrameServer, waveforms: &Waveforms) {
         let pad = theme::PANEL_PAD;
         let quality = &mut self.layout.preview_quality;
         let stats = &mut self.layout.playback_stats;
         let multicam = &mut self.multicam_view;
+        let proxies = &mut self.analysis.proxies;
         widgets::panel_header(ui, &[], 0, |ui| {
+            let on = proxies.use_for_preview();
+            let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
+            if widgets::tool_toggle(ui, icons::LAYERS, label, on).clicked() { proxies.set_use_for_preview(!on); }
             let label = "Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it";
             if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
@@ -500,11 +521,12 @@ impl EditorScreen {
             let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
                 egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
             let mut angles = ui.new_child(egui::UiBuilder::new().max_rect(left));
-            super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames);
+            super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames, waveforms);
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
+            proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -517,11 +539,13 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
+            proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             shuttle_badge(&child, frame, self.shuttle);
+            proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -606,6 +630,12 @@ impl EditorScreen {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
+        // The backup copies' folder is looked at every half minute.
+        let stale = self.backup_seen.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(30));
+        if stale {
+            let made = crate::autosave::backups(&self.editor.folder).first().map(|b| b.made);
+            self.backup_seen = Some((std::time::Instant::now(), made));
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if self.editor.importing() > 0 {
@@ -631,6 +661,12 @@ impl EditorScreen {
                     crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
+                    // Whether the project file has every change, and the newest backup copy (Preferences → General).
+                    let backup = this.backup_seen.and_then(|(_, made)| made).map(|m| format!(" · backup {}", crate::autosave::ago(m))).unwrap_or_default();
+                    let (saved, tip) = if this.editor.is_saved() { (format!("{} Saved{backup}", icons::CHECK), "Every change is in the project file") }
+                        else { ("Saving…".to_string(), "Changes are written to the project file moments after they are made") };
+                    ui.label(dim(saved)).on_hover_text(tip);
+                    ui.separator();
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
                     ui.separator();
                     ui.label(dim(widgets::rate_text(s.frame_rate)));
@@ -899,7 +935,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -1049,7 +1085,7 @@ impl EditorScreen {
         let Some(mut value) = self.speed else { return };
         let mut close = false;
         let mut apply = false;
-        let modal = egui::Modal::new(egui::Id::new("speed-dialog")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("speed-dialog")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label(RichText::new("Clip speed").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(6.0);
@@ -1210,9 +1246,10 @@ impl egui_dock::TabViewer for Viewer<'_> {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
             }
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
+            Panel::History => super::history_panel::ui(ui, &mut s.editor),
             Panel::Templates => s.templates.ui(ui, &mut s.editor),
             Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
-            Panel::Program => s.program_panel(ui, frames),
+            Panel::Program => s.program_panel(ui, frames, waveforms),
             Panel::Source => {
                 if s.source.is_open() {
                     let rect = ui.available_rect_before_wrap();
@@ -1261,8 +1298,25 @@ fn s_name(s: &EditorScreen) -> Option<String> {
 fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
     let Some(text) = super::timeline::readouts::shuttle(speed) else { return };
     let painter = ui.painter_at(frame);
-    let galley = painter.layout_no_wrap(text, theme::bold(16.0), theme::ACCENT);
-    let at = egui::pos2(frame.max.x - galley.size().x - 16.0, frame.min.y + 12.0);
-    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(8.0, 4.0)), 4, theme::BG.gamma_multiply(0.85));
+    let galley = painter.layout_no_wrap(text, theme::bold(15.0), theme::ACCENT);
+    let at = egui::pos2(frame.max.x - galley.size().x - 22.0, frame.min.y + 18.0);
+    let badge = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(10.0, 6.0));
+    painter.rect_filled(badge.translate(egui::vec2(0.0, 2.0)), 8, egui::Color32::from_black_alpha(100));
+    painter.rect_filled(badge, 8, egui::Color32::from_rgba_unmultiplied(14, 18, 26, 230));
+    painter.rect_stroke(badge, 8, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
     painter.galley(at, galley, theme::ACCENT);
+}
+
+/// "Proxy" in the Program monitor's corner while the picture shown comes from a proxy.
+fn proxy_tag(ui: &egui::Ui, frame: egui::Rect, editor: &Editor, proxies: &std::collections::HashMap<editor_core::Id, PathBuf>) {
+    if proxies.is_empty() { return; }
+    let layers = super::preview::layers_at(editor.project(), editor.playhead());
+    let Some(clip) = layers.picture.filter(|c| proxies.contains_key(&c.media_id)) else { return };
+    let offline = editor.project().media_item(clip.media_id).is_some_and(|m| !editor.media_path(m).is_file());
+    let (text, colour) = if offline { ("Proxy · original missing", theme::AMBER) } else { ("Proxy", theme::ACCENT) };
+    let painter = ui.painter_at(frame);
+    let galley = painter.layout_no_wrap(text.to_string(), theme::bold(11.0), colour);
+    let at = egui::pos2(frame.min.x + 12.0, frame.max.y - galley.size().y - 10.0);
+    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0)), 3, theme::BG.gamma_multiply(0.85));
+    painter.galley(at, galley, colour);
 }

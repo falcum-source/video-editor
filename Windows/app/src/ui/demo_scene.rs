@@ -3,7 +3,8 @@
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
 //! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
-//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
+//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "history"
+//! (the History panel with done and undone steps), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
 
@@ -25,6 +26,9 @@ pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
 }
 
 fn scene() -> Option<String> { std::env::var("DESTINOVA_DEMO_SCENE").ok() }
+
+/// Whether the build is showing this screenshot scene.
+pub fn scene_is(name: &str) -> bool { scene().as_deref() == Some(name) }
 
 /// Whether a card of Effect Controls starts folded for the screenshot.
 pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
