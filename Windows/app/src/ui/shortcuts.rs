@@ -32,17 +32,19 @@ pub enum Action {
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Window
     ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-    ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects,
-    SaveWorkspace,
+    ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+    WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+    // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
+    InsertSource, OverwriteSource, Lift, Extract,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 101] = {
+    pub const ALL: [Action; 107] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
@@ -56,9 +58,11 @@ impl Action {
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
-         ToggleScopesPanel, ToggleMarkersPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio, WorkspaceEffects, SaveWorkspace,
+         ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
+         WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About,
-         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies]
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+         InsertSource, OverwriteSource, Lift, Extract]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -78,7 +82,7 @@ impl Action {
             RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
-            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", MaximizePanel => "Maximise panel under the mouse",
+            ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
             WorkspaceEditing => "Editing", WorkspaceColor => "Color", WorkspaceAudio => "Audio", WorkspaceEffects => "Effects",
             SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
@@ -97,6 +101,7 @@ impl Action {
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions", ShowProxies => "Proxies",
+            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
         }
     }
 
@@ -117,12 +122,14 @@ impl Action {
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             TogglePlaybackStats | FullScreen => "View",
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
-            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | MaximizePanel
+            | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
             Shortcuts | CheckUpdates | About => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
             ShowCaptions | ShowProxies => "Window",
+            InsertSource | OverwriteSource => "Clip",
+            Lift | Extract => "Sequence",
         }
     }
 
@@ -244,6 +251,10 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::MarkIn, NONE, Key::I),
     k(Action::MarkOut, NONE, Key::O),
     k(Action::ClearInOut, CTRL_SHIFT, Key::X),
+    k(Action::InsertSource, NONE, Key::Comma),
+    k(Action::OverwriteSource, NONE, Key::Period),
+    k(Action::Lift, NONE, Key::Semicolon),
+    k(Action::Extract, NONE, Key::Quote),
     k(Action::ZoomIn, NONE, Key::Equals),
     k(Action::ZoomIn, NONE, Key::Plus),
     k(Action::ZoomOut, NONE, Key::Minus),
@@ -265,15 +276,17 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToolSlip, NONE, Key::Y),
     k(Action::ToolSlide, NONE, Key::U),
     k(Action::FullScreen, NONE, Key::F11),
-    // Premiere's panel keys (Shift+2, the source monitor, and Shift+8/9 have no panel here), its workspace keys and
+    // Premiere's panel keys (Shift+8/9 have no panel here), its workspace keys and
     // ` to maximise the panel under the mouse.
     k(Action::ToggleProjectPanel, SHIFT, Key::Num1),
+    k(Action::ToggleSourcePanel, SHIFT, Key::Num2),
     k(Action::ToggleTimelinePanel, SHIFT, Key::Num3),
     k(Action::ToggleProgramPanel, SHIFT, Key::Num4),
     k(Action::ToggleControlsPanel, SHIFT, Key::Num5),
     k(Action::ToggleMixer, SHIFT, Key::Num6),
     k(Action::ToggleEffectsPanel, SHIFT, Key::Num7),
     k(Action::MaximizePanel, NONE, Key::Backtick),
+    k(Action::CommandPalette, CTRL_SHIFT, Key::P),
     k(Action::WorkspaceEditing, ALT_SHIFT, Key::Num1),
     k(Action::WorkspaceColor, ALT_SHIFT, Key::Num2),
     k(Action::WorkspaceAudio, ALT_SHIFT, Key::Num3),

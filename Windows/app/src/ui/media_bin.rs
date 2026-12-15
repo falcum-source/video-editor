@@ -1,5 +1,5 @@
-//! The project's media on the left: what was imported, its kind and length. Double-click an item, or drag it onto
-//! the timeline, to place it.
+//! The project's media on the left: what was imported, its kind and length. Drag an item onto the timeline to place
+//! it, or double-click it to open it in the Source monitor.
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -14,6 +14,8 @@ pub struct MediaDrag(pub Id);
 pub struct MediaBin {
     filter: String,
     files: widgets::FileCheck,
+    /// Double-clicked: to open in the Source monitor (the editor screen takes it).
+    pub opened: Option<Id>,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -74,7 +76,6 @@ impl MediaBin {
             });
             return import;
         }
-        let mut place = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (n, item) in items.iter().enumerate() {
@@ -101,15 +102,14 @@ impl MediaBin {
                     p.galley(egui::pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, colour);
                 }).response;
                 let r = ui.interact(response.rect, id.with("click"), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
-                if r.double_clicked() { place = Some(item.id); }
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to open in the Source monitor", kind_name(item.kind), item.name)));
+                if r.double_clicked() { self.opened = Some(item.id); }
                 let tip = if missing { format!("{} · missing: the file isn't in the project's media folder", item.file_name) } else {
-                    format!("{} · {}\nDouble-click to put it on the timeline at the playhead, or drag it there", kind_name(item.kind), item.file_name)
+                    format!("{} · {}\nDouble-click to open it in the Source monitor, or drag it onto the timeline", kind_name(item.kind), item.file_name)
                 };
                 r.on_hover_text(tip);
             }
         });
-        if let Some(id) = place { editor.place_media(id, None, None); }
         import
     }
 }
