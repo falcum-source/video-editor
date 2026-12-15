@@ -1,4 +1,4 @@
-# Video editor for iPhone and iPad
+# Destinova Studio: video editor for iPhone and iPad
 
 A multi-track video editor meant to replace LumaFusion. Native Swift, AVFoundation for playback and export, Metal
 (through Core Image for now) for the picture. The owner is not a programmer: explain things to them in plain words.

@@ -62,7 +62,7 @@ jobs:
           keychain initialize
           if [ "$(app-store-connect bundle-ids list --bundle-id-identifier "$BUNDLE_ID" \
               --strict-match-identifier --platform IOS --json | tr -d '[:space:]')" = "[]" ]; then
-            app-store-connect bundle-ids create "$BUNDLE_ID" --name "Video editor" --platform IOS
+            app-store-connect bundle-ids create "$BUNDLE_ID" --name "Destinova Studio" --platform IOS
           fi
           app-store-connect fetch-signing-files "$BUNDLE_ID" --platform IOS --type IOS_APP_STORE \
             --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
