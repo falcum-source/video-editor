@@ -20,8 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them.
-pub const CACHE_BYTES: usize = 300 << 20;
+/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them: reading ahead while
+/// playing (at most `AHEAD_BYTES`) and the stretch just played or scrubbed over. Pictures on the graphics card
+/// (`FrameServer::send_to_card`) count at their NV12 size.
+pub const CACHE_BYTES: usize = 224 << 20;
 /// At most this many decoding threads (over all files) at once; the least recently used is closed first.
 const MAX_OPEN: usize = 12;
 /// At most this many decoding threads for one file.
