@@ -86,6 +86,10 @@ struct EditorEffects: View {
             .buttonStyle(.bordered)
         }
 
+        Divider()
+        fadeSlider(clip, incoming: true)
+        fadeSlider(clip, incoming: false)
+
         if item.hasAudio {
             Divider()
             Toggle("Mute clip", isOn: Binding(
@@ -101,6 +105,39 @@ struct EditorEffects: View {
             }
         }
         action("Duplicate clip", id: clip.id, detach: false)
+    }
+
+    private func fadeSlider(_ clip: Clip, incoming: Bool) -> some View {
+        let rate = model.project.settings.frameRate
+        let name = incoming ? "Fade in" : "Fade out"
+        let duration = incoming ? clip.fadeIn : clip.fadeOut
+        let available = clip.duration - (incoming ? clip.fadeOut : clip.fadeIn)
+        let frames = rate.frameIndex(at: available)
+        let value = Binding<Double>(
+            get: { Double(rate.frameIndex(at: duration)) },
+            set: { frame in
+                guard model.selection == clip.id else { return }
+                let length = rate.time(ofFrame: Int64(frame))
+                model.adjustSelection("Fade") {
+                    if incoming { $0.fadeIn = length } else { $0.fadeOut = length }
+                }
+            }
+        )
+        return VStack(spacing: 0) {
+            LabeledContent(name, value: rate.timecode(duration))
+            Slider(value: value, in: 0...Double(max(1, frames)), step: 1) { editing in
+                if editing {
+                    activeAdjustment = "Fade"
+                    model.beginDrag()
+                } else {
+                    finishAdjustment()
+                }
+            }
+            .disabled(frames == 0)
+            .frame(minHeight: 44)
+            .accessibilityLabel(name)
+            .accessibilityValue(rate.timecode(duration))
+        }
     }
 
     private func action(_ name: String, id: UUID, detach: Bool) -> some View {
