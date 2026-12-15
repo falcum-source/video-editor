@@ -89,9 +89,16 @@ final class MediaLibrary {
             return MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero, width: w, height: h)
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let duration = try await asset.load(.duration)
+        var duration = try await asset.load(.duration)
         let video = try await asset.loadTracks(withMediaType: .video).first
         let audio = try await asset.loadTracks(withMediaType: .audio).first
+        // A file is as long as its longest track. Where the sound runs on a little after the last picture, a clip
+        // reaching the file's end would end on frames with nothing in them, so such a video is as long as its
+        // picture. A longer stretch of sound alone (a second or more) is kept.
+        if let video, let picture = try? await video.load(.timeRange), picture.end.isNumeric, picture.end > .zero {
+            let over = duration - picture.end
+            if over > CMTime(value: 1, timescale: 1000), over < CMTime(value: 1, timescale: 1) { duration = picture.end }
+        }
         guard duration.isNumeric, duration > .zero, video != nil || audio != nil else { throw ImportFailure.unreadable }
         var item = MediaItem(id: id, name: name, kind: video != nil ? .video : .audio, fileName: url.lastPathComponent,
                              duration: Time(duration), hasAudio: audio != nil)

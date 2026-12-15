@@ -30,8 +30,9 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.layers = layers
         var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
-        if ids.isEmpty { ids = [filler] }
-        requiredSourceTrackIDs = ids.map { NSNumber(value: $0) }
+        if ids.isEmpty, filler != kCMPersistentTrackID_Invalid { ids = [filler] }
+        // Without the filler: nil ("every track"), never track 0, which no composition has.
+        requiredSourceTrackIDs = ids.isEmpty ? nil : ids.map { NSNumber(value: $0) }
     }
 }
 
@@ -48,7 +49,13 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
 
-    private let queue = DispatchQueue(label: "editor.compositor", qos: .userInteractive)
+    private static let onQueue = DispatchSpecificKey<Bool>()
+    private let queue: DispatchQueue = {
+        let queue = DispatchQueue(label: "editor.compositor", qos: .userInteractive)
+        // So a call made on the queue itself can tell (see cancelAllPendingVideoCompositionRequests).
+        queue.setSpecific(key: Compositor.onQueue, value: true)
+        return queue
+    }()
     private let context: CIContext = {
         let options: [CIContextOption: Any] = [.cacheIntermediates: false]
         if let device = MTLCreateSystemDefaultDevice() { return CIContext(mtlDevice: device, options: options) }
@@ -96,6 +103,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     func cancelAllPendingVideoCompositionRequests() {
         lock.lock(); cancels += 1; lock.unlock()
+        // AVFoundation asks for this to return only once every pending request is answered. They all are once
+        // the queue has run what is on it: each one sees the new count and cancels. Not from the queue itself,
+        // which would wait for itself.
+        if DispatchQueue.getSpecific(key: Compositor.onQueue) == nil { queue.sync {} }
     }
 
     private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize) -> CIImage? {
@@ -129,33 +140,50 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         case (-1, 0, 0, -1): return .down
         case (-1, 0, 0, 1): return .upMirrored
         case (1, 0, 0, -1): return .downMirrored
+        // A quarter turn and mirrored (the front camera in portrait with mirroring on).
+        case (0, 1, 1, 0): return .leftMirrored
+        case (0, -1, -1, 0): return .rightMirrored
         default: return .up
         }
     }
 }
 
-/// Still pictures decoded once, no larger than needed.
+/// Still pictures decoded once, no larger than needed. Only as many as fit in an eighth of the device's memory are
+/// kept (a 12-megapixel photo is about 45 MB decoded); one that was dropped is decoded again when it comes back.
 final class StillCache {
     static let shared = StillCache()
-    private var images: [URL: CIImage] = [:]
-    private let lock = NSLock()
+
+    private final class Entry {
+        let image: CIImage
+        /// The longest side it was decoded at.
+        let side: Int
+        init(image: CIImage, side: Int) { self.image = image; self.side = side }
+    }
+
+    // NSCache is safe from several threads and empties itself when the system runs short of memory.
+    private let images = NSCache<NSURL, Entry>()
+
+    init() {
+        images.totalCostLimit = Int(min(ProcessInfo.processInfo.physicalMemory / 8, 1 << 30))
+    }
 
     func image(_ url: URL, maxSide: CGFloat) -> CIImage? {
-        lock.lock(); defer { lock.unlock() }
-        if let image = images[url] { return image }
+        let side = max(256, Int(maxSide))
+        // Decoded at least this large already: reused (a larger project asks for a larger decode).
+        if let entry = images.object(forKey: url as NSURL), entry.side >= side { return entry.image }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(256, Int(maxSide)),
+            kCGImageSourceThumbnailMaxPixelSize: side,
+            // Decoded now, on the compositor's queue, not later in the middle of drawing.
+            kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         let image = CIImage(cgImage: cg)
-        images[url] = image
+        images.setObject(Entry(image: image, side: side), forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
         return image
     }
 
-    func clear() {
-        lock.lock(); images.removeAll(); lock.unlock()
-    }
+    func clear() { images.removeAllObjects() }
 }

@@ -232,39 +232,19 @@ struct EditorView: View {
             panelHeader("Project media", note: String(model.project.media.count), panel: .browser)
             Divider()
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
                     ForEach(model.project.media) { item in
-                        Button {
-                            model.place(item.id)
-                        } label: {
-                            HStack {
-                                Image(systemName: icon(for: item.kind))
-                                    .foregroundStyle(Color.accentColor)
-                                    .frame(width: 24)
-                                Text(item.name).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                Image(systemName: "plus").foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal)
-                            .frame(minHeight: 48)
-                            .contentShape(Rectangle())
+                        Button { model.place(item.id) } label: {
+                            MediaTile(model: model, item: item)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add \(item.name) at playhead")
                         .disabled(!model.isOpen)
-                        Divider().padding(.leading, 48)
                     }
                 }
+                .padding(10)
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    private func icon(for kind: MediaKind) -> String {
-        switch kind {
-        case .audio: return "waveform"
-        case .video: return "film"
-        case .image: return "photo"
-        }
     }
 }

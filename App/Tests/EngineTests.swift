@@ -1,0 +1,259 @@
+import AVFoundation
+import CoreGraphics
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// The engine end to end on made-up media: building the timeline, the drawn frames, export and the player.
+final class EngineTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("engine-tests-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Helpers
+
+    private func makeStore() -> ProjectStore {
+        ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+    }
+
+    private func build(_ project: Project, in store: ProjectStore) async throws -> BuiltTimeline {
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        await library.open(project.media)
+        let filler = await SampleMedia.filler()
+        XCTAssertNotNil(filler, "the black filler video could not be made")
+        return try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler))
+    }
+
+    /// The frame the preview and the export would show at a time.
+    private func frame(of built: BuiltTimeline, at seconds: Double) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: built.composition)
+        generator.videoComposition = built.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try generator.copyCGImage(at: CMTime(seconds: seconds, preferredTimescale: 600), actualTime: nil)
+    }
+
+    /// The colour around a point of a picture; `x` and `y` are fractions of its width and height from the top left.
+    /// A few pixels are averaged, so video noise doesn't matter.
+    private func color(of image: CGImage, x: Double, y: Double) throws -> (r: Int, g: Int, b: Int) {
+        let side = 8
+        let left = min(max(0, Int(x * Double(image.width)) - side / 2), max(0, image.width - side))
+        let top = min(max(0, Int(y * Double(image.height)) - side / 2), max(0, image.height - side))
+        let patch = try XCTUnwrap(image.cropping(to: CGRect(x: left, y: top, width: side, height: side)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
+            guard let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                          bytesPerRow: 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        XCTAssertTrue(drawn, "no bitmap to read the colour from")
+        return (Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
+    }
+
+    private func assertColor(_ image: CGImage, x: Double, y: Double, near expected: SampleMedia.RGB, _ what: String,
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let found = try color(of: image, x: x, y: y)
+        // H.264 and the colour conversions on the way move every channel a little.
+        let tolerance = 45
+        let close = abs(found.r - Int(expected.r)) <= tolerance && abs(found.g - Int(expected.g)) <= tolerance
+            && abs(found.b - Int(expected.b)) <= tolerance
+        XCTAssertTrue(close, "\(what): found \(found), expected \(expected)", file: file, line: line)
+    }
+
+    /// A project of 640×360 at 30 fps (small, so frames are quick to draw) and the library of its media.
+    private func makeSmallProject(_ name: String, in store: ProjectStore) throws -> (Project, MediaLibrary) {
+        let settings = ProjectSettings(width: 640, height: 360, frameRate: .fps30)
+        let project = try store.create(name: name, settings: settings)
+        return (project, MediaLibrary(folder: store.mediaFolder(project.id)))
+    }
+
+    private func firstVideoTrack(_ project: Project) throws -> UUID {
+        try XCTUnwrap(project.videoTracks.first).id
+    }
+
+    // MARK: Tests
+
+    func testDemoProjectBuilds() async throws {
+        let store = makeStore()
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        XCTAssertEqual(project.name, "Demo")
+        XCTAssertEqual(project.problems(), [])
+        XCTAssertEqual(project.duration, Time(seconds: 9))
+
+        let built = try await build(project, in: store)
+        XCTAssertEqual(built.duration, Time(seconds: 9))
+
+        let instructions = built.videoComposition.instructions
+        XCTAssertFalse(instructions.isEmpty)
+        var cursor = Time.zero
+        for instruction in instructions {
+            XCTAssertEqual(Time(instruction.timeRange.start), cursor, "a hole or an overlap between instructions")
+            XCTAssertGreaterThan(Time(instruction.timeRange.end), cursor)
+            cursor = Time(instruction.timeRange.end)
+        }
+        XCTAssertEqual(cursor, Time(seconds: 9))
+    }
+
+    func testFramesAreComposited() async throws {
+        let store = makeStore()
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let built = try await build(project, in: store)
+
+        let first = try frame(of: built, at: 1)
+        try assertColor(first, x: 0.5, y: 0.5, near: SampleMedia.demoRed, "middle at 1 s")
+
+        let second = try frame(of: built, at: 3.5)
+        try assertColor(second, x: 0.5, y: 0.5, near: SampleMedia.demoYellow, "middle at 3.5 s (the picture on top)")
+        try assertColor(second, x: 0.08, y: 0.9, near: SampleMedia.demoGreen, "bottom left at 3.5 s")
+
+        let third = try frame(of: built, at: 7)
+        try assertColor(third, x: 0.5, y: 0.5, near: SampleMedia.demoBlue, "middle at 7 s")
+    }
+
+    func testGapIsBlack() async throws {
+        let store = makeStore()
+        let made = try makeSmallProject("Gap", in: store)
+        var project = made.0
+        let library = made.1
+        let v1 = try firstVideoTrack(project)
+        let file = root.appendingPathComponent("late.mp4")
+        let orange: SampleMedia.RGB = (220, 120, 40)
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 2, color: orange, marker: false)
+        let item = try await library.importFile(at: file, name: "Late")
+        project.media.append(item)
+        try project.insert(media: item.id, inTrack: v1, at: Time(seconds: 2))
+        XCTAssertEqual(project.duration.seconds, 4, accuracy: 0.04)
+
+        let built = try await build(project, in: store)
+        try assertColor(try frame(of: built, at: 1), x: 0.5, y: 0.5, near: (0, 0, 0), "the gap at 1 s")
+        try assertColor(try frame(of: built, at: 3), x: 0.5, y: 0.5, near: orange, "the clip at 3 s")
+    }
+
+    func testPictureAloneShows() async throws {
+        let store = makeStore()
+        let made = try makeSmallProject("Picture", in: store)
+        var project = made.0
+        let library = made.1
+        let v1 = try firstVideoTrack(project)
+        let file = root.appendingPathComponent("picture.png")
+        let teal: SampleMedia.RGB = (40, 170, 170)
+        try SampleMedia.makeImage(at: file, width: 320, height: 180, color: teal)
+        let item = try await library.importFile(at: file, name: "Picture")
+        XCTAssertEqual(item.kind, .image)
+        project.media.append(item)
+        try project.insert(media: item.id, inTrack: v1, at: .zero)
+        XCTAssertEqual(project.duration, Project.stillDuration)
+
+        let built = try await build(project, in: store)
+        try assertColor(try frame(of: built, at: 1), x: 0.5, y: 0.5, near: teal, "the picture at 1 s")
+    }
+
+    func testExport() async throws {
+        let store = makeStore()
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let built = try await build(project, in: store)
+        let url = root.appendingPathComponent("export.mp4")
+
+        let exporter = Exporter()
+        try await exporter.export(built, to: url)
+
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 9, accuracy: 0.1)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let video = try XCTUnwrap(videoTracks.first, "no video track")
+        let size = try await video.load(.naturalSize)
+        XCTAssertEqual(size.width, 1280, accuracy: 0.5)
+        XCTAssertEqual(size.height, 720, accuracy: 0.5)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertFalse(audio.isEmpty, "no audio track")
+    }
+
+    func testSpeed() async throws {
+        let store = makeStore()
+        let made = try makeSmallProject("Speed", in: store)
+        var project = made.0
+        let library = made.1
+        let v1 = try firstVideoTrack(project)
+        let file = root.appendingPathComponent("fast.mp4")
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 4, color: SampleMedia.demoBlue)
+        let item = try await library.importFile(at: file, name: "Fast")
+        project.media.append(item)
+        let clip = try project.insert(media: item.id, inTrack: v1, at: .zero)
+        XCTAssertEqual(clip.duration.seconds, 4, accuracy: 0.04)
+        try project.setSpeed(clip.id, 2)
+        XCTAssertEqual(project.duration.seconds, clip.duration.seconds / 2, accuracy: 0.04)
+        XCTAssertEqual(project.problems(), [])
+
+        let built = try await build(project, in: store)
+        XCTAssertEqual(built.duration, project.duration)
+        XCTAssertEqual(built.composition.duration.seconds, project.duration.seconds, accuracy: 0.04)
+        // Twice as fast, it still shows the clip to its end.
+        let late = try frame(of: built, at: 1.5)
+        try assertColor(late, x: 0.5, y: 0.8, near: SampleMedia.demoBlue, "the fast clip at 1.5 s")
+    }
+
+    @MainActor
+    func testPlayerEngine() async throws {
+        let store = makeStore()
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let built = try await build(project, in: store)
+
+        let engine = PlayerEngine()
+        XCTAssertEqual(engine.duration, Time.zero)
+        engine.seek(to: Time(seconds: 3))
+        XCTAssertEqual(engine.time, Time.zero, "nothing loaded: nowhere to seek to")
+
+        engine.load(built)
+        XCTAssertEqual(engine.duration, Time(seconds: 9))
+        XCTAssertEqual(engine.time, Time.zero)
+        XCTAssertFalse(engine.isPlaying)
+
+        engine.seek(to: Time(seconds: 4))
+        XCTAssertEqual(engine.time, Time(seconds: 4))
+        engine.seek(to: Time(seconds: 60))
+        XCTAssertEqual(engine.time, engine.duration, "a seek past the end stops at the end")
+        engine.seek(to: Time(seconds: -1))
+        XCTAssertEqual(engine.time, Time.zero)
+        engine.step(by: 3, frameRate: .fps30)
+        XCTAssertEqual(engine.time, FrameRate.fps30.time(ofFrame: 3))
+        engine.step(by: -1, frameRate: .fps30)
+        XCTAssertEqual(engine.time, FrameRate.fps30.time(ofFrame: 2))
+
+        // Of all those seeks the last one is where the player itself ends up. Waited for by looking, not by the
+        // clock: a slow machine only takes longer.
+        let target = FrameRate.fps30.time(ofFrame: 2).seconds
+        var landed = false
+        for _ in 0..<1200 where !landed {
+            let now = engine.player.currentTime()
+            if now.isNumeric, abs(now.seconds - target) < 0.01 {
+                landed = true
+            } else {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        XCTAssertTrue(landed, "the player never reached the last seek")
+        XCTAssertFalse(engine.isPlaying)
+
+        // The playhead is kept when the timeline is built again, and nothing is left when there is none.
+        engine.seek(to: Time(seconds: 5))
+        engine.load(built)
+        XCTAssertEqual(engine.time, Time(seconds: 5))
+        engine.load(nil)
+        XCTAssertEqual(engine.duration, Time.zero)
+        XCTAssertEqual(engine.time, Time.zero)
+        XCTAssertFalse(engine.isPlaying)
+    }
+}

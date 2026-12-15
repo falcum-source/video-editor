@@ -48,10 +48,3 @@ struct EditorTransport: View {
         .accessibilityLabel(title)
     }
 }
-
-extension EditorModel {
-    // NEEDS ENGINE: Read playback state and control playback through the observable player.
-    var editorIsPlaying: Bool { false }
-    func editorPlay() { message = "Playback is unavailable." }
-    func editorSeek(_ time: EditorCore.Time) { message = "Seeking is unavailable." }
-}
