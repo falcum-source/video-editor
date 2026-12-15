@@ -1,0 +1,50 @@
+[package]
+name = "destinova-studio"
+description = "Destinova Studio for Windows"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "DestinovaStudio"
+path = "src/main.rs"
+
+[dependencies]
+editor-core = { path = "../core" }
+# The window and everything drawn in it, on the graphics card (Direct3D 12 through wgpu).
+# "x11" only matters off Windows, so the app can be tried on Linux too.
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11"] }
+# Named only to switch on the graphics back ends eframe leaves out: Direct3D 12 first, Vulkan and OpenGL as fallbacks.
+wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "gles"] }
+egui = "0.33"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Windows' own open and save dialogs.
+rfd = "0.15"
+dirs = "6"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+# Writing the PNG of `--screenshot`.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Threading",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+] }
+
+[build-dependencies]

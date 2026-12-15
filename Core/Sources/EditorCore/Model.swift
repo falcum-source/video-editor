@@ -134,6 +134,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// For a clip of a multicam sequence: the angle it shows (an index into its `MulticamInfo.angles`).
     /// nil for every other clip (Multicam.swift).
     public var multicamAngle: Int? = nil
+    /// Steadies the picture before its transform (Stabilize.swift); nil: not stabilised.
+    public var stabilization: Stabilization? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -159,6 +161,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case linkID
         case speedRamp, reversed, freeze, slowMotionQuality
         case multicamAngle
+        case stabilization
     }
 
     public init(from decoder: Decoder) throws {
@@ -189,6 +192,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         freeze = try c.decodeIfPresent(Bool.self, forKey: .freeze) ?? false
         slowMotionQuality = try c.decodeIfPresent(SlowMotionQuality.self, forKey: .slowMotionQuality) ?? .frameSampling
         multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
+        stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
     }
 
     public var end: Time { start + duration }

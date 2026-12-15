@@ -1,0 +1,283 @@
+import CoreImage
+import EditorCore
+import Foundation
+
+// Stabilisation, tracking, blurring faces and auto reframe. Each reads the clip's frames in the background with
+// Apple's Vision (App/Sources/Engine/Analysis), one analysis at a time; screens observe `model.analysis`
+// (`kind`, `fraction`, `clipID`) for a bar and call `cancelAnalysis()` to stop. The result goes on the clip as one
+// undo step. Each returns false, with `message` saying why (no message when cancelled), when nothing changed.
+//
+// Everything is in the clip's media time, so splitting, trimming and speed changes keep working. Track after
+// stabilising: tracking reads the unsteadied frames and places its keyframes in the steadied picture, so a clip
+// stabilised (or re-stabilised) after tracking needs tracking again.
+extension EditorModel {
+    /// How the analyses' frames are made small and upright.
+    static let analysisContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// The longer side, in pixels, of the frames each analysis reads.
+    private static func readingSize(_ kind: AnalysisKind) -> CGFloat {
+        switch kind {
+        case .stabilize: return 480
+        case .track: return 640
+        case .faces: return 960
+        case .reframe: return 512
+        }
+    }
+
+    // MARK: Stabilisation
+
+    /// What the screens show about a clip's stabilisation.
+    struct StabilizationInfo {
+        var stabilization: Stabilization
+        /// The zoom the analysis needs to hide every edge at these settings (before the zoom limit).
+        var neededZoom: Double
+        /// Some frames show an edge at the zoom in use.
+        var edgesShow: Bool
+        /// The clip plays media its analysis doesn't cover (trimmed longer): offer `stabilize` again.
+        var needsAnalysis: Bool
+        /// The analysis file was found (false: the clip is drawn unsteadied until it is analysed again).
+        var isAnalysed: Bool
+    }
+
+    func stabilizationInfo(_ clipID: UUID) -> StabilizationInfo? {
+        guard let s = project.clip(clipID)?.stabilization else { return nil }
+        let solution = StabilizationLibrary.shared.solution(for: s)
+        let needed = solution?.zoom ?? 1
+        return StabilizationInfo(stabilization: s, neededZoom: needed,
+                                 edgesShow: (solution?.edgesShow ?? false) || s.crop + 1e-6 < needed,
+                                 needsAnalysis: project.stabilizationNeedsAnalysis(clipID), isAnalysed: solution != nil)
+    }
+
+    /// Steadies a video clip: analyses its picture's motion (reusing an analysis of the same file that covers it)
+    /// and stabilises it with these settings and auto-scale. One undo step ("Stabilise").
+    @MainActor
+    @discardableResult
+    func stabilize(_ clipID: UUID, smoothness: Double = Stabilization.defaultSmoothness,
+                   mode: StabilizationMode = .smooth) async -> Bool {
+        guard let clip = project.clip(clipID), let item = project.mediaItem(clip.mediaID), item.kind == .video else {
+            message = "Only video clips can be stabilised."
+            return false
+        }
+        // A second either side, so a small trim later needs no new analysis.
+        let handle = Time(seconds: 1)
+        let range = TimeRange(start: max(.zero, clip.sourceStart - handle),
+                              end: min(item.duration, clip.sourceRange.end + handle))
+        let mediaID = item.id
+        let folder = analysisFolder
+        let analysis: MotionAnalysis
+        if let known = StabilizationLibrary.shared.analysis(of: mediaID, covering: clip.sourceRange) {
+            analysis = known
+        } else {
+            guard let made = await analyse(.stabilize, clipID: clipID, work: { (reader, report) -> MotionAnalysis in
+                let measured = try VisionAnalysis.measureMotion(reader, mediaID: mediaID, range: range, progress: report)
+                try StabilizationLibrary.shared.save(measured, in: folder)
+                return measured
+            }) else { return false }
+            analysis = made
+        }
+        var s = Stabilization(analysisID: analysis.id, clipID: clipID, sourceRange: analysis.sourceRange, mode: mode,
+                              smoothness: smoothness).clamped
+        s.crop = StabilizationLibrary.shared.solution(for: s)?.zoom ?? 1
+        let done = edit("Stabilise") { try $0.setStabilization(s, of: clipID) }
+        if !done { message = "Couldn't stabilise the clip." }
+        return done
+    }
+
+    /// Changes a stabilised clip's settings (smoothness, mode, auto-scale, crop, zoom limit) without analysing it
+    /// again; with auto-scale the zoom follows. One undo step ("Stabilisation"); inside `beginDrag`/`endDrag` for
+    /// a slider.
+    func adjustStabilization(_ clipID: UUID, _ change: (inout Stabilization) -> Void) {
+        guard var s = project.clip(clipID)?.stabilization else { return }
+        change(&s)
+        s = s.clamped
+        if s.autoScale, let solution = StabilizationLibrary.shared.solution(for: s) { s.crop = solution.zoom }
+        edit("Stabilisation") { try $0.setStabilization(s, of: clipID) }
+    }
+
+    /// One undo step ("Remove stabilisation"). The analysis file stays, so undo brings it back as it was.
+    func removeStabilization(_ clipID: UUID) {
+        edit("Remove stabilisation") { try $0.setStabilization(nil, of: clipID) }
+    }
+
+    /// Stops the analysis going on (stabilisation, tracking, faces or reframing): nothing changes.
+    func cancelAnalysis() {
+        analysis.cancel()
+    }
+
+    // MARK: Tracking
+
+    /// Makes a mask follow what it covers: tracked from the playhead (or `time`, a timeline time inside the clip)
+    /// to the clip's end and, with `backwards`, to its start. Draw a rectangle mask over the thing first. Keyframes
+    /// on the mask's position (and size, with `followSize`). One undo step ("Track mask").
+    @MainActor
+    @discardableResult
+    func trackMask(clipID: UUID, maskID: UUID, from time: Time? = nil, backwards: Bool = true,
+                   followSize: Bool = true) async -> Bool {
+        guard let path = await trackedPath(of: clipID, maskID: maskID, region: nil, from: time, backwards: backwards) else { return false }
+        let done = edit("Track mask") { try $0.followTrack(path, withMask: maskID, in: clipID, followSize: followSize) }
+        if !done { message = "Couldn't put the track on the mask." }
+        return done
+    }
+
+    /// Makes a clip on a track above (a title, a sticker, another video) follow something in `targetID`: a mask
+    /// of it (its keyframes when it was tracked already, else it is tracked now) or a box of its picture. The
+    /// follower keeps the offset it has at the playhead (or `time`): place it first, then attach. Position
+    /// keyframes on the follower, in its own media time. One undo step ("Attach to track").
+    @MainActor
+    @discardableResult
+    func attach(clipID: UUID, toTrackOf targetID: UUID, maskID: UUID? = nil, region: PictureBox? = nil,
+                from time: Time? = nil) async -> Bool {
+        guard let target = project.clip(targetID), project.clip(clipID) != nil, clipID != targetID else {
+            message = "Choose a clip to follow and another clip to attach to it."
+            return false
+        }
+        let anchor = time ?? player.time
+        var path: TrackedPath?
+        if let maskID, let mask = target.masks.first(where: { $0.id == maskID }),
+           mask.centerX.isAnimated || mask.centerY.isAnimated {
+            path = project.maskPath(maskID, in: targetID, step: project.settings.frameRate.frame.scaled(by: target.speed))
+        } else if maskID != nil || region != nil {
+            path = await trackedPath(of: targetID, maskID: maskID, region: region, from: anchor, backwards: true)
+        } else {
+            message = "Choose what to follow: draw a box or a mask over it."
+            return false
+        }
+        guard let path else { return false }
+        let done = edit("Attach to track") { try $0.attach(clipID, to: path, of: targetID, anchor: anchor) }
+        if !done { message = "The two clips don't play at the same time where the track is." }
+        return done
+    }
+
+    /// Hides every face in a video clip: faces found about 15 times a second, joined into one path per face, each
+    /// covered by a blurred (or pixelated) ellipse mask that follows it and shows only while the face is there.
+    /// One undo step ("Blur faces").
+    @MainActor
+    @discardableResult
+    func blurFaces(clipID: UUID, mode: MaskMode = .blur, amount: Double = Mask.defaultAmount) async -> Bool {
+        guard let clip = project.clip(clipID) else { return false }
+        let range = clip.sourceRange
+        guard let frames = await analyse(.faces, clipID: clipID, work: { reader, report in
+            try VisionAnalysis.detectFaces(reader, range: range, perSecond: 15, progress: report)
+        }) else { return false }
+        let paths = FaceTracks.link(frames).map { stabilized($0, in: clipID) }
+        guard !paths.isEmpty else {
+            message = "No faces were found in the clip."
+            return false
+        }
+        let done = edit("Blur faces") { _ = try $0.addRedactionMasks(for: paths, to: clipID, mode: mode, amount: amount) }
+        if !done { message = "Couldn't add the face masks." }
+        return done
+    }
+
+    // MARK: Auto reframe
+
+    /// Fills the frame with the clip and moves it so its subject (faces first, else what draws the eye) stays in
+    /// the middle: for a 16:9 clip in a 9:16 project (set the project's shape first). Position keyframes, smoothed
+    /// by `smoothness` 0…100. One undo step ("Auto reframe").
+    @MainActor
+    @discardableResult
+    func autoReframe(clipID: UUID, smoothness: Double = 50) async -> Bool {
+        guard let clip = project.clip(clipID) else { return false }
+        let range = clip.sourceRange
+        guard let found = await analyse(.reframe, clipID: clipID, work: { reader, report in
+            try VisionAnalysis.findSubject(reader, range: range, perSecond: 8, progress: report)
+        }) else { return false }
+        let subject = stabilized(found, in: clipID)
+        let done = edit("Auto reframe") { try $0.autoReframe(clipID, subject: subject, smoothness: smoothness) }
+        if !done { message = "Couldn't reframe the clip." }
+        return done
+    }
+
+    // MARK: Helpers
+
+    /// The project's folder of analysis files.
+    var analysisFolder: URL {
+        store.folder(project.id).appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true)
+    }
+
+    /// A box (a mask's, or `region`) of a clip's picture tracked from a timeline time, in the steadied picture.
+    @MainActor
+    private func trackedPath(of clipID: UUID, maskID: UUID?, region: PictureBox?, from time: Time?,
+                             backwards: Bool) async -> TrackedPath? {
+        guard let clip = project.clip(clipID) else { return nil }
+        let at = project.settings.frameRate.snap(time ?? player.time).clamped(clip.start, clip.end)
+        let sourceTime = clip.sourceTime(at: at)
+        var box: PictureBox
+        if let region {
+            box = region
+        } else if let maskID, let mask = clip.masks.first(where: { $0.id == maskID }) {
+            box = PictureBox(centerX: mask.value(.centerX, at: sourceTime), centerY: mask.value(.centerY, at: sourceTime),
+                             width: mask.value(.width, at: sourceTime), height: mask.value(.height, at: sourceTime))
+        } else {
+            message = "Choose what to track: draw a box or a mask over it."
+            return nil
+        }
+        // Tracked in the frames as they are in the file.
+        if let s = clip.stabilization, let solution = StabilizationLibrary.shared.solution(for: s) {
+            box = solution.unstabilized(box, at: sourceTime, zoom: s.crop)
+        }
+        let range = clip.sourceRange
+        let start = box
+        guard let path = await analyse(.track, clipID: clipID, work: { reader, report in
+            try VisionAnalysis.track(reader, box: start, at: sourceTime, range: range, backwards: backwards, progress: report)
+        }) else { return nil }
+        guard path.samples.count > 1 else {
+            message = "Couldn't follow it: try a larger box around something with clear edges."
+            return nil
+        }
+        return stabilized(path, in: clipID)
+    }
+
+    /// A path found in a clip's file frames, moved into its steadied picture (unchanged when not stabilised).
+    private func stabilized(_ path: TrackedPath, in clipID: UUID) -> TrackedPath {
+        guard let s = project.clip(clipID)?.stabilization, let solution = StabilizationLibrary.shared.solution(for: s) else { return path }
+        return path.mapped { solution.stabilized($0.box, at: $0.time, zoom: s.crop) }
+    }
+
+    /// Runs one analysis of a video clip's frames in the background, with progress and cancelling. nil (with
+    /// `message`, except when cancelled) when it didn't finish. Waits for a drag to end before giving the result.
+    @MainActor
+    private func analyse<T>(_ kind: AnalysisKind, clipID: UUID,
+                            work: @escaping (FrameReader, @escaping (Double) -> Void) throws -> T) async -> T? {
+        let progress = analysis
+        guard progress.begin(kind, clipID: clipID) else {
+            message = "Another analysis is going on. Wait for it or cancel it first."
+            return nil
+        }
+        defer { progress.end() }
+        // The media must be open to be read.
+        await open()
+        guard !progress.isCancelled else { return nil }
+        guard let clip = project.clip(clipID), let item = project.mediaItem(clip.mediaID), item.kind == .video else {
+            message = "Only video clips can be analysed."
+            return nil
+        }
+        let reader: FrameReader
+        do {
+            reader = try FrameReader.make(for: item, library: library, longSide: EditorModel.readingSize(kind),
+                                          context: EditorModel.analysisContext)
+        } catch {
+            message = (error as? LocalizedError)?.errorDescription ?? "Couldn't read the clip's video."
+            return nil
+        }
+        let report = progress.reporter()
+        let job = Task.detached(priority: .userInitiated) { () -> Result<T, Error> in
+            Result { try work(reader, report) }
+        }
+        progress.attach { job.cancel() }
+        let outcome = await job.value
+        guard !progress.isCancelled else { return nil }
+        switch outcome {
+        case .failure(let error):
+            if !(error is CancellationError) {
+                message = (error as? LocalizedError)?.errorDescription ?? "The analysis failed: \(error.localizedDescription)"
+            }
+            return nil
+        case .success(let value):
+            // A drag takes every change into its own undo step: the result waits for its end.
+            while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+            guard !isGone, !progress.isCancelled else { return nil }
+            return value
+        }
+    }
+}

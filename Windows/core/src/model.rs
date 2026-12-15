@@ -1,0 +1,317 @@
+//! The project, as in Core/Sources/EditorCore/Model.swift. It reads and writes the same project file as the iPhone
+//! and iPad app. Parts this app doesn't edit yet (effects, keyframes, masks, colour, titles' look) are kept as they
+//! are read, so a project made on an iPad loses nothing when it is saved here.
+
+use crate::time::{FrameRate, Time, TimeRange};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{json, Value};
+use std::fmt;
+
+/// An id, written in capitals as Swift writes them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Id(pub uuid::Uuid);
+
+impl Id {
+    pub fn new() -> Id { Id(uuid::Uuid::new_v4()) }
+    pub fn parse(s: &str) -> Option<Id> { uuid::Uuid::parse_str(s).ok().map(Id) }
+}
+impl Default for Id { fn default() -> Self { Id::new() } }
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut buf = [0u8; 36];
+        f.write_str(self.0.hyphenated().encode_upper(&mut buf))
+    }
+}
+impl fmt::Debug for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, f) }
+}
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&self.to_string()) }
+}
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Id::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("not an id: {s}")))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaKind { Video, Audio, Image, Title }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: Id,
+    pub name: String,
+    pub kind: MediaKind,
+    /// The file's name inside the project's media folder.
+    pub file_name: String,
+    /// Zero for a picture (it can be shown for any length).
+    pub duration: Time,
+    pub width: i64,
+    pub height: i64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub frame_rate: Option<FrameRate>,
+    pub has_audio: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FitMode { #[default] Fit, Fill, Stretch, Original }
+
+impl FitMode {
+    pub const ALL: [FitMode; 4] = [FitMode::Fit, FitMode::Fill, FitMode::Stretch, FitMode::Original];
+    pub fn title(self) -> &'static str {
+        match self { FitMode::Fit => "Fit", FitMode::Fill => "Fill", FitMode::Stretch => "Stretch", FitMode::Original => "Original size" }
+    }
+}
+
+/// Where a clip's picture sits in the frame. Position is in frame widths/heights from the centre.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipTransform {
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    /// Degrees, clockwise.
+    pub rotation: f64,
+    #[serde(default)]
+    pub fit: FitMode,
+}
+impl Default for ClipTransform {
+    fn default() -> Self { ClipTransform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, fit: FitMode::Fit } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionKind { CrossDissolve, DipToBlack, DipToWhite, WipeLeft, WipeRight }
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 5] = [TransitionKind::CrossDissolve, TransitionKind::DipToBlack,
+        TransitionKind::DipToWhite, TransitionKind::WipeLeft, TransitionKind::WipeRight];
+    pub fn title(self) -> &'static str {
+        match self {
+            TransitionKind::CrossDissolve => "Cross dissolve",
+            TransitionKind::DipToBlack => "Dip to black",
+            TransitionKind::DipToWhite => "Dip to white",
+            TransitionKind::WipeLeft => "Wipe left",
+            TransitionKind::WipeRight => "Wipe right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    pub duration: Time,
+}
+
+fn identity_color() -> Value { json!({"exposure": 0, "contrast": 1, "saturation": 1, "temperature": 0, "tint": 0}) }
+fn no_keyframes() -> Value { json!({"opacity": [], "volume": [], "scale": [], "x": [], "y": [], "rotation": []}) }
+fn normal_blend() -> Value { json!("normal") }
+
+/// A piece of a media file placed on a track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub id: Id,
+    #[serde(rename = "mediaID")]
+    pub media_id: Id,
+    /// Where it starts on the timeline.
+    pub start: Time,
+    /// How long it lasts on the timeline.
+    pub duration: Time,
+    /// Where in the media it starts.
+    pub source_start: Time,
+    pub speed: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub opacity: f64,
+    pub transform: ClipTransform,
+    #[serde(default)]
+    pub fade_in: Time,
+    #[serde(default)]
+    pub fade_out: Time,
+    #[serde(default = "identity_color")]
+    pub color: Value,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transition_in: Option<Transition>,
+    /// A title's words and look (TitleContent); only `text` is read here.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub title: Option<Value>,
+    #[serde(default)]
+    pub effects: Vec<Value>,
+    #[serde(default = "no_keyframes")]
+    pub keyframes: Value,
+    #[serde(default = "normal_blend")]
+    pub blend_mode: Value,
+    #[serde(default)]
+    pub masks: Vec<Value>,
+    #[serde(default)]
+    pub audio_effects: Vec<Value>,
+    #[serde(rename = "linkID", skip_serializing_if = "Option::is_none", default)]
+    pub link_id: Option<Id>,
+}
+
+impl Clip {
+    pub fn new(media_id: Id, start: Time, duration: Time) -> Clip {
+        Clip {
+            id: Id::new(), media_id, start, duration, source_start: Time::ZERO, speed: 1.0, volume: 1.0,
+            muted: false, opacity: 1.0, transform: ClipTransform::default(), fade_in: Time::ZERO,
+            fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
+            keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
+        }
+    }
+    pub fn end(&self) -> Time { self.start + self.duration }
+    pub fn range(&self) -> TimeRange { TimeRange::new(self.start, self.duration) }
+    pub fn source_duration(&self) -> Time { self.duration.scaled(self.speed) }
+    /// Where in the media a timeline time falls.
+    pub fn source_time(&self, t: Time) -> Time { self.source_start + (t - self.start).scaled(self.speed) }
+    pub fn title_text(&self) -> Option<&str> { self.title.as_ref()?.get("text")?.as_str() }
+
+    /// New ids for its effects, masks and sound effects (a copy of a clip must not share them).
+    pub(crate) fn renew_effect_ids(&mut self) {
+        for list in [&mut self.effects, &mut self.masks, &mut self.audio_effects] {
+            for item in list.iter_mut() {
+                if let Some(obj) = item.as_object_mut() { obj.insert("id".into(), json!(Id::new())); }
+            }
+        }
+    }
+    pub(crate) fn reset_look(&mut self) {
+        self.opacity = 1.0;
+        self.transform = ClipTransform::default();
+        self.color = identity_color();
+        self.title = None;
+        self.effects.clear();
+        let volume = self.keyframes.get("volume").cloned().unwrap_or(json!([]));
+        self.keyframes = no_keyframes();
+        self.keyframes["volume"] = volume;
+        self.blend_mode = normal_blend();
+        self.masks.clear();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackKind { Video, Audio }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: Id,
+    pub kind: TrackKind,
+    pub name: String,
+    /// Sorted by start, never overlapping.
+    pub clips: Vec<Clip>,
+    pub muted: bool,
+    pub hidden: bool,
+    pub locked: bool,
+}
+
+impl Track {
+    pub fn new(kind: TrackKind, name: String) -> Track {
+        Track { id: Id::new(), kind, name, clips: vec![], muted: false, hidden: false, locked: false }
+    }
+    pub fn end(&self) -> Time { self.clips.last().map(|c| c.end()).unwrap_or(Time::ZERO) }
+    pub fn clip_at(&self, t: Time) -> Option<&Clip> { self.clips.iter().find(|c| c.range().contains(t)) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkerColor { Red, Orange, Yellow, Green, Blue, Purple }
+
+impl MarkerColor {
+    pub const ALL: [MarkerColor; 6] =
+        [MarkerColor::Red, MarkerColor::Orange, MarkerColor::Yellow, MarkerColor::Green, MarkerColor::Blue, MarkerColor::Purple];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: Id,
+    pub time: Time,
+    pub name: String,
+    pub color: MarkerColor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettings {
+    pub width: i64,
+    pub height: i64,
+    pub frame_rate: FrameRate,
+    /// False while the size is only the default nobody picked: the first video then gives it its own.
+    pub size_chosen: bool,
+    pub default_fit: FitMode,
+}
+
+impl ProjectSettings {
+    pub const DEFAULT_WIDTH: i64 = 1920;
+    pub const DEFAULT_HEIGHT: i64 = 1080;
+}
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        ProjectSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS30, size_chosen: false, default_fit: FitMode::Fit }
+    }
+}
+impl<'de> Deserialize<'de> for ProjectSettings {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw { width: i64, height: i64, frame_rate: FrameRate, size_chosen: Option<bool>, default_fit: Option<FitMode> }
+        let r = Raw::deserialize(d)?;
+        // Older project files count as chosen.
+        Ok(ProjectSettings { width: r.width, height: r.height, frame_rate: r.frame_rate,
+            size_chosen: r.size_chosen.unwrap_or(true), default_fit: r.default_fit.unwrap_or_default() })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: i64,
+    pub id: Id,
+    pub name: String,
+    pub settings: ProjectSettings,
+    pub media: Vec<MediaItem>,
+    /// Video tracks first, the lowest layer first, then audio tracks.
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+}
+
+impl Project {
+    pub const CURRENT_FORMAT: i64 = 1;
+
+    pub fn new(name: &str) -> Project {
+        Project {
+            format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
+            media: vec![], markers: vec![],
+            tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
+        }
+    }
+
+    pub fn duration(&self) -> Time { self.tracks.iter().map(|t| t.end()).max().unwrap_or(Time::ZERO) }
+    pub fn is_empty(&self) -> bool { self.tracks.iter().all(|t| t.clips.is_empty()) }
+    pub fn media_item(&self, id: Id) -> Option<&MediaItem> { self.media.iter().find(|m| m.id == id) }
+    pub fn track(&self, id: Id) -> Option<&Track> { self.tracks.iter().find(|t| t.id == id) }
+    pub fn locate(&self, clip_id: Id) -> Option<(usize, usize)> {
+        for (t, track) in self.tracks.iter().enumerate() {
+            if let Some(c) = track.clips.iter().position(|c| c.id == clip_id) { return Some((t, c)); }
+        }
+        None
+    }
+    pub fn clip(&self, clip_id: Id) -> Option<&Clip> { self.locate(clip_id).map(|(t, c)| &self.tracks[t].clips[c]) }
+    pub fn frame(&self) -> Time { self.settings.frame_rate.frame() }
+
+    /// The project file's text.
+    pub fn encode(&self) -> String { serde_json::to_string(self).expect("a project always encodes") }
+
+    /// Reads a project file. One saved by a newer app is refused, as it may hold things this one would drop.
+    pub fn decode(text: &str) -> Result<Project, String> {
+        #[derive(Deserialize)]
+        struct Head { format: i64 }
+        let head: Head = serde_json::from_str(text).map_err(|e| format!("Not a project file: {e}"))?;
+        if head.format > Self::CURRENT_FORMAT {
+            return Err("This project was saved by a newer version of the app.".into());
+        }
+        serde_json::from_str(text).map_err(|e| format!("The project file is damaged: {e}"))
+    }
+}
