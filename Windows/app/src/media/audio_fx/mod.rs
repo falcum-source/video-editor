@@ -69,25 +69,25 @@ impl AudioEffectKind {
     pub fn parameters(self) -> &'static [Parameter] {
         match self {
             // Low shelf at 120 Hz, a bell at `midFrequency`, high shelf at 8 kHz.
-            AudioEffectKind::Equalizer => &[p("low", -24.0, 24.0, 0.0), p("mid", -24.0, 24.0, 0.0),
-                                            p("midFrequency", 200.0, 5000.0, 1000.0), p("high", -24.0, 24.0, 0.0)],
-            AudioEffectKind::HighPass => &[p("frequency", 20.0, 2000.0, 80.0)],
-            AudioEffectKind::LowPass => &[p("frequency", 500.0, 20000.0, 8000.0)],
-            AudioEffectKind::Compressor => &[p("threshold", -60.0, 0.0, -18.0), p("ratio", 1.0, 20.0, 4.0),
+            AudioEffectKind::Equalizer => { const P: &[Parameter] = &[p("low", -24.0, 24.0, 0.0), p("mid", -24.0, 24.0, 0.0),
+                                            p("midFrequency", 200.0, 5000.0, 1000.0), p("high", -24.0, 24.0, 0.0)]; P }
+            AudioEffectKind::HighPass => { const P: &[Parameter] = &[p("frequency", 20.0, 2000.0, 80.0)]; P }
+            AudioEffectKind::LowPass => { const P: &[Parameter] = &[p("frequency", 500.0, 20000.0, 8000.0)]; P }
+            AudioEffectKind::Compressor => { const P: &[Parameter] = &[p("threshold", -60.0, 0.0, -18.0), p("ratio", 1.0, 20.0, 4.0),
                                              p("attack", 0.1, 200.0, 10.0), p("release", 10.0, 2000.0, 150.0),
-                                             p("makeup", 0.0, 24.0, 0.0)],
-            AudioEffectKind::NoiseGate => &[p("threshold", -90.0, 0.0, -50.0)],
-            AudioEffectKind::Reverb => &[p("mix", 0.0, 1.0, 0.3), p("size", 0.0, 1.0, 0.5)],
-            AudioEffectKind::Delay => &[p("time", 1.0, 2000.0, 250.0), p("feedback", 0.0, 0.95, 0.35),
-                                        p("mix", 0.0, 1.0, 0.3)],
-            AudioEffectKind::Pitch => &[p("semitones", -12.0, 12.0, 0.0)],
-            AudioEffectKind::VoiceEnhance => &[p("amount", 0.0, 1.0, 0.5)],
+                                             p("makeup", 0.0, 24.0, 0.0)]; P }
+            AudioEffectKind::NoiseGate => { const P: &[Parameter] = &[p("threshold", -90.0, 0.0, -50.0)]; P }
+            AudioEffectKind::Reverb => { const P: &[Parameter] = &[p("mix", 0.0, 1.0, 0.3), p("size", 0.0, 1.0, 0.5)]; P }
+            AudioEffectKind::Delay => { const P: &[Parameter] = &[p("time", 1.0, 2000.0, 250.0), p("feedback", 0.0, 0.95, 0.35),
+                                        p("mix", 0.0, 1.0, 0.3)]; P }
+            AudioEffectKind::Pitch => { const P: &[Parameter] = &[p("semitones", -12.0, 12.0, 0.0)]; P }
+            AudioEffectKind::VoiceEnhance => { const P: &[Parameter] = &[p("amount", 0.0, 1.0, 0.5)]; P }
             // How far the noise comes down: 0 nothing, 1 up to 30 dB.
-            AudioEffectKind::Denoise => &[p("amount", 0.0, 1.0, 0.6)],
-            AudioEffectKind::DeEss => &[p("frequency", 2000.0, 12000.0, 6000.0), p("threshold", -60.0, 0.0, -30.0),
-                                        p("range", 0.0, 24.0, 8.0)],
-            AudioEffectKind::DeHum => &[p("frequency", 45.0, 65.0, 50.0), p("harmonics", 1.0, 8.0, 4.0),
-                                        p("amount", 0.0, 1.0, 1.0)],
+            AudioEffectKind::Denoise => { const P: &[Parameter] = &[p("amount", 0.0, 1.0, 0.6)]; P }
+            AudioEffectKind::DeEss => { const P: &[Parameter] = &[p("frequency", 2000.0, 12000.0, 6000.0), p("threshold", -60.0, 0.0, -30.0),
+                                        p("range", 0.0, 24.0, 8.0)]; P }
+            AudioEffectKind::DeHum => { const P: &[Parameter] = &[p("frequency", 45.0, 65.0, 50.0), p("harmonics", 1.0, 8.0, 4.0),
+                                        p("amount", 0.0, 1.0, 1.0)]; P }
         }
     }
 }
@@ -325,7 +325,8 @@ impl EffectChain {
     /// of the first frame). Use `run_clip` to have the settings follow their keyframes.
     pub fn run(&mut self, x: &mut [f32], source_time: Time) {
         let ch = self.channels;
-        let x = &mut x[..x.len() / ch * ch];
+        let whole = x.len() / ch * ch;
+        let x = &mut x[..whole];
         for (effect, processor) in &mut self.units {
             self.values.clear();
             self.values.extend((0..effect.kind.parameters().len()).map(|i| effect.value(i, source_time)));

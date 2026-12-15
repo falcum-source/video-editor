@@ -344,7 +344,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 mod tests {
     use super::*;
     use crate::export::{Codec, Quality};
-    use editor_core::{Clip, FrameRate, MediaItem, TrackKind, Transition, TransitionKind};
+    use editor_core::{FrameRate, TrackKind, Transition, TransitionKind};
     use parking_lot::Mutex;
 
     /// Every frame of a file is one flat colour: its blue is the frame's number (at 10 frames a second).
@@ -421,6 +421,121 @@ mod tests {
         let result = run(p, Path::new("media"), &settings, media, Box::new(move || Ok(Box::new(FakeEncoder(w)) as Box<dyn Encoder>)), shared);
         let out = written.lock().clone();
         (result, out)
+    }
+
+    /// The frame at `t` as drawn, in linear light.
+    fn drawn(p: &Project, t: Time) -> Image {
+        let mut media = FakeMedia::default();
+        let timeline = Timeline::new(p);
+        let mut drawer = Drawer::new(p, Path::new("media"), 16, 8, p.settings.frame_rate.frame());
+        let mut canvas = Image::new(16, 8);
+        drawer.frame(&timeline, t, &mut canvas, &mut media);
+        canvas
+    }
+
+    /// Counting's blue at 0.55 s of its media (its fifth frame), in linear light.
+    fn blue() -> f32 { crate::render::color::to_linear(100.0 / 255.0) }
+
+    fn close(a: [f32; 4], b: [f32; 4]) -> bool { a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 2e-3) }
+
+    fn add_layer(p: &mut Project, kind: MediaKind) -> Id {
+        p.add_track(TrackKind::Video);
+        let item = MediaItem { id: Default::default(), name: "layer".into(), kind, file_name: String::new(),
+            duration: Time::seconds(10.0), width: 16, height: 8, frame_rate: None, has_audio: false, extra: Default::default() };
+        let clip = Clip::new(item.id, Time::ZERO, Time::seconds(1.0));
+        let id = clip.id;
+        let top = p.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap();
+        p.tracks[top].clips.push(clip);
+        p.media.push(item);
+        id
+    }
+
+    #[test]
+    fn clips_are_drawn_with_their_look_in_linear_light() {
+        let t = Time::seconds(0.55);
+        let mut p = project(&["a.mp4"]);
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
+        // Half opacity lets half of the black through, in linear light (as Core Image mixes).
+        p.tracks[0].clips[0].opacity = 0.5;
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue() / 2.0, 1.0]));
+        // Its colour: +1 stop doubles the light.
+        p.tracks[0].clips[0].opacity = 1.0;
+        p.tracks[0].clips[0].color = serde_json::json!({"exposure": 1});
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, 2.0 * blue(), 1.0]));
+        // A mask that shows only the left half: the right half is black.
+        p.tracks[0].clips[0].color = serde_json::json!({});
+        p.tracks[0].clips[0].masks.push(serde_json::json!({"shape": "rectangle", "centerX": {"value": -0.25, "keyframes": []},
+            "width": {"value": 0.5, "keyframes": []}, "height": {"value": 1, "keyframes": []}, "feather": {"value": 0, "keyframes": []}}));
+        let f = drawn(&p, t);
+        assert!(close(f.at(1, 3), [0.0, 0.0, blue(), 1.0]) && close(f.at(14, 3), [0.0, 0.0, 0.0, 1.0]));
+        // Keyframed position: moved right by half the frame, its left half shows black.
+        p.tracks[0].clips[0].masks.clear();
+        p.tracks[0].clips[0].keyframes = serde_json::json!({"x": [{"time": 0, "value": 0.5}]});
+        let f = drawn(&p, t);
+        assert!(close(f.at(3, 3), [0.0, 0.0, 0.0, 1.0]) && close(f.at(12, 3), [0.0, 0.0, blue(), 1.0]));
+    }
+
+    #[test]
+    fn adjustment_layers_change_what_is_under_them() {
+        let t = Time::seconds(0.55);
+        let mut p = project(&["a.mp4"]);
+        let id = add_layer(&mut p, MediaKind::Adjustment);
+        // With no look it changes nothing.
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
+        let (ti, ci) = p.locate(id).unwrap();
+        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "invert"}));
+        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
+        // At half opacity, halfway.
+        p.tracks[ti].clips[ci].opacity = 0.5;
+        assert!(close(drawn(&p, t).at(3, 3), [0.5, 0.5, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn blend_modes_mix_with_what_is_under() {
+        let t = Time::seconds(0.55);
+        let mut p = project(&["a.mp4"]);
+        // An adjustment layer that turns the picture white, screened: white; multiplied: the picture.
+        let id = add_layer(&mut p, MediaKind::Adjustment);
+        let (ti, ci) = p.locate(id).unwrap();
+        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "flash", "parameters": {"rate": {"value": 0, "keyframes": []},
+            "amount": {"value": 2, "keyframes": []}, "bloom": {"value": 0, "keyframes": []}}}));
+        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("multiply");
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
+        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("darken");
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
+        p.tracks[ti].clips[ci].blend_mode = serde_json::json!("difference");
+        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
+    }
+
+    #[test]
+    fn compound_clips_draw_their_content_then_their_own_look() {
+        let t = Time::seconds(0.55);
+        let mut p = project(&["a.mp4"]);
+        let inner = p.tracks[0].clips[0].id;
+        let compound = p.nest(&[inner], None).unwrap();
+        assert!(close(drawn(&p, t).at(3, 3), [0.0, 0.0, blue(), 1.0]));
+        let (ti, ci) = p.locate(compound).unwrap();
+        p.tracks[ti].clips[ci].effects.push(serde_json::json!({"kind": "invert"}));
+        assert!(close(drawn(&p, t).at(3, 3), [1.0, 1.0, 1.0 - blue(), 1.0]));
+        // Half its size: the content is drawn small in the middle, black round it.
+        p.tracks[ti].clips[ci].effects.clear();
+        p.tracks[ti].clips[ci].transform.scale = 0.5;
+        let f = drawn(&p, t);
+        assert!(close(f.at(7, 3), [0.0, 0.0, blue(), 1.0]) && close(f.at(1, 1), [0.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn newer_transitions_and_wipes() {
+        let mut p = project(&["a.mp4", "b.mp4"]);
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::SlideLeft, Time::seconds(0.4)));
+        // Halfway through the slide (eased), the incoming clip covers part of the frame from the right.
+        let f = drawn(&p, Time::seconds(1.0));
+        // (The incoming clip starts its media there: blue 0; the outgoing one is at its tenth frame: blue 200.)
+        assert!(f.at(15, 3)[2] < 0.01 && f.at(0, 3)[2] > 0.5, "{:?} {:?}", f.at(15, 3), f.at(0, 3));
+        p.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::WipeRight, Time::seconds(0.4)));
+        let f = drawn(&p, Time::seconds(1.0));
+        // The wipe shows the incoming clip from the left, half way.
+        assert!(f.at(1, 3)[2] < 0.01 && f.at(14, 3)[2] > 0.5);
     }
 
     #[test]
