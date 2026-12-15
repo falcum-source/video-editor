@@ -408,8 +408,10 @@ mod win {
             report.group("thumbnails");
             for t in [0.5, 2.5] {
                 report.step(&format!("thumbnail at {t} s"), |r| {
-                    let f = wait_for(Duration::from_secs(20), || server.thumbnail(&files.video, Time::seconds(t), 160))
-                        .ok_or("no thumbnail came within 20 s")?;
+                    // The nearest thumbnail it has stands in until the one asked for is made.
+                    let f = wait_for(Duration::from_secs(20), || {
+                        server.thumbnail(&files.video, Time::seconds(t), 160).filter(|f| f.time == Time::seconds(t))
+                    }).ok_or("the thumbnail asked for didn't come within 20 s")?;
                     let fits = (120..=200).contains(&f.width) && (f.height as i64 - f.width as i64 * 9 / 16).abs() <= 1;
                     r.check(&format!("thumbnail at {t} s: size"), fits,
                             format!("{}×{}", f.width, f.height));
@@ -630,11 +632,11 @@ mod win {
         r.check(&format!("{name}: colour"), near(c, want, tolerance), format!("{} (want {want:?})", show(c)));
         let g = patch(f.width, f.height, &f.rgba, 480.0, 90.0);
         let got = frame_from_grey((g[0] + g[1] + g[2]) / 3.0);
-        r.check(&format!("{name}: frame number"), (got - n as f64).abs() <= slack + 1.0,
+        r.check(&format!("{name}: frame number"), (got - n as f64).abs() <= slack + 0.75,
                 format!("grey {} reads as frame {got:.1} (want {n})", show(g)));
         let sq = square_x(f.width, f.height, &f.rgba);
         let want_x = (n * 4) as f64;
-        r.check(&format!("{name}: moving square"), sq.is_some_and(|x| (x - want_x).abs() <= 8.0 + slack * 4.0),
+        r.check(&format!("{name}: moving square"), sq.is_some_and(|x| (x - want_x).abs() <= 3.0 + slack * 4.0),
                 format!("left edge at {sq:?} (want {want_x})"));
     }
 
@@ -736,11 +738,15 @@ mod win {
         let pattern_at = |r: &mut Report, t: f64, n: u32| {
             let name = format!("export {t} s");
             match exact_frame(server, path, t, 640, SRC_FPS) {
-                Ok(f) => check_pattern(r, &name, &f, n, 1.0, 40.0),
+                Ok(f) => check_pattern(r, &name, &f, n, 0.0, 40.0),
                 Err(e) => { r.check(&format!("{name}: decoded"), false, e); }
             }
         };
-        // The first clip, faded in by now: source frame 18.
+        // The first clip, faded in by now: three frames in a row (a frame stamped a hair late once repeated the
+        // one before), then source frame 18.
+        pattern_at(r, 0.5, 15);
+        pattern_at(r, 0.5 + 1.0 / 30.0, 16);
+        pattern_at(r, 0.5 + 2.0 / 30.0, 17);
         pattern_at(r, 0.6, 18);
         // The second clip at 2×: 1.25 s shows source 1.5 s, 1.75 s shows source 2.5 s.
         pattern_at(r, 1.25, 45);
@@ -760,6 +766,21 @@ mod win {
                 r.check("export: title shown 0–1 s", wa > 100 && wb < 10, format!("white pixels in the middle: {wa} at 0.5 s, {wb} at 1.5 s"));
             }
             (a, b) => { r.check("export: title", false, format!("{:?} / {:?}", a.err(), b.err())); }
+        }
+        // Each part starts and ends on its own frame: the title's last frame is 29, the picture's first is 60. A
+        // picture stored late against its sound fails these.
+        let whites = |t: f64| get(t).map(|f| white_pixels(f.width, f.height, &f.rgba, 140.0..220.0));
+        match (whites(29.0 / 30.0), whites(1.0)) {
+            (Ok(a), Ok(b)) => { r.check("export: the title ends after frame 29", a > 100 && b < 10, format!("white pixels {a} at frame 29, {b} at frame 30")); }
+            (a, b) => { r.check("export: the title ends after frame 29", false, format!("{a:?} / {b:?}")); }
+        }
+        match (get(59.0 / 30.0), get(2.0)) {
+            (Ok(a), Ok(b)) => {
+                let (ca, cb) = (patch(a.width, a.height, &a.rgba, 160.0, 90.0), patch(b.width, b.height, &b.rgba, 160.0, 90.0));
+                r.check("export: the picture starts on frame 60", near(ca, SECOND_COLOURS[2], 40.0) && near(cb, STILL_COLOUR, 30.0),
+                        format!("{} at frame 59, {} at frame 60", show(ca), show(cb)));
+            }
+            (a, b) => { r.check("export: the picture starts on frame 60", false, format!("{:?} / {:?}", a.err(), b.err())); }
         }
         match get(2.5) {
             Ok(f) => {
