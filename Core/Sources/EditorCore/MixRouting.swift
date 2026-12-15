@@ -244,7 +244,7 @@ extension Project {
     }
 
     /// Every way a heard track's sound reaches the master: its output first (when heard), then its heard sends.
-    /// [] for a track that isn't heard at all. What the engine plays (CompositionBuilder.swift).
+    /// [] for a track that isn't heard at all. A path with a fader at 0 on the way is left out. What the engine plays (CompositionBuilder.swift).
     public func mixPaths(for track: Track) -> [MixPath] {
         guard !track.muted else { return [] }
         let routing = mix
@@ -273,7 +273,8 @@ extension Project {
                 : MixStage(role: .strip(strip), effects: effects, gain: Mixer.clamp(track.volume), pan: Self.clampPan(track.pan))
             out.append(MixPath(send: send.id, stages: [own, MixStage(role: .send(send.id), gain: level)] + tail(chain)))
         }
-        return out
+        // A fader down to nothing on the way: nothing to play there.
+        return out.filter { $0.gain > 0 }
     }
 
     static func clampPan(_ pan: Double) -> Double { pan.isFinite ? min(max(pan, -1), 1) : 0 }

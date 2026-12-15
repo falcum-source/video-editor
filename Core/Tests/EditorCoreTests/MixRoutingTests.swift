@@ -411,3 +411,17 @@ enum MixRoutingEdits {
         }
     }
 }
+
+final class MixRoutingSilenceTests: XCTestCase {
+    func testAFaderAtZeroLeavesItsPathOut() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        let verb = p.addSubmix()
+        try p.addSend(from: a1, to: verb.id, preFader: true)
+        try p.setTrackVolume(a1, to: 0)
+        // The output is silent, the pre-fader send still heard.
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!).map(\.send), [p.trackMix(a1).sends[0].id])
+        XCTAssertEqual(p.mixGain(of: p.track(a1)!), 0)
+        try p.setMasterVolume(0)
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!), [])
+    }
+}
