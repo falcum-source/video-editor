@@ -10,10 +10,14 @@ struct ExportSheet: View {
     @State private var range = ExportRange.whole
     @State private var showAdvanced = false
     @State private var job: ExportJob?
+    @State private var burnIn = true
+    @State private var embedSubtitles = false
+    @State private var subtitleTrack: UUID?
+    @State private var embedChapters = false
 
     init(model: EditorModel) {
         self.model = model
-        _draft = State(initialValue: ExportDraft(project: model.project.settings))
+        _draft = State(initialValue: ExportDraft(project: model.rootProject.settings))
     }
 
     var body: some View {
@@ -22,7 +26,7 @@ struct ExportSheet: View {
         } else {
             NavigationStack {
                 Form {
-                    Section(model.project.name) {
+                    Section(model.rootProject.name) {
                         Picker("Export type", selection: $audioOnly) {
                             Text("Video").tag(false)
                             Text("Audio only").tag(true)
@@ -43,7 +47,11 @@ struct ExportSheet: View {
                         }
                         rangePicker
                     }
-                    if !audioOnly { advanced }
+                    if !audioOnly {
+                        advanced
+                        textTracks
+                    }
+                    otherExports
                     summary
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { exportBar }
@@ -63,7 +71,10 @@ struct ExportSheet: View {
     }
 
     @ViewBuilder private var rangePicker: some View {
-        if model.selectedClip != nil || model.markedRange != nil {
+        if !model.timelinePath.isEmpty {
+            Text("Video, audio, animation and text use the main timeline. Stills use the open sequence.")
+                .font(.footnote).foregroundStyle(.secondary)
+        } else if model.selectedClip != nil || model.markedRange != nil {
             Picker("Include", selection: $range) {
                 Text("Whole timeline").tag(ExportRange.whole)
                 if let marks = model.markedRange {
@@ -78,6 +89,67 @@ struct ExportSheet: View {
                 Text("Includes every visible and audible track during that clip.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var otherExports: some View {
+        Section("Other exports") {
+            NavigationLink {
+                StillExportScreen(model: model, range: range)
+            } label: { destination("Still images", "camera") }
+            NavigationLink {
+                AnimatedExportScreen(model: model, range: range, job: $job)
+            } label: { destination("Animated image", "photo.stack") }
+            NavigationLink {
+                SubtitleExportScreen(model: model, range: range)
+            } label: { destination("Subtitles", "captions.bubble") }
+            NavigationLink {
+                ChapterExportScreen(model: model, range: range)
+            } label: { destination("YouTube chapters", "bookmark") }
+        }
+    }
+
+    private func destination(_ label: String, _ symbol: String) -> some View {
+        Label(label, systemImage: symbol)
+            .frame(minHeight: 44)
+            .accessibilityLabel(label)
+    }
+
+    private var activeTrack: UUID? {
+        let tracks = model.subtitleTracks
+        return tracks.first(where: { $0.id == subtitleTrack })?.id
+            ?? model.rootProject.captionTracks.first?.id ?? tracks.first?.id
+    }
+
+    @ViewBuilder private var textTracks: some View {
+        let file = draft.needsMOV ? ExportFileType.mov : draft.fileType
+        let captions = model.rootProject.captionTracks
+        let tracks = model.subtitleTracks
+        let chapters = !model.rootProject.chapters(range: range).isEmpty
+        let supportsSubtitles = !tracks.isEmpty && model.canEmbedSubtitles(file)
+        let supportsChapters = chapters && model.canEmbedChapters(file)
+        if !captions.isEmpty || supportsSubtitles || supportsChapters {
+            Section("In the video file") {
+                if !captions.isEmpty {
+                    Toggle("Burn in captions", isOn: $burnIn)
+                }
+                if supportsSubtitles {
+                    Toggle("Embed switchable subtitles", isOn: $embedSubtitles)
+                    if embedSubtitles {
+                        Picker("Subtitle track", selection: Binding(get: { activeTrack }, set: { subtitleTrack = $0 })) {
+                            ForEach(tracks) { track in Text(track.name).tag(Optional(track.id)) }
+                        }
+                        if burnIn && captions.contains(where: { $0.id == activeTrack }) {
+                            Text("Turn off Burn in captions to avoid showing the words twice when subtitles are on.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if supportsChapters {
+                    Toggle("Embed marker chapters", isOn: $embedChapters)
+                }
+            }
+            .environment(\.defaultMinListRowHeight, 44)
         }
     }
 
@@ -107,10 +179,10 @@ struct ExportSheet: View {
         let current = presets.first { $0.settings == settings }
         let title = settings == ExportSettings() ? "Match project" : current?.title ?? "Custom"
         return Menu {
-            Button("Match project") { draft = ExportDraft(project: model.project.settings) }
+            Button("Match project") { draft = ExportDraft(project: model.rootProject.settings) }
             ForEach(presets) { preset in
                 Button(preset.title) {
-                    draft = ExportDraft(preset.settings, project: model.project.settings)
+                    draft = ExportDraft(preset.settings, project: model.rootProject.settings)
                 }
             }
         } label: {
@@ -130,8 +202,8 @@ struct ExportSheet: View {
 
     private var summary: some View {
         Section("Output") {
-            if let span = range.resolve(in: model.project) {
-                LabeledContent("Duration", value: model.project.settings.frameRate.timecode(span.duration))
+            if let span = range.resolve(in: model.rootProject) {
+                LabeledContent("Duration", value: model.rootProject.settings.frameRate.timecode(span.duration))
                     .monospacedDigit()
             }
             if !audioOnly, case .success(let output) = videoOutput {
@@ -174,7 +246,14 @@ struct ExportSheet: View {
 
     private var videoOutput: Result<(settings: ExportSettings, video: ResolvedExport), Error> {
         Result {
-            let settings = try draft.settings(range: range)
+            var settings = try draft.settings(range: range)
+            settings.includeCaptions = burnIn
+            if embedSubtitles, let trackID = activeTrack, model.canEmbedSubtitles(settings.fileType) {
+                settings.embedSubtitles = true
+                settings.subtitleTrackID = trackID
+            }
+            settings.embedChapters = embedChapters && !model.rootProject.chapters(range: range).isEmpty
+                && model.canEmbedChapters(settings.fileType)
             return (settings, try model.resolvedExport(settings))
         }
     }

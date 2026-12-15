@@ -36,7 +36,7 @@ struct ExportProgressScreen: View {
                     }
                 case .finished:
                     Section {
-                        if job.kind == .video {
+                        if job.kind != .audio {
                             Button(action: save) {
                                 Label(saveLabel, systemImage: job.savedToPhotos ? "checkmark" : "photo")
                                     .frame(minHeight: 44)
@@ -48,7 +48,7 @@ struct ExportProgressScreen: View {
                         }
                         if let url = job.shareURL {
                             ShareLink(item: url) {
-                                Label(job.kind == .video ? "Share or save video" : "Share or save audio",
+                                Label(shareLabel,
                                       systemImage: "square.and.arrow.up")
                                     .frame(minHeight: 44)
                             }
@@ -80,7 +80,19 @@ struct ExportProgressScreen: View {
         if cancelling { return "Cancelling…" }
         if job.isPaused { return "Paused. Return to the app to resume." }
         if job.state == .preparing { return "Preparing…" }
-        return job.kind == .video ? "Exporting video…" : "Exporting audio…"
+        switch job.kind {
+        case .video: return "Exporting video…"
+        case .audio: return "Exporting audio…"
+        case .animated: return "Exporting animated image…"
+        }
+    }
+
+    private var shareLabel: String {
+        switch job.kind {
+        case .video: return "Share or save video"
+        case .audio: return "Share or save audio"
+        case .animated: return "Share or save animated image"
+        }
     }
 
     private func retry(_ message: String) -> some View {
