@@ -1,24 +1,38 @@
 import EditorCore
 import Foundation
 
-/// A timeline selection can span files. The engine writes the same speaker number to all of
-/// them, but the names attached to that number belong to each file separately.
 struct TranscriptSpeakerOptions {
+    struct Choice {
+        let index: Int
+        let name: String
+        let newIn: Set<UUID>
+    }
+
     let media: Set<UUID>
-    let shared: [Int]
+    let shared: [Choice]
     let next: Int?
     let canClear: Bool
     let canRename: Bool
 
     init(words: ArraySlice<TranscriptDocument.Word>, files: [UUID: Transcript]) {
         let ids = Set(words.lazy.map(\.mediaID))
-        let lists = ids.map { files[$0]?.speakers ?? [] }
-        let count = lists.map(\.count).max() ?? 0
         media = ids
-        shared = (0..<min(64, lists.first?.count ?? 0)).filter { index in
-            lists.allSatisfy { $0.indices.contains(index) && $0[index] == lists.first?[index] }
-        }
+        // Captions share speaker numbers across the project. Never reuse a number with conflicting names.
+        let count = files.values.lazy.map { $0.speakers.count }.max() ?? 0
         next = count < 64 ? count : nil
+        shared = (0..<min(64, count)).compactMap { index in
+            let placeholder = "Speaker \(index + 1)"
+            var names = Set<String>()
+            var missing = ids
+            for file in files.values where file.speakers.indices.contains(index) {
+                let name = file.speakers[index]
+                guard !name.isEmpty, name != placeholder else { continue }
+                names.insert(name)
+                missing.remove(file.mediaID)
+            }
+            guard names.count == 1, let name = names.first else { return nil }
+            return Choice(index: index, name: name, newIn: missing)
+        }
         canClear = words.contains { $0.speaker != nil }
         canRename = ids.count == 1 && words.first?.speaker != nil && words.allSatisfy { $0.speaker == words.first?.speaker }
     }

@@ -28,7 +28,10 @@ struct TranscriptPanel: View {
         let run: ClosedRange<Int>
         let index: Int?
         let newIn: Set<UUID>
+        let name: String?
         let title: String
+
+        var asksForName: Bool { name == nil && !newIn.isEmpty }
     }
 
     private struct Input: Equatable {
@@ -93,12 +96,12 @@ struct TranscriptPanel: View {
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
         ), presenting: speakerChange) { change in
-            if !change.newIn.isEmpty {
+            if change.asksForName {
                 TextField("Speaker name", text: $replacement)
             }
             Button("Cancel", role: .cancel) {}
             Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
-                .disabled(!change.newIn.isEmpty && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
             let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
             Text("This changes the speaker for \(scope) everywhere the source audio is used. It cannot be undone.")
@@ -319,11 +322,10 @@ struct TranscriptPanel: View {
                 .disabled(run.count != 1)
                 let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all)
                 Menu("Assign speaker") {
-                    ForEach(options.shared, id: \.self) { index in
-                        if let names = store.all[word.mediaID]?.speakers, names.indices.contains(index) {
-                            Button(names[index]) {
-                                prepareSpeaker(run, in: doc, index: index, title: "Assign \(names[index])?")
-                            }
+                    ForEach(options.shared, id: \.index) { choice in
+                        Button(choice.name) {
+                            prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
+                                           newIn: choice.newIn, name: choice.name)
                         }
                     }
                     Button("New speaker") {
@@ -372,17 +374,17 @@ struct TranscriptPanel: View {
     }
 
     private func prepareSpeaker(_ run: ClosedRange<Int>, in doc: TranscriptDocument, index: Int?,
-                                title: String, newIn: Set<UUID> = []) {
+                                title: String, newIn: Set<UUID> = [], name: String? = nil) {
         guard canEdit(run, in: doc) else { return }
         model.player.pause()
         replacement = ""
-        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn, title: title)
+        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn, name: name, title: title)
     }
 
     private func applySpeaker(_ change: SpeakerChange) {
         guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
         if let index = change.index, !change.newIn.isEmpty {
-            let name = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = change.name ?? replacement.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return }
             for id in change.newIn {
                 model.renameSpeaker(mediaID: id, speaker: index, to: name)
