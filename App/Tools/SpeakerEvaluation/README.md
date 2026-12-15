@@ -1,0 +1,42 @@
+# Speaker grouping benchmark
+
+Requires Bash and Swift 6 on macOS or Linux. Use a local copy of the
+[Free Spoken Digit Dataset](https://github.com/Jakobovski/free-spoken-digit-dataset/tree/26eb9aaf76e81b692f806f9140c2d2777410d7a1)
+by Jakobovski and contributors (CC BY-SA 4.0), pinned to that revision.
+Keep the audio outside the repository. The tool reads WAVs locally, makes mixtures in memory
+and compiles a temporary executable outside the app. It downloads and uploads nothing.
+
+Run from the repository root with the folder containing `0_george_0.wav`.
+
+```bash
+tool=App/Tools/SpeakerEvaluation/run.sh
+audio=/path/to/free-spoken-digit-dataset/recordings
+"$tool" "$audio"                 # current working tree, development only
+"$tool" "$audio" all 6bf8d3a     # reference revision, requires local Git history
+"$tool" "$audio" all             # final comparison after freezing the change
+```
+
+The second argument accepts `dev`, `held` or `all`. Keep the held-out speakers out of tuning.
+The optional third argument selects a trusted local revision of the grouping code.
+
+| Split | Speakers | Takes |
+| --- | --- | --- |
+| dev | george, jackson, lucas | 0–24 |
+| held | nicolas, theo, yweweler | 25–49 |
+
+Each split runs five batches of five takes per digit, using 750 unique recordings.
+Each speaker appears solo and in two pairs per batch. Clean trials alternate five-word turns.
+Extra trials interleave five two-voice mixtures per ten clean words. Mixtures use the centered
+common duration and equal or alternating 2:1 RMS levels. All audio is resampled from 8 to 48 kHz.
+
+- **Separated** counts pair trials where different labels have different strict majority speakers.
+- **Purity** sums each label’s majority count per clean trial over all labeled clean words.
+  Check **coverage** too. A few confident labels can give high purity while missing most words.
+  **Measured** includes usable readings that grouping left unlabeled.
+- **Equal** and **unequal** count mixed windows assigned a label. **Solo splits** counts
+  single-speaker trials assigned multiple labels. Lower is better for all three.
+
+This exercises `SpeakerReading.measure`, `dominant` and `labels` on isolated digits with exact
+boundaries. It cannot establish conversational accuracy or test recognition, microphone routing
+or device performance. Trials reuse six speakers and are correlated. The splits are fixed for
+this benchmark and were chosen independently of earlier reports that omitted take IDs.
