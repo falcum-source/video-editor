@@ -902,8 +902,8 @@ impl Timeline {
             let fold = child.add(egui::Button::new(egui::RichText::new(arrow).size(11.0).color(theme::TEXT_DIM)).frame(false)
                 .min_size(egui::vec2(12.0, 18.0)));
             fold.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &fold_label));
-            if fold.on_hover_text(fold_label.clone()).clicked() {
-                if !self.collapsed.remove(&track.id) { self.collapsed.insert(track.id); }
+            if fold.on_hover_text(fold_label.clone()).clicked() && !self.collapsed.remove(&track.id) {
+                self.collapsed.insert(track.id);
             }
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
