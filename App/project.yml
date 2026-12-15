@@ -39,6 +39,9 @@ targets:
         # CURRENT_PROJECT_VERSION).
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # ProMotion on iPhone: without this key iPhone apps' animations are held to 60 Hz (iPads with ProMotion
+        # don't need it, and it does nothing on 60 Hz screens).
+        CADisableMinimumFrameDurationOnPhone: true
         # A project archive: one `.destinova` file (a zip; EditorCore's Archive/ProjectArchive.swift). Declared
         # here so AirDrop, Files and Mail open it in the app (AppSession.importArchive).
         UTExportedTypeDeclarations:

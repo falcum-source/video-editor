@@ -90,6 +90,8 @@ final class WaveformCache {
         var builder: WaveformBuilder?
         var samples: [Float] = []
         while let buffer = output.copyNextSampleBuffer() {
+            // A hot device: wait (PerformanceMonitor.swift). Nothing cancels a waveform.
+            BackgroundWork.shared.waitWhilePaused { false }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             if builder == nil {
                 // The sample rate and channel count come from what the reader actually hands out.

@@ -512,6 +512,70 @@ model.editorScrub(_ time: Time)                  // a finger dragging the playhe
 - The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
   unset on purpose, so preview and export both run at the project's rate (the first video sets it).
 
+### Observing the player without redrawing too much (for the interface)
+```swift
+model.player.clock: PlayheadClock          // ObservableObject; `time` at the display's rate (up to 120 Hz) while playing
+model.player.$time                         // a publisher of every playhead change (as before)
+model.player                               // ObservableObject: playing, duration, and the playhead at most 15×/s while
+                                           // playing (`PlayerEngine.announcedTimesPerSecond`), every change when paused
+model.performance                          // ObservableObject: `state` (PerformanceState) and `stats` (PlaybackStats)
+model.performanceState: PerformanceState   // = model.performance.state
+model.playbackStats: PlaybackStats         // = model.performance.stats (the player no longer announces them)
+```
+- A view that only needs to know roughly where the playhead is (keyframe buttons, overlays, the inspector) can keep
+  observing `model.player`: it is redrawn at most 15 times a second while playing instead of 60–120. A view that
+  moves with the playhead (a playhead line, a running timecode) observes `model.player.clock`, as small a view as
+  possible. Large views (the editor, the timeline's SwiftUI parts) should observe neither.
+- While playing, the playhead follows the player once per frame of the screen (a display link, up to 120 Hz on
+  ProMotion), so a timeline scrolled from `$time` moves in step with the display. Info.plist has
+  `CADisableMinimumFrameDurationOnPhone` so iPhones with ProMotion get 120 Hz too.
+
+### Nothing reloads the preview while it plays
+- Background work never replaces the player's timeline while it plays: file details read after opening
+  (`amendWithoutUndo`), a proxy or reversed copy that became ready (`reloadPreview`, `rebuildPlayer`), render
+  cache files. The rebuild waits until playing stops. The user's own edits still show at once.
+- A new preview size from the view (a panel or window being moved or resized) is applied only when it differs from
+  the drawn one by more than 8 % a side (`PlayerEngine.sizeSlack`), and while playing only once playing stops.
+- The render cache doesn't render while the preview plays (it shares the decoders and the graphics chip), and the
+  projects list picture (`ProjectThumbnailer`) waits until playing stops.
+
+### Adaptive Automatic quality (Core: AdaptivePreview.swift; engine: PerformanceMonitor.swift)
+- With `.auto`, `AdaptivePreviewPolicy` draws the preview smaller in levels (1, 0.75, 0.5, 0.375 of the usual
+  automatic size; never under a quarter of the project's size) when about a second of playing drops frames (more
+  than one a second, or under 90 % of the wanted rate) or takes longer than a frame's time on average. It goes up
+  one level after 8 s of calm playing with room to spare (under 55 % of a frame's time, nothing dropped); a raise
+  taken back within 20 s doubles that wait, up to 64 s, so a borderline timeline settles instead of switching.
+  Measurements in the 1.5 s after a change or a start of playing are left out. Only at normal speed (not J/K/L).
+- Lowering applies at once, also while playing; raising waits until playing stops (a new drawing restarts the
+  picture). A size the user chose (Full, Half, Quarter) is never changed.
+- Device conditions set a lowest level: heat serious → 1, critical → 2; Low Power Mode → 1; a memory warning → 1
+  for 30 s. While the device is serious or critical, background work waits (`BackgroundWork.shared`): timeline
+  thumbnails, waveforms, analysis (Vision frame reading, sound for beats/sync/silence) and the render cache.
+- A memory warning empties the caches: drawn titles and graphics, decoded stills and animated frames, background
+  removal masks, timeline thumbnails, the analysis sound, the render cache's kept unit plan.
+- In-memory caches are sized by the device's memory (`CacheBudget.forDevice`, together about an eighth of it):
+  stills 64–384 MB, animated frames 32–192 MB, titles 32–128 MB, graphics 24–96 MB, thumbnails 24–96 MB (by bytes
+  now, not only by count), analysis sound 48–192 MB.
+```swift
+struct PerformanceState { var isAutomatic: Bool; var level: Int; var scale: Double
+                          var reason: AdaptivePreviewPolicy.Reason   // .none, .droppedFrames, .slowFrames, .recovered,
+                                                                    // .heat, .lowPower, .memory, .conditionsEased
+                          var changedAt: Date?; var heat: DeviceHeat; var lowPowerMode: Bool
+                          var backgroundWorkPaused: Bool
+                          var summary: String? }   // "Preview at 75%: device hot"; nil when there's nothing to say
+```
+- Suggested indicator (interface side): a small badge over the preview when `summary` isn't nil, observing only
+  `model.performance`.
+- Device log category "performance": each level change and timeline builds over 8 ms.
+
+### Building the timeline during a drag
+- `CompositionBuilder.build` for the drag preview (a slider or gesture changing how clips draw, about 30 times a
+  second) runs off the main thread on a serial queue, one at a time; the newest state is built when one finishes,
+  and a result is dropped if a build on the main thread happened since (`buildGeneration`: the drag ended, an
+  undo). Every other build stays on the main thread, so the player has the new timeline as soon as an edit
+  returns (the screens and tests rely on that); `model.performance.lastBuildMilliseconds` and the log show how
+  long they take.
+
 ## Render cache (Core: RenderCachePlan.swift; engine: RenderCache/, EditorModel+RenderCache.swift)
 Like Premiere's "Render In to Out": heavy stretches are drawn ahead of time, in the background, into small video
 files that the preview then plays as one plain picture. Export never uses them (it always draws everything).
@@ -559,7 +623,7 @@ model.renderCache.waiting: Int                  // units asked for (or wanted wh
   renderer (`ExportRenderer`, AVAssetReaderVideoCompositionOutput into AVAssetWriter) over the unit's stretch.
   Least recently used files (any project) go past the limit, never the open project's current units.
 - Order: the unit under the playhead, then those ahead by distance, then those behind; one unit at a time; a
-  hash once. It pauses while a drag goes on, while a heavy stretch that isn't rendered plays, in the background
+  hash once. It pauses while a drag goes on, while the preview plays (any stretch), in the background
   and when the device is hot; an export cancels it (it starts again after). `.whenIdle` starts 3 s after the last
   edit or play, never in Low Power Mode. A unit that failed isn't tried again until asked or the project reopens.
 - Playing: the player's `MediaResolver` carries `rendered` (`EditorModel.previewMedia`). `CompositionBuilder`

@@ -26,7 +26,13 @@ final class TitleRenderer {
 
     init() {
         layouts.countLimit = 64
-        pictures.totalCostLimit = 128 << 20
+        pictures.totalCostLimit = CacheBudget.device.titles
+    }
+
+    /// Forgets every drawn title (a memory warning); they are drawn again when shown.
+    func clear() {
+        layouts.removeAllObjects()
+        pictures.removeAllObjects()
     }
 
     /// The title as drawn at one moment, the size of the frame.
