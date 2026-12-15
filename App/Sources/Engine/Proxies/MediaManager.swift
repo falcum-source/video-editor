@@ -167,7 +167,7 @@ final class MediaManager: ObservableObject {
         }
     }
 
-    func status(_ id: UUID) -> ProxyStatus { proxyStatuses[id] ?? .none }
+    func status(_ id: UUID) -> ProxyStatus { proxyStatuses[id] ?? ProxyStatus.none }
 
     /// Which file the preview reads for each item: its proxy where one is ready and proxies are on.
     func previewResolver(_ mode: ProxyMode) -> MediaResolver {
@@ -207,7 +207,7 @@ final class MediaManager: ObservableObject {
             queue.removeAll()
             running?.flag.cancel()
         } else {
-            for (id, t) in traits where ProxyPolicy.wantsProxy(t, mode: mode) && status(id) == .none { enqueue(id) }
+            for (id, t) in traits where ProxyPolicy.wantsProxy(t, mode: mode) && status(id) == ProxyStatus.none { enqueue(id) }
         }
         reloadPreview()
     }
