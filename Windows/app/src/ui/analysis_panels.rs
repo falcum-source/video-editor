@@ -21,12 +21,13 @@ pub struct AnalysisPanels {
     pub stabilize: stabilize::StabilizePanel,
     pub tracking: tracking::TrackingPanel,
     pub reverse: reverse::ReversePanel,
+    pub detect: super::detect::DetectPanels,
     /// The right panel's tab when it is one of these (None: Effect Controls or Color).
     pub tab: Option<Tab>,
 }
 
 /// The actions these panels carry out.
-pub const ACTIONS: [Action; 8] = [Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
+pub const ACTIONS: [Action; 11] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
     Action::ImportSubtitles, Action::ExportSubtitles, Action::ShowCaptions, Action::ShowProxies];
 
 impl AnalysisPanels {
@@ -46,6 +47,7 @@ impl AnalysisPanels {
         if self.stabilize.is_busy() { parts.push("stabilising".to_string()); }
         if self.tracking.is_busy() { parts.push("tracking".to_string()); }
         if self.reverse.is_busy() { parts.push("reversing".to_string()); }
+        parts.extend(self.detect.busy());
         let n = self.proxies.busy();
         if n > 0 { parts.push(format!("{n} prox{}", if n == 1 { "y" } else { "ies" })); }
         (!parts.is_empty()).then(|| format!("Working: {}", parts.join(", ")))
@@ -102,6 +104,7 @@ impl AnalysisPanels {
             Action::AutoCaptions => !p.is_empty() && !self.captions.is_busy(),
             Action::Stabilize | Action::TrackObject => unlocked && kind == Some(MediaKind::Video),
             Action::ReverseClip => unlocked && matches!(kind, Some(MediaKind::Video | MediaKind::Audio)) && !self.reverse.is_busy(),
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences => self.detect.can(a, editor),
             Action::ExportSubtitles => !crate::analysis::captions::caption_tracks(p).is_empty(),
             _ => true,
         }
@@ -121,6 +124,7 @@ impl AnalysisPanels {
             Action::Stabilize => self.tab = None,
             Action::TrackObject => { self.tab = None; self.tracking.start_drawing(); }
             Action::ReverseClip => { self.reverse.toggle_selected(editor); return false; }
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences => { self.detect.open(a, editor); return false; }
             _ => return false,
         }
         true
@@ -131,6 +135,7 @@ impl AnalysisPanels {
         match scene {
             "captions" => { self.captions.set_up_demo(editor); self.tab = Some(Tab::Captions); }
             "proxies" => self.tab = Some(Tab::Proxies),
+            "detect-beats" | "detect-scenes" | "detect-silences" => self.detect.set_up_demo(editor, scene),
             "analysis" => { self.stabilize.set_up_demo(editor); self.tracking.set_up_demo(editor); }
             _ => {}
         }

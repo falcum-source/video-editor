@@ -138,6 +138,27 @@ pub fn delete(editor: &mut Editor, ripple: bool) {
     if done { clear(editor); }
 }
 
+/// A copy of every selected clip right after it, as one undo step; the copies become the selection.
+pub fn duplicate(editor: &mut Editor) {
+    let ids = editor.selected_ids();
+    if ids.len() < 2 { editor.duplicate_selection(); return; }
+    // The latest first, so a copy never moves a clip that is still to be copied.
+    let mut order: Vec<(Time, Id)> = ids.iter().filter_map(|&id| editor.project().clip(id).map(|c| (c.start, id))).collect();
+    order.sort_by_key(|&(start, _)| std::cmp::Reverse(start));
+    let mut copies = vec![];
+    // A linked clip is copied with the one before it.
+    let done = editor.edit("Duplicate", |p| {
+        let mut skip: HashSet<Id> = HashSet::new();
+        for (_, id) in &order {
+            if skip.contains(id) || p.clip(*id).is_none() { continue; }
+            skip.extend(p.linked_clips(*id).iter().map(|c| c.id));
+            copies.push(p.duplicate(*id)?.id);
+        }
+        Ok(())
+    });
+    if done { select(editor, copies); }
+}
+
 /// What Copy and Cut take: all the selected clips.
 pub fn copy(editor: &Editor) -> Clipboard { Clipboard::of_many(editor.project(), &editor.selected_ids()) }
 
@@ -268,6 +289,23 @@ mod tests {
         select(&mut e, vec![a, b]);
         e.selection = Some(last);
         assert_eq!(e.selected_ids(), vec![last]);
+        let _ = std::fs::remove_dir_all(&e.folder);
+    }
+
+    #[test]
+    fn duplicate_copies_every_selected_clip_in_one_step() {
+        let mut e = editor_with_demo();
+        let (_, a, b) = first_two_on_a_track(e.project());
+        let before: usize = e.project().tracks.iter().map(|t| t.clips.len()).sum();
+        select(&mut e, vec![a, b]);
+        duplicate(&mut e);
+        let after: usize = e.project().tracks.iter().map(|t| t.clips.len()).sum();
+        assert!(after >= before + 2, "{before} -> {after}");
+        assert!(e.selected_ids().len() >= 2 && !e.selected_ids().contains(&a));
+        assert!(e.project().problems().is_empty(), "{:?}", e.project().problems());
+        assert_eq!(e.undo_name(), Some("Duplicate"));
+        e.undo();
+        assert_eq!(e.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>(), before);
         let _ = std::fs::remove_dir_all(&e.folder);
     }
 }

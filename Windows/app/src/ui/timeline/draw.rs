@@ -21,6 +21,7 @@ pub struct Scene<'a> {
     pub waveforms: &'a Waveforms,
     /// "Show clip keyframes": the value the lines over the clips show.
     pub key_lines: Option<crate::editor::looks::ClipProperty>,
+    pub cut_preview: &'a [editor_core::TimeRange],
 }
 
 pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
@@ -106,6 +107,11 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             if selected == Some(clip.id) { keyframe_marks(&lanes, s, clip, rect); }
             if let Some(chosen) = s.key_lines { super::key_lines::paint(&lanes, &s.view, clip, track.kind, chosen, rect, track.locked); }
         }
+    }
+    // What Remove silences would cut: a red band down through the tracks.
+    for r in s.cut_preview {
+        let (x0, x1) = (s.view.x(r.start), s.view.x(r.end()).max(s.view.x(r.start) + 1.0));
+        lanes.rect_filled(Rect::from_min_max(egui::pos2(x0, a.lanes.min.y), egui::pos2(x1, a.lanes.max.y)), 0, Color32::from_rgba_unmultiplied(230, 60, 60, 70));
     }
     // The line between headers and lanes, and the ruler.
     painter.line_segment([a.headers.right_top(), a.headers.right_bottom()], Stroke::new(1.0_f32, theme::LINE));

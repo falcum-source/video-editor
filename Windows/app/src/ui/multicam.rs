@@ -206,6 +206,8 @@ pub enum SyncChoice {
     /// All start together.
     #[default]
     Start,
+    /// By each file's sound: found by listening (analysis/sound_sync.rs), in the background.
+    Sound,
     /// By each file's start timecode, typed in.
     Timecode,
     /// By the same moment (a clap) in each file, typed in as a time of the file.
@@ -251,6 +253,8 @@ pub struct MulticamDialog {
     /// Don't put it on the timeline (it is in the media list either way).
     leave_off_timeline: bool,
     problem: Option<String>,
+    /// The sound being lined up, for "Sync by sound", and the name it is for.
+    listening: super::analysis_jobs::JobSlot<Vec<Option<editor_core::audio_sync::AudioSyncResult>>>,
 }
 
 impl MulticamDialog {
@@ -273,11 +277,13 @@ impl MulticamDialog {
             widgets::section(ui, "Line them up by");
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.sync, SyncChoice::Start, "Their starts");
+                ui.radio_value(&mut self.sync, SyncChoice::Sound, "Sync by sound");
                 ui.radio_value(&mut self.sync, SyncChoice::Timecode, "Timecode");
                 ui.radio_value(&mut self.sync, SyncChoice::SyncPoints, "Sync points");
             });
             let hint = match self.sync {
                 SyncChoice::Start => "Every file starts at the same time.",
+                SyncChoice::Sound => "Listens to every file's sound and lines up the same moment in each (angle 1 is the reference).",
                 SyncChoice::Timecode => "Type each file's start timecode (HH:MM:SS:FF).",
                 SyncChoice::SyncPoints => "Type when the same moment (a clap) happens in each file.",
             };
@@ -298,7 +304,7 @@ impl MulticamDialog {
                         let icon = if *kind == MediaKind::Audio { icons::MUSIC } else { icons::FILM };
                         ui.label(RichText::new(icon).color(theme::TEXT_DIM));
                         ui.label(RichText::new(rate.timecode(*duration)).monospace().small().color(theme::TEXT_DIM));
-                        if self.sync != SyncChoice::Start && on {
+                        if matches!(self.sync, SyncChoice::Timecode | SyncChoice::SyncPoints) && on {
                             let text = self.times.entry(*id).or_insert_with(|| "00:00:00:00".into());
                             let ok = parse_timecode(text, rate).is_some();
                             let field = egui::TextEdit::singleline(text).desired_width(96.0).font(egui::TextStyle::Monospace)
@@ -318,14 +324,17 @@ impl MulticamDialog {
             ui.checkbox(&mut on_timeline, "Put it on the timeline at the playhead");
             self.leave_off_timeline = !on_timeline;
             if let Some(problem) = &self.problem { ui.label(RichText::new(problem).color(theme::DANGER)); }
+            self.listening.progress_ui(ui);
             ui.add_space(6.0);
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), theme::CONTROL), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = format!("Create multicam of {} angle{}", self.chosen.len(), if self.chosen.len() == 1 { "" } else { "s" });
-                if widgets::accent_button(ui, "Create", &label, !self.chosen.is_empty()).clicked() { create = true; }
+                let idle = !self.listening.is_running();
+                if widgets::accent_button(ui, "Create", &label, !self.chosen.is_empty() && idle).clicked() { create = true; }
                 if widgets::plain_button(ui, "Cancel", "Close without making anything", true).clicked() { cancel = true; }
             });
         });
         if create { self.create(editor); }
+        self.poll_listening(editor);
         self.open = open && !cancel && self.open;
     }
 
@@ -336,6 +345,7 @@ impl MulticamDialog {
             .map(|id| parse_timecode(self.times.get(id).map_or("", String::as_str), rate)).collect();
         let sync = match (self.sync, times) {
             (SyncChoice::Start, _) => MulticamSync::Start,
+            (SyncChoice::Sound, _) => { self.listen(editor); return; }
             (SyncChoice::Timecode, Some(t)) => MulticamSync::Timecode(t),
             (SyncChoice::SyncPoints, Some(t)) => MulticamSync::SyncPoints(t),
             (_, None) => {
@@ -343,6 +353,38 @@ impl MulticamDialog {
                 return;
             }
         };
+        self.make(editor, sync);
+    }
+
+    /// Starts reading every ticked file's sound in the background; `poll_listening` makes the multicam when done.
+    fn listen(&mut self, editor: &Editor) {
+        self.problem = None;
+        let recordings: Option<Vec<crate::analysis::sound_sync::Recording>> = self.chosen.iter().map(|id| {
+            let item = editor.project().media_item(*id)?;
+            Some(crate::analysis::sound_sync::Recording { path: editor.media_path(item), length: item.duration })
+        }).collect();
+        match recordings {
+            Some(r) if r.len() > 1 => self.listening.start("Listening…", crate::analysis::sound_sync::find_offsets(r, None)),
+            _ => self.problem = Some("Tick at least two files to line up by their sound.".into()),
+        }
+    }
+
+    /// How far the sound lining-up has got, while it runs (for the status bar).
+    pub fn listening_progress(&self) -> Option<f64> { self.listening.progress() }
+
+    fn poll_listening(&mut self, editor: &mut Editor) {
+        match self.listening.poll() {
+            Some(super::analysis_jobs::Finished::Done(results)) => match crate::analysis::sound_sync::multicam_sync(&results) {
+                Some(sync) => self.make(editor, sync),
+                None => self.problem = Some("Couldn't line up every file by its sound: use timecode or sync points for the others.".into()),
+            },
+            Some(super::analysis_jobs::Finished::Failed(why)) => self.problem = Some(why),
+            _ => {}
+        }
+    }
+
+    fn make(&mut self, editor: &mut Editor, sync: MulticamSync) {
+        let rate = editor.project().settings.frame_rate;
         let name = Some(self.name.trim()).filter(|n| !n.is_empty()).map(String::from);
         let ids = self.chosen.clone();
         let place = !self.leave_off_timeline;

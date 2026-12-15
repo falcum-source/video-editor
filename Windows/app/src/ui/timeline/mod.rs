@@ -139,6 +139,8 @@ pub struct Timeline {
     pub wants_controls: bool,
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
     pub key_lines: bool,
+    /// Silences about to be cut (Remove silences), shaded over the tracks.
+    pub cut_preview: Vec<editor_core::TimeRange>,
     key_property: ClipProperty,
     /// Measuring the drawing (profile.rs).
     profile: Option<profile::Profile>,
@@ -152,7 +154,7 @@ impl Default for Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], wants_controls: false, key_lines: false, key_property: ClipProperty::Opacity,
+            last_rows: vec![], asks: vec![], wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
@@ -251,7 +253,7 @@ impl Timeline {
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
-            snap_line: self.snap_line, frames, waveforms, key_lines: self.key_lines.then_some(self.key_property),
+            snap_line: self.snap_line, frames, waveforms, key_lines: self.key_lines.then_some(self.key_property), cut_preview: &self.cut_preview,
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
@@ -719,6 +721,9 @@ impl Timeline {
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
                 ui.separator();
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
+                if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }
+                if item(ui, Action::SplitAtScenes, !locked) { self.asks.push(Action::SplitAtScenes); }
+                if item(ui, Action::RemoveSilences, true) { self.asks.push(Action::RemoveSilences); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
                     let rate = editor.project().settings.frame_rate;
                     let length = rate.snap(Time::seconds(1.0)).max(rate.frame());
