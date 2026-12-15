@@ -3,8 +3,9 @@ import MediaToolbox
 import EditorCore
 
 /// Puts a lane's audio effects into an audio mix: an MTAudioProcessingTap on the lane's mix parameters
-/// (`audioTapProcessor`) that runs `AudioLaneRenderer` on the sound as it plays or exports. It sits after the mix's
-/// own volume ramps (post-effects).
+/// (`audioTapProcessor`) that runs `AudioLaneRenderer` on the sound as it plays or exports: the clips' effects, then
+/// the lane's mixer stages (track, send, submix and master effects, faders and pans). It sits after the mix's own
+/// volume ramps (post-effects).
 ///
 /// The tap's state lives in `AudioEffectsTapContext`, handed over as the tap's storage: retained when the tap is
 /// made, released in its finalize callback. AVFoundation calls prepare (with the sound's format) before the first
@@ -77,16 +78,12 @@ final class AudioEffectsTapContext {
     private let channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
     /// Where the next buffer should start if playback runs on; anything else is a jump (a seek).
     private var expected: Time?
-    /// The track's pan as left and right gains; nil when centred.
-    private let panGains: (left: Float, right: Float)?
     /// The lane's momentary loudness, for the meters (made in `prepare`).
     private var loudness: LoudnessMeter?
 
     init(_ program: AudioLaneProgram) {
         self.program = program
         channels = .allocate(capacity: AudioFormat.maxChannels)
-        let pan = Mixer.panGains(program.pan)
-        panGains = program.pan == 0 ? nil : (Float(pan.left), Float(pan.right))
     }
 
     deinit {
@@ -175,12 +172,8 @@ final class AudioEffectsTapContext {
         }
     }
 
-    /// After the clips' effects: the track's pan, then the lane's levels for the meters.
+    /// After the clips' effects and the mixer stages (the renderer): the lane's levels for the master meter.
     private func finishLane(count: Int, frames: Int) {
-        if let pan = panGains, count >= 2 {
-            VectorOps.scale(channels[0], pan.left, frames)
-            VectorOps.scale(channels[1], pan.right, frames)
-        }
         if let meters = program.meters, let slot = program.meterSlot, let loudness {
             loudness.process(planar: UnsafePointer(channels), frames: frames)
             // A one-channel lane plays on both sides: twice the power of one channel.

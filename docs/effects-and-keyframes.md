@@ -170,6 +170,7 @@ and silent videos are refused with `EditError.noSound`. Keyframe times are sourc
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
     case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
+    case limiter                                     // see "Track effects, submixes and sends"
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
@@ -202,6 +203,8 @@ Parameters (key: range, default, unit):
 - denoise (title "Noise reduction"): amount 0...1, 0.6, "" (0 nothing, 1 up to 30 dB less noise)
 - deEss (title "De-esser"): frequency 2000...12000, 6000, "Hz"; threshold −60...0, −30, "dB"; range 0...24, 8, "dB"
 - deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
+- limiter (title "Limiter"): gain 0...24, 0, "dB" (input gain); ceiling −24...0, −1, "dB"; release 10...1000, 100, "ms".
+  No look-ahead, so no delay (sample peaks, not true peaks); mostly for submixes and the master (next sections)
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
@@ -1433,6 +1436,114 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Track effects, submixes and sends (Core: MixRouting.swift, Mixer.swift; engine: Audio/AudioLaneProgram.swift, Audio/AudioEffectsTap.swift, Audio/AudioMeters.swift, CompositionBuilder.swift, EditorModel+Mixer.swift)
+
+Premiere Pro's audio track mixer past the faders. The sound's way:
+```
+clip volume and fades → clip effects → TRACK effects → track fader → track pan ─┬→ output: a submix … or the master
+                                                                                └→ sends (level, pre or post fader) → a submix …
+submix: its effects → its fader → its pan → its output (another submix or the master)
+master: its effects → the master fader → (export: loudness target gain → true-peak limiter)
+```
+```swift
+// Core
+public enum MixStrip: Hashable, Codable, Sendable { case track(UUID), submix(UUID), master }
+public struct Submix: Identifiable { id, name, effects: [AudioEffect], volume (0…4, 1), pan (−1…1, 0), muted, solo,
+                                     output: UUID?  /* nil: master */ }
+public struct AudioSend: Identifiable { id, submix: UUID, level (0…4, 1), preFader (false) }
+public struct TrackMix { trackID, effects: [AudioEffect], output: UUID?, sends: [AudioSend], isDefault }
+public struct MixRouting { submixes, tracks: [TrackMix], masterEffects, isEmpty, track(_:), submix(_:) }
+Project.mix: MixRouting                      // saved as "mix" only when something is set
+Project.trackMix(_ trackID) -> TrackMix, submix(_:) -> Submix?, mixEffects(_ strip) -> [AudioEffect],
+        submixChain(from: UUID?) -> [Submix], mixPaths(for: Track) -> [MixPath]
+Project.hasSolo (tracks or submixes), isAudible(_ track) (through its output), mixGain(of:) (product of the faders
+        on its output's way, 0 when not heard)
+// Edits (one History step each, allowed on locked tracks; refused edits change nothing)
+@discardableResult addSubmix(name: String? = nil) -> Submix          // "Submix 1", "Submix 2"…
+removeSubmix(_:)            // what went into it goes where it went; sends to it are removed
+renameSubmix(_:to:), moveSubmix(_:to:), setSubmixVolume(_:to:), setSubmixPan(_:to:), setSubmixMuted(_:_:),
+setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to: UUID?)          // a loop: EditError.outOfRange
+setTrackOutput(_ trackID, to: UUID?)
+@discardableResult addSend(from: trackID, to: submixID, level: = 1, preFader: = false) -> AudioSend
+removeSend(_:from:), setSendLevel(_:of:to:), setSendPreFader(_:of:_:)
+@discardableResult addMixEffect(_ kind: AudioEffectKind, to: MixStrip) -> AudioEffect
+removeMixEffect(_:from:), moveMixEffect(_:in:to:), setMixEffectEnabled(_:in:_:)          // false: bypass
+setMixEffectParameter(_ key, of:, in:, to:, at: Time?), setMixEffectKeyframing(_:parameter:of:in:at:),
+setMixEffectKeyframeEasing(_:parameter:of:in:at:), removeMixEffectKeyframe(parameter:of:in:at:),
+hasMixKeyframe(parameter:of:in:at:) -> Bool, setMixNoiseProfile(_:of:in:)
+// What the engine plays (and other ports can use): every way a track reaches the master
+public struct MixStage { role: .strip(MixStrip) | .send(UUID), effects (switched-on), gain, pan, metered }
+public struct MixPath { send: UUID?, stages, gain, hasEffects, foldingGains(), render(_:effect:meter:) }
+public final class PeakLimiter(sampleRate:) { set(ceiling:releaseMs:inputGain:), process, reset, gain }
+
+// Engine (EditorModel, one undo step each; wrap sliders in beginDrag/endDrag)
+addSubmix(name:) -> Submix?, removeSubmix, renameSubmix, moveSubmix, setSubmixVolume, setSubmixPan,
+setSubmixMuted, setSubmixSolo(_:_:exclusive:), setSubmixOutput(_:to:), setTrackOutput(_:to:),
+addSend(from:to:level:preFader:) -> AudioSend?, removeSend, setSendLevel, setSendPreFader,
+addMixEffect(_:to:) -> AudioEffect?, removeMixEffect, moveMixEffect, setMixEffectEnabled,
+setMixEffectParameter(_:of:in:to:at: = playhead), setMixEffectKeyframing, setMixEffectKeyframeEasing,
+removeMixEffectKeyframe
+model.audioMeters.level(of: MixStrip) -> AudioLevels   // peak and RMS per side; .master also has momentary LUFS
+model.audioMeters.strips: [MixStrip: AudioLevels]      // published about 20 times a second while playing
+```
+- **Effects**: any `AudioEffectKind` on a track, a submix or the master, in order, with bypass
+  (`enabled`). Settings and keyframes work as on clips, but keyframe times are **timeline times** (they stay put
+  when clips move, like Premiere's track keyframes). Settings change once per audio block (about 10–20 ms).
+- **Order**: clip effects, then the track's effects, then its fader and pan (track effects are pre-fader, as
+  Premiere's inserts). Since this change a clip's effects also work before the track's fader and the master
+  (before, a fader turned down fed a clip's compressor less); it only shows with dynamics effects on clips.
+- **Mute and solo**: a muted submix silences everything going into it (sends from other tracks to other submixes
+  still play). When anything is soloed, a track is heard where it, or a submix on the way, is soloed. A muted
+  track is never heard, sends included. Exclusive solo clears tracks' and submixes' solos.
+- **Sends**: post-fader by default (after the track's fader and pan, so the fader moves them too); pre-fader takes
+  the sound after the track's effects only. For a reverb bus, put a reverb with mix 1 on the submix.
+- **Compound clips**: their content plays through the effects, output and sends of the track the compound clip
+  is on and shows on that track's meter. Routing set on a nested sequence's own tracks isn't used when it plays
+  inside another timeline.
+- **Removed tracks**: their routing entry stays in the file (ignored) so undo brings it back.
+- **Saved files**: nothing is written until something is set, so older files and the Windows app's files read and
+  write back exactly as before. The Windows app (Rust core) doesn't know "mix" yet: it would drop it on save.
+
+**How the engine plays it, and the trade-off.** AVFoundation mixes the composition's audio tracks itself and
+offers no tap on a bus or on the finished mix: only one MTAudioProcessingTap per composition track (the existing
+effects taps). So a submix or the master can't be a real summing point while AVPlayer plays. Instead each track's
+lanes run their whole path in their own tap (`AudioLaneProgram.stages`): the track's effects, fader and pan, then
+each submix's effects, fader and pan on the way, then the master's effects and fader. A send is another copy of
+the track's lanes (the same clips placed again on new composition tracks, so the file is read twice) running the
+send's path. Playback, export and loudness measuring all use the same taps, so **what you hear is what exports**.
+What this means for the owner:
+- Exact: everything linear, as if the sound were really summed first: faders, pans, sends, EQ, high and low pass,
+  echo and reverb (a reverb on a bus sounds the same; each track just runs its own copy of it).
+- Per track instead of on the sum: dynamics and level-dependent effects on a submix or the master (compressor,
+  limiter, noise gate, de-esser, voice enhance, noise reduction). A compressor on a "Dialogue" bus compresses each
+  dialogue track on its own; a master limiter keeps each track under the ceiling, not their sum. For a hard
+  ceiling on the finished file, use the export's loudness target: its true-peak limiter works on the real mix.
+- Cost: each effect on a submix or the master runs once per track lane going into it (two lanes per track, plus
+  two per send). Fine for a few tracks and buses; heavy reverbs on the master of a 20-track project cost CPU.
+- No added delay: every effect here runs in the tap with no look-ahead (the limiter has none; noise reduction
+  delays by its usual 21 ms, as on clips).
+- When nothing on a path has effects (and no clip on the track has effects), its gains go into the clips' volume
+  curves as before and the lane may need no tap at all (export, loudness). While playing, the meters need the
+  gains in the tap.
+- Not verified on a device: whether AVFoundation keeps calling a lane's tap in gaps between clips and after a
+  track's last clip, which decides whether reverb and echo tails on a track or bus ring out there (with clip
+  effects it was already so).
+
+**Meters**: each track and submix strip is metered after its fader and pan (`AudioMeters.strips`, peak and RMS
+per side, no loudness); a track is metered on its own output only, a submix on every lane going into it, added as
+the master is (peaks add, RMS adds as power). The master (`levels`) is unchanged.
+
+**Loudness**: `measureLoudness(.track)` now includes the track's effects but not its submixes, sends or the master's
+effects; `.clip` leaves all mixer effects out; `.mix` and an export's loudness target measure the mix with
+everything, so normalising (which moves the master fader, after the master's effects) stays exact.
+
+Suggested interface (ChatGPT's side), like Premiere's Audio Track Mixer:
+- A strip per track, then one per submix, then the master, each with: an effects rack at the top (five slots,
+  "+" opens the effect list, a long press: bypass, remove, move; tapping one opens its settings with the keyframe
+  buttons used for clip effects, at the playhead), a sends area (submix picker, level knob, pre/post toggle), the
+  output picker ("Master" or a submix; loops are refused, show them greyed out), pan knob, M and S buttons,
+  fader in dB and a meter (`level(of:)`).
+- "Add submix" at the end of the strips; rename by tapping its name; a submix strip in a different tint.
 ## Beats, sync by sound and silence removal (Core: BeatDetection.swift, AudioSync.swift, SilenceRemoval.swift; engine: Audio/AnalysisAudioReader.swift, EditorModel+AudioAnalysis.swift)
 
 Plain-Swift DSP in the core, tested on Linux with made-up click tracks, shifted noise and silences. The engine reads a
