@@ -6,6 +6,8 @@ struct EditorView: View {
     let showProjects: () -> Void
     @Environment(\.scenePhase) private var phase
 
+    @State private var showTranscript = false
+    @State private var reviewCuts = false
     @State private var showVoiceOver = false
 
     private enum Tab: String {
@@ -120,6 +122,16 @@ struct EditorView: View {
         }
         .environment(\.editingMask, $activeMask)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
+        .onReceive(model.interfaceRequests) { request in
+            if request.actionID == "transcript.removeFillers" { reviewCuts = true }
+            if request.actionID == "transcript.transcribe" { showTranscript = true }
+        }
+        .sheet(isPresented: $reviewCuts) {
+            TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")
+        }
+        .sheet(isPresented: $showTranscript) {
+            TranscriptPanel(model: model, store: model.transcripts, progress: model.transcriptProgress)
+        }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
@@ -326,6 +338,11 @@ struct EditorView: View {
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
+            Button("Transcript", systemImage: "text.quote") {
+                model.player.pause()
+                showTranscript = true
+            }
+            .disabled(cannotLeaveProject)
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
                 Picker(showingBoth ? "Side panel size" : "Browser width", selection: $browserPercent) {
