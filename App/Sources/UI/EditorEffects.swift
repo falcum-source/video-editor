@@ -228,6 +228,7 @@ struct EditorEffects: View {
     @ViewBuilder
     private func clipActions(_ clip: Clip) -> some View {
         ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
+        SceneDetectionButton(model: model, clip: clip)
         action("Duplicate clip", id: clip.id, detach: false)
     }
 
