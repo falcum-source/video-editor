@@ -10,6 +10,7 @@ struct TranscriptPanel: View {
     @State private var language = Locale.current.identifier
     @State private var cleanup = false
     @State private var censor = false
+    @State private var changedCensoredAudio = false
     @State private var confirmReplacement = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
@@ -56,6 +57,10 @@ struct TranscriptPanel: View {
                     Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
                 } else {
                     options
+                    if changedCensoredAudio {
+                        Button("Transcript changed. Review censored audio") { censor = true }
+                            .frame(minHeight: 44)
+                    }
                     Divider()
                     if let document, documentInput == input {
                         if document.words.isEmpty {
@@ -124,6 +129,20 @@ struct TranscriptPanel: View {
         .interactiveDismissDisabled(progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
+        .onChange(of: store.all) { old, new in
+            let changed = Set(new.keys.filter { id in
+                guard let before = old[id]?.words, let after = new[id]?.words else { return false }
+                return before.count != after.count || !zip(before, after).allSatisfy {
+                    $0.text == $1.text && $0.range == $1.range
+                }
+            })
+            if model.project.tracks.contains(where: { track in
+                track.clips.contains { changed.contains($0.mediaID) && !($0.censors ?? []).isEmpty }
+            }) { changedCensoredAudio = true }
+        }
+        .onChange(of: censor) { _, shown in
+            if shown { changedCensoredAudio = false }
+        }
         .sheet(isPresented: $cleanup) {
             let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
             TranscriptCleanup(model: model, language: code)
@@ -217,10 +236,10 @@ struct TranscriptPanel: View {
         matches = []
         query = ""
         jumpToFirstMatch = false
-        let words = source == nil ? model.timelineTranscript : []
         let next = await Task.detached(priority: .userInitiated) {
-            TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
-                               rate: snapshot.project.settings.frameRate)
+            let words = snapshot.source == nil ? snapshot.project.timelineWords(snapshot.files) : []
+            return TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
+                                      rate: snapshot.project.settings.frameRate)
         }.value
         guard !Task.isCancelled, snapshot == input else { return }
         documentInput = snapshot
@@ -287,7 +306,7 @@ struct TranscriptPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
                 actions(selection, in: doc)
             } else {
-                Text("Hold a word and drag the handles to select. Underlined words may need correction.")
+                Text("Tap a timecode to select a paragraph. Underlined words may need correction.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             EditorTransport(model: model, player: model.player).frame(height: 44)
@@ -335,7 +354,15 @@ struct TranscriptPanel: View {
                     correcting = true
                 }
                 .disabled(run.count != 1)
-                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all)
+                if let paragraph = doc.paragraph(containing: run), paragraph != run {
+                    Button("Select paragraph") {
+                        guard canEdit(run, in: doc) else { return }
+                        model.player.pause()
+                        selection = paragraph
+                    }
+                    .accessibilityHint("Selects all the words under this timecode.")
+                }
+                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all, used: doc.usedSpeakers)
                 Menu("Assign speaker") {
                     ForEach(options.shared, id: \.index) { choice in
                         Button(choice.name) {

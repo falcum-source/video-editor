@@ -406,7 +406,8 @@ fn transition_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
     });
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Transition from the clip before"));
     if kind != current.map(|t| t.kind) {
-        let duration = current.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
+        let rate = editor.project().settings.frame_rate;
+        let duration = current.map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
         editor.set_transition(id, kind.map(|kind| Transition::new(kind, duration)));
     }
     if let Some(t) = clip.transition_in {

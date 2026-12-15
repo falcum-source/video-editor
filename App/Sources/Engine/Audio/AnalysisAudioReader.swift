@@ -16,8 +16,10 @@ enum AnalysisAudioReader {
     /// nil when the file has no sound, can't be read, or the read was cancelled. `progress` gets 0…1 as it reads.
     /// `length`: how long the file plays, for the progress.
     static func read(_ asset: AVAsset, track: AVAssetTrack, length: Time, rate: Double = AnalysisSignal.standardRate,
+                     range: TimeRange? = nil,
                      cancel: AnalysisCancelFlag, progress: (Double) -> Void) -> AnalysisSignal? {
         guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        if let range { reader.timeRange = range.cm }
         // Float samples at the analysis rate; the channel count is the file's (averaged here, so a 5.1 or
         // 4-channel file needs no channel layout from us).
         let settings: [String: Any] = [

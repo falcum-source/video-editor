@@ -37,11 +37,17 @@ impl PreviewQuality {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
     pub preview_quality: PreviewQuality,
     pub playback_stats: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout { preview_quality: crate::prefs::get().preview_quality, playback_stats: false }
+    }
 }
 
 impl Layout {

@@ -148,3 +148,13 @@ fn hash64(v: vec2<u32>) -> vec2<u32> {
 }
 
 fn from_i32(i: i32) -> vec2<u32> { return vec2<u32>(bitcast<u32>(i), select(0u, 0xffffffffu, i < 0)); }
+
+// `effects::hash3`: a number in 0…1 from three whole numbers (PCG's output step, chained), the same bits as on the
+// processor.
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn hash3(a: u32, b: u32, c: u32) -> f32 { return f32(pcg(a ^ pcg(b ^ pcg(c))) >> 8u) / 16777216.0; }

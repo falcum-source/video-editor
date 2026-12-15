@@ -165,7 +165,7 @@ pub fn apply(effect: &Effect, img: &mut Image, c: &EffectContext) {
 
         EffectKind::Vhs => {
             // The tracking band and the noise move on with the media's time: 30 changes a second.
-            let seed = (c.source_time.0.div_euclid(Time::PER_SECOND / 30) % 100_000) as f32;
+            let seed = vhs_seed(c.source_time);
             *img = vhs(img, seed, v("amount") as f32, v("scanlines") as f32, v("lines") as f32, px("bleed"), v("noise") as f32);
             // A little softness, as tape had.
             let soft = 0.8 * c.pixel_scale * v("amount") as f32;
@@ -391,17 +391,36 @@ pub fn glitch(img: &Image, seed: f32, intensity: f32, block: f32, block_shift: f
     })
 }
 
-/// GamingKernels' `vhs`.
-fn vhs(img: &Image, seed: f32, amount: f32, scan: f32, lines: f32, bleed: f32, noise: f32) -> Image {
+/// The VHS look's random numbers change 30 times a second of the media.
+pub fn vhs_seed(t: Time) -> u32 { (t.0.div_euclid(Time::PER_SECOND / 30) % 100_000) as u32 }
+
+/// A number in 0…1 from three whole numbers: PCG's output step, chained. Whole-number arithmetic only, so the
+/// graphics card's shader (render/gpu, `hash3`) gives exactly the same numbers.
+#[inline]
+pub fn hash3(a: u32, b: u32, c: u32) -> f32 {
+    fn pcg(v: u32) -> u32 {
+        let s = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277_803_737);
+        (w >> 22) ^ w
+    }
+    (pcg(a ^ pcg(b ^ pcg(c))) >> 8) as f32 / 16_777_216.0
+}
+
+/// GamingKernels' `vhs`, with its random numbers from `hash3` on whole pixels instead of the kernel's `sin` hash
+/// (which no two machines work out alike): the same look, but not the iPad's exact pixels.
+fn vhs(img: &Image, seed: u32, amount: f32, scan: f32, lines: f32, bleed: f32, noise: f32) -> Image {
     let h = img.height as f32;
+    let rows = img.height as u32;
     Image::generate(img.width, img.height, |x, y| {
-        let (mut px, py) = ci(x, y, h);
-        let (qx, qy) = (px, py);
+        let (mut px, qy) = ci(x, y, h);
+        let py = qy;
+        // The row counted from the bottom, as Core Image counts.
+        let (ix, iy) = (x as u32, rows - 1 - y as u32);
         let v = qy / h.max(1.0);
         // Rows wobble a little, more in the tracking band that rolls up the picture.
-        let band_centre = { let b = seed * 0.0137; b - b.floor() };
+        let band_centre = { let b = seed as f32 * 0.0137; b - b.floor() };
         let in_band = 1.0 - smoothstep(0.0, 0.06, (v - band_centre).abs());
-        let wobble = (hash21((qy / 2.0).floor(), 3.0, seed) - 0.5) * (1.5 + 18.0 * in_band) * amount;
+        let wobble = (hash3(iy / 2, 3, seed) - 0.5) * (1.5 + 18.0 * in_band) * amount;
         px += wobble;
         let c = img.sample_ci(px, py);
         let r = img.sample_ci(px + bleed, py);
@@ -416,8 +435,7 @@ fn vhs(img: &Image, seed: f32, amount: f32, scan: f32, lines: f32, bleed: f32, n
         }
         let line_length = (h / lines.max(1.0)).max(1.0);
         let wave = 0.5 + 0.5 * (std::f32::consts::TAU * qy / line_length).cos();
-        let n = (hash21(qx.floor(), qy.floor(), seed) - 0.5) * noise * 0.35
-            + in_band * noise * 0.25 * hash21(qy, qx, seed + 1.0);
+        let n = (hash3(ix, iy, seed) - 0.5) * noise * 0.35 + in_band * noise * 0.25 * hash3(iy, ix, seed.wrapping_add(1));
         let a = c[3].max(r[3]).max(b[3]);
         let mut out = [0.0; 4];
         for k in 0..3 { out[k] = (colour[k] * (1.0 - scan * 0.45 * wave) + n * c[3]).clamp(0.0, a); }
@@ -716,6 +734,20 @@ mod tests {
         // Colours from hue, saturation and brightness.
         assert_eq!(hsb(120.0, 1.0, 1.0), [0.0, 1.0, 0.0]);
         assert_eq!(hsb(-120.0, 1.0, 1.0), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn vhs_random_numbers() {
+        // PCG's output step on 0 is 0's hash chained: fixed values, so the card's shader can be checked against
+        // them, and spread evenly over 0…1.
+        let a = hash3(0, 0, 0);
+        assert_eq!(a, hash3(0, 0, 0));
+        assert_ne!(a, hash3(1, 0, 0));
+        let n = 20_000;
+        let mean: f32 = (0..n).map(|i| hash3(i, 7, 3)).sum::<f32>() / n as f32;
+        assert!((mean - 0.5).abs() < 0.01, "{mean}");
+        assert!((0..n).all(|i| (0.0..1.0).contains(&hash3(i, i * 3, 11))));
+        assert_eq!(vhs_seed(Time::seconds(1.0)), 30);
     }
 
     /// EffectMotion's numbers, worked out by hand from GamingEffects.swift.

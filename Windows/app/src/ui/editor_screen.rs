@@ -33,8 +33,8 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 10] = [
-    (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects),
+const PANEL_ACTIONS: [(Action, Panel); 11] = [
+    (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
     (Action::ToggleProgramPanel, Panel::Program), (Action::ToggleTimelinePanel, Panel::Timeline),
     (Action::ToggleControlsPanel, Panel::EffectControls), (Action::ToggleColorPanel, Panel::Color),
     (Action::ToggleMixer, Panel::Mixer), (Action::ToggleScopesPanel, Panel::Scopes),
@@ -59,6 +59,7 @@ pub struct EditorScreen {
     /// A file dialog's answer, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
+    markers_panel: super::markers_panel::MarkersPanel,
     /// The preview's quality and statistics.
     layout: Layout,
     /// The layout as last written to disk.
@@ -93,6 +94,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Edit → Preferences.
+    preferences: super::preferences::PreferencesWindow,
     /// Rendered stretches of the timeline: the bar, the files the preview plays, the Render commands.
     render_cache: super::render_cache_ui::CacheUi,
 }
@@ -105,11 +108,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), markers_panel: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
+            preferences: Default::default(),
             render_cache: Default::default(),
         }
     }
@@ -138,6 +142,7 @@ impl EditorScreen {
         // DESTINOVA_DEMO_SCENE sets up a screen for a screenshot (demo_scene.rs).
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.workspaces.focus(Panel::Effects); }
+        if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
@@ -189,7 +194,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
+        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -227,6 +232,15 @@ impl EditorScreen {
         self.workspace_area(ctx, frames, waveforms);
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
+        match self.preferences.ui(ctx) {
+            // Snapping, lengths and the renderer are read where they are used; proxies' mode is the panel's.
+            Some(super::preferences::Outcome::Applied { proxy_mode, .. }) => self.analysis.proxies.set_mode(proxy_mode),
+            Some(super::preferences::Outcome::CleanCache) => {
+                let message = self.render_cache.delete_all();
+                self.editor.show_message(message);
+            }
+            None => {}
+        }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
@@ -347,6 +361,12 @@ impl EditorScreen {
             }
             ui.label(RichText::new(icons::FILM).size(theme::ICON_SIZE).color(theme::ACCENT));
         });
+    }
+
+    /// Keeps the picture on the preview as the project's thumbnail for the start page.
+    pub fn save_thumbnail(&self) {
+        let Some(frame) = self.preview.shown_frame() else { return };
+        if !frame.rgba.is_empty() { super::recent::save_thumbnail(&self.editor.folder, frame.width, frame.height, &frame.rgba); }
     }
 
     /// The program monitor: its toolbar (multicam, statistics, quality) and the picture.
@@ -566,6 +586,7 @@ impl EditorScreen {
         for (a, p) in PANEL_ACTIONS { s.checked.insert(a, self.workspaces.in_front(p)); }
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
         s.workspace = self.workspaces.current;
@@ -586,6 +607,9 @@ impl EditorScreen {
             OpenProject => self.ask_for_project(ctx),
             Save => {
                 let wrote = e.save_now();
+                if let Some(f) = self.preview.shown_frame().filter(|f| !f.rgba.is_empty()) {
+                    super::recent::save_thumbnail(&e.folder, f.width, f.height, &f.rgba);
+                }
                 e.show_message(if wrote { "Saved." } else { "Everything is saved: Destinova Studio saves each change as you make it." });
             }
             Import => self.ask_for_media(ctx),
@@ -642,8 +666,9 @@ impl EditorScreen {
                 let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
                 if let Some(id) = self.nearest_cut(kind) {
                     let e = &mut self.editor;
-                    // Premiere's default: one second, cross dissolve for pictures and a crossfade for sound.
-                    let length = e.project().settings.frame_rate.snap(Time::seconds(1.0)).max(e.project().frame());
+                    // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
+                    // as Premiere).
+                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
                     e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
                     e.selection = Some(id);
                 }
@@ -686,7 +711,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ShowCaptions | ShowProxies => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ShowCaptions | ShowProxies => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -705,6 +730,12 @@ impl EditorScreen {
             AddAdjustmentLayer => { super::nesting::add_adjustment_layer(e); }
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            Preferences => self.preferences.open(),
+            ToggleSnap => {
+                let mut p = crate::prefs::get();
+                p.snap = !p.snap;
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
             ResetLayout => { self.workspaces.reset(); self.maximized = None; }
             FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -952,6 +983,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Effects => {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
             }
+            Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames),
             Panel::Timeline => s.sequence(ui, ctx, frames, waveforms),
             Panel::EffectControls => {

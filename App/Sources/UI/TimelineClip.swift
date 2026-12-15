@@ -5,6 +5,7 @@ import UIKit
 final class TimelineClip: UIControl {
     var grouped = false
     private var linked = false
+    private var compound = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
@@ -130,13 +131,17 @@ final class TimelineClip: UIControl {
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(words ?? title), \(track.name)"
         isAccessibilityElement = true
+        compound = item.kind == .sequence
         linked = clip.linkID != nil
         accessibilityValue = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
+        accessibilityHint = compound ? "Double tap the clip on the timeline or choose Open Nested Sequence in Clip actions." : nil
         isEnabled = !track.locked
         backgroundColor = audioOnly
             ? UIColor(red: 0.08, green: 0.34, blue: 0.32, alpha: 1)
             : UIColor(red: 0.10, green: 0.29, blue: 0.46, alpha: 1)
         if words != nil { backgroundColor = UIColor(red: 0.46, green: 0.26, blue: 0.56, alpha: 1) }
+        if item.kind == .adjustment { backgroundColor = UIColor(red: 0.56, green: 0.21, blue: 0.36, alpha: 1) }
+        if compound { backgroundColor = UIColor(red: 0.22, green: 0.26, blue: 0.54, alpha: 1) }
         alpha = track.hidden || track.locked ? 0.55 : 1
         layer.cornerRadius = 4
         layer.borderColor = UIColor(Studio.gold).cgColor
@@ -227,6 +232,11 @@ final class TimelineClip: UIControl {
         if linked {
             UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+        }
+        if compound {
+            UIImage(systemName: "square.stack.3d.up")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: textStart, y: 1, width: 15, height: 15))
+            textStart += 18
         }
         if grouped {
             UIImage(systemName: "square.on.square")?.withTintColor(.white, renderingMode: .alwaysOriginal)

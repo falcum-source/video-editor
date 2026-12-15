@@ -1,0 +1,183 @@
+//! The app's preferences (Edit → Preferences), kept on this PC in `%APPDATA%\Destinova Studio\preferences.json`,
+//! like Premiere's: how often a backup copy of the project is made and how many are kept, the preview's quality and
+//! renderer, the render cache's folder and size, the default transition and still-image lengths, snapping, and
+//! whether the app looks for updates by itself. (Proxies keep their own setting in proxies.json, which the
+//! Preferences window also shows.)
+//!
+//! `get()` gives them anywhere in the app; a missing or damaged file gives the defaults. The build's screenshots
+//! and the tests always use the defaults (`use_defaults`), whatever this PC has.
+
+use editor_core::{FrameRate, Time};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::RwLock;
+
+/// What draws the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Renderer {
+    /// The graphics card when it can, else the processor.
+    #[default]
+    Auto,
+    /// The graphics card (the processor still takes over if the card can't start).
+    GraphicsCard,
+    /// Always the processor: for a card whose drivers draw wrongly.
+    Processor,
+}
+
+impl Renderer {
+    pub const ALL: [Renderer; 3] = [Renderer::Auto, Renderer::GraphicsCard, Renderer::Processor];
+    pub fn title(self) -> &'static str {
+        match self { Renderer::Auto => "Automatic", Renderer::GraphicsCard => "Graphics card", Renderer::Processor => "Processor" }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Prefs {
+    /// Every so many minutes a backup copy of the open project is made (0: never).
+    pub autosave_minutes: u32,
+    /// How many backup copies are kept for each project; the oldest go first.
+    pub autosave_keep: u32,
+    /// The preview's quality when the app starts fresh or the layout is reset.
+    pub preview_quality: crate::ui::layout::PreviewQuality,
+    pub renderer: Renderer,
+    /// The render cache's folder; None: Windows' local cache folder (`render_cache::CacheStore::default_folder`).
+    pub cache_folder: Option<PathBuf>,
+    /// How big the render cache may grow, in GB.
+    pub cache_limit_gb: f64,
+    /// A new transition's length, seconds (on the project's frames when used).
+    pub transition_seconds: f64,
+    /// A picture's or title's length when it is put on the timeline, seconds.
+    pub still_seconds: f64,
+    /// Clips snap to edits, markers and the playhead while dragged.
+    pub snap: bool,
+    /// Looks for a new build once a day by itself.
+    pub check_updates: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
+            cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
+            still_seconds: 5.0, snap: true, check_updates: true,
+        }
+    }
+}
+
+impl Prefs {
+    pub const AUTOSAVE_MINUTES: (u32, u32) = (0, 60);
+    pub const AUTOSAVE_KEEP: (u32, u32) = (1, 50);
+    pub const CACHE_GB: (f64, f64) = (1.0, 2000.0);
+    pub const TRANSITION_SECONDS: (f64, f64) = (0.1, 10.0);
+    pub const STILL_SECONDS: (f64, f64) = (0.5, 60.0);
+
+    /// Every value within its range (a hand-edited file can hold anything).
+    pub fn tidied(mut self) -> Prefs {
+        let fit = |v: f64, (low, high): (f64, f64), default: f64| if v.is_finite() { v.clamp(low, high) } else { default };
+        let d = Prefs::default();
+        self.autosave_minutes = self.autosave_minutes.clamp(Self::AUTOSAVE_MINUTES.0, Self::AUTOSAVE_MINUTES.1);
+        self.autosave_keep = self.autosave_keep.clamp(Self::AUTOSAVE_KEEP.0, Self::AUTOSAVE_KEEP.1);
+        self.cache_limit_gb = fit(self.cache_limit_gb, Self::CACHE_GB, d.cache_limit_gb);
+        self.transition_seconds = fit(self.transition_seconds, Self::TRANSITION_SECONDS, d.transition_seconds);
+        self.still_seconds = fit(self.still_seconds, Self::STILL_SECONDS, d.still_seconds);
+        if self.cache_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.cache_folder = None; }
+        self
+    }
+
+    fn file() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("Destinova Studio").join("preferences.json")) }
+
+    fn load() -> Prefs {
+        Self::file().and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<Prefs>(&t).ok()).unwrap_or_default().tidied()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let file = Self::file().ok_or("There's no settings folder on this PC.")?;
+        if let Some(dir) = file.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        // Written whole and then renamed, so a crash never leaves half a file.
+        let temp = file.with_extension("json.saving");
+        std::fs::write(&temp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &file).map_err(|e| e.to_string())
+    }
+}
+
+/// None until first read: then the file's, or the defaults with `use_defaults`.
+static CURRENT: RwLock<Option<Prefs>> = RwLock::new(None);
+
+/// The preferences in use.
+pub fn get() -> Prefs {
+    if let Some(p) = CURRENT.read().ok().and_then(|c| c.clone()) { return p; }
+    // Tests never read this PC's file.
+    let loaded = if cfg!(test) { Prefs::default() } else { Prefs::load() };
+    if let Ok(mut c) = CURRENT.write() { c.get_or_insert(loaded).clone() } else { loaded }
+}
+
+/// Uses these from now on and keeps them in the file.
+pub fn set(prefs: Prefs) -> Result<(), String> {
+    let prefs = prefs.tidied();
+    if let Ok(mut c) = CURRENT.write() { *c = Some(prefs.clone()); }
+    if cfg!(test) { return Ok(()); }
+    prefs.save()
+}
+
+/// The defaults, whatever the file says, and nothing written (the build's screenshots).
+pub fn use_defaults() {
+    if let Ok(mut c) = CURRENT.write() { *c = Some(Prefs::default()); }
+}
+
+// MARK: What the rest of the app reads
+
+/// A new transition's length on the project's frames, at least a frame.
+pub fn transition_length(rate: FrameRate) -> Time {
+    rate.snap(Time::seconds(get().transition_seconds)).max(rate.frame())
+}
+
+/// A picture's or title's length when placed, on the project's frames, at least a frame.
+pub fn still_length(rate: FrameRate) -> Time {
+    rate.floor(Time::seconds(get().still_seconds)).max(rate.frame())
+}
+
+/// Whether the preview is drawn by the processor: DESTINOVA_RENDERER=cpu or =gpu (for testing) wins over the
+/// preference. Read when the preview's renderer starts, so a change counts from the next start of the app.
+pub fn renderer_is_processor() -> bool {
+    match std::env::var("DESTINOVA_RENDERER").map(|v| v.to_ascii_lowercase()).as_deref() {
+        Ok("cpu") => true,
+        Ok("gpu") => false,
+        _ => get().renderer == Renderer::Processor,
+    }
+}
+
+/// The render cache's folder.
+pub fn cache_folder() -> PathBuf { get().cache_folder.unwrap_or_else(crate::render_cache::CacheStore::default_folder) }
+
+/// The render cache's size limit in bytes.
+pub fn cache_limit() -> u64 { (get().cache_limit_gb * 1e9) as u64 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_or_old_file_gives_sensible_values() {
+        let p: Prefs = serde_json::from_str(r#"{"autosaveMinutes": 999, "stillSeconds": -3, "snap": false}"#).unwrap();
+        let p = p.tidied();
+        assert_eq!(p.autosave_minutes, 60);
+        assert_eq!(p.still_seconds, 0.5);
+        assert!(!p.snap);
+        assert_eq!(p.autosave_keep, 10);
+        assert!(p.check_updates);
+        let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn lengths_are_on_frames() {
+        let rate = FrameRate::NTSC30;
+        let t = transition_length(rate);
+        assert_eq!(rate.snap(t), t);
+        assert!(still_length(rate) <= Time::seconds(5.0) && still_length(rate) > Time::seconds(4.9));
+    }
+}

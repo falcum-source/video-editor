@@ -17,6 +17,7 @@ use std::path::PathBuf;
 pub enum Panel {
     Project,
     Effects,
+    Markers,
     Program,
     Timeline,
     EffectControls,
@@ -32,6 +33,7 @@ impl Panel {
         match self {
             Panel::Project => "Project",
             Panel::Effects => "Effects",
+            Panel::Markers => "Markers",
             Panel::Program => "Program",
             Panel::Timeline => "Timeline",
             Panel::EffectControls => "Effect Controls",
@@ -65,7 +67,7 @@ impl BuiltIn {
             // Controls and its neighbours at the right, the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [program, _] = s.split_left(top, 0.17, vec![Project, Effects]);
+                let [program, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers]);
                 s.split_right(program, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies]);
             }
             // As Premiere's Color workspace: the scopes beside a big program monitor, the Color panel the whole
@@ -304,7 +306,7 @@ mod tests {
             assert_eq!(tabs.len(), unique.len(), "a panel shows twice in {}", b.name());
         }
         let editing = BuiltIn::Editing.layout();
-        for p in [Panel::Project, Panel::Effects, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies] {
+        for p in [Panel::Project, Panel::Effects, Panel::Markers, Panel::EffectControls, Panel::Color, Panel::Mixer, Panel::Captions, Panel::Proxies] {
             assert!(editing.find_tab(&p).is_some(), "{p:?}");
         }
         assert!(BuiltIn::Color.layout().find_tab(&Panel::Scopes).is_some());

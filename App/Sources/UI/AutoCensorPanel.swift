@@ -13,7 +13,10 @@ struct AutoCensorPanel: View {
     @State private var level = 0.2
     @State private var review: Input?
     @State private var hits: [TimelineWord] = []
+    @State private var custom: [String: UUID] = [:]
     @State private var choices: [String: WordCensor.Sound] = [:]
+    @State private var previous: [PreviousCensor] = []
+    @State private var removing: Set<PreviousCensor> = []
     @State private var preview: Task<Void, Never>?
     @State private var error: String?
     @State private var blur = false
@@ -53,9 +56,12 @@ struct AutoCensorPanel: View {
                 Spacer()
                 Button("Apply") {
                     model.player.pause()
+                    let changes = choices, removals = removing
                     applying = Task { @MainActor in
                         defer { applying = nil }
-                        if await model.autoCensor(choices, cleanup: request.rules, pitch: pitch, level: level, blur: blur) {
+                        if await model.autoCensor(changes, cleanup: request.rules, pitch: pitch, level: level,
+                                                  blur: blur, custom: custom, removing: removals,
+                                                  reviewed: request.project, reviewedFiles: request.files) {
                             dismiss()
                         } else if !Task.isCancelled {
                             error = model.message ?? "Couldn’t apply these changes."
@@ -63,7 +69,7 @@ struct AutoCensorPanel: View {
                         }
                     }
                 }
-                .disabled(applying != nil || review != request || choices.isEmpty || (selectedOnly && selected == nil))
+                .disabled(applying != nil || review != request || (choices.isEmpty && removing.isEmpty) || (selectedOnly && selected == nil))
             }.frame(minHeight: 44)
             Divider()
             if applying != nil { ProgressView("Applying changes…") }
@@ -81,7 +87,7 @@ struct AutoCensorPanel: View {
                         ForEach(ProfanityFilter.allCases) { mode in Text(mode.title).tag(mode) }
                     }.frame(minHeight: 44)
                     Toggle("Blur mouth · single face", isOn: $blur).frame(minHeight: 44)
-                    DisclosureGroup("Bleep settings") {
+                    DisclosureGroup("Pitch and level") {
                         Text("\(Int(pitch)) Hz")
                         Slider(value: $pitch, in: 100...4000, step: 10).accessibilityLabel("Pitch")
                         Text("Level \(Int(level * 100))%")
@@ -89,12 +95,28 @@ struct AutoCensorPanel: View {
                     }.frame(minHeight: 44)
                     Text("Only transcribed audio is checked. Multi-track files use likely voice tracks and skip unknown layouts. Verify the result before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if choices.values.contains(.custom) || choices.values.contains(.reverse) {
+                        Text("Short mono samples are saved in the project. A sound starts at its beginning and fits the word. Reversed speech can be recovered.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if request.project.tracks.contains(where: { $0.clips.contains { $0.censors != nil } }) {
+                        Text("Existing edits stay in place. Skip keeps the current sound. Review corrected timings before sharing.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if let error { Text(error).foregroundStyle(.orange) }
                     if review != request {
                         ProgressView()
-                    } else if hits.isEmpty {
-                        Text(store.all.isEmpty ? "Transcribe the timeline first." : "No matching words on eligible tracks.")
                     } else {
+                        if !previous.isEmpty {
+                            Text("Previous audio edits").font(.headline)
+                            Text("These no longer match the word list or timing. Removing an edit can reveal speech. Captions and blur stay in place.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            ForEach(previous, id: \.self) { edit in removal(edit) }
+                            Divider()
+                        }
+                        if hits.isEmpty {
+                            Text(store.all.isEmpty ? "Transcribe the timeline first." : "No matching words on eligible tracks.")
+                        }
                         ForEach(hits) { hit in row(hit) }
                     }
                 }
@@ -108,15 +130,27 @@ struct AutoCensorPanel: View {
             error = nil
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            let matches = await Task.detached {
-                request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID)
+            let (matches, previousEdits) = await Task.detached {
+                (request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID),
+                 request.project.previousCensors(request.files, cleanup: request.rules, clipID: request.clipID))
             }.value
             guard !Task.isCancelled else { return }
             // Preserve explicit skips and mutes when the user adjusts word lists or caption settings.
-            let prior = Set(hits)
+            let prior = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, $0) })
+            previous = previousEdits
+            removing = []
             var next: [String: WordCensor.Sound] = [:]
             for hit in matches {
-                next[hit.id] = prior.contains(hit) ? choices[hit.id] : .bleep
+                // Keep past decisions unless the user deliberately chooses a replacement.
+                if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID {
+                    // Speaker names and IDs can change without altering a reviewed word.
+                    next[hit.id] = choices[hit.id]
+                } else if !alreadyApplied(hit, in: request) {
+                    let wasMuted = previousEdits.contains {
+                        $0.clipID == hit.clipID && $0.sound == .mute && $0.timeline.overlaps(hit.range)
+                    }
+                    next[hit.id] = wasMuted ? .mute : .bleep
+                }
             }
             hits = matches
             choices = next
@@ -127,6 +161,39 @@ struct AutoCensorPanel: View {
             preview?.cancel()
             model.player.pause()
         }
+    }
+
+    private func removal(_ edit: PreviousCensor) -> some View {
+        Toggle(isOn: Binding(get: { removing.contains(edit) }, set: { remove in
+            if remove { removing.insert(edit) } else { removing.remove(edit) }
+        })) {
+            VStack(alignment: .leading) {
+                Text("Remove \(edit.sound.rawValue)")
+                if let at = model.project.locate(edit.clipID) {
+                    let track = model.project.tracks[at.track]
+                    let media = model.project.mediaItem(track.clips[at.clip].mediaID)
+                    Text([track.name, media?.name].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).lineLimit(2)
+                }
+                Text("\(edit.timeline.start.seconds, specifier: "%.2f") s · Stream \(edit.stream + 1)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(minHeight: 44)
+    }
+
+    private func alreadyApplied(_ hit: TimelineWord, in request: Input) -> Bool {
+        guard let source = request.files[hit.mediaID]?.words[hit.index].range,
+              let clip = request.project.clip(hit.clipID) else { return false }
+        return request.project.censorStreams(clip).allSatisfy { stream in
+            clip.censors?.contains(where: { $0.stream == stream && $0.source == source }) == true
+        }
+    }
+
+    private func treatment(_ hit: TimelineWord) -> String {
+        if choices[hit.id] == .custom, let id = custom[hit.id] {
+            return model.project.mediaItem(id)?.name ?? "Missing sound"
+        }
+        return choices[hit.id]?.rawValue.capitalized ?? "Skip"
     }
 
     private func row(_ hit: TimelineWord) -> some View {
@@ -148,11 +215,24 @@ struct AutoCensorPanel: View {
                 Text("\(hit.start.seconds, specifier: "%.2f") s").monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Treatment for \(hit.text)", selection: $choices[hit.id]) {
-                Text("Bleep").tag(Optional(WordCensor.Sound.bleep))
-                Text("Mute").tag(Optional(WordCensor.Sound.mute))
-                Text("Skip").tag(nil as WordCensor.Sound?)
-            }.labelsHidden().frame(minHeight: 44)
+            Menu {
+                Button("Bleep") { choices[hit.id] = .bleep }
+                Button("Mute") { choices[hit.id] = .mute }
+                Button("Reverse") { choices[hit.id] = .reverse }
+                Menu("Project sound") {
+                    let sounds = model.project.media.filter { $0.kind == .audio }
+                    if sounds.isEmpty { Text("Import a sound first") }
+                    ForEach(sounds) { item in
+                        Button(item.name) {
+                            custom[hit.id] = item.id
+                            choices[hit.id] = .custom
+                        }
+                    }
+                }
+                Button("Skip") { choices[hit.id] = nil }
+            } label: {
+                Text(treatment(hit)).lineLimit(1).frame(minWidth: 44, maxWidth: 112, minHeight: 44, alignment: .trailing)
+            }.accessibilityLabel("Treatment for \(hit.text)").accessibilityValue(treatment(hit))
         }
     }
 }
