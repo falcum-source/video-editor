@@ -95,7 +95,7 @@ impl KeysWindow {
         ui.add_space(4.0);
         let map = shortcuts::current();
         let filter = self.filter.trim().to_lowercase();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 22.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
             let mut group = "";
             egui::Grid::new("shortcuts-grid").num_columns(2).striped(true).spacing([20.0, 2.0]).min_col_width(220.0).show(ui, |ui| {
                 for a in Action::ALL {
