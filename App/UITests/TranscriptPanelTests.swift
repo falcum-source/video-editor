@@ -58,6 +58,40 @@ final class TranscriptPanelTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewAndRestoreUnlabelledSpeaker() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let review = app.buttons["Review speakers"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        app.buttons["Next speaker passage"].tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
+        app.buttons["Play speaker passage"].tap()
+        XCTAssertTrue(app.buttons["Pause speaker passage"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["Play speaker passage"].waitForExistence(timeout: 5))
+        app.buttons["Assign speaker"].tap()
+        app.buttons["Clear speaker"].tap()
+        app.alerts["Clear speaker?"].buttons["Clear"].tap()
+        let filter = app.buttons["Review unlabelled passages"]
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                                 object: filter)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        app.buttons["Previous speaker passage"].tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        filter.tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
+        capture(app, "Review unlabelled speaker passage")
+        app.buttons["Assign speaker"].tap()
+        app.buttons["Speaker 2"].tap()
+        app.alerts["Assign Speaker 2?"].buttons["Assign"].tap()
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        XCTAssertFalse(filter.isEnabled)
+        app.buttons["Close speaker review"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCorrectSpeakerForSelectedParagraph() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

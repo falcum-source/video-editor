@@ -25,6 +25,10 @@ struct TranscriptPanel: View {
     @State private var speaker: Int?
     @State private var replacement = ""
     @State private var speakerChange: SpeakerChange?
+    @State private var reviewingSpeakers = false
+    @State private var missingOnly = false
+    @State private var reviewSpeakers: Set<Int> = []
+    @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
 
     private struct SpeakerChange {
         let documentID: UUID
@@ -250,6 +254,21 @@ struct TranscriptPanel: View {
         guard !Task.isCancelled, snapshot == input else { return }
         documentInput = snapshot
         document = next
+        // Resume only after our own synchronous speaker edit. A different project,
+        // source, or timeline edit invalidates all saved word positions.
+        defer { resumeReview = nil }
+        guard let resumeReview, resumeReview.input == snapshot,
+              next.words.indices.contains(resumeReview.selection.upperBound) else {
+            reviewingSpeakers = false
+            return
+        }
+        if missingOnly && !next.unlabelled.isEmpty {
+            selection = next.speakerPassage(from: resumeReview.selection, forward: true, missingOnly: true)
+            if let selection { model.editorSeek(next.words[selection.lowerBound].start) }
+        } else {
+            missingOnly = false
+            selection = resumeReview.selection
+        }
     }
 
     private var searchText: Binding<String> {
@@ -274,56 +293,133 @@ struct TranscriptPanel: View {
 
     private func reader(_ doc: TranscriptDocument) -> some View {
         VStack(spacing: 4) {
-            HStack(spacing: 2) {
-                TextField("Find words", text: searchText)
-                    .submitLabel(.search)
-                    .padding(.horizontal, 8).frame(minHeight: 44)
-                    .background(card, in: .rect(cornerRadius: 5))
-                if !query.isEmpty {
-                    if source == nil, !matches.isEmpty {
-                        Button {
-                            review(doc, runs: matches, term: query, ripple: true)
-                        } label: {
-                            Image(systemName: "checklist").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Review matches")
-                    }
-                    Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
-                    ForEach([-1, 1], id: \.self) { step in
-                        Button {
-                            jump(match + step, in: doc)
-                        } label: {
-                            Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
-                        .disabled(matches.isEmpty)
-                    }
-                }
-            }
-            .task(id: query) {
-                let term = query
-                guard !term.isEmpty else { return }
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                let found = await Task.detached(priority: .userInitiated) {
-                    TranscriptSearch.matches(term, in: doc.words.map(\.text))
-                }.value
-                guard !Task.isCancelled, term == query, doc.id == document?.id else { return }
-                matches = found
-                if jumpToFirstMatch && !found.isEmpty { jump(0, in: doc) }
+            if reviewingSpeakers {
+                TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
+                                        missingOnly: $missingOnly) { reviewingSpeakers = false }
+            } else {
+                searchBar(doc)
             }
             TranscriptReader(model: model, document: doc, selection: readerSelection(in: doc))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let selection, doc.words.indices.contains(selection.upperBound) {
-                Text(source == nil ? "Lift leaves a gap. Delete closes it on all unlocked tracks."
-                                   : "Place at the In mark or playhead. Overwrite replaces existing clips.")
-                    .font(.caption).foregroundStyle(.secondary)
-                actions(selection, in: doc)
+            if reviewingSpeakers {
+                if let selection, doc.words.indices.contains(selection.upperBound) {
+                    speakerActions(selection, in: doc)
+                } else {
+                    Text("Select words or tap a timecode.").font(.caption).foregroundStyle(.secondary)
+                }
             } else {
-                Text("Tap a timecode to select a paragraph. Underlined words may need correction.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let selection, doc.words.indices.contains(selection.upperBound) {
+                    Text(source == nil ? "Lift leaves a gap. Delete closes it on all unlocked tracks."
+                                       : "Place at the In mark or playhead. Overwrite replaces existing clips.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    actions(selection, in: doc)
+                } else {
+                    Text("Tap a timecode to select a paragraph. Underlined words may need correction.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                EditorTransport(model: model, player: model.player).frame(height: 44)
             }
-            EditorTransport(model: model, player: model.player).frame(height: 44)
         }
+    }
+
+    private func searchBar(_ doc: TranscriptDocument) -> some View {
+        HStack(spacing: 2) {
+            TextField("Find words", text: searchText)
+                .submitLabel(.search)
+                .padding(.horizontal, 8).frame(minHeight: 44)
+                .background(card, in: .rect(cornerRadius: 5))
+            if query.isEmpty && source == nil {
+                Button {
+                    model.player.pause()
+                    reviewSpeakers = doc.usedSpeakers
+                    missingOnly = selection == nil && !doc.unlabelled.isEmpty
+                    if selection == nil {
+                        selection = doc.speakerPassage(from: nil, forward: true, missingOnly: missingOnly)
+                        if let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
+                    }
+                    reviewingSpeakers = true
+                } label: {
+                    Label("Speakers", systemImage: "person.2").font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44).padding(.horizontal, 6)
+                }.accessibilityLabel("Review speakers")
+            } else if !query.isEmpty {
+                if source == nil, !matches.isEmpty {
+                    Button {
+                        review(doc, runs: matches, term: query, ripple: true)
+                    } label: {
+                        Image(systemName: "checklist").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Review matches")
+                }
+                Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
+                ForEach([-1, 1], id: \.self) { step in
+                    Button {
+                        jump(match + step, in: doc)
+                    } label: {
+                        Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
+                    .disabled(matches.isEmpty)
+                }
+            }
+        }
+        .task(id: query) {
+            let term = query
+            guard !term.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            let found = await Task.detached(priority: .userInitiated) {
+                TranscriptSearch.matches(term, in: doc.words.map(\.text))
+            }.value
+            guard !Task.isCancelled, term == query, doc.id == document?.id else { return }
+            matches = found
+            if jumpToFirstMatch && !found.isEmpty { jump(0, in: doc) }
+        }
+    }
+
+    private func speakerActions(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
+        // Keep a numbered speaker available even after clearing its last word in this review.
+        let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all,
+                                              used: doc.usedSpeakers.union(reviewSpeakers))
+        return HStack(spacing: 6) {
+            Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if let paragraph = doc.paragraph(containing: run), paragraph != run {
+                Button {
+                    model.player.pause()
+                    selection = paragraph
+                } label: {
+                    Image(systemName: "paragraphsign")
+                }.accessibilityLabel("Select paragraph")
+            }
+            Menu {
+                speakerChoices(options, run: run, in: doc)
+            } label: {
+                Label("Assign speaker", systemImage: "person.crop.circle.badge.checkmark")
+            }
+        }
+        .lineLimit(1)
+        .font(.footnote.weight(.semibold))
+        .buttonStyle(TranscriptButtonStyle())
+    }
+
+    @ViewBuilder
+    private func speakerChoices(_ options: TranscriptSpeakerOptions, run: ClosedRange<Int>,
+                                in doc: TranscriptDocument) -> some View {
+        ForEach(options.shared, id: \.index) { choice in
+            Button(choice.name) {
+                prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
+                               newIn: choice.newIn, name: choice.name)
+            }
+        }
+        Button("New speaker") {
+            guard let index = options.next else { return }
+            prepareSpeaker(run, in: doc, index: index, title: "New speaker", newIn: options.media)
+        }
+        .disabled(options.next == nil)
+        Button("Clear speaker", role: .destructive) {
+            prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+        }
+        .disabled(!options.canClear)
     }
 
     private func review(_ doc: TranscriptDocument, runs: [ClosedRange<Int>], term: String?, ripple: Bool) {
@@ -385,21 +481,7 @@ struct TranscriptPanel: View {
                 }
                 let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all, used: doc.usedSpeakers)
                 Menu("Assign speaker") {
-                    ForEach(options.shared, id: \.index) { choice in
-                        Button(choice.name) {
-                            prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
-                                           newIn: choice.newIn, name: choice.name)
-                        }
-                    }
-                    Button("New speaker") {
-                        guard let index = options.next else { return }
-                        prepareSpeaker(run, in: doc, index: index, title: "New speaker", newIn: options.media)
-                    }
-                    .disabled(options.next == nil)
-                    Button("Clear speaker", role: .destructive) {
-                        prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
-                    }
-                    .disabled(!options.canClear)
+                    speakerChoices(options, run: run, in: doc)
                 }
                 if let index = word.speaker, options.canRename {
                     Button("Rename speaker") {
@@ -463,6 +545,9 @@ struct TranscriptPanel: View {
             model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index)
         } else {
             model.assignTimelineSpeaker(change.run, speaker: change.index)
+        }
+        if reviewingSpeakers && documentInput != input {
+            resumeReview = (input, change.run)
         }
         showError()
     }

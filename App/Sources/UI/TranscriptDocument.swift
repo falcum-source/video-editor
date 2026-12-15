@@ -18,6 +18,8 @@ struct TranscriptDocument: Sendable {
     let usedSpeakers: Set<Int>
     private(set) var text = ""
     private(set) var ranges: [NSRange] = []
+    private(set) var passages: [ClosedRange<Int>] = []
+    private(set) var unlabelled: [ClosedRange<Int>] = []
     private(set) var headers: [NSRange] = []
 
     init(timeline: [TimelineWord], source: UUID?, files: [UUID: Transcript], rate: FrameRate) {
@@ -48,12 +50,15 @@ struct TranscriptDocument: Sendable {
         for (i, word) in words.enumerated() {
             if i == 0 || i - paragraph >= 45 || word.speaker != words[i - 1].speaker ||
                 word.mediaID != words[i - 1].mediaID || (!timeline.isEmpty && timeline[i].clipID != timeline[i - 1].clipID) {
+                if i > 0 { addPassage(paragraph...(i - 1)) }
                 paragraph = i
                 var heading = (i == 0 ? "" : "\n\n") + rate.timecode(word.start)
                 if let speaker = word.speaker, (0..<64).contains(speaker) {
                     let names = files[word.mediaID]?.speakers ?? []
                     let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
                     heading += "   " + (name.isEmpty ? "Speaker \(speaker + 1)" : name)
+                } else {
+                    heading += "   Unlabelled"
                 }
                 heading += "\n"
                 headers.append(NSRange(location: offset, length: heading.utf16.count))
@@ -68,6 +73,25 @@ struct TranscriptDocument: Sendable {
             text += word.text
             offset += length
         }
+        if !words.isEmpty { addPassage(paragraph...(words.count - 1)) }
+    }
+
+    private mutating func addPassage(_ run: ClosedRange<Int>) {
+        passages.append(run)
+        if let speaker = words[run.lowerBound].speaker, (0..<64).contains(speaker) { return }
+        unlabelled.append(run)
+    }
+
+    /// Keep a manual word selection intact until the editor moves to another passage.
+    /// A corrected paragraph may now share a header with the adjacent speaker.
+    func speakerPassage(from selection: ClosedRange<Int>?, forward: Bool,
+                        missingOnly: Bool) -> ClosedRange<Int>? {
+        let runs = missingOnly ? unlabelled : passages
+        guard let selection else { return forward ? runs.first : runs.last }
+        if forward {
+            return runs.first { $0.lowerBound > selection.upperBound } ?? runs.first
+        }
+        return runs.last { $0.upperBound < selection.lowerBound } ?? runs.last
     }
 
     func selection(_ characters: NSRange) -> ClosedRange<Int>? {
@@ -92,13 +116,13 @@ extension TranscriptDocument {
         let heading = headers[index]
         // The next heading includes the two line breaks separating it from the previous text.
         guard offset >= heading.location + (index == 0 ? 0 : 2), offset < NSMaxRange(heading) - 1 else { return nil }
-        return paragraph(after: index)
+        return passages[index]
     }
 
     func paragraph(containing run: ClosedRange<Int>) -> ClosedRange<Int>? {
         guard ranges.indices.contains(run.lowerBound), let index = header(at: ranges[run.lowerBound].location),
-              let whole = paragraph(after: index), whole.contains(run.upperBound) else { return nil }
-        return whole
+              passages[index].contains(run.upperBound) else { return nil }
+        return passages[index]
     }
 
     private func header(at offset: Int) -> Int? {
@@ -108,11 +132,5 @@ extension TranscriptDocument {
             if headers[mid].location <= offset { low = mid + 1 } else { high = mid }
         }
         return low == 0 ? nil : low - 1
-    }
-
-    private func paragraph(after index: Int) -> ClosedRange<Int>? {
-        let start = NSMaxRange(headers[index])
-        let end = index + 1 < headers.count ? headers[index + 1].location : ranges.last.map { NSMaxRange($0) } ?? start
-        return selection(NSRange(location: start, length: end - start))
     }
 }
