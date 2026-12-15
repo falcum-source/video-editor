@@ -176,6 +176,7 @@ impl EditorScreen {
                 }
             }
         }
+        if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
             // The first video open in the Source monitor, its 2–6 s marked, shown at 3 s.
             let p = self.editor.project();
@@ -552,6 +553,7 @@ impl EditorScreen {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             r.on_hover_text(label);
             if inner.and_then(|i| i.inner) == Some(super::nesting::NestingCommand::CreateMulticam) { self.multicam_dialog.open(&[]); }
+            self.voice.armed = self.timeline.header_state.armed(self.editor.project());
             self.voice.ui(ui, &mut self.editor, waveforms);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(2.0);
