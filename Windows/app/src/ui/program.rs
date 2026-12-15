@@ -304,7 +304,7 @@ impl Gpu {
         }
         // A card whose driver crashed or drew wrongly when tried in a copy of the app isn't used (gpu/probe.rs).
         if !crate::render::gpu::probe::usable() {
-            return (Gpu::None, Some("the graphics card failed its safety check".into()));
+            return (Gpu::None, Some("the graphics card failed its safety check (a test drawing in a copy of the app)".into()));
         }
         let shared = match RENDER_STATE.get() {
             Some(state) => match crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
