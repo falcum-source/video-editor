@@ -124,6 +124,14 @@ extension EditorAction {
         if let fit = id.dropPrefix("clip.fit.").flatMap(FitMode.init(rawValue:)) {
             return now(selectedPicture) { m, _ in m.changedProject { m.setFit(fit) } }
         }
+        if let layout = id.dropPrefix("clip.layout.").flatMap(SplitLayout.init(rawValue:)) {
+            return now({ m, _ in !m.layoutCandidates.isEmpty }) { m, _ in m.applySplitLayout(layout) }
+        }
+        if let corner = id.dropPrefix("clip.pip.").flatMap(LayoutCorner.init(rawValue:)) {
+            return now({ m, _ in m.selectedClip.map { m.isPicture($0) && !m.isAdjustmentLayer($0.id) } ?? false }) { m, _ in
+                m.applyPictureInPicture(corner: corner)
+            }
+        }
         if let kind = id.dropPrefix("transitions.").flatMap(TransitionKind.init(rawValue:)) {
             return now({ m, _ in m.selection.map(m.canHaveTransition) ?? false }) { m, a in
                 guard let clip = m.selection else { return false }
@@ -133,7 +141,7 @@ extension EditorAction {
 
         switch id {
         // File
-        case "file.export":
+        case "file.export", "file.exportFCPXML", "file.exportPremiereXML", "file.exportEDL":
             return now({ m, _ in m.project.duration > .zero }) { m, a in m.requestInterface(id, a) }
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }
@@ -142,9 +150,18 @@ extension EditorAction {
 
         // Media
         case "media.paste":
-            // Reads the clipboard: from a key press iOS may ask to allow it, unless the press came through the
-            // system's paste (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift).
-            return later({ m, _ in m.canPasteMedia }) { m, _ in !(await m.pasteMedia()).isEmpty }
+            // ⌘V: copied clips when the clipboard holds them, else media from another app. Reading another app's
+            // media from a key press may make iOS ask, unless the press came through the system's paste
+            // (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift). Clips never ask.
+            return later({ m, _ in m.canPaste }) { m, _ in await m.paste() }
+        case "media.replaceEverywhere":
+            return now({ m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return media != clip.mediaID && m.project.mediaItem(media) != nil
+            }) { m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return !(m.replaceMediaEverywhere(clip.mediaID, with: media)?.replaced.isEmpty ?? true)
+            }
 
         // Edit
         case "edit.undo":
@@ -177,7 +194,35 @@ extension EditorAction {
                 return true
             }
         case "edit.deselect":
-            return now({ m, _ in m.selection != nil }) { m, _ in m.selection = nil; return true }
+            return now({ m, _ in m.selection != nil || !m.selectedClipIDs.isEmpty }) { m, _ in m.select(nil); return true }
+        case "edit.selectAll":
+            return now({ m, _ in !m.project.isEmpty }) { m, _ in m.selectAll(); return true }
+        case "edit.copy":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.copySelection() }
+        case "edit.cut":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.cutSelection() }
+        case "edit.paste", "edit.pasteInsert":
+            let insert = id == "edit.pasteInsert"
+            return later({ m, _ in m.canPasteClips }) { m, _ in await m.pasteClips(insert: insert) }
+        case "edit.pasteAttributes":
+            return now({ m, _ in m.hasSelection && m.canPasteClips }) { m, a in
+                // Without a list the screens ask which (a dialog ticked with `clipboardAttributes`).
+                guard let list = a?.text else { return m.requestInterface(id, a) }
+                guard let attributes = ClipAttributes(list: list) else { return false }
+                return m.pasteAttributes(attributes)
+            }
+        case "edit.removeAttributes":
+            return now({ m, _ in m.hasSelection }) { m, a in
+                guard let list = a?.text else { return m.requestInterface(id, a) }
+                guard let attributes = ClipAttributes(list: list) else { return false }
+                return m.removeAttributes(attributes)
+            }
+        case "edit.duplicate":
+            return now({ m, _ in m.hasSelection }) { m, _ in m.duplicateSelection() }
+        case "edit.group":
+            return now({ m, _ in m.canGroupSelection }) { m, _ in m.groupSelection() }
+        case "edit.ungroup":
+            return now({ m, _ in m.selectionIsGrouped }) { m, _ in m.ungroupSelection() }
 
         // Trim
         case "trim.rippleStartToPlayhead", "trim.rippleEndToPlayhead":
@@ -269,6 +314,11 @@ extension EditorAction {
             return now({ m, _ in
                 forward ? m.project.marker(after: m.player.time) != nil : m.project.marker(before: m.player.time) != nil
             }) { m, _ in m.goToMarker(forward: forward) }
+        case "markers.addSceneMarkers":
+            return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) && !$0.freeze } ?? false }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.detectScenes(in: clip.id, split: false, markers: true)
+            }
         case "markers.remove":
             return now({ m, a in m.markerTarget(a) != nil }) { m, a in
                 guard let marker = m.markerTarget(a) else { return false }
@@ -301,6 +351,23 @@ extension EditorAction {
             return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) || m.isMedia($0, .image) } ?? false }) { m, a in
                 guard let clip = m.targetClip(a) else { return false }
                 return await m.autoReframe(clipID: clip.id)
+            }
+        case "clip.sceneEditDetection":
+            return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) && !$0.freeze } ?? false }) { m, a in
+                guard let clip = m.targetClip(a) else { return false }
+                return await m.detectScenes(in: clip.id)
+            }
+        case "clip.replaceWithMedia":
+            return now({ m, a in
+                guard let media = a?.id, let clip = m.selectedClip else { return false }
+                return m.canReplaceClip(clip.id, with: media)
+            }) { m, a in
+                guard let media = a?.id else { return false }
+                return m.replaceClip(with: media)
+            }
+        case "clip.resetLayout":
+            return now({ m, _ in m.selectedClip.map { m.isPicture($0) && !m.isAdjustmentLayer($0.id) } ?? false }) { m, _ in
+                m.changedProject { _ = m.resetLayout() }
             }
         case "clip.resetColor":
             return now({ m, _ in m.selectedClip.map { $0.color != .identity } ?? false }) { m, _ in
@@ -345,6 +412,18 @@ extension EditorAction {
             return later({ m, _ in m.project.duration > .zero && !m.captionProgress.isRunning }) { m, _ in
                 await m.generateCaptions()
             }
+        case "text.captionsFromTranscript":
+            return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
+                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: max(1, m.captionSpeakerNames.count)))
+            }
+        case "text.captionMode":
+            return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
+                guard let track = m.targetCaptionTrack,
+                      let mode = CaptionMode(rawValue: a?.text ?? CaptionMode.shortPhrases.rawValue) else { return false }
+                return m.resegmentCaptions(trackID: track, style: CaptionStyle().withMode(mode))
+            }
+        case "text.bleepMarkers":
+            return now({ m, _ in !m.project.captionTracks.isEmpty }) { m, _ in m.addBleepMarkers() > 0 }
 
         // Colour
         case "color.auto":
@@ -363,6 +442,37 @@ extension EditorAction {
         case "audio.normalizeMix":
             return later({ m, _ in m.project.duration > .zero }) { m, a in
                 await m.normalizeLoudness(target: .forLUFS(a?.number), scope: .mix)
+            }
+        case "audio.detectBeats":
+            return later({ m, a in
+                guard let clip = m.targetClip(a), let sound = m.soundClip(of: clip.id) else { return false }
+                return !m.audioAnalysis.isRunning && m.project.mediaItem(sound.mediaID)?.hasAudio == true
+            }) { m, a in await m.detectBeats(clipID: m.targetClip(a)?.id) }
+        case "audio.snapToBeats":
+            return now(always) { m, a in
+                m.snapToBeats = a?.flag ?? !m.snapToBeats
+                return true
+            }
+        case "audio.beatMarkers":
+            return now({ m, _ in m.beatSourceClip != nil }) { m, a in m.addBeatMarkers(every: a?.integer ?? 1) }
+        case "audio.cutToBeats":
+            return now({ m, _ in m.beatSourceClip != nil && !m.defaultBeatTargets().isEmpty }) { m, a in
+                m.cutToBeats(every: a?.integer ?? 1)
+            }
+        case "audio.splitAtBeats":
+            return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
+                m.splitAtBeats(every: a?.integer ?? 1)
+            }
+        case "audio.syncBySound":
+            return later({ m, a in
+                guard let clip = m.selectedClip, !m.audioAnalysis.isRunning, m.soundClip(of: clip.id) != nil else { return false }
+                return (a?.id ?? m.defaultSyncReference(for: clip.id)?.id) != nil
+            }) { m, a in await m.syncBySound(reference: a?.id) }
+        case "audio.removeSilences":
+            return later({ m, _ in m.project.duration > .zero && !m.audioAnalysis.isRunning }) { m, a in
+                var settings = SilenceSettings()
+                if let threshold = a?.number { settings.threshold = threshold }
+                return await m.removeSilences(settings: settings)
             }
         case "audio.voiceOver":
             return later(always) { m, _ in

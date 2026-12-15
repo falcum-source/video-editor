@@ -2,7 +2,8 @@
 //! mixer's sums. None of it touches Windows, so it is compiled and tested on every machine; the Windows engine
 //! (windows_impl.rs) is built on top of it.
 
-use super::{Frame, SoundClip};
+use super::audio_fx::{EffectChain, Loudness};
+use super::{AudioLevels, ChannelLevel, ClipEffects, Frame, SoundClip};
 use editor_core::{FrameRate, Time};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -387,20 +388,42 @@ pub fn frame_at_or_after(from: Time, t: Time, rate: u32) -> i64 {
     (-((-num).div_euclid(den))) as i64
 }
 
-/// How loud a clip is at a moment: its volume, with its fades.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gain { pub start: Time, pub duration: Time, pub fade_in: Time, pub fade_out: Time, pub volume: f32 }
+/// How loud a clip is at a moment: its loudness (volume or volume keyframes, fades or transitions) times its
+/// track's fader and the master; and its pan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gain {
+    pub start: Time,
+    pub duration: Time,
+    pub fade_in: Time,
+    pub fade_out: Time,
+    pub volume: f32,
+    pub loudness: Option<Arc<Loudness>>,
+    /// Fader × master.
+    pub mix: f32,
+    /// Left and right gains of the track's pan.
+    pub pan: (f32, f32),
+    /// The track, for its meter.
+    pub track: usize,
+}
 
 impl Gain {
     pub fn of(clip: &SoundClip) -> Gain {
         let volume = if clip.volume.is_finite() { clip.volume.clamp(0.0, 4.0) as f32 } else { 1.0 };
-        Gain { start: clip.start, duration: clip.duration, fade_in: clip.fade_in, fade_out: clip.fade_out, volume }
+        let (l, r) = super::mix::pan_gains(clip.mix.pan);
+        Gain {
+            start: clip.start, duration: clip.duration, fade_in: clip.fade_in, fade_out: clip.fade_out, volume,
+            loudness: clip.loudness.clone(),
+            mix: if clip.mix.gain.is_finite() { clip.mix.gain.max(0.0) as f32 } else { 1.0 },
+            pan: (l as f32, r as f32),
+            track: clip.track,
+        }
     }
 
     pub fn at(&self, t: Time) -> f32 {
+        if let Some(l) = &self.loudness { return (l.gain(t) * self.mix as f64) as f32; }
         let end = self.start + self.duration;
         if t < self.start || t >= end { return 0.0; }
-        let mut g = self.volume;
+        let mut g = self.volume * self.mix;
         let since = (t - self.start).0 as f64;
         let until = (end - t).0 as f64;
         if self.fade_in.0 > 0 && since < self.fade_in.0 as f64 { g *= (since / self.fade_in.0 as f64) as f32; }
@@ -412,16 +435,18 @@ impl Gain {
 /// What makes two clips sound the same apart from volume and fades: such a clip keeps its decoded sound when the
 /// mix changes, so turning a volume up while playing has no gap.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64 }
+pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64, heard: (i64, i64) }
 
 impl VoiceKey {
     pub fn of(clip: &SoundClip) -> VoiceKey {
+        let (a, b) = clip.heard();
         VoiceKey {
             path: clip.path.clone(),
             start: clip.start.0,
             duration: clip.duration.0,
             source_start: clip.source_start.0,
             speed_bits: clip.speed.to_bits(),
+            heard: (a.0, b.0),
         }
     }
 }
@@ -431,9 +456,11 @@ pub fn safe_speed(speed: f64) -> f64 {
     if speed.is_finite() { speed.abs().clamp(0.01, 100.0) } else { 1.0 }
 }
 
-/// The output frames `[first, end)` during which a clip sounds, counted from `from`.
+/// The output frames `[first, end)` during which a clip sounds, counted from `from` (past its edges under
+/// transitions).
 pub fn clip_frames(clip: &SoundClip, from: Time, rate: u32) -> (i64, i64) {
-    (frame_at_or_after(from, clip.start, rate), frame_at_or_after(from, clip.start + clip.duration, rate))
+    let (a, b) = clip.heard();
+    (frame_at_or_after(from, a, rate), frame_at_or_after(from, b, rate))
 }
 
 /// Where in the file (seconds) the sound heard at timeline time `t` comes from.
@@ -659,12 +686,20 @@ impl Ring {
     }
 }
 
+/// A clip's audio effects while it plays: made by the feeder (it allocates), run by the sound thread.
+pub struct VoiceEffects {
+    pub chain: EffectChain,
+    pub clip: Arc<ClipEffects>,
+}
+
 /// One clip's sound, ready to be mixed: the output frames it covers and the decoded samples for them.
 pub struct Voice {
     /// The output frame the ring's first sample belongs to.
     pub start_frame: i64,
     pub end_frame: i64,
     pub ring: Ring,
+    /// Its effects; the sound thread only ever tries the lock (the feeder holds it briefly after an edit).
+    pub effects: parking_lot::Mutex<Option<VoiceEffects>>,
 }
 
 impl Voice {
@@ -672,15 +707,31 @@ impl Voice {
     pub fn fed_until(&self) -> i64 { self.start_frame + self.ring.written() as i64 }
 }
 
+/// Each track's loudest sample (left, right) in the blocks mixed since the last reading, by the track's place in
+/// the project. Fixed size, so the sound thread never allocates; tracks past the end aren't metered.
+pub struct TrackPeaks(pub [[f32; 2]; MAX_METERED_TRACKS]);
+pub const MAX_METERED_TRACKS: usize = 64;
+
+impl TrackPeaks {
+    pub fn new() -> TrackPeaks { TrackPeaks([[0.0; 2]; MAX_METERED_TRACKS]) }
+}
+
+impl Default for TrackPeaks {
+    fn default() -> Self { Self::new() }
+}
+
 /// Mixes output frames `first..first + out.len()/ch` (counted from `from`) of every voice into `out`, with each
-/// clip's volume and fades. Sound that isn't decoded yet is silence; sound that arrives late is skipped so the
-/// clip stays in time with the picture.
+/// clip's loudness, fader and master, then its effects, then its pan (the iPad's order). Sound that isn't decoded
+/// yet is silence; sound that arrives late is skipped so the clip stays in time with the picture. Each voice's
+/// loudest sample goes into `peaks`.
+#[allow(clippy::too_many_arguments)]
 pub fn mix_block(
     voices: &[(Arc<Voice>, Gain)], from: Time, rate: u32, ch: usize, first: i64, out: &mut [f32],
-    scratch: &mut Vec<f32>,
+    scratch: &mut Vec<f32>, peaks: &mut TrackPeaks,
 ) {
     out.iter_mut().for_each(|s| *s = 0.0);
     let n = (out.len() / ch.max(1)) as i64;
+    let flicks_per_frame = Time::PER_SECOND as f64 / rate.max(1) as f64;
     for (voice, gain) in voices {
         let a = first.max(voice.start_frame);
         let b = (first + n).min(voice.end_frame);
@@ -690,12 +741,88 @@ pub fn mix_block(
         if at < a || at >= b { continue; } // not decoded this far yet, or already ahead
         scratch.resize(((b - at) as usize) * ch, 0.0);
         let got = voice.ring.pop(scratch, (b - at) as usize);
-        for i in 0..got {
-            let k = at + i as i64;
-            let g = gain.at(time_of_frame(from, k, rate));
-            if g == 0.0 { continue; }
-            let o = ((k - first) as usize) * ch;
-            for c in 0..ch { out[o + c] += scratch[i * ch + c] * g; }
+        let heard = &mut scratch[..got * ch];
+        for (i, frame) in heard.chunks_exact_mut(ch).enumerate() {
+            let g = gain.at(time_of_frame(from, at + i as i64, rate));
+            frame.iter_mut().for_each(|s| *s *= g);
+        }
+        if let Some(mut fx) = voice.effects.try_lock() {
+            if let Some(fx) = fx.as_mut() {
+                let VoiceEffects { chain, clip } = fx;
+                chain.run_clip(heard, &clip.clip, time_of_frame(from, at, rate), flicks_per_frame);
+            }
+        }
+        let o = ((at - first) as usize) * ch;
+        let (pl, pr) = gain.pan;
+        let mut peak = [0.0f32; 2];
+        for (i, frame) in heard.chunks_exact(ch).enumerate() {
+            let dst = &mut out[o + i * ch..o + (i + 1) * ch];
+            for c in 0..ch {
+                let v = frame[c] * if ch >= 2 && c == 0 { pl } else if ch >= 2 && c == 1 { pr } else { 1.0 };
+                dst[c] += v;
+                if c < 2 { peak[c] = peak[c].max(v.abs()); }
+            }
+        }
+        if ch == 1 { peak[1] = peak[0]; }
+        if let Some(slot) = peaks.0.get_mut(gain.track) {
+            slot[0] = slot[0].max(peak[0]);
+            slot[1] = slot[1].max(peak[1]);
+        }
+    }
+}
+
+/// What the meters gather on the sound thread between readings (the iPad's `AudioMeterBus`).
+pub struct MeterAccumulator {
+    pub peak: [f32; 2],
+    pub squares: [f64; 2],
+    pub frames: usize,
+    /// The weighted mean square of the last 400 ms.
+    pub momentary_power: f64,
+    pub tracks: TrackPeaks,
+}
+
+impl Default for MeterAccumulator {
+    fn default() -> Self { Self::new() }
+}
+
+impl MeterAccumulator {
+    pub fn new() -> MeterAccumulator {
+        MeterAccumulator { peak: [0.0; 2], squares: [0.0; 2], frames: 0, momentary_power: 0.0, tracks: TrackPeaks::new() }
+    }
+
+    /// One block of output (`ch` channels; one channel counts on both sides) and its tracks' peaks.
+    pub fn add(&mut self, out: &[f32], ch: usize, momentary_power: f64, tracks: &TrackPeaks) {
+        let ch = ch.max(1);
+        for frame in out.chunks_exact(ch) {
+            for side in 0..2 {
+                let v = frame[side.min(ch - 1)];
+                self.peak[side] = self.peak[side].max(v.abs());
+                self.squares[side] += (v * v) as f64;
+            }
+        }
+        self.frames += out.len() / ch;
+        self.momentary_power = momentary_power;
+        for (a, b) in self.tracks.0.iter_mut().zip(&tracks.0) {
+            a[0] = a[0].max(b[0]);
+            a[1] = a[1].max(b[1]);
+        }
+    }
+
+    /// The levels gathered, `track_count` tracks long, and starts again. Nothing gathered: silent.
+    pub fn take(&mut self, track_count: usize) -> AudioLevels {
+        let db = |linear: f64| if linear > 0.0 { (20.0 * linear.log10()).max(AudioLevels::FLOOR) } else { AudioLevels::FLOOR };
+        let taken = std::mem::take(self);
+        if taken.frames == 0 { return AudioLevels::silent(); }
+        let level = |side: usize| ChannelLevel {
+            peak: db(taken.peak[side] as f64),
+            rms: db((taken.squares[side] / taken.frames as f64).sqrt()),
+        };
+        AudioLevels {
+            channels: [level(0), level(1)],
+            momentary: (taken.momentary_power > 0.0)
+                .then(|| super::audio_fx::meter::lufs(taken.momentary_power).max(AudioLevels::FLOOR)),
+            tracks: taken.tracks.0.iter().take(track_count.min(MAX_METERED_TRACKS))
+                .map(|p| [db(p[0] as f64), db(p[1] as f64)]).collect(),
         }
     }
 }
@@ -725,16 +852,7 @@ mod tests {
     use super::*;
 
     fn clip(start: f64, duration: f64) -> SoundClip {
-        SoundClip {
-            path: PathBuf::from("a.wav"),
-            start: Time::seconds(start),
-            duration: Time::seconds(duration),
-            source_start: Time::ZERO,
-            speed: 1.0,
-            volume: 1.0,
-            fade_in: Time::ZERO,
-            fade_out: Time::ZERO,
-        }
+        SoundClip::plain(PathBuf::from("a.wav"), Time::seconds(start), Time::seconds(duration), Time::ZERO, 1.0, 1.0)
     }
 
     #[test]
@@ -811,7 +929,7 @@ mod tests {
 
     fn picture(values: &[u8]) -> Vec<u8> { values.iter().flat_map(|&v| px(v)).collect() }
 
-    fn values(rgba: &[u8]) -> Vec<u8> { rgba.chunks_exact(4).map(|p| p[0]).collect() }
+    fn values(rgba: &[u8]) -> Vec<u8> { rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect() }
 
     #[test]
     fn rotations() {
@@ -1006,22 +1124,22 @@ mod tests {
         let from = Time::ZERO;
         let mut c = clip(0.2, 0.5); // frames 2..7
         c.volume = 0.5;
-        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16) });
+        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16), effects: Default::default() });
         voice.ring.push(&[1.0; 5]);
         let voices = vec![(voice.clone(), Gain::of(&c))];
         let mut out = vec![0.0; 4];
         let mut scratch = Vec::new();
-        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch);
+        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new());
         assert_eq!(out, vec![0.0, 0.0, 0.5, 0.5]);
-        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch);
+        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new());
         assert_eq!(out, vec![0.5, 0.5, 0.5, 0.0]);
         // A voice whose sound arrives late is skipped forward to the right frame.
-        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16) });
+        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default() });
         let voices = vec![(late.clone(), Gain::of(&clip(0.0, 1.0)))];
-        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch); // nothing decoded yet: silence
+        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new()); // nothing decoded yet: silence
         assert_eq!(out, vec![0.0; 4]);
         late.ring.push(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch);
+        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new());
         assert_eq!(out, vec![4.0, 5.0, 6.0, 0.0]);
     }
 

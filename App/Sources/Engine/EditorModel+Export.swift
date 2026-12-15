@@ -26,9 +26,10 @@ extension EditorModel {
 
     /// Starts rendering the timeline (or the chosen part) to a video file. The job reports progress, time left
     /// and the file; it fails with a readable message (`state == .failed(message)`) when it can't run, e.g. while
-    /// another export is going on.
+    /// another export is going on. `destination`: where the file goes (the export queue's Exports folder); nil:
+    /// the temporary Export folder, which holds the last export only.
     @MainActor
-    func export(settings: ExportSettings) -> ExportJob {
+    func export(settings: ExportSettings, to destination: URL? = nil) -> ExportJob {
         let job = ExportJob(kind: .video)
         guard exporter.begin(job) else {
             job.fail(Failure.alreadyExporting)
@@ -44,12 +45,14 @@ extension EditorModel {
             let resolved = try settings.resolved(for: project)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
-            guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler) else {
+            // SDR or HDR as the settings say (an SDR file of an HDR project is tone mapped).
+            guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler,
+                                                       color: resolved.colorPipeline(for: project)) else {
                 throw Failure.nothingToExport
             }
             // The preview doesn't keep playing (and decoding the same files) under the export.
             self.player.pause()
-            let url = try EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
+            let url = try destination ?? EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
             var request = ExportFormats.request(built, resolved, to: url)
             // Soft subtitles and chapters, when asked for and the writer takes them (ExportTextTracks.swift).
             request.textTracks = ExportTextTracks.make(settings, project: project, export: resolved)

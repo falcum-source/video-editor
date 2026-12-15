@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorCore
+import ImageIO
 
 /// A rendered unit's file, opened: what the preview plays over that unit's stretch (RenderCacheStore).
 struct RenderedFile {
@@ -23,7 +24,7 @@ struct RenderedUnits {
     let files: [String: RenderedFile]
     /// The project's units (`RenderCachePlan.units`), kept by the render cache so a build doesn't work them out
     /// again. `hashing` as there.
-    let plan: (Project, _ hashing: ((TimeRange) -> Bool)?) -> [RenderUnit]
+    var plan: (Project, _ hashing: ((TimeRange) -> Bool)?) -> [RenderUnit]
     /// While a drag is going on: the placements of the timeline the player has. The new timeline puts the same
     /// files in the same places (so `PlayerEngine.update` can swap it in while the finger moves) and plays each only
     /// where the unit there still has that hash.

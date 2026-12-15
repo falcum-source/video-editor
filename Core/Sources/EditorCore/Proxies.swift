@@ -67,12 +67,18 @@ public struct VideoTraits: Hashable, Codable, Sendable {
     public var bitsPerComponent: Int
     /// The video track's estimated data rate (0: unknown).
     public var bitsPerSecond: Double
+    /// The picture's transfer function (HLG or PQ for HDR), nil when not read (taken as SDR). HDR files get an HDR
+    /// proxy (10-bit HEVC, same transfer function and primaries), named apart (`ProxyCacheKey.fileName(hdr:)`).
+    public var transfer: TransferFunction?
 
     public init(width: Int, height: Int, framesPerSecond: Double = 30, codec: VideoCodecFamily = .h264,
-                bitsPerComponent: Int = 8, bitsPerSecond: Double = 0) {
+                bitsPerComponent: Int = 8, bitsPerSecond: Double = 0, transfer: TransferFunction? = nil) {
         self.width = width; self.height = height; self.framesPerSecond = framesPerSecond; self.codec = codec
-        self.bitsPerComponent = bitsPerComponent; self.bitsPerSecond = bitsPerSecond
+        self.bitsPerComponent = bitsPerComponent; self.bitsPerSecond = bitsPerSecond; self.transfer = transfer
     }
+
+    /// HLG or PQ.
+    public var isHDR: Bool { (transfer ?? .sdr) != .sdr }
 
     /// The long and short sides.
     public var longSide: Int { max(width, height) }
@@ -144,10 +150,12 @@ public enum ProxyPolicy {
 public enum ProxyCacheKey {
     /// The proxy's file name for a media item: its id, a short fingerprint of its file (name and size: an
     /// optimised or replaced file gets a new proxy) and how it was made. `byteCount` is the original file's size.
+    /// `hdr`: an HDR proxy (10-bit HEVC keeping the file's HLG or PQ), named apart so the 8-bit Rec. 709 ones made
+    /// of HDR files before are made anew; SDR files keep their names.
     public static func fileName(mediaID: UUID, fileName: String, byteCount: Int64,
-                                longSide: Int = ProxyPolicy.longSide) -> String {
+                                longSide: Int = ProxyPolicy.longSide, hdr: Bool = false) -> String {
         let print = fingerprint(fileName + "|" + String(byteCount))
-        return "\(mediaID.uuidString)-\(print)-v\(ProxyPolicy.version)-\(longSide).mov"
+        return "\(mediaID.uuidString)-\(print)-v\(ProxyPolicy.version)\(hdr ? "-hdr" : "")-\(longSide).mov"
     }
 
     /// The name a proxy has while it is being made; one left behind was cut short (the app was closed).
@@ -274,8 +282,9 @@ public struct StorageUse: Hashable, Sendable {
 }
 
 extension Project {
-    /// Every media item with the clips that use it, in timeline order (track by track). Items no clip uses have an
-    /// empty list.
+    /// Every media item with the clips of the timeline in `tracks` that use it, in timeline order (track by track).
+    /// Items no clip uses have an empty list. For every timeline (nested sequences too): `mediaPlacements()` /
+    /// `whereUsed(_:)` (BinSearch.swift).
     public var mediaUsage: [UUID: [MediaUse]] {
         var out = Dictionary(uniqueKeysWithValues: media.map { ($0.id, [MediaUse]()) })
         for track in tracks {
@@ -290,8 +299,9 @@ extension Project {
     public var unusedMedia: [MediaItem] {
         // Every timeline counts, nested sequences and multicam included, so "Remove unused media" never takes
         // out what only a compound clip uses.
+        // Call it on the whole project: a view of a nested sequence (`focused(on:)`) lacks the main timeline.
         let used = mediaUsedAnywhere
-        return media.filter { !used.contains($0.id) }
+        return media.filter { !used.contains($0.id) && $0.id != focusedSequence }
     }
 
     /// Takes every media item no clip uses out of the project (with its source marks) and returns them. Their
@@ -303,6 +313,10 @@ extension Project {
         let gone = Set(unused.map(\.id))
         media.removeAll { gone.contains($0.id) }
         sourceMarks.removeAll { gone.contains($0.mediaID) }
+        // A nested sequence nothing uses goes with its media item (never the one being edited).
+        nested.removeAll { gone.contains($0.id) }
+        // Their subclips and what the Project panel kept of them go too (Bins.swift).
+        prunePanel()
         return unused
     }
 }

@@ -62,9 +62,21 @@ final class CaptionProgress: ObservableObject {
 /// Listens to a timeline's sound with Apple's speech recogniser and gives back every word with its time on the
 /// timeline. The sound is mixed down piece by piece (as the timeline plays it, volumes and fades included) into
 /// temporary .m4a files. Cancel with the calling task.
+/// A language the speech recogniser understands, for a language picker.
+struct RecognitionLanguage: Identifiable, Hashable {
+    /// The locale identifier ("en-US"), for `Locale(identifier:)`.
+    let id: String
+    /// Its name in the user's language ("English (United States)").
+    let name: String
+    /// Recognised on the device (private, no internet, no length limit). Otherwise Apple's servers are used.
+    let onDevice: Bool
+
+    var locale: Locale { Locale(identifier: id) }
+}
+
 enum TimelineTranscriber {
     enum Failure: LocalizedError {
-        case notAllowed, unsupportedLanguage, unavailable, noSound, mixdownFailed, recognitionFailed
+        case notAllowed, unsupportedLanguage, unavailable, noSound, mixdownFailed, recognitionFailed, notOnDevice
 
         var errorDescription: String? {
             switch self {
@@ -75,8 +87,36 @@ enum TimelineTranscriber {
             case .noSound: return "There is no sound on the timeline to make captions from."
             case .mixdownFailed: return "Couldn't read the timeline's sound."
             case .recognitionFailed: return "Couldn't recognise the speech on the timeline."
+            case .notOnDevice: return "This language can't be recognised on this device without the internet."
             }
         }
+    }
+
+    /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
+    /// whether it works on the device, so call it once for a picker, not on every redraw.
+    static func languages() -> [RecognitionLanguage] {
+        let current = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+        let list = SFSpeechRecognizer.supportedLocales().map { locale -> RecognitionLanguage in
+            let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
+            let name = Locale.current.localizedString(forIdentifier: id) ?? id
+            let onDevice = SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition ?? false
+            return RecognitionLanguage(id: id, name: name, onDevice: onDevice)
+        }
+        return list.sorted { a, b in
+            if (a.id == current) != (b.id == current) { return a.id == current }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// The supported language closest to a locale: itself, else the same language in another region ("nl-BE"
+    /// when only "nl-NL" is there), else nil.
+    static func closestLanguage(to locale: Locale) -> Locale? {
+        let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
+        let supported = SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
+        if supported.contains(id) { return Locale(identifier: id) }
+        let base = id.split(separator: "-").first.map(String.init) ?? id
+        return supported.sorted().first { $0.split(separator: "-").first.map(String.init) == base }
+            .map { Locale(identifier: $0) }
     }
 
     /// Asks for speech recognition the first time. True when allowed.
@@ -96,10 +136,14 @@ enum TimelineTranscriber {
     static let onDevicePiece = Time(seconds: 120), serverPiece = Time(seconds: 55)
     static let overlap = Time(seconds: 2)
 
-    static func transcribe(_ built: BuiltTimeline, locale: Locale,
+    /// With `onDeviceOnly`, a language that would need Apple's servers is refused (`notOnDevice`) rather than
+    /// sending the sound off the device.
+    static func transcribe(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
                            progress: @escaping (Double) -> Void) async throws -> [TranscribedWord] {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
-        guard let recognizer = SFSpeechRecognizer(locale: locale) else { throw Failure.unsupportedLanguage }
+        guard let recognizer = SFSpeechRecognizer(locale: locale) ?? closestLanguage(to: locale).flatMap(SFSpeechRecognizer.init(locale:))
+        else { throw Failure.unsupportedLanguage }
+        if onDeviceOnly, !recognizer.supportsOnDeviceRecognition { throw Failure.notOnDevice }
         guard recognizer.isAvailable else { throw Failure.unavailable }
         // The recogniser's answers come on this queue, not the main one.
         let queue = OperationQueue()

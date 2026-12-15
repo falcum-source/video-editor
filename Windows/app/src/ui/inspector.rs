@@ -1,52 +1,64 @@
-//! The right panel: what the selected clip is and everything that can be changed on it. Each change is one undo
-//! step; dragging a slider is one step for the whole drag.
+//! Effect Controls, the right panel: what the selected clip is and everything that can be changed on it, in cards
+//! that fold (Title, Motion, Opacity, Effects, Volume, Fades, Speed, Transition, Clip). Each value has its number in
+//! blue (drag it or double-click to type), a reset button and a slider under it; values that can be animated have
+//! keyframe controls beside their name (keyframes.rs). Each change is one undo step; dragging a slider is one step
+//! for the whole drag.
 
-use super::media_bin::{kind_icon, kind_name};
-use super::{theme, widgets};
+use super::media_bin::{kind_colour, kind_icon, kind_name};
+use super::keyframes::{self, Target};
+use super::titles::{self, TitleState};
+use super::{icons, theme, widgets};
+use crate::editor::looks::{self, ClipProperty, Effect};
 use crate::editor::Editor;
-use editor_core::{Clip, MediaKind, Project, Time, TrackKind, Transition, TransitionKind};
+use editor_core::{Clip, FitMode, Id, MediaKind, Project, Time, TrackKind, Transition, TransitionKind};
 use egui::{RichText, Slider};
+use std::ops::RangeInclusive;
 
 #[derive(Default)]
-pub struct Inspector;
+pub struct Inspector {
+    /// The title being typed or recoloured, if any.
+    title: TitleState,
+}
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
 
 impl Inspector {
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
-        ui.label(RichText::new("Inspector").size(16.0).strong());
-        ui.add_space(4.0);
+        self.title.settle(ui.ctx(), editor);
         let Some(clip) = editor.selected_clip().cloned() else {
             nothing_selected(ui, editor.project());
             return;
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            clip_ui(ui, editor, &clip);
+            clip_ui(ui, editor, &clip, &mut self.title);
         });
     }
 }
 
 fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
+    ui.add_space(8.0);
     ui.label(RichText::new("Select a clip on the timeline to change it.").color(theme::TEXT_DIM));
-    widgets::section(ui, "Project");
+    ui.add_space(6.0);
     let s = &p.settings;
-    egui::Grid::new("project-info").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Size");
-        ui.label(format!("{} × {}", s.width, s.height));
-        ui.end_row();
-        ui.label("Frame rate");
-        ui.label(widgets::rate_text(s.frame_rate));
-        ui.end_row();
-        ui.label("Length");
-        ui.label(s.frame_rate.timecode(p.duration()));
-        ui.end_row();
-        ui.label("Clips");
-        ui.label(p.tracks.iter().map(|t| t.clips.len()).sum::<usize>().to_string());
-        ui.end_row();
+    widgets::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Project").font(theme::bold(theme::TEXT_SIZE + 0.5)));
+        ui.add_space(4.0);
+        egui::Grid::new("project-info").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, name: &str, value: String| {
+                ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                ui.label(RichText::new(value).monospace().color(theme::ACCENT));
+                ui.end_row();
+            };
+            row(ui, "Size", format!("{} × {}", s.width, s.height));
+            row(ui, "Frame rate", widgets::rate_text(s.frame_rate));
+            row(ui, "Length", s.frame_rate.timecode(p.duration()));
+            row(ui, "Clips", p.tracks.iter().map(|t| t.clips.len()).sum::<usize>().to_string());
+        });
     });
 }
 
-fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
+fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };
@@ -56,112 +68,346 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
     let plays_sound = track.kind == TrackKind::Audio || p.plays_own_sound(clip);
     let can_transition = p.can_have_transition(clip.id);
     let id = clip.id;
+    let timed = matches!(item.kind, MediaKind::Video | MediaKind::Audio);
 
+    ui.add_space(8.0);
     let name = clip.title_text().map(|t| t.lines().next().unwrap_or("").to_string()).unwrap_or_else(|| item.name.clone());
     ui.horizontal(|ui| {
-        ui.label(RichText::new(kind_icon(item.kind)).size(20.0));
+        ui.label(RichText::new(kind_icon(item.kind)).size(theme::HEADING_SIZE).color(kind_colour(item.kind)));
         ui.vertical(|ui| {
-            ui.add(egui::Label::new(RichText::new(name).size(15.0).strong()).truncate());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(RichText::new(name).font(theme::bold(theme::TEXT_SIZE + 1.0)).color(egui::Color32::WHITE)).truncate());
             let mut detail = format!("{} on {}", kind_name(item.kind), track.name);
             if track.locked { detail.push_str(" (locked)"); }
             if clip.link_id.is_some() { detail.push_str(" · linked"); }
-            ui.label(RichText::new(detail).color(theme::TEXT_DIM).size(12.0));
+            ui.add(egui::Label::new(RichText::new(detail).color(theme::TEXT_DIM).size(theme::SMALL_SIZE)).truncate());
         });
     });
-
-    widgets::section(ui, "Timing");
-    egui::Grid::new("clip-timing").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Start");
-        ui.monospace(rate.timecode(clip.start));
-        ui.end_row();
-        ui.label("Length");
-        ui.monospace(rate.timecode(clip.duration));
-        ui.end_row();
-        if matches!(item.kind, MediaKind::Video | MediaKind::Audio) {
-            ui.label("From media at");
-            ui.monospace(rate.timecode(clip.source_start));
-            ui.end_row();
-        }
-    });
-
-    if matches!(item.kind, MediaKind::Video | MediaKind::Audio) {
-        widgets::section(ui, "Speed");
-        ui.horizontal_wrapped(|ui| {
-            for (speed, label) in SPEEDS {
-                let on = (clip.speed - speed).abs() < 1e-6;
-                let b = ui.add(egui::Button::new(label).selected(on).min_size(egui::vec2(40.0, 32.0)));
-                b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Speed {label}")));
-                if b.clicked() { editor.set_speed(speed); }
-            }
-        });
-        let mut percent = clip.speed * 100.0;
-        let r = ui.add(egui::DragValue::new(&mut percent).range(Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0)
-            .suffix(" %").speed(1.0).max_decimals(1));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Speed in percent"));
-        dragged(editor, &r, "Change speed", |p| p.set_speed(id, percent / 100.0).map(|_| ()));
+    ui.add_space(4.0);
+    // Where it sits, in small grey timecodes.
+    let times = format!("{} – {}", rate.timecode(clip.start), rate.timecode(clip.end()));
+    ui.add(egui::Label::new(RichText::new(times).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate())
+        .on_hover_text("Where the clip starts and ends on the timeline");
+    if timed {
+        ui.add(egui::Label::new(RichText::new(format!("From {} in the media", rate.timecode(clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
     }
+    ui.add_space(6.0);
 
-    widgets::section(ui, "Look and sound");
+    if item.kind == MediaKind::Title && clip.title.is_some() {
+        fold(ui, "Title", true, |ui| titles::ui(ui, editor, clip, title));
+    }
     if track.kind == TrackKind::Video {
-        let mut opacity = clip.opacity * 100.0;
-        let r = ui.add(Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").text("Opacity"));
-        dragged(editor, &r, "Opacity", |p| p.adjust(id, |c| c.opacity = opacity / 100.0));
+        let playhead = editor.playhead();
+        let anim = |p: ClipProperty| Some((clip, Target::Property(p)));
+        fold(ui, "Motion", true, |ui| {
+            let at = |p| looks::clip_value(clip, p, playhead);
+            param(ui, editor, "Scale", at(ClipProperty::Scale) * 100.0, 10.0..=400.0, 100.0, |v| format!("{v:.0}%"),
+                move |p, v| looks::set_clip_value(p, ClipProperty::Scale, id, v / 100.0, playhead), anim(ClipProperty::Scale));
+            param(ui, editor, "Position X", at(ClipProperty::X) * 100.0, -100.0..=100.0, 0.0, |v| format!("{v:.1}%"),
+                move |p, v| looks::set_clip_value(p, ClipProperty::X, id, v / 100.0, playhead), anim(ClipProperty::X));
+            param(ui, editor, "Position Y", at(ClipProperty::Y) * 100.0, -100.0..=100.0, 0.0, |v| format!("{v:.1}%"),
+                move |p, v| looks::set_clip_value(p, ClipProperty::Y, id, v / 100.0, playhead), anim(ClipProperty::Y));
+            param(ui, editor, "Rotation", at(ClipProperty::Rotation), -180.0..=180.0, 0.0, |v| format!("{v:.0}°"),
+                move |p, v| looks::set_clip_value(p, ClipProperty::Rotation, id, v, playhead), anim(ClipProperty::Rotation));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Fit").color(theme::TEXT_DIM));
+                let tr = clip.transform;
+                let mut fit = tr.fit;
+                let combo = egui::ComboBox::from_id_salt(("fit", id)).selected_text(fit.title()).width(140.0).show_ui(ui, |ui| {
+                    for f in FitMode::ALL { ui.selectable_value(&mut fit, f, f.title()); }
+                });
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How the picture fits the frame"));
+                if fit != tr.fit { editor.adjust_selection("Fit", |c| c.transform.fit = fit); }
+            });
+        });
+        fold(ui, "Opacity", true, |ui| {
+            param(ui, editor, "Opacity", looks::clip_value(clip, ClipProperty::Opacity, playhead) * 100.0, 0.0..=100.0, 100.0,
+                |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Opacity, id, v / 100.0, playhead),
+                anim(ClipProperty::Opacity));
+        });
+        fold(ui, "Effects", true, |ui| effects_ui(ui, editor, clip, track.locked));
     }
     if has_sound && plays_sound {
-        let mut volume = clip.volume * 100.0;
-        let r = ui.add(Slider::new(&mut volume, 0.0..=200.0).suffix(" %").text("Volume"));
-        dragged(editor, &r, "Volume", |p| p.adjust(id, |c| c.volume = volume / 100.0));
-        let mut muted = clip.muted;
-        if ui.checkbox(&mut muted, "Muted").changed() { editor.adjust_selection("Mute", |c| c.muted = muted); }
+        fold(ui, "Volume", true, |ui| {
+            let playhead = editor.playhead();
+            param(ui, editor, "Volume", looks::clip_value(clip, ClipProperty::Volume, playhead) * 100.0, 0.0..=200.0, 100.0,
+                |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Volume, id, v / 100.0, playhead),
+                Some((clip, Target::Property(ClipProperty::Volume))));
+            let mut muted = clip.muted;
+            if ui.checkbox(&mut muted, "Muted").changed() { editor.adjust_selection("Mute", |c| c.muted = muted); }
+        });
     } else if has_sound && clip.link_id.is_some() {
-        ui.label(RichText::new("Its sound is the linked clip on an audio track.").color(theme::TEXT_DIM).size(12.0));
+        fold(ui, "Volume", false, |ui| {
+            ui.label(RichText::new("Its sound is the linked clip on an audio track.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+        });
     }
-    let max_fade = clip.duration.as_seconds();
-    let mut fade_in = clip.fade_in.as_seconds();
-    let r = ui.add(Slider::new(&mut fade_in, 0.0..=max_fade).suffix(" s").max_decimals(2).text("Fade in"));
-    dragged(editor, &r, "Fade", |p| p.adjust(id, |c| c.fade_in = Time::seconds(fade_in)));
-    let mut fade_out = clip.fade_out.as_seconds();
-    let r = ui.add(Slider::new(&mut fade_out, 0.0..=max_fade).suffix(" s").max_decimals(2).text("Fade out"));
-    dragged(editor, &r, "Fade", |p| p.adjust(id, |c| c.fade_out = Time::seconds(fade_out)));
-
+    fold(ui, "Fades", true, |ui| {
+        let max_fade = clip.duration.as_seconds();
+        param(ui, editor, "Fade in", clip.fade_in.as_seconds(), 0.0..=max_fade, 0.0, |v| format!("{v:.2} s"),
+            move |p, v| p.adjust(id, |c| c.fade_in = Time::seconds(v)), None);
+        param(ui, editor, "Fade out", clip.fade_out.as_seconds(), 0.0..=max_fade, 0.0, |v| format!("{v:.2} s"),
+            move |p, v| p.adjust(id, |c| c.fade_out = Time::seconds(v)), None);
+    });
+    if timed {
+        fold(ui, "Speed", true, |ui| {
+            speed_presets(ui, editor, clip.speed);
+            param(ui, editor, "Speed", clip.speed * 100.0, Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0, 100.0,
+                |v| format!("{v:.0}%"), move |p, v| p.set_speed(id, v / 100.0).map(|_| ()), None);
+        });
+    }
     if can_transition {
-        widgets::section(ui, "Transition from the clip before");
-        transition_ui(ui, editor, clip);
+        fold(ui, "Transition", true, |ui| transition_ui(ui, editor, clip));
     }
-
-    widgets::section(ui, "Clip");
-    ui.horizontal_wrapped(|ui| {
-        let unlocked = !track.locked;
-        if widgets::tool_button(ui, "✂", "Split", "Split at the playhead", unlocked).clicked() { editor.split_at_playhead(); }
-        if widgets::tool_button(ui, "⎘", "Duplicate", "Duplicate the clip", unlocked).clicked() { editor.duplicate_selection(); }
-        if clip.link_id.is_some() {
-            if widgets::tool_button(ui, "⛓", "Unlink", "Unlink picture and sound", unlocked).clicked() { editor.detach_or_unlink_selection(); }
-        } else if track.kind == TrackKind::Video && item.kind == MediaKind::Video && item.has_audio && !clip.muted
-            && widgets::tool_button(ui, "🔈", "Detach audio", "Put the sound on an audio track of its own", unlocked).clicked() {
-            editor.detach_or_unlink_selection();
-        }
-        if widgets::tool_button(ui, "🗑", "Delete", "Delete the clip", unlocked).clicked() { editor.delete_selection(false); }
-        if widgets::tool_button(ui, "⬅", "Ripple delete", "Delete the clip and close the gap", unlocked).clicked() { editor.delete_selection(true); }
+    fold(ui, "Clip", true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let unlocked = !track.locked;
+            let b = |ui: &mut egui::Ui, icon: &str, text: &str, label: &str| {
+                let r = widgets::flat_tool(ui, icon, text, label, unlocked, true, None);
+                r.on_hover_text(label).clicked()
+            };
+            if b(ui, icons::SCISSORS, "Split", "Split at the playhead") { editor.split_at_playhead(); }
+            if b(ui, icons::COPY, "Duplicate", "Duplicate the clip") { editor.duplicate_selection(); }
+            if clip.link_id.is_some() {
+                if b(ui, icons::UNLINK, "Unlink", "Unlink picture and sound") { editor.detach_or_unlink_selection(); }
+            } else if track.kind == TrackKind::Video && item.kind == MediaKind::Video && item.has_audio && !clip.muted
+                && b(ui, icons::WAVEFORM, "Detach audio", "Put the sound on an audio track of its own") {
+                editor.detach_or_unlink_selection();
+            }
+            if b(ui, icons::TRASH, "Delete", "Delete the clip") { editor.delete_selection(false); }
+            if b(ui, icons::RIPPLE, "Ripple delete", "Delete the clip and close the gap") { editor.delete_selection(true); }
+        });
     });
 }
 
+/// A card with a title that folds it open and shut ("▼ Motion"); remembered while the app runs.
+fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.make_persistent_id(("fold", title));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first && !super::demo_scene::folded(title));
+    widgets::card().inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: if open { 4 } else { 1 } }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let caption = format!("{}  {title}", if open { icons::DOWN } else { icons::RIGHT });
+        let head = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE))
+            .frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), theme::ROW + 2.0)));
+        // The button's words sit at its left, like a heading.
+        head.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, title));
+        if head.clicked() { ui.data_mut(|d| d.insert_temp(id, !open)); }
+        if open {
+            ui.painter().hline(ui.max_rect().x_range(), head.rect.max.y + 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
+            ui.add_space(3.0);
+            body(ui);
+        }
+    });
+    ui.add_space(3.0);
+}
+
+/// One value: its name, the number in blue (drag it, or double-click to type), a reset button, and a slider under
+/// it. Any change goes through `change` as one undo step. With `anim`, keyframe controls follow the name; an
+/// animated value can't be changed while the playhead is outside its clip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, range: RangeInclusive<f64>, default: f64,
+    show: impl Fn(f64) -> String + Copy, change: impl Fn(&mut Project, f64) -> Result<(), editor_core::EditError> + Copy,
+    anim: Option<(&Clip, Target)>) {
+    let enabled = !anim.is_some_and(|(clip, target)| keyframes::locked_out(editor, clip, target));
+    let mut v = value;
+    ui.horizontal(|ui| {
+        ui.set_min_height(theme::ROW);
+        ui.label(name);
+        if let Some((clip, target)) = anim {
+            ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let changed = (value - default).abs() > 1e-9;
+            let can_reset = changed && enabled;
+            let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE)).frame_when_inactive(false)
+                .min_size(egui::vec2(theme::CONTROL, theme::CONTROL)));
+            reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("Reset {name}")));
+            let reset = reset.on_hover_text(format!("Reset {name}"));
+            if reset.clicked() { editor.edit(&format!("Reset {name}"), |p| change(p, default)); }
+            ui.scope(|ui| {
+                let s = ui.style_mut();
+                s.drag_value_text_style = egui::TextStyle::Monospace;
+                s.visuals.override_text_color = Some(theme::ACCENT);
+                s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                s.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                let r = ui.add_enabled(enabled, egui::DragValue::new(&mut v).range(range.clone()).custom_formatter(move |v, _| show(v))
+                    .speed((range.end() - range.start()) / 400.0));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, enabled, name));
+                let r = r.on_hover_text("Drag to change, double-click to type");
+                dragged(editor, &r, name, |p| change(p, v));
+            });
+        });
+    });
+    let mut s = value;
+    ui.spacing_mut().slider_width = ui.available_width();
+    let r = ui.add_enabled(enabled, Slider::new(&mut s, range).show_value(false));
+    r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
+    let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
+    dragged(editor, &r, name, |p| change(p, s));
+    ui.add_space(3.0);
+}
+
+// MARK: The effect stack
+
+/// The clip's effects in order, each a card that folds, with its on/off switch, its place in the order and
+/// Remove, and its settings (each can be animated).
+fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool) {
+    let list = looks::effects(clip);
+    if list.is_empty() {
+        ui.label(RichText::new("No effects yet. Click one in the Effects tab to put it on this clip.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+        return;
+    }
+    let count = list.len();
+    for (index, effect) in list.into_iter().enumerate() {
+        match effect {
+            Some(effect) if effect.info().is_some() => effect_card(ui, editor, clip, index, count, &effect, locked),
+            _ => {
+                // An effect from a newer iPad app: kept in the project as it is.
+                widgets::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("{}. An effect this version can't show", index + 1)).color(theme::TEXT_DIM));
+                });
+                ui.add_space(4.0);
+            }
+        }
+    }
+}
+
+fn effect_card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count: usize, effect: &Effect, locked: bool) {
+    let Some(kind) = effect.info() else { return };
+    let (clip_id, effect_id) = (clip.id, effect.id);
+    let open_id = ui.make_persistent_id(("effect-open", effect_id));
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
+    let can = !locked;
+    let mut action: Option<EffectAction> = None;
+    let frame = widgets::card().inner_margin(egui::Margin { left: 6, right: 4, top: 2, bottom: if open { 6 } else { 2 } });
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let head = ui.horizontal(|ui| {
+            ui.set_min_height(theme::ROW);
+            let caption = format!("{}  {}. {}", if open { icons::DOWN } else { icons::RIGHT }, index + 1, kind.title);
+            let colour = if effect.enabled { egui::Color32::WHITE } else { theme::TEXT_DIM };
+            let r = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE)).color(colour)).frame_when_inactive(false));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, format!("{}, effect {}", kind.title, index + 1)));
+            if r.on_hover_text(if open { "Fold" } else { "Show its settings" }).clicked() { ui.data_mut(|d| d.insert_temp(open_id, !open)); }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                if widgets::icon_button(ui, icons::TRASH, &format!("Remove {}", kind.title), can).clicked() { action = Some(EffectAction::Remove); }
+                if count > 1 {
+                    if widgets::icon_button(ui, icons::ARROW_DOWN, &format!("Move {} down", kind.title), can && index + 1 < count).clicked() {
+                        action = Some(EffectAction::Move(index + 1));
+                    }
+                    if widgets::icon_button(ui, icons::ARROW_UP, &format!("Move {} up", kind.title), can && index > 0).clicked() {
+                        action = Some(EffectAction::Move(index.saturating_sub(1)));
+                    }
+                }
+                let label = format!("{} on", kind.title);
+                if switch(ui, effect.enabled, can, &label).clicked() { action = Some(EffectAction::Enable(!effect.enabled)); }
+            });
+        });
+        head.response.context_menu(|ui| {
+            ui.set_min_width(170.0);
+            if ui.add_enabled(can && index > 0, egui::Button::new(format!("{}  Move up", icons::ARROW_UP))).clicked() { action = Some(EffectAction::Move(index - 1)); ui.close(); }
+            if ui.add_enabled(can && index + 1 < count, egui::Button::new(format!("{}  Move down", icons::ARROW_DOWN))).clicked() { action = Some(EffectAction::Move(index + 1)); ui.close(); }
+            let toggle = if effect.enabled { "Turn off" } else { "Turn on" };
+            if ui.add_enabled(can, egui::Button::new(format!("{}  {toggle}", icons::EYE))).clicked() { action = Some(EffectAction::Enable(!effect.enabled)); ui.close(); }
+            ui.separator();
+            if ui.add_enabled(can, egui::Button::new(format!("{}  Remove", icons::TRASH))).clicked() { action = Some(EffectAction::Remove); ui.close(); }
+        });
+        if open {
+            ui.painter().hline(ui.max_rect().x_range(), head.response.rect.max.y + 1.0, egui::Stroke::new(1.0_f32, theme::LINE));
+            ui.add_space(4.0);
+            let playhead = editor.playhead();
+            let source = clip.source_time(playhead);
+            for p in kind.params {
+                let key = p.key;
+                let animated = !effect.keys(key).is_empty();
+                let stepped = kind.raw == "motionBlur" && key == "quality";
+                let unit = p.unit;
+                let value = effect.value(key, source);
+                let value = if stepped { value.round() } else { value };
+                param(ui, editor, p.title, value, p.min..=p.max, p.default,
+                    move |v| if stepped { format!("{v:.0}") } else { number(v, unit) },
+                    move |pr, v| looks::set_effect_parameter(pr, key, effect_id, clip_id, if stepped { v.round() } else { v },
+                        animated.then_some(playhead)),
+                    Some((clip, Target::Effect { effect: effect_id, key })));
+                if stepped {
+                    let hint = match value as i64 { 1 => "Clip transforms only", 2 => "Optical flow at quarter resolution", _ => "Optical flow at half resolution" };
+                    ui.label(RichText::new(hint).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    match action {
+        Some(EffectAction::Remove) => { editor.edit("Remove effect", |p| looks::remove_effect(p, effect_id, clip_id)); }
+        Some(EffectAction::Move(to)) => { editor.edit("Move effect", |p| looks::move_effect(p, effect_id, clip_id, to)); }
+        Some(EffectAction::Enable(on)) => { editor.edit("Toggle effect", |p| looks::set_effect_enabled(p, effect_id, clip_id, on)); }
+        None => {}
+    }
+}
+
+enum EffectAction { Remove, Move(usize), Enable(bool) }
+
+/// A number with up to two decimals and its unit: "10px", "0.25", "180°".
+fn number(v: f64, unit: &str) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{s}{unit}")
+}
+
+/// A small on/off switch, lit when on.
+fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> egui::Response {
+    let size = egui::vec2(theme::CONTROL * 1.4, theme::CONTROL * 0.62);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(size.x + 4.0, theme::CONTROL), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let track = egui::Rect::from_center_size(rect.center(), size);
+    let t = ui.ctx().animate_bool(r.id, on);
+    let fill = if on { theme::ACCENT_DIM.lerp_to_gamma(theme::ACCENT, 0.35) } else { theme::LINE };
+    let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
+    let p = ui.painter();
+    p.rect(track, size.y / 2.0, fill, egui::Stroke::new(1.0_f32, if r.hovered() && enabled { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+    let x = egui::lerp(track.min.x + size.y / 2.0..=track.max.x - size.y / 2.0, t);
+    p.circle_filled(egui::pos2(x, track.center().y), size.y / 2.0 - 2.0, if on { egui::Color32::WHITE } else { theme::TEXT_DIM });
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
+    r.on_hover_text(if on { "On: click to turn it off" } else { "Off: click to turn it on" })
+}
+
+/// ¼× to 4×, as buttons sharing the row's width equally.
+fn speed_presets(ui: &mut egui::Ui, editor: &mut Editor, speed: f64) {
+    ui.horizontal(|ui| {
+        let gap = 4.0;
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.spacing_mut().button_padding.x = 2.0;
+        let width = ((ui.available_width() - gap * (SPEEDS.len() as f32 - 1.0)) / SPEEDS.len() as f32).floor();
+        for (value, label) in SPEEDS {
+            let on = (speed - value).abs() < 1e-6;
+            let text = RichText::new(label).size(theme::TEXT_SIZE).color(if on { theme::ACCENT } else { theme::TEXT });
+            let b = ui.add(egui::Button::new(text).selected(on).min_size(egui::vec2(width, theme::CONTROL)));
+            b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Speed {label}")));
+            if b.clicked() { editor.set_speed(value); }
+        }
+    });
+    ui.add_space(4.0);
+}
+
 fn transition_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip) {
-    let id = clip.id;
+    let id: Id = clip.id;
     let current = clip.transition_in;
     let mut kind: Option<TransitionKind> = current.map(|t| t.kind);
     let shown = kind.map(|k| k.title()).unwrap_or("None");
-    egui::ComboBox::from_id_salt(("transition", id)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(("transition", id)).selected_text(shown).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
         ui.selectable_value(&mut kind, None, "None");
         for k in TransitionKind::ALL { ui.selectable_value(&mut kind, Some(k), k.title()); }
     });
+    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Transition from the clip before"));
     if kind != current.map(|t| t.kind) {
         let duration = current.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
-        editor.set_transition(id, kind.map(|kind| Transition { kind, duration }));
+        editor.set_transition(id, kind.map(|kind| Transition::new(kind, duration)));
     }
     if let Some(t) = clip.transition_in {
-        let mut secs = t.duration.as_seconds();
-        let r = ui.add(Slider::new(&mut secs, 0.1..=clip.duration.as_seconds().max(0.1)).suffix(" s").max_decimals(2).text("Length"));
-        dragged(editor, &r, "Transition", |p| p.set_transition(id, Some(Transition { kind: t.kind, duration: Time::seconds(secs) })));
+        ui.add_space(4.0);
+        // A new length keeps the transition's kind and curve.
+        param(ui, editor, "Length", t.duration.as_seconds(), 0.1..=clip.duration.as_seconds().max(0.1), 1.0, |v| format!("{v:.2} s"),
+            move |p, v| p.set_transition(id, Some(Transition { duration: Time::seconds(v), ..t })), None);
     }
 }
 

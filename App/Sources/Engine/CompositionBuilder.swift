@@ -7,6 +7,8 @@ struct BuiltTimeline {
     let videoComposition: AVMutableVideoComposition
     let audioMix: AVMutableAudioMix
     let duration: Time
+    /// How its compositor draws (HDR.swift): SDR, SDR with the engine's tone mapping, or HDR.
+    var color: ColorPipeline = .sdr
 }
 
 enum CompositionBuilder {
@@ -14,8 +16,10 @@ enum CompositionBuilder {
     /// runs after every edit. `media`: which file to read for each item (`MediaResolver`); nil, the originals, as
     /// export always reads.
     /// `meters`: where the lanes' levels go while it plays (the player's timeline only).
+    /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
-                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil) -> BuiltTimeline? {
+                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
+                      color: ColorPipeline? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -41,12 +45,14 @@ enum CompositionBuilder {
             var blendLanes: [AVMutableCompositionTrack?] = [nil, nil]
             /// Each lane's motion-blurred clips one media frame behind, for optical flow; made when first needed.
             var previousLanes: [AVMutableCompositionTrack?] = [nil, nil]
-            var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
-            var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
+            // The mixer (MixRouting.swift): every way the track's sound reaches the master, its output and its
+            // sends, none when it isn't heard. Each gets lanes of its own (a send plays the clips a second time),
+            // whose taps run the path's stages: track effects, fader and pan, send level, submixes, master.
+            let paths = AudioPath.plan(flat.mixPaths(for: track), track: track, metered: meters != nil)
+            var audioLanes = paths.map { _ in [AVMutableCompositionTrack?](repeating: nil, count: 2) }
+            var mixes2 = paths.map { _ in [AVMutableAudioMixInputParameters?](repeating: nil, count: 2) }
             /// The clips with audio effects on each audio lane, for its effects tap.
-            var programs = [AudioLaneProgram(), AudioLaneProgram()]
-            // The mixer: fader times master, 0 when muted or soloed out (Mixer.swift).
-            let trackGain = flat.mixGain(of: track)
+            var programs = paths.map { _ in [AudioLaneProgram(), AudioLaneProgram()] }
             var lane = 0
             let played = flat.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -78,18 +84,20 @@ enum CompositionBuilder {
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
-                if trackGain > 0, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
                    flat.playsOwnSound(clip), let from = media.audio {
-                    if audioLanes[lane] == nil {
-                        audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                        let mix = audioLanes[lane].map { AVMutableAudioMixInputParameters(track: $0) }
-                        mix?.audioTimePitchAlgorithm = .spectral
-                        mixes2[lane] = mix
-                    }
-                    if let to = audioLanes[lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
-                       let mix = mixes2[lane] {
-                        let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: trackGain)
-                        programs[lane].add(clip, before: before, after: after, boost: boost)
+                    for k in paths.indices {
+                        if audioLanes[k][lane] == nil {
+                            audioLanes[k][lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                            let mix = audioLanes[k][lane].map { AVMutableAudioMixInputParameters(track: $0) }
+                            mix?.audioTimePitchAlgorithm = .spectral
+                            mixes2[k][lane] = mix
+                        }
+                        if let to = audioLanes[k][lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
+                           let mix = mixes2[k][lane] {
+                            let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
+                            programs[k][lane].add(clip, before: before, after: after, boost: boost)
+                        }
                     }
                 }
             }
@@ -99,18 +107,19 @@ enum CompositionBuilder {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = previousLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
-                if let made = audioLanes[l] {
+                for k in paths.indices {
+                    guard let made = audioLanes[k][l] else { continue }
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
-                    } else if let mix = mixes2[l] {
-                        // Only lanes with audio effects, gain over 1, pan or meters get a tap: the others cost
-                        // nothing extra.
-                        programs[l].pan = track.pan
+                    } else if let mix = mixes2[k][l] {
+                        // Only lanes with audio effects, gain over 1, a mixer stage that does something or meters
+                        // get a tap: the others cost nothing extra.
+                        programs[k][l].stages = paths[k].stages(meters: meters)
                         if let meters {
-                            programs[l].meters = meters
-                            programs[l].meterSlot = meters.slot()
+                            programs[k][l].meters = meters
+                            programs[k][l].meterSlot = meters.slot()
                         }
-                        if programs[l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
+                        if programs[k][l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[k][l]) }
                         mixes.append(mix)
                     }
                 }
@@ -178,19 +187,52 @@ enum CompositionBuilder {
         }
 
         let videoComposition = AVMutableVideoComposition()
-        videoComposition.customVideoCompositorClass = Compositor.self
+        let pipeline = color ?? project.colorPipeline()
+        videoComposition.customVideoCompositorClass = Compositor.compositorClass(for: pipeline)
         videoComposition.renderSize = CGSize(width: project.settings.width, height: project.settings.height)
         videoComposition.frameDuration = project.settings.frameRate.frameCM
-        // The compositor draws in Rec. 709. Said here too, so AVFoundation hands it every file's frames in that
-        // colour space (iPhone HDR video included) and tags the finished frames with it.
-        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        // What the finished frames are: Rec. 709, or BT.2020 HLG / PQ in an HDR pipeline. For SDR (`.sdr`) this
+        // also makes AVFoundation hand the compositor every file's frames in Rec. 709, iPhone HDR video brought
+        // down by the system; the other pipelines take sources as recorded (`supportsHDRSourceFrames`).
+        let tags = HDRRenderer.compositionColor(pipeline)
+        videoComposition.colorPrimaries = tags.primaries
+        videoComposition.colorTransferFunction = tags.transfer
+        videoComposition.colorYCbCrMatrix = tags.matrix
         videoComposition.instructions = instructions
 
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
-        return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration)
+        return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration,
+                             color: pipeline)
+    }
+}
+
+/// One of a track's mix paths as the composition plays it. With no effects anywhere on a path or on the track's clips,
+/// and no strip meters to feed, the order of gains doesn't matter: the path's gains go into the clips' volume
+/// curves (`rampGain`) and its lanes may need no tap at all. Otherwise the gains stay in the tap, after the clips'
+/// effects, as in Premiere (clip effects work on the sound before the track's fader).
+private struct AudioPath {
+    let path: MixPath
+    /// Multiplies the clips' volume curves.
+    let rampGain: Double
+
+    static func plan(_ paths: [MixPath], track: Track, metered: Bool) -> [AudioPath] {
+        let clipEffects = track.clips.contains { $0.audioEffects.contains(where: \.enabled) }
+        return paths.map { path -> AudioPath in
+            guard !metered, !clipEffects else { return AudioPath(path: path, rampGain: 1) }
+            let folded = path.foldingGains()
+            return AudioPath(path: folded.path, rampGain: folded.gain)
+        }
+    }
+
+    /// The lane program's stages; a slot on `meters` for each metered track or submix strip (the master is the
+    /// lane's own `meterSlot`).
+    func stages(meters: AudioMeterBus?) -> [AudioLaneProgram.Stage] {
+        path.stages.map { stage -> AudioLaneProgram.Stage in
+            var slot: Int? = nil
+            if let meters, stage.metered, let strip = stage.strip, strip != .master { slot = meters.slot(for: strip) }
+            return AudioLaneProgram.Stage(effects: stage.effects, gain: Float(stage.gain), pan: stage.pan, meterSlot: slot)
+        }
     }
 }
 

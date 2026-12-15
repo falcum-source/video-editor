@@ -9,6 +9,24 @@ extension EditorModel {
     /// The templates, in the order to offer them (`title` is the name to show).
     static var graphicTemplates: [GraphicTemplate] { GraphicTemplate.allCases }
 
+    /// The template groups, in the order to offer them (`title` is the name to show), and each one's templates.
+    static var templateCategories: [TemplateCategory] { TemplateCategory.allCases }
+    static func graphicTemplates(in category: TemplateCategory) -> [GraphicTemplate] { GraphicTemplate.all(in: category) }
+
+    /// Templates matching a search field's words (title, group and tags), best first; all of them when empty.
+    static func searchTemplates(_ query: String, in category: TemplateCategory? = nil) -> [GraphicTemplate] {
+        GraphicTemplate.search(query, in: category)
+    }
+
+    /// A template's parts as they would be placed now: laid out for the project's frame shape, with its moves
+    /// stretched to `duration` (nil: its own length). For a preview tile or the form's live preview.
+    func templatePreview(_ template: GraphicTemplate, options: TemplateOptions? = nil,
+                         duration: Time? = nil) -> [TemplatePart] {
+        let settings = project.settings
+        return template.parts(options ?? TemplateOptions.defaults(for: template),
+                              aspect: Double(settings.width) / Double(max(1, settings.height)), duration: duration)
+    }
+
     /// A new graphic at the playhead, on the highest unlocked video track above the lowest one (a track is added
     /// when there is none), selected ("Add graphic"). `title`: words over the shapes (a button's label).
     @discardableResult

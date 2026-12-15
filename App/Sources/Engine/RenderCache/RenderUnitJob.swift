@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorCore
+import VideoToolbox
 
 /// Renders one cache unit to its file: the timeline as export builds it (the original files, slow effects at their
 /// best quality), its video composition at the cache's size, over the unit's stretch, picture only. Written by the
@@ -26,8 +27,11 @@ final class RenderUnitJob: @unchecked Sendable {
         renderer = ExportRenderer(ExportRequest(
             asset: built.composition, videoComposition: composition, audioMix: nil, timeRange: unit.range.cm,
             url: partial, fileType: .mov,
-            videoSettings: RenderUnitJob.videoSettings(width: settings.width, height: settings.height, frameRate: frameRate),
-            audioSettings: nil, readerAudioSettings: nil))
+            videoSettings: RenderUnitJob.videoSettings(width: settings.width, height: settings.height, frameRate: frameRate,
+                                                       color: built.color),
+            audioSettings: nil, readerAudioSettings: nil,
+            readerPixelFormat: RenderUnitJob.canWriteHEVC && RenderUnitJob.hdr(built.color) != nil ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                : kCVPixelFormatType_32BGRA))
     }
 
     /// Called on a background queue with 0…1.
@@ -53,25 +57,32 @@ final class RenderUnitJob: @unchecked Sendable {
     func cancel() { renderer.cancel() }
 
     /// HEVC (H.264 where it can't be written) at about 0.15 bits per pixel per frame: the files are only ever played
-    /// in the preview, at most its size.
-    static func videoSettings(width: Int, height: Int, frameRate: FrameRate, hevc: Bool = RenderUnitJob.canWriteHEVC) -> [String: Any] {
+    /// in the preview, at most its size. An HDR project's units are HEVC Main10 tagged as the project (BT.2020 HLG
+    /// or PQ), so they play in the preview as the rest of it does.
+    static func videoSettings(width: Int, height: Int, frameRate: FrameRate, hevc: Bool = RenderUnitJob.canWriteHEVC,
+                              color: ColorPipeline = .sdr) -> [String: Any] {
         let fps = max(1, frameRate.framesPerSecond)
+        let hdr = hevc ? RenderUnitJob.hdr(color) : nil
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: Double(width * height) * fps * 0.15,
+            AVVideoMaxKeyFrameIntervalKey: max(1, Int((fps / 2).rounded())),
+            AVVideoAllowFrameReorderingKey: false,
+            AVVideoExpectedSourceFrameRateKey: fps,
+        ]
+        if hdr != nil { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
         return [
             AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: Double(width * height) * fps * 0.15,
-                AVVideoMaxKeyFrameIntervalKey: max(1, Int((fps / 2).rounded())),
-                AVVideoAllowFrameReorderingKey: false,
-                AVVideoExpectedSourceFrameRateKey: fps,
-            ] as [String: Any],
+            AVVideoColorPropertiesKey: ExportFormats.colorProperties(hdr ?? .sdr),
+            AVVideoCompressionPropertiesKey: compression,
         ]
+    }
+
+    /// The HDR a pipeline writes, nil for SDR.
+    static func hdr(_ color: ColorPipeline) -> ProjectDynamicRange? {
+        guard case .hdr(let transfer) = color else { return nil }
+        return transfer == .pq ? .pq : .hlg
     }
 
     /// Whether this device writes HEVC (asked once, of a throwaway writer).

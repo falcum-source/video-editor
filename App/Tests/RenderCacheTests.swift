@@ -33,7 +33,8 @@ final class RenderCacheEngineTests: XCTestCase {
         try FileManager.default.createDirectory(at: cache.folder, withIntermediateDirectories: true)
         try await SampleMedia.makeVideo(at: cache.url(for: unit.hash), width: settings.width, height: settings.height,
                                         seconds: seconds, fps: 30, color: SampleMedia.demoGreen)
-        return try XCTUnwrap(await cache.open(unit.hash))
+        let openedFound = await cache.open(unit.hash)
+        return try XCTUnwrap(openedFound)
     }
 
     private func rendered(_ files: [String: RenderedFile], settings: RenderCacheSettings? = nil,
@@ -197,7 +198,8 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.partialURL(for: unit.hash).path))
         XCTAssertEqual(cache.hashesOnDisk(), [unit.hash])
         let asset = AVURLAsset(url: cache.url(for: unit.hash), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let trackFound = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(trackFound)
         let sound = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertTrue(sound.isEmpty)
         let (size, range) = try await track.load(.naturalSize, .timeRange)
@@ -212,7 +214,8 @@ final class RenderCacheEngineTests: XCTestCase {
         }
 
         // And it plays in its unit's place.
-        let made = try XCTUnwrap(await cache.open(unit.hash))
+        let madeFound = await cache.open(unit.hash)
+        let made = try XCTUnwrap(madeFound)
         var placed: [RenderPlacement]?
         let preview = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler,
                                                              media: MediaResolver.originals(library).rendering(rendered([unit.hash: made]) { placed = $0 })))

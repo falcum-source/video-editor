@@ -39,6 +39,9 @@ targets:
         # CURRENT_PROJECT_VERSION).
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # ProMotion on iPhone: without this key iPhone apps' animations are held to 60 Hz (iPads with ProMotion
+        # don't need it, and it does nothing on 60 Hz screens).
+        CADisableMinimumFrameDurationOnPhone: true
         # A project archive: one `.destinova` file (a zip; EditorCore's Archive/ProjectArchive.swift). Declared
         # here so AirDrop, Files and Mail open it in the app (AppSession.importArchive).
         UTExportedTypeDeclarations:
@@ -48,6 +51,11 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [destinova]
               public.mime-type: [application/vnd.destinova.project+zip]
+          # Clips copied in the editor (EditorCore's Clipboard.swift), on the system clipboard and in drags
+          # between the app's windows (EditorModel+Clipboard.swift).
+          - UTTypeIdentifier: com.destinova.studio.clips
+            UTTypeDescription: Destinova Studio Clips
+            UTTypeConformsTo: [public.data]
         CFBundleDocumentTypes:
           - CFBundleTypeName: Destinova Studio Project
             CFBundleTypeRole: Editor
@@ -61,9 +69,18 @@ targets:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerName: Destinova Studio
             NSUbiquitousContainerSupportedFolderLevels: One
+        # The export queue's continued-processing tasks (iOS 26 and later, Export/ExportBackgroundTime.swift): one
+        # identifier per run, under this prefix. Drawing in the background also needs the
+        # com.apple.developer.background-tasks.continued-processing.gpu entitlement, left out until the owner turns
+        # that capability on for the app id (signing would fail without it).
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.destinovacall.editor.export.*
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.destinovacall.editor
+        # iOS 26 continued-processing export (ExportBackgroundTime.swift) stays off until its API names are checked
+        # on a Mac build; remove this line to try it.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISABLE_CONTINUED_PROCESSING"
         # Core Image kernels (App/Sources/Engine/Effects/*.metal) are compiled into default.metallib.
         MTL_COMPILER_FLAGS: "-fcikernel"
         MTLLINKER_FLAGS: "-cikernel"
