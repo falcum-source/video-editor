@@ -424,6 +424,36 @@ final class RandomEditTests: XCTestCase {
                             }
                         }
                     case 29: if let clip { try p.unlink(clip.id) }
+                    case 30:
+                        // Speed ramps: random keys (some outside the clip, some out of range), or cleared.
+                        if let clip {
+                            if Int.random(in: 0..<5, using: &dice) == 0 {
+                                try p.clearSpeedRamp(clip.id)
+                            } else {
+                                let keys = (0..<Int.random(in: 0...4, using: &dice)).map { _ in
+                                    SpeedKey(time: Time(seconds: Double.random(in: -2...12, using: &dice)),
+                                             speed: Double.random(in: 0.01...30, using: &dice),
+                                             easing: Easing.allCases.randomElement(using: &dice)!)
+                                }
+                                try p.setSpeedRamp(clip.id, keys)
+                            }
+                        }
+                    case 31:
+                        if let clip {
+                            try p.applySpeedRampPreset(SpeedRampPreset.allCases.randomElement(using: &dice)!, to: clip.id,
+                                                       at: Bool.random(using: &dice) ? time : nil)
+                        }
+                    case 32:
+                        if let clip {
+                            if Bool.random(using: &dice) {
+                                try p.setReversed(clip.id, Bool.random(using: &dice))
+                            } else {
+                                try p.setSlowMotionQuality(clip.id, SlowMotionQuality.allCases.randomElement(using: &dice)!)
+                            }
+                        }
+                    case 33:
+                        try p.freezeFrame(at: time, duration: Time(seconds: Double.random(in: -1...6, using: &dice)),
+                                          in: Bool.random(using: &dice) ? clip?.id : nil)
                     case 2: if let clip { _ = try p.split(clip.id, at: time) }
                     case 3: if let clip { try p.trimStart(clip.id, to: time) }
                     case 4: if let clip { try p.trimEnd(clip.id, to: time, ripple: Bool.random(using: &dice)) }
@@ -488,7 +518,7 @@ final class RandomEditTests: XCTestCase {
                             let property = ClipProperty.allCases.randomElement(using: &dice)!
                             if let k = clip.keyframes[property].randomElement(using: &dice), Bool.random(using: &dice) {
                                 // Back to the timeline time of that keyframe.
-                                try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                try p.removeKeyframe(property, of: clip.id, at: clip.timelineTime(atSource: k.time))
                             } else {
                                 try p.clearKeyframes(property, of: clip.id)
                             }
@@ -525,7 +555,7 @@ final class RandomEditTests: XCTestCase {
                             let parameter = MaskParameter.allCases.randomElement(using: &dice)!
                             if let k = mask[parameter].keyframes.randomElement(using: &dice) {
                                 try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
-                                                         at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                                         at: clip.timelineTime(atSource: k.time))
                             }
                         }
                     case 25: if let clip { try p.addAudioEffect(AudioEffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }

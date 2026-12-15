@@ -33,7 +33,7 @@ extension Project {
                 var length = max(rate.snap(clip.end) - start, frame)
                 if let source = sourceLength(of: clip) {
                     // Never more frames than the media has left after where the clip starts in it.
-                    let available = frames(in: source - clip.sourceStart, speed: clip.speed)
+                    let available = framesFromSourceStart(clip, mediaLength: source)
                     if available >= 1 {
                         length = min(length, Time(flicks: available * frame.flicks))
                     } else {

@@ -112,7 +112,7 @@ final class MotionTracker {
         // Only the frame right before, on the timeline and in the media.
         let half = frame.flicks / 2
         guard abs((time - previous.time - frame).flicks) <= half,
-              abs((sourceTime - previous.sourceTime - frame.scaled(by: clip.speed)).flicks) <= half,
+              abs((previous.sourceTime - clip.sourceTime(at: previous.time)).flicks) <= half,
               sourceTime != previous.sourceTime else { return nil }
 
         let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: previous.buffer, options: [:])

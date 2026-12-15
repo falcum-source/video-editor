@@ -119,6 +119,8 @@ final class ExportRenderer: @unchecked Sendable {
             } else {
                 let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: request.readerAudioSettings)
                 output.audioMix = request.audioMix
+                // Speed changes and ramps keep the sound's pitch, as in the preview.
+                output.audioTimePitchAlgorithm = .spectral
                 output.alwaysCopiesSampleData = false
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
                 input.expectsMediaDataInRealTime = false

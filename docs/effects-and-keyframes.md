@@ -335,6 +335,79 @@ func stepFrame(_ frames: Int); func jumpToEdit(_ direction: EditDirection)
   is kept, lowered (as linear keyframes), and keyframes outside them aren't touched. The model waits for the
   waveforms, and says so when no speech was found.
 
+## Speed ramps, reverse and freeze (Core: TimeRemap.swift; engine: TimeRemapRenderer.swift, ReverseProxy.swift, EditorModel+Speed.swift)
+
+```swift
+public struct SpeedKey: Hashable, Codable, Sendable {
+    public var time: Time      // CLIP time: since the clip's start on the timeline
+    public var speed: Double   // 0.05…20 (Project.speedRange)
+    public var easing: Easing  // to the next key: .linear, .hold (jump at the next key), .easeInOut (S-curve)
+}
+public enum SlowMotionQuality { case frameSampling, frameBlending, opticalFlow }   // .title
+public enum SpeedRampPreset { case rampUp, rampDown, speedUpMiddle, slowMoHit }     // .title: "Ramp up"…
+// On Clip:
+public var speedRamp: [SpeedKey]?          // nil: one steady `speed` (the speed it goes back to when cleared)
+public var reversed: Bool                  // plays its piece backwards; sourceStart is still the piece's earliest moment
+public var freeze: Bool                    // a still of the frame at sourceStart, no sound
+public var slowMotionQuality: SlowMotionQuality
+public var isRemapped: Bool                // any of the three
+public func speed(atClipTime: Time) -> Double            // for drawing the speed graph (0 for a still)
+public var speedBounds: ClosedRange<Double>               // slowest…fastest inside the clip
+public func sourceOffset(atClipTime: Time) -> Time        // the curve integrated from the clip's start
+public func clipTime(atSourceOffset: Time) -> Time        // its inverse
+public func timelineDuration(forSource: Time) -> Time
+public func timelineTime(atSource: Time) -> Time          // where the clip shows a media moment (keyframes)
+// sourceTime(at:) and sourceDuration follow ramps, reverse and freeze.
+// On Project (each refused on locked tracks; pictures, titles and stills are left as they are):
+public mutating func setSpeedRamp(_ clipID: UUID, _ keys: [SpeedKey]) throws -> Clip   // [] clears
+public mutating func clearSpeedRamp(_ clipID: UUID) throws -> Clip
+public mutating func applySpeedRampPreset(_ preset: SpeedRampPreset, to clipID: UUID, at time: Time? = nil) throws -> Clip
+public mutating func setReversed(_ clipID: UUID, _ on: Bool) throws -> Clip
+public mutating func setSlowMotionQuality(_ clipID: UUID, _ quality: SlowMotionQuality) throws
+public mutating func freezeFrame(at time: Time, duration: Time, in clipID: UUID? = nil) throws -> Clip   // gives the still
+```
+EditorModel (selected clip, one undo step each, false when refused):
+```swift
+model.setSpeedRamp(_ keys: [SpeedKey]) -> Bool
+model.applySpeedRampPreset(_ preset: SpeedRampPreset) -> Bool   // slow-mo hit: on the moment under the playhead
+model.clearSpeedRamp() -> Bool
+model.setReversed(_ on: Bool) -> Bool
+model.freezeFrame(duration: Time = 2 s) -> Bool                 // at the playhead; selects the still
+model.setSlowMotionQuality(_ quality: SlowMotionQuality) -> Bool
+model.reverseProgress: ReverseProgress   // fraction 0…1, isRunning, mediaIDs: reversed copies being made
+```
+How it behaves:
+- Key times are read on the clip as it plays now: `setSpeedRamp` pins each key to the picture under it, then
+  gives it its new speed. The clip keeps the same piece of its media, so its length changes (later clips make
+  room, as with `setSpeed`); the key you dragged stays on its picture. Keys outside the clip are kept (they still
+  shape the curve, and come back when it is trimmed out again); before the first key the first key's speed holds,
+  after the last the last one's. Keys less than half a frame apart count as one.
+- Presets are times the clip's steady speed: ramp up 1×→3×, ramp down 3×→1×, speed up middle 1×→4×→1×, slow-mo
+  hit 2.5× → 0.25× around the moment under the playhead (about a second of timeline slow) → 2.5×.
+- `setSpeed` replaces a ramp with one steady speed. Split, trims, overwrite and frame-rate changes keep the curve
+  on the same pictures. Effect, mask and clip keyframes stay in media time, so they follow the ramp and reverse.
+- Linked clips (a video's picture and sound) always get the same ramp and direction: the sound speeds up and
+  slows down with the picture, its pitch kept (spectral time-pitch), and plays backwards with a reversed picture.
+  Linking needs the same ramp and direction too.
+- A freeze frame cuts the clip at the playhead and puts in a still of that frame (`Clip.freeze`, same look,
+  effects and position, no sound, not linked); everything after it moves later, the clip's sound too, so there is
+  silence under the still. The still can be trimmed to any length; it takes no speed, ramp or reverse. Keyframes
+  on it don't animate (it shows one moment of media time).
+- Reverse: the engine plays a reversed copy of the file, made once in the background into the project's
+  `Cache/Reversed` folder (picture as video, sound as plain samples). Until it is ready the preview steps
+  backwards in held frames and is silent; an export waits for it.
+- Slow motion below 1×: frame sampling repeats frames; frame blending mixes each media frame with the next by
+  how near each is; optical flow moves both along their motion before mixing (slower to draw).
+
+Suggested screen (interface side): a speed graph under the selected clip, as Premiere's time remapping or
+LumaFusion's speed keyframes. Draw `clip.speed(atClipTime:)` across the clip (a log scale 0.05…20 reads well,
+1× as a line), with a diamond per key inside the clip (`clip.speedRamp`, `start + key.time`). Drag a diamond up
+or down for its speed, sideways to move it, double-tap for its easing; tap the graph to add a key there; each
+gesture is `beginDrag()` … `setSpeedRamp(keys)` … `endDrag("Speed ramp")`. A preset row (`SpeedRampPreset.allCases`),
+"Reverse" and "Freeze frame" buttons, a slow-motion picker (`SlowMotionQuality.allCases`) and a small bar while
+`reverseProgress.isRunning`. On the clip itself: show "−1×"-style badges for reversed clips and a still icon for
+`clip.freeze`.
+
 ## Preview (App engine: PreviewQuality.swift, PlayerEngine.swift, Compositor.swift)
 How large the preview draws and how smoothly it plays. Device settings, not saved in the project; export always
 draws at the project's size and full quality.
