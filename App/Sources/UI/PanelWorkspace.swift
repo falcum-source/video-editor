@@ -62,17 +62,10 @@ struct PanelWorkspace<Content: View>: View {
                 HStack(spacing: 0) {
                     ForEach(arrangement.groups[dock] ?? [], id: \.self) { item in
                         Button { arrangement.reveal(item) } label: {
-                            Text(item.rawValue)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .background(item == pane ? Color.white.opacity(0.06) : Color.clear)
-                                .overlay(alignment: .bottom) {
-                                    if item == pane { Rectangle().fill(sky).frame(height: 2) }
-                                }
-                                .contentShape(Rectangle())
+                            WorkspaceTab(title: item.rawValue, selected: item == pane)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(item.rawValue)
                         .accessibilityAddTraits(item == pane ? .isSelected : [])
                         .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
                         .modifier(PanelTabDrag(pane: item))
@@ -82,6 +75,7 @@ struct PanelWorkspace<Content: View>: View {
             menu(pane, dock: dock)
         }
         .frame(height: 44)
+        .background(Studio.canvas)
     }
 
     private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
