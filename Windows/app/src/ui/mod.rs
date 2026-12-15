@@ -3,6 +3,8 @@
 
 mod archive_dialog;
 mod clipboard;
+mod exchange_dialog;
+mod stills_dialog;
 mod command_palette;
 mod color;
 mod curve_editor;

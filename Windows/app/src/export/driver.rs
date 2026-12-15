@@ -310,6 +310,21 @@ pub(crate) fn draw_frame(project: &Project, timeline: &Timeline, folder: &Path, 
     canvas
 }
 
+/// Frames at `times` (in order, never going back) drawn one after another with one drawer, so videos are read on
+/// rather than opened again for each (stills and animated pictures). `each(i, frame)` returns false to stop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_frames(project: &Project, folder: &Path, width: u32, height: u32, frame: Time, times: &[Time],
+                          media: &mut dyn Media, each: &mut dyn FnMut(usize, &Image) -> Result<bool, String>) -> Result<(), String> {
+    let timeline = Timeline::new(project);
+    let mut drawer = Drawer::new(project, folder, width, height, frame);
+    let mut canvas = Image::new(width as usize, height as usize);
+    for (i, &t) in times.iter().enumerate() {
+        drawer.frame(&timeline, t, &mut canvas, media);
+        if !each(i, &canvas)? { break; }
+    }
+    Ok(())
+}
+
 // MARK: On the graphics card
 
 /// A layer made ready for the card: everything that needs `&mut` (decoding, opening, uploading) done, so the
@@ -482,7 +497,7 @@ pub(crate) fn time_export(project: &Project, folder: &Path, range: TimeRange, me
     let settings = ExportSettings { range: Some(range), ..ExportSettings::for_project(project) };
     let start = std::time::Instant::now();
     run_with(project, folder, &settings, media, Box::new(move || Ok(Box::new(Count(f)) as Box<dyn Encoder>)),
-             &Shared::default(), false, ProjectDynamicRange::Sdr, gpu.as_mut())?;
+             &Shared::default(), false, PictureOut::default(), gpu.as_mut())?;
     Ok((frames.load(std::sync::atomic::Ordering::Relaxed), start.elapsed().as_secs_f64()))
 }
 
@@ -549,6 +564,31 @@ fn dip(placed: &mut Placed, white: f32, k: f32, only_where_shown: bool) {
     });
 }
 
+/// A line of text (the timecode) drawn near the bottom of a frame, white on a dark box, over what is there. Left
+/// out where titles can't be drawn (not Windows).
+fn burn_in(canvas: &mut Image, text: &str, media: &mut dyn Media) {
+    let (w, h) = (canvas.width as u32, canvas.height as u32);
+    let look = TitleLook {
+        text: text.to_string(), families: vec!["Consolas", "Segoe UI"], weight: 600, italic: false, size: 0.045,
+        color: [1.0; 4], align: super::title::Align::Center, background: [0.0, 0.0, 0.0, 0.6],
+        backdrop: super::title::Backdrop::Box,
+    };
+    let Ok(p) = media.title(&look, w, h) else { return };
+    if p.width != w || p.height != h { return; }
+    // The title is drawn in the frame's middle: moved down to its bottom tenth.
+    let shift = (h as f32 * 0.42) as usize;
+    let text = Image::from_bgra_premultiplied(w as usize, h as usize, &p.bgra);
+    let width = w as usize;
+    for y in shift..h as usize {
+        for x in 0..width {
+            let s = text.px[(y - shift) * width + x];
+            if s[3] <= 0.0 { continue; }
+            let d = &mut canvas.px[y * width + x];
+            for k in 0..4 { d[k] = s[k] + d[k] * (1.0 - s[3]); }
+        }
+    }
+}
+
 /// Only the part between two fractions of the frame's width kept (a wipe).
 fn wipe(placed: &mut Placed, from: f64, to: f64) {
     let w = placed.img.width as f64;
@@ -577,24 +617,36 @@ struct Packet {
 #[cfg(test)]
 pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
            shared: &Shared, deep: bool) -> Result<(), String> {
-    run_hdr(project, folder, settings, media, make_encoder, shared, deep, ProjectDynamicRange::Sdr)
+    run_hdr(project, folder, settings, media, make_encoder, shared, deep, PictureOut::default())
+}
+
+/// What is drawn into the export's frames beyond the timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureOut {
+    /// SDR, or HDR (PQ, HLG) for a 10-bit export.
+    pub range: ProjectDynamicRange,
+    /// The timeline's timecode burned in at the bottom of every frame (for review copies).
+    pub timecode: bool,
 }
 
 /// `run` for a picture in `range`: an HDR one (PQ or HLG) keeps HDR files' highlights and goes to the encoder as
 /// BT.2020 in 10 bits (`deep` must be set; without it the frames are SDR).
 #[allow(clippy::too_many_arguments)]
 pub fn run_hdr(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-               shared: &Shared, deep: bool, range: ProjectDynamicRange) -> Result<(), String> {
-    // 10-bit and HDR exports too: the card keeps the frame's light for them (`GpuRenderer::read_p010`).
-    let mut gpu = export_gpu();
-    run_with(project, folder, settings, media, make_encoder, shared, deep, if deep { range } else { ProjectDynamicRange::Sdr },
-             gpu.as_mut())
+               shared: &Shared, deep: bool, out: PictureOut) -> Result<(), String> {
+    // 10-bit and HDR exports too: the card keeps the frame's light for them (`GpuRenderer::read_p010`). The
+    // burned-in timecode is drawn on the processor.
+    let mut gpu = if out.timecode { None } else { export_gpu() };
+    let range = if deep { out.range } else { ProjectDynamicRange::Sdr };
+    run_with(project, folder, settings, media, make_encoder, shared, deep, PictureOut { range, ..out }, gpu.as_mut())
 }
 
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 #[allow(clippy::too_many_arguments)]
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-            shared: &Shared, deep: bool, output: ProjectDynamicRange, mut gpu: Option<&mut GpuRenderer>) -> Result<(), String> {
+            shared: &Shared, deep: bool, out: PictureOut, mut gpu: Option<&mut GpuRenderer>) -> Result<(), String> {
+    let output = out.range;
+    if out.timecode { gpu = None; }
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
@@ -669,6 +721,9 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
                 Some(g) => Some(drawer.gpu_frame(g, &timeline, t, &mut **media.borrow_mut())),
                 None => {
                     drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
+                    if out.timecode {
+                        burn_in(&mut canvas, &project.settings.frame_rate.timecode(t), &mut **media.borrow_mut());
+                    }
                     if !deep { canvas.write_bgra_premultiplied(&mut finished.bgra); }
                     None
                 }
@@ -735,7 +790,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::export::{Codec, Quality};
     use editor_core::{FrameRate, TimeRange, TrackKind, Transition, TransitionKind};
@@ -772,7 +827,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
+    pub(crate) struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
     impl Media for FakeMedia {
         fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
@@ -905,7 +960,7 @@ mod tests {
                 let o = out.clone();
                 run_with(&p, Path::new("media"), &settings, &mut FakeMedia::default(),
                          Box::new(move || Ok(Box::new(Frames(o)) as Box<dyn Encoder>)), &Shared::default(), deep,
-                         ProjectDynamicRange::Sdr, card.then_some(&mut gpu)).unwrap();
+                         PictureOut::default(), card.then_some(&mut gpu)).unwrap();
                 frames.push(out.lock().clone());
             }
             assert_eq!(frames[0].len(), 75);
@@ -1169,5 +1224,27 @@ mod tests {
         let result = run(&p, Path::new("m"), &settings, &mut FakeMedia::default(), Box::new(|| Err("No encoder".into())),
                          &Shared::default(), false);
         assert_eq!(result, Err("No encoder".into()));
+    }
+
+    #[test]
+    fn burned_in_timecode_lands_at_the_bottom() {
+        /// Titles drawn as one white row across the middle of the frame.
+        struct MiddleRow(FakeMedia);
+        impl Media for MiddleRow {
+            fn video(&mut self, p: &Path, t: Time) -> Result<Box<dyn VideoSource>, String> { self.0.video(p, t) }
+            fn still(&mut self, p: &Path, s: u32) -> Result<Picture, String> { self.0.still(p, s) }
+            fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> {
+                let mut p = Picture::new(w, h);
+                let row = (h / 2) as usize * w as usize * 4;
+                p.bgra[row..row + w as usize * 4].fill(255);
+                Ok(p)
+            }
+            fn sound(&mut self, p: &Path, t: Time) -> Result<Box<dyn SoundSource>, String> { self.0.sound(p, t) }
+        }
+        let mut canvas = Image::new(20, 100);
+        canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        burn_in(&mut canvas, "00:00:01:00", &mut MiddleRow(FakeMedia::default()));
+        let lit: Vec<usize> = (0..100).filter(|&y| canvas.px[y * 20][0] > 0.5).collect();
+        assert_eq!(lit, vec![50 + 42]);
     }
 }
