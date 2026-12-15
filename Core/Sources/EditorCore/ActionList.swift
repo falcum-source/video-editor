@@ -34,11 +34,11 @@ extension ActionSpec {
                    summary: "Writes the project to the device now (it also saves by itself)."),
     ]
 
-    // ⌘V: there is no copying and pasting of clips yet, so the key is media's. When clips get it, keep ⌘V here and
-    // let this action paste clips when the clipboard holds no media (one key, decided when it is pressed).
+    // ⌘V is one key for both kinds of paste (decided when it is pressed): the clips copied in the editor when the
+    // clipboard holds them (`edit.copy` put them there last), else the pictures, videos or sound copied in another app.
     static let media: [ActionSpec] = [
-        ActionSpec("media.paste", "Paste Media", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
-                   summary: "Adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
+        ActionSpec("media.paste", "Paste", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
+                   summary: "Pastes the clips copied in the editor over what is at the playhead; or adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
         ActionSpec("media.replaceEverywhere", "Replace Media Everywhere", .media, symbol: "arrow.triangle.2.circlepath",
                    parameter: ActionParameter("media", .media, "The media item to use instead.", required: true),
                    summary: "Puts a media item in place of every use of the selected clip's media, at the same media times."),
@@ -72,6 +72,31 @@ extension ActionSpec {
                    summary: "Selects the topmost clip under the playhead."),
         ActionSpec("edit.deselect", "Deselect", .edit, symbol: "cursorarrow.slash", shortcut: K("a", [.command, .shift]),
                    effect: .navigation, summary: "Clears the selection."),
+        ActionSpec("edit.selectAll", "Select All", .edit, symbol: "checklist.checked", shortcut: K("a", cmd),
+                   effect: .navigation, summary: "Selects every clip of the timeline."),
+        ActionSpec("edit.copy", "Copy", .edit, symbol: "doc.on.doc", shortcut: K("c", cmd), effect: .navigation,
+                   summary: "Copies the selected clips (with their linked and grouped clips) to the clipboard."),
+        ActionSpec("edit.cut", "Cut", .edit, symbol: "scissors", shortcut: K("x", cmd),
+                   summary: "Copies the selected clips to the clipboard and removes them, leaving a gap."),
+        ActionSpec("edit.paste", "Paste Clips", .edit, symbol: "doc.on.clipboard",
+                   summary: "Pastes the copied clips at the playhead, over what is there."),
+        ActionSpec("edit.pasteInsert", "Paste Insert", .edit, symbol: "arrow.right.doc.on.clipboard",
+                   shortcut: K("v", [.command, .shift]),
+                   summary: "Pastes the copied clips at the playhead; what comes later moves along to make room."),
+        ActionSpec("edit.pasteAttributes", "Paste Attributes…", .edit, symbol: "paintbrush", shortcut: K("v", [.command, .option]),
+                   parameter: ActionParameter("attributes", .text,
+                                              "Which settings, comma-separated: motion, opacity, effects, color, speed, volume, audioEffects, masks, titleStyle, fades, or all. Left out: the screens ask."),
+                   summary: "Puts settings of the copied clip (motion, effects, colour, speed…) on the selected clips."),
+        ActionSpec("edit.removeAttributes", "Remove Attributes…", .edit, symbol: "paintbrush.slash",
+                   parameter: ActionParameter("attributes", .text,
+                                              "Which settings, comma-separated (as for Paste Attributes), or all. Left out: the screens ask."),
+                   summary: "Puts settings of the selected clips (motion, effects, colour, speed…) back to their defaults."),
+        ActionSpec("edit.duplicate", "Duplicate", .edit, symbol: "plus.square.on.square", shortcut: K("d", [.command, .shift]),
+                   summary: "Puts copies of the selected clips right after them; what comes later moves along."),
+        ActionSpec("edit.group", "Group", .edit, symbol: "square.stack.3d.up", shortcut: K("g", cmd),
+                   summary: "Groups the selected clips, so they are selected, moved, trimmed and deleted together."),
+        ActionSpec("edit.ungroup", "Ungroup", .edit, symbol: "square.stack.3d.up.slash", shortcut: K("g", [.command, .shift]),
+                   summary: "Ungroups the groups the selected clips are in."),
     ]
 
     static let trim: [ActionSpec] = [

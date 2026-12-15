@@ -647,6 +647,7 @@ final class RandomEditTests: XCTestCase {
                     case 61: try SceneEdits.random(&p, case: 61, clip: clip, time: time, media: media, dice: &dice)
                     case 62: try SceneEdits.random(&p, case: 62, clip: clip, time: time, media: media, dice: &dice)
                     case 63: try SceneEdits.random(&p, case: 63, clip: clip, time: time, media: media, dice: &dice)
+                    case 52...55: try ClipboardEdits.random(&p, clip: clip, time: time, dice: &dice)   // ClipboardTests.swift
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                     default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }

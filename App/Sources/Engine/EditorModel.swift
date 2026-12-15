@@ -23,8 +23,14 @@ final class EditorModel: ObservableObject {
     lazy var renderCache = RenderCacheController(model: self)
 
     @Published private(set) var history: History
-    /// The selected clip, if any.
-    @Published var selection: UUID? = nil
+    /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
+    /// chosen last. Setting it to a clip that isn't among `selectedClipIDs` selects that clip alone.
+    @Published var selection: UUID? = nil {
+        didSet { if selection != oldValue { selectionChanged() } }
+    }
+    /// Every clip chosen (tapped, Shift-tapped, Select All…), `selection` among them; the clips linked and grouped
+    /// with them are selected too (`selectedIDs`). See EditorModel+Clipboard.swift.
+    @Published var selectedClipIDs: Set<UUID> = []
     /// False until the project's media is open and the timeline can play.
     @Published private(set) var isOpen = false
     @Published private(set) var isImporting = false
@@ -331,9 +337,17 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    /// Deletes the selected clips, with the clips linked and grouped with them. With `ripple`, the gaps close.
     func deleteSelection(ripple: Bool = false) {
-        guard let id = selection else { return }
-        edit(ripple ? "Ripple delete" : "Delete") { try $0.remove(id, ripple: ripple) }
+        let ids = selectedIDs
+        guard let id = selection ?? ids.first else { return }
+        let name = ripple ? "Ripple delete" : "Delete"
+        // One clip (and its links) alone: as it always was.
+        if ids.count <= 1 || Set(ids) == Set(project.linkedClips(of: id).map(\.id)) {
+            edit(name) { try $0.remove(id, ripple: ripple) }
+        } else {
+            edit(name) { try $0.remove(clips: ids, ripple: ripple) }
+        }
     }
 
     func addTrack(_ kind: TrackKind) {
@@ -546,6 +560,9 @@ final class EditorModel: ObservableObject {
             timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
         }
         if let id = selection, project.clip(id) == nil { selection = nil }
+        if selectedClipIDs.contains(where: { project.clip($0) == nil }) {
+            selectedClipIDs = selectedClipIDs.filter { project.clip($0) != nil }
+        }
         if mediaIsOpen, shown != project {
             let before = shown
             shown = project

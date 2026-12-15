@@ -736,8 +736,8 @@ EditorModel.acceptedMediaTypes: [UTType]          // PasteButton(supportedConten
 - `message`: "Nothing to paste." (empty clipboard), "Nothing to paste: what is copied isn't a picture, video or
   sound.", "Couldn't paste it: it is larger than 1 GB.", "…: the link doesn't lead to a picture, video or sound."
   A file the importer can't read says so itself.
-- Action `media.paste` ⌘V (category Media). There is no copying and pasting of clips yet, so ⌘V is media's; when
-  clips get copy and paste, it stays one key: `media.paste` pastes media when the clipboard has some, else clips.
+- Action `media.paste` ⌘V (title "Paste"): pastes copied clips when the clipboard has some, else media
+  (`model.paste()`; "Copy, paste and group clips").
 
 **The "Allow Paste" prompt.** iOS asks the user the first time the app reads another app's clipboard on its own
 (`itemProviders`, `image`, `string`…). Looking at the kinds (`hasImages`, `hasURLs`, `types`,
@@ -761,6 +761,104 @@ screens paste through those.
   the media panel and the preview call it with `at: nil, track: nil`. Show where it will land while hovering.
 - **Progress:** while `model.pasteProgress.isRunning`, a small bar (`fraction`) and "Pasting 2 of 3"; a web link
   can take a while to download. Show `model.message` as for any import.
+
+## Copy, paste and group clips (Core: Clipboard.swift, Attributes.swift, Groups.swift; engine: EditorModel+Clipboard.swift)
+
+Clips copy, cut and paste as in Premiere, also between projects (the media files come along), and clips can be
+grouped so they select, move, trim and delete together.
+
+### Selection
+`model.selection` is still the inspector's clip; `model.selectedClipIDs` the clips chosen with it (Shift-tap,
+marquee). What actions work on is `model.selectedIDs`: both, with their linked and grouped clips, in timeline order.
+```swift
+model.select(id)                       // a tap: it alone (nil: nothing)
+model.select(id, extending: true)      // Shift/⌘-tap: adds it, or takes it (and its group) out
+model.select([ids])                    // a marquee; model.selectAll()
+model.isSelected(id), model.selectedIDs, model.hasSelection
+```
+Setting `selection` by hand still works: a clip not among the chosen ones becomes the only one.
+`edit.delete`/`edit.rippleDelete` take everything selected (one clip as before; several:
+`Project.remove(clips:ripple:)`, whose ripple closes only gaps that are empty on every track the clips were on).
+`sequence.nest` nests everything selected.
+
+### Copy, cut, paste, duplicate
+```swift
+model.copySelection(to: .general) -> Bool       // ⌘C   model.cutSelection() ⌘X ("Cut", leaves a gap)
+model.canPaste: Bool            // clips or media on the clipboard; looks at the kinds only: no prompt
+model.canPasteClips: Bool
+@MainActor model.paste() async -> Bool          // ⌘V: clips when copied clips are there, else media
+@MainActor model.pasteClips(board?, insert: false, at: time?, videoTrack: id?, audioTrack: id?) async -> Bool
+model.duplicateSelection() -> Bool              // ⇧⌘D: copies right after them, later clips move along
+model.duplicateClips(ids, to: start, videoTracks: 0, audioTracks: 0, mode: .overwrite) -> Bool  // Option-drag
+model.dragItemProvider() -> NSItemProvider?     // the selection, to drag into another window
+model.clipboard(in: providers) async -> ClipClipboard?
+```
+- Paste goes at the playhead (or `at`), onto the targeted tracks (`videoTrack`/`audioTrack`, else the tracks they
+  were copied from, by number): clips keep their gaps and track layout; missing tracks are added; a locked track
+  refuses. ⌘V overwrites what is there ("Paste"); ⇧⌘V inserts: a clip under the paste point is cut there and later
+  clips move along on the tracks pasted onto (and the tracks linked to them) ("Paste insert"). The pasted clips are selected and the playhead goes to their end, so pasting again lays them one
+  after another. Links, groups (as new groups), transitions between copied clips, effects, keyframes, nested
+  sequences and multicam angles come along with new ids.
+- From another project: the media files, imported looks and stabilisation analyses are copied into this project
+  first (off the main thread). A file that can't be found comes in unlinked, with `message`, to relink.
+- Another frame rate: clip ends snap to this project's frames.
+- Clipboard: `UIPasteboard.general` with the type `com.destinova.studio.clips` (a versioned JSON `ClipClipboard`,
+  `localOnly`, declared in Info.plist by project.yml), plus a copy in memory. A newer format is refused with a
+  message. `Project.copy(clips:)`, `paste(_:at:videoTrack:audioTrack:mode:)`, `duplicate(clips:to:…)` in Core do
+  the work.
+- Drops: `importDropped` and `pasteMedia(_ providers)` take clips too (`EditorModel.acceptedMediaTypes` lists the
+  clip type first).
+
+### Paste attributes (⌥⌘V) and Remove attributes
+```swift
+ClipAttributes: .motion .opacity .effects .color .speed .volume .audioEffects .masks .titleStyle .fades
+ClipAttributes.named: [(ClipAttributes, String)]   // rows for the dialog, in order, with titles
+model.clipboardAttributes: ClipAttributes          // what the copied clip has set (tick these by default)
+model.pasteAttributes(_:) -> Bool                  // onto every selected clip ("Paste attributes")
+model.selectionAttributes: ClipAttributes          // what the selected clips have set
+model.removeAttributes(_:) -> Bool                 // back to defaults ("Remove attributes")
+project.attributesApplicable(to: id)               // grey out what a clip can't take (no motion on sound)
+```
+The copied primary clip (the inspector's clip when copying) gives the picture attributes, its linked sound the
+sound ones. Keyframes follow the target clip's length and speed. Speed changes the target's length (later clips make
+room, as for any speed change; a clip that can't take the speed keeps its own). Actions `edit.pasteAttributes` / `edit.removeAttributes` take a text argument
+(`"motion, effects"`, `"all"`); without one they ask the screens (`interfaceRequests`) to show the dialog.
+
+### Groups (⌘G, ⇧⌘G)
+```swift
+model.canGroupSelection, model.selectionIsGrouped
+model.groupSelection() -> Bool, model.ungroupSelection() -> Bool
+model.groupedClips(of: id) -> [Clip]
+model.moveSelection(by: delta, videoTracks: 0, audioTracks: 0, mode: .nearestFree) -> Bool
+project.moveGrouped(id, toTrack:, start:, mode:)   // a dragged clip moves its whole group
+project.trimGroupStart(id, to:), project.trimGroupEnd(id, to:)   // the group's outer edge trims all edge clips
+project.move(clips:by:videoTracks:audioTracks:mode:)
+```
+Grouping several groups merges them; a group needs at least two clips that aren't linked to each other. The group
+is stored on the clips (`Clip.groupID`), saved with the project and undone like any edit. Nesting clips takes them
+out of their groups. Groups and links work together: a linked sound moves with its group. Plain edits on one clip
+(the inspector, a split, a roll) still act on that clip alone.
+
+### Suggested interface (ChatGPT's side)
+- **Selecting:** tap selects (`select(id)`), Shift-tap or a "Select" mode adds (`select(id, extending: true)`), a
+  marquee drag on empty timeline `select(ids)`. Draw every clip with `model.isSelected(id)` highlighted; grouped clips
+  get a small group badge (`project.isGrouped`).
+- **Dragging:** a clip drag uses `project.moveGrouped` (or `moveSelection(by:)` when several are selected) inside
+  `beginDrag`/`endDrag`; dragging a group's outer edge uses `trimGroupStart`/`trimGroupEnd`. Option-drag makes
+  copies: show the ghost while dragging and call `duplicateClips(ids, to:videoTracks:audioTracks:)` once at the drop.
+- **⌘C, ⌘X, ⌘V, ⌘A:** `keyCommands(action:)` gives these the standard `copy(_:)`, `cut(_:)`, `paste(_:)` and
+  `selectAll(_:)` selectors. The editor's responder implements them as `model.perform(actionID: "edit.copy")`,
+  `"edit.cut"`, `Task { await model.paste() }` and `"edit.selectAll"`; `canPerformAction(_:withSender:)` returns
+  `model.hasSelection` for copy and cut and `model.canPaste` for paste (no prompt). Its `pasteConfiguration` uses
+  `EditorModel.pasteableTypeIdentifiers` (clips included). Leave them to the text field while one is typed in.
+- **Context menu on clips:** Cut, Copy, Paste, Paste Insert, Paste Attributes…, Remove Attributes…, Duplicate,
+  Group/Ungroup, Delete, Ripple Delete (each `perform(actionID:)`, greyed when `isEnabled` is false).
+- **Paste Attributes dialog:** one checkbox per `ClipAttributes.named`, ticked from `model.clipboardAttributes`,
+  greyed where `attributesApplicable` has none for the selection; OK runs `model.pasteAttributes(chosen)`. Remove
+  Attributes is the same with `model.selectionAttributes` and `removeAttributes`.
+- **Between windows (Stage Manager):** start a drag with `model.dragItemProvider()`; the other window's timeline
+  drop goes through `importDropped` as for media.
+- Show `model.message` after a paste that couldn't be done or brought in unlinked media.
 
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
@@ -1923,10 +2021,14 @@ EditorAction.catalog                              // = ActionCatalog.standard
 - File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
 - Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media"), `media.replaceEverywhere`
   (argument: the media item to use instead of the selected clip's media).
+
+- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
-  `edit.deselect` ⇧⌘A.
+  `edit.deselect` ⇧⌘A, `edit.selectAll` ⌘A, `edit.copy` ⌘C, `edit.cut` ⌘X, `edit.paste` (clips only, no key),
+  `edit.pasteInsert` ⇧⌘V, `edit.pasteAttributes` ⌥⌘V and `edit.removeAttributes` (text: "motion, effects", "all"),
+  `edit.duplicate` ⇧⌘D (⌘D stays the default transition, as Premiere), `edit.group` ⌘G, `edit.ungroup` ⇧⌘G.
 - Trim: `trim.rippleStartToPlayhead` Q, `trim.rippleEndToPlayhead` W, `trim.rollLeft` ⌥←, `trim.rollRight` ⌥→,
   `trim.slipLeft` ⌥, , `trim.slipRight` ⌥. , `trim.slideLeft` ⌥⇧, , `trim.slideRight` ⌥⇧. (argument: frames, 1).
 - Marks: `marks.in` I, `marks.out` O, `marks.clip` X, `marks.clearIn` ⌥I, `marks.clearOut` ⌥O, `marks.clear` ⌥X,
