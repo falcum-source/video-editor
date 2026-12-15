@@ -12,6 +12,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod archive;
 mod autosave;
 mod benchmark;
 mod editor;

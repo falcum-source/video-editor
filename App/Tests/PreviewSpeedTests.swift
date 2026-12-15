@@ -249,8 +249,8 @@ final class PreviewSpeedTests: XCTestCase {
         XCTAssertEqual(item.videoComposition?.renderSize,
                        PreviewQuality.half.renderSize(project: projectSize, viewPixels: nil))
         XCTAssertEqual(built.videoComposition.renderSize, projectSize, "export keeps the project's size")
-        XCTAssertEqual(item.preferredForwardBufferDuration, 1)
-        XCTAssertFalse(engine.player.automaticallyWaitsToMinimizeStalling)
+        XCTAssertEqual(item.preferredForwardBufferDuration, 0.5)
+        XCTAssertTrue(engine.player.automaticallyWaitsToMinimizeStalling)
 
         engine.previewQuality = .full
         XCTAssertTrue(engine.player.currentItem === item, "the same item plays on")
@@ -327,5 +327,85 @@ extension PreviewSpeedTests {
         second.drew(.zero, seconds: 0.02)
         XCTAssertNil(meter.sample(at: 10, from: second))
         XCTAssertEqual(meter.sample(at: 11, from: second)?.framesPerSecond, 0)
+    }
+}
+
+extension PreviewSpeedTests {
+    func testPeriodicObserverTakesOverWhenTheDisplayLinkGoesQuiet() {
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: nil, now: 3))
+        for hz in [30.0, 60, 120] {
+            XCTAssertFalse(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 3 + 1 / hz))
+        }
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 3.08))
+        XCTAssertTrue(PlayerEngine.needsPeriodicTick(lastDisplay: 3, now: 5.2))
+        XCTAssertFalse(PlayerEngine.needsPeriodicTick(lastDisplay: 5.2, now: 5.21))
+    }
+
+    func testLastDrawableFrameUsesTheProjectGrid() {
+        for rate in [FrameRate.fps24, .ntsc30, .fps60] {
+            let frame = rate.frame
+            let end = rate.time(ofFrame: 300)
+            XCTAssertEqual(PlayerEngine.lastFrameStart(duration: .zero, frame: frame), .zero)
+            XCTAssertEqual(PlayerEngine.lastFrameStart(duration: frame, frame: frame), .zero)
+            XCTAssertEqual(PlayerEngine.lastFrameStart(duration: end, frame: frame), end - frame)
+            XCTAssertEqual(PlayerEngine.lastFrameStart(duration: end + Time(flicks: 1), frame: frame), end)
+        }
+    }
+
+    @MainActor
+    func testReplayDiscardsQueuedScrubsAndIgnoresLateEnd() async throws {
+        let (_, built) = try await demo()
+        let engine = PlayerEngine(previewQuality: .quarter)
+        engine.load(built)
+        defer { engine.load(nil) }
+        let item = try XCTUnwrap(engine.player.currentItem)
+        engine.scrub(to: Time(seconds: 6))
+        engine.scrub(to: engine.duration)
+        engine.play()
+        // The end notification can already be on the main queue when Play is tapped.
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(engine.clock.time, .zero)
+        engine.pause()
+        engine.seek(to: Time(seconds: 2))
+        for _ in 0..<600 {
+            let now = engine.player.currentTime()
+            if now.isNumeric, abs(now.seconds - 2) < 0.01 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(engine.player.currentTime().seconds, 2, accuracy: 0.01)
+        XCTAssertEqual(engine.player.rate, 0)
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertTrue(engine.player.currentItem === item)
+    }
+
+    @MainActor
+    func testEndPinsPictureAndReplayAdvancesOnSameItem() async throws {
+        let (_, built) = try await demo()
+        let engine = PlayerEngine(previewQuality: .quarter)
+        engine.load(built)
+        defer { engine.load(nil) }
+        let item = try XCTUnwrap(engine.player.currentItem)
+        engine.seek(to: engine.duration - Time(seconds: 0.4))
+        engine.play()
+        let last = (engine.duration - engine.frame).seconds
+        for _ in 0..<800 {
+            if !engine.isPlaying, engine.time == engine.duration,
+               abs(item.currentTime().seconds - last) < 0.01 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(engine.clock.time, engine.duration)
+        XCTAssertEqual(item.currentTime().seconds, last, accuracy: 0.01)
+        engine.play()
+        XCTAssertEqual(engine.time, .zero)
+        for _ in 0..<600 {
+            if engine.time >= engine.frame { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertGreaterThanOrEqual(engine.time, engine.frame)
+        XCTAssertLessThan(engine.time, Time(seconds: 3))
+        XCTAssertTrue(engine.player.currentItem === item)
     }
 }

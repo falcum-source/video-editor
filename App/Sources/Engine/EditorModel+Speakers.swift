@@ -108,30 +108,29 @@ extension EditorModel {
         let tracks = voice.isEmpty ? entry.streams : voice.compactMap { entry.audio(stream: $0) }
         var result: [Int: SpeakerReading] = [:]
         let words = transcript.words
-        var at = 0
-        while at < indices.count {
+        let windows = SpeakerReadWindow.plan(words: words, indices: indices, length: entry.length)
+        guard !windows.isEmpty else { report(1); return [:] }
+        var sources: [(AVAssetTrack, TimeRange)] = []
+        for track in tracks {
             try Task.checkCancellation()
-            let first = words[indices[at]]
-            let start = max(.zero, first.start)
-            let limit = min(entry.length, start + Time(seconds: 12))
-            var end = at + 1
-            while end < indices.count && words[indices[end]].end <= limit { end += 1 }
-            defer { at = end; report(Double(end) / Double(indices.count)) }
-            guard limit > start else { continue }
+            let source = try await track.load(.timeRange)
+            guard source.start.isNumeric, source.duration.isNumeric else { continue }
+            sources.append((track, TimeRange(start: Time(source.start), duration: Time(source.duration))))
+        }
+        for (number, window) in windows.enumerated() {
+            try Task.checkCancellation()
             var readings: [Int: [SpeakerReading]] = [:]
-            for track in tracks {
+            for (track, source) in sources {
                 try Task.checkCancellation()
-                let source = try await track.load(.timeRange)
-                let offset = max(start, Time(source.start))
+                let offset = max(window.range.start, source.start)
+                let limit = min(window.range.end, source.end)
                 guard offset < limit else { continue }
                 let range = TimeRange(start: offset, end: limit)
-                let pcm = try readMono(asset: entry.asset, track: track, range: range)
-                for index in indices[at..<end] {
+                let pcm = try readMono(asset: entry.asset, track: track, range: range, alignToSource: true)
+                for index in window.indices {
+                    try Task.checkCancellation()
                     let word = words[index]
-                    guard word.speakerCleared != true, word.start >= offset, word.end <= limit,
-                          word.confidence == 0 || word.confidence >= 0.45,
-                          index == 0 || words[index-1].end <= word.start,
-                          index+1 == words.count || words[index+1].start >= word.end else { continue }
+                    guard word.start >= offset, word.end <= limit else { continue }
                     let a = Int((word.start - offset).seconds * LoudnessAnalyzer.sampleRate)
                     let b = Int((word.end - offset).seconds * LoudnessAnalyzer.sampleRate)
                     if a < b, b <= pcm.count, let reading = SpeakerReading.measure(pcm[a..<b]) {
@@ -140,6 +139,7 @@ extension EditorModel {
                 }
             }
             for (index, options) in readings { result[index] = SpeakerReading.dominant(options) }
+            report(Double(number + 1) / Double(windows.count))
         }
         return result
     }

@@ -262,6 +262,21 @@ final class BinTests: XCTestCase {
                                               at: .zero, videoTrack: v1, audioTrack: nil))
     }
 
+    func testExplicitRangeOverridesButPreservesSourceMarks() throws {
+        var (p, video, _, _, v1, a1) = makeProject()
+        try p.setSourceIn(video, s(7))
+        let placed = try p.sourceEdit(item: video, marks: TimeRange(start: s(1), end: s(4)), mode: .insert,
+                                      at: .zero, videoTrack: v1, audioTrack: a1)
+        XCTAssertEqual(placed.count, 2)
+        for clip in placed {
+            XCTAssertEqual(clip.sourceStart, s(1))
+            XCTAssertEqual(clip.duration, s(3))
+        }
+        XCTAssertEqual(p.sourceMarks(of: video)?.inPoint, s(7))
+        XCTAssertNil(p.sourceMarks(of: video)?.outPoint)
+        XCTAssertEqual(p.problems(), [])
+    }
+
     func testManySubclipsInANewBin() throws {
         var (p, video, _, _, _, _) = makeProject()
         let outer = try p.addBin(name: "Footage")

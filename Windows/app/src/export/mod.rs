@@ -20,6 +20,7 @@ mod driver;
 pub mod encoders;
 mod frame_copy;
 pub mod options;
+mod p010;
 mod picture;
 pub(crate) mod plan;
 pub mod smoke;

@@ -30,12 +30,12 @@ extension Project {
             next.sizeChosen = true
         }
         guard next != settings else { return false }
-        let rateChanged = next.frameRate != settings.frameRate
+        let rate = next.frameRate
+        next.frameRate = settings.frameRate
         settings = next
-        if rateChanged {
-            // No clips, but markers may be there already: they stay on frames.
-            for i in markers.indices { markers[i].time = settings.frameRate.snap(markers[i].time) }
-        }
+        // No clips, but markers, marks and nested sequences may be there already: they go to the new frames.
+        if rate != settings.frameRate { adoptFrameRate(rate) }
+        if !nested.isEmpty { refreshNestedMedia() }
         return true
     }
 }

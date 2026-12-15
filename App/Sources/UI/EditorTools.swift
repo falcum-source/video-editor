@@ -15,6 +15,7 @@ struct EditorTools: View {
     @State private var showExport = false
     @State private var showTitle = false
     @State private var showTemplates = false
+    @State private var soundReview = false
 
     var body: some View {
         GeometryReader { area in
@@ -112,6 +113,21 @@ struct EditorTools: View {
             .accessibilityLabel("Voice-over")
             .accessibilityHint("Opens recording controls at the playhead.")
             .disabled(model.isImporting)
+
+            Button {
+                model.player.pause()
+                soundReview = true
+            } label: {
+                tool("Sound", "waveform", wide: wide)
+            }
+            .accessibilityLabel("Silences and sync by sound")
+            .accessibilityIdentifier("audio.review")
+            .disabled(model.project.isEmpty || model.isRecordingVoiceOver || model.isDragging)
+            .popover(isPresented: $soundReview) {
+                TimelineSoundReview(model: model, progress: model.audioAnalysis)
+                    .frame(idealWidth: 360, idealHeight: 450)
+                    .presentationCompactAdaptation(.sheet)
+            }
 
             if wide { Spacer(minLength: 0) }
             Button {

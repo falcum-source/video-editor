@@ -13,6 +13,24 @@ struct EditorTransport: View {
         let buttons = TransportButtons(model: model, playing: playing, markers: markers)
         HStack(spacing: 0) {
             TransportTimecode(rate: model.project.settings.frameRate, clock: player.clock)
+                .overlay(alignment: .bottom) {
+                    if let range = model.markedRange, model.project.duration > .zero {
+                        let duration = model.project.duration.seconds
+                        let left = min(1, max(0, range.start.seconds / duration))
+                        let right = min(1, max(left, range.end.seconds / duration))
+                        GeometryReader { area in
+                            Capsule().fill(Studio.gold)
+                                .frame(width: max(2, area.size.width * CGFloat(right - left)))
+                                .offset(x: min(area.size.width - 2, area.size.width * CGFloat(left)))
+                        }
+                        .frame(height: 2)
+                        .background(Studio.line)
+                        .offset(y: 5)
+                        .accessibilityHidden(true)
+                    }
+                }
+            TransportRangeButton(model: model)
+                .disabled(!model.isOpen || model.isDragging || model.project.isEmpty || model.isRecordingVoiceOver)
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
                 buttons
