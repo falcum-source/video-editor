@@ -254,7 +254,7 @@ extension Array where Element == Keyframe {
         let easing = easing?.normalized
         if let i = firstIndex(where: { abs(($0.time - time).flicks) < tolerance.flicks }) {
             self[i].value = value
-            if let easing { self[i].easing = easing }
+            if let easing { self[i].easing = easing.normalized }
         } else {
             append(Keyframe(time: time, value: value, easing: easing ?? .linear))
             sort { $0.time < $1.time }

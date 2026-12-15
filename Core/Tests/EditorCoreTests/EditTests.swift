@@ -387,6 +387,15 @@ final class FileAndPlanTests: XCTestCase {
 /// Thousands of random edits: whatever is done, the project must stay sound (no overlaps, on the frame grid, inside
 /// the media) and undo must bring back exactly what was there.
 final class RandomEditTests: XCTestCase {
+    /// A named easing, or a custom curve whose handles may be far out of bounds or not numbers at all.
+    func randomEasing(_ dice: inout Dice) -> Easing {
+        if Bool.random(using: &dice) { return Easing.allCases.randomElement(using: &dice)! }
+        func handle() -> Double {
+            Int.random(in: 0..<8, using: &dice) == 0 ? .nan : Double.random(in: -3...3, using: &dice)
+        }
+        return .cubicBezier(x1: handle(), y1: handle(), x2: handle(), y2: handle())
+    }
+
     struct Dice: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
