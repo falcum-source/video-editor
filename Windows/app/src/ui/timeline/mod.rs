@@ -12,10 +12,12 @@ mod key_lines;
 pub use draw::marker_colour;
 pub mod geometry;
 mod profile;
+pub mod readouts;
 pub use profile::note_whole_frame;
-mod thumbs;
+pub(super) mod thumbs;
 
 use super::media_bin::MediaDrag;
+use super::templates_panel::TemplateDrag;
 use super::clipboard::Clipboard;
 use super::multi_select;
 use super::shortcuts::{self, Action};
@@ -531,6 +533,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
+                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -559,6 +562,7 @@ impl Timeline {
                 if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
                     let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::moving(rate, c.start, *from)); }
             }
             Drag::Trim { clip, part, ripple, points } => {
                 let s = snapped(points);
@@ -590,12 +594,13 @@ impl Timeline {
                 let offset = rate.snap(*origin - at);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
-                self.readout = Some(format!("Slip {}", signed_timecode(rate, -offset)));
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::slipping(rate, -offset, c)); }
             }
             Drag::Slide { clip, origin } => {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) { self.readout = Some(readouts::sliding(rate, offset, c)); }
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -729,6 +734,17 @@ impl Timeline {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(x, areas.lanes.min.y), egui::pos2(x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if response.dnd_hover_payload::<TemplateDrag>().is_some() && areas.lanes.contains(pos) {
+            ui.painter().with_clip_rect(areas.lanes).line_segment(
+                [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
+            if areas.lanes.contains(pos) {
+                let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
+                super::templates_panel::add(editor, drag.template, &drag.options, time, drag.nest);
+            }
         }
         if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
             if !areas.lanes.contains(pos) { return; }
@@ -915,6 +931,11 @@ impl Timeline {
 }
 
 impl Timeline {
+    /// For the build's screenshot of the snap marker: a snap shown at the second clip's start.
+    pub fn set_up_snap_demo(&mut self, editor: &Editor) {
+        self.snap_line = editor.project().tracks.iter().flat_map(|t| &t.clips).nth(1).map(|c| c.start);
+    }
+
     /// For the build's screenshot of the headers: V2 folded and coloured, A1 armed and soloed.
     pub fn set_up_header_demo(&mut self, editor: &mut Editor) {
         let p = editor.project();
@@ -1004,7 +1025,4 @@ mod tests {
 }
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
-fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String {
-    let code = rate.timecode(Time(delta.0.abs()));
-    match delta.0 { 0 => code, d if d > 0 => format!("+{code}"), _ => format!("-{code}") }
-}
+fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String { readouts::signed(rate, delta) }

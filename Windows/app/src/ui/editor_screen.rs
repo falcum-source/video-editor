@@ -33,13 +33,14 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 12] = [
+const PANEL_ACTIONS: [(Action, Panel); 14] = [
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
     (Action::ToggleProgramPanel, Panel::Program), (Action::ToggleTimelinePanel, Panel::Timeline),
     (Action::ToggleControlsPanel, Panel::EffectControls), (Action::ToggleColorPanel, Panel::Color),
     (Action::ToggleMixer, Panel::Mixer), (Action::ToggleScopesPanel, Panel::Scopes),
     (Action::ShowCaptions, Panel::Captions), (Action::ShowProxies, Panel::Proxies),
+    (Action::ShowTranscript, Panel::Transcript), (Action::ShowTemplates, Panel::Templates),
 ];
 
 /// What a file dialog running on its own thread gives back.
@@ -63,6 +64,7 @@ pub struct EditorScreen {
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     markers_panel: super::markers_panel::MarkersPanel,
+    templates: super::templates_panel::TemplatesPanel,
     /// The preview's quality and statistics.
     layout: Layout,
     /// The layout as last written to disk.
@@ -119,7 +121,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(), templates: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -154,6 +156,8 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.workspaces.focus(Panel::Effects); }
         if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
+        if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
+        if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
@@ -176,6 +180,7 @@ impl EditorScreen {
                 }
             }
         }
+        if scene.name == "readouts" { self.timeline.set_up_snap_demo(&self.editor); self.shuttle = 4.0; }
         if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
             // The first video open in the Source monitor, its 2–6 s marked, shown at 3 s.
@@ -223,7 +228,8 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
-        self.timeline.cut_preview = self.analysis.detect.cut_preview().to_vec();
+        self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
+            .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
         self.render_cache.tick(&self.editor, ctx);
         self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
@@ -490,6 +496,7 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(&program, frame, self.shuttle);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -501,10 +508,12 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            shuttle_badge(&program, frame, self.shuttle);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            shuttle_badge(&child, frame, self.shuttle);
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -874,7 +883,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ShowCaptions | ShowProxies => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -945,6 +954,7 @@ impl EditorScreen {
         let panel = match self.analysis.tab {
             Some(Tab::Captions) => Panel::Captions,
             Some(Tab::Proxies) => Panel::Proxies,
+            Some(Tab::Transcript) => Panel::Transcript,
             None => Panel::EffectControls,
         };
         self.workspaces.focus(panel);
@@ -1177,13 +1187,15 @@ impl egui_dock::TabViewer for Viewer<'_> {
         if !matches!(tab, Panel::Program | Panel::Timeline) { ui.add_space(4.0); }
         match tab {
             Panel::Project => {
-                if s.bin.ui(ui, &mut s.editor) { s.ask_for_media(ctx); }
+                if s.bin.ui(ui, &mut s.editor, frames) { s.ask_for_media(ctx); }
                 if let Some(id) = s.bin.opened.take() { self.out.open_source = Some(id); }
             }
             Panel::Effects => {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
             }
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
+            Panel::Templates => s.templates.ui(ui, &mut s.editor),
+            Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames),
             Panel::Source => {
                 if s.source.is_open() {
@@ -1227,4 +1239,14 @@ impl egui_dock::TabViewer for Viewer<'_> {
 /// The name of the file open in the Source monitor.
 fn s_name(s: &EditorScreen) -> Option<String> {
     s.source.media().and_then(|m| s.editor.project().media_item(m)).map(|m| m.name.clone())
+}
+
+/// J / L shuttling faster than normal or backwards: its speed in the Program monitor's top right corner.
+fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
+    let Some(text) = super::timeline::readouts::shuttle(speed) else { return };
+    let painter = ui.painter_at(frame);
+    let galley = painter.layout_no_wrap(text, theme::bold(16.0), theme::ACCENT);
+    let at = egui::pos2(frame.max.x - galley.size().x - 16.0, frame.min.y + 12.0);
+    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(8.0, 4.0)), 4, theme::BG.gamma_multiply(0.85));
+    painter.galley(at, galley, theme::ACCENT);
 }

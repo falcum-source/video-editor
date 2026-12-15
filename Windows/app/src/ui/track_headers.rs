@@ -1,7 +1,7 @@
 //! What the track headers add to Premiere's: a track folded down to a thin row and back, the record button that
 //! picks the sound track a voice-over goes on, and label colours for tracks (Premiere's names), shown on the header's
-//! stripe and badge. The colour is kept in the project file with the track (`labelColor`, the palette's index);
-//! the iPad keeps it as an unknown field.
+//! stripe and badge. The colour is kept in the project file with the track as `"color": "#rrggbb"` (the same field
+//! the track menu's colours use); the iPad keeps it as an unknown field.
 
 use editor_core::{EditError, Id, Project, Track, TrackKind};
 use egui::Color32;
@@ -16,21 +16,31 @@ pub const LABELS: [(&str, Color32); 8] = [
     ("Rose", Color32::from_rgb(232, 96, 140)), ("Mango", Color32::from_rgb(240, 160, 50)),
 ];
 
-const KEY: &str = "labelColor";
+const KEY: &str = "color";
 
-/// A track's label colour, if one was chosen.
-pub fn label_of(track: &Track) -> Option<usize> {
-    track.extra.get(KEY).and_then(|v| v.as_u64()).map(|v| v as usize).filter(|&v| v < LABELS.len())
+fn hex(c: Color32) -> String { format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()) }
+
+/// The colour kept with a track ("#rrggbb"), if any.
+fn stored(track: &Track) -> Option<Color32> {
+    let h = track.extra.get(KEY)?.as_str()?.strip_prefix('#')?;
+    let v = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6)?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-/// The colour a track's header shows: its label, else the usual colour of its kind.
-pub fn track_colour(track: &Track, usual: Color32) -> Color32 { label_of(track).map_or(usual, |i| LABELS[i].1) }
+/// A track's label colour, if it is one of the palette's.
+pub fn label_of(track: &Track) -> Option<usize> {
+    let c = stored(track)?;
+    LABELS.iter().position(|l| l.1 == c)
+}
+
+/// The colour a track's header shows: its colour, else the usual colour of its kind.
+pub fn track_colour(track: &Track, usual: Color32) -> Color32 { stored(track).unwrap_or(usual) }
 
 /// Sets (None: clears) a track's label colour.
 pub fn set_label(p: &mut Project, track: Id, label: Option<usize>) -> Result<(), EditError> {
     let t = p.tracks.iter_mut().find(|t| t.id == track).ok_or(EditError::NoSuchTrack)?;
     match label.filter(|&i| i < LABELS.len()) {
-        Some(i) => { t.extra.insert(KEY.into(), json!(i)); }
+        Some(i) => { t.extra.insert(KEY.into(), json!(hex(LABELS[i].1))); }
         None => { t.extra.remove(KEY); }
     }
     Ok(())
@@ -100,12 +110,12 @@ mod tests {
         let id = p.tracks[0].id;
         assert_eq!(label_of(&p.tracks[0]), None);
         set_label(&mut p, id, Some(6)).unwrap();
-        assert_eq!(serde_json::to_value(&p.tracks[0]).unwrap()["labelColor"], json!(6));
+        assert_eq!(serde_json::to_value(&p.tracks[0]).unwrap()["color"], json!("#e8608c"));
         let back = Project::decode(&p.encode()).unwrap();
         assert_eq!(label_of(&back.tracks[0]), Some(6));
         assert_eq!(track_colour(&back.tracks[0], Color32::BLACK), LABELS[6].1);
         set_label(&mut p, id, None).unwrap();
-        assert!(serde_json::to_value(&p.tracks[0]).unwrap().get("labelColor").is_none());
+        assert!(serde_json::to_value(&p.tracks[0]).unwrap().get("color").is_none());
         assert_eq!(set_label(&mut p, Id::new(), Some(0)), Err(EditError::NoSuchTrack));
     }
 
