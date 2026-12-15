@@ -165,7 +165,7 @@ impl VideoDecoder {
             (w, h) = o.target;
         }
         if o.rotation != 0 { (rgba, w, h) = maths::rotate_rgba(rgba, w, h, o.rotation); }
-        Ok(Frame { width: w, height: h, rgba, time: d.time })
+        Ok(Frame { width: w, height: h, rgba, card: None, time: d.time })
     }
 }
 

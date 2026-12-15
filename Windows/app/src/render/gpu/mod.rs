@@ -57,6 +57,9 @@ pub enum LayerSource<'a> {
     Nv12 { size: (u32, u32), luma: &'a [u8], luma_stride: u32, chroma: &'a [u8], chroma_stride: u32, yuv: Yuv },
     /// NV12 already on the card (a hardware decoder's planes): `R8Unorm` brightness, `Rg8Unorm` colour pairs.
     Nv12Textures { luma: &'a wgpu::Texture, chroma: &'a wgpu::Texture, yuv: Yuv },
+    /// One NV12 texture on the card (`TextureFormat::NV12`, a hardware decoder's picture shared with wgpu, as
+    /// `media::CardFrame` holds), read through its two planes.
+    Nv12Texture { texture: &'a wgpu::Texture, yuv: Yuv },
     /// A texture on the card (a decoder's output, a cached still).
     Texture { texture: &'a wgpu::Texture, encoding: Encoding },
     /// Linear light, premultiplied, on the processor (a title, a picture file).
@@ -146,7 +149,9 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     if !allow_software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
         return Err("Only a software graphics card: drawing on the processor is quicker.".into());
     }
-    let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), ..Default::default() };
+    // NV12 textures, where the card has them: a hardware decoder's pictures go in without a copy.
+    let required_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+    let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), required_features, ..Default::default() };
     let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
     let mut r = GpuRenderer::new(device, queue)?;
     r.adapter = Some(adapter.get_info());
@@ -309,6 +314,15 @@ impl GpuRenderer {
                 let s = (luma.width(), luma.height());
                 let y = e.borrow(luma, &luma.create_view(&Default::default()));
                 let uv = e.borrow(chroma, &chroma.create_view(&Default::default()));
+                e.run("in_nv12", Some(y), Some(uv), s, Params::new().b(0, yuv.bt601).b(1, yuv.full_range))
+            }
+            LayerSource::Nv12Texture { texture, yuv } => {
+                let s = (texture.width(), texture.height());
+                let plane = |aspect, format| texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(format), aspect, ..Default::default()
+                });
+                let y = e.borrow(texture, &plane(wgpu::TextureAspect::Plane0, wgpu::TextureFormat::R8Unorm));
+                let uv = e.borrow(texture, &plane(wgpu::TextureAspect::Plane1, wgpu::TextureFormat::Rg8Unorm));
                 e.run("in_nv12", Some(y), Some(uv), s, Params::new().b(0, yuv.bt601).b(1, yuv.full_range))
             }
             LayerSource::Texture { texture, encoding } => {

@@ -676,7 +676,7 @@ mod tests {
         }
         fn picture(&self, s: &FakeSample) -> Result<Frame, ()> {
             self.log.pictures.fetch_add(1, Ordering::Relaxed);
-            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], time: s.time() })
+            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], card: None, time: s.time() })
         }
         fn hardware(&self) -> bool { self.hardware }
     }

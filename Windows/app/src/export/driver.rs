@@ -444,6 +444,8 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 /// `run`, drawing on the card when `gpu` is given (the frames are the same), else on the processor.
 fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
             shared: &Shared, deep: bool, mut gpu: Option<GpuRenderer>) -> Result<(), String> {
+    // 10 bits need the float picture, which only the processor's path keeps.
+    if deep { gpu = None; }
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);

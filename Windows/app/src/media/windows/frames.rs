@@ -55,6 +55,8 @@ impl FrameServer {
 
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) { self.previews.prefetch(path, t, max_width) }
 
+    pub fn send_to_card(&self, _device: Option<&wgpu::Device>) -> bool { false }
+
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.thumbs.get(path, t, width) }
 
     pub fn take_news(&self) -> bool { self.previews.shared.take_news() }
