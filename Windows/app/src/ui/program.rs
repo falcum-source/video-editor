@@ -110,6 +110,8 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
 pub fn is_simple(layers: &[LayerInput]) -> bool {
     let [l] = layers else { return false };
     if !matches!(l.kind, MediaKind::Video | MediaKind::Image) || l.transition.is_some() { return false; }
+    // A picture left on the graphics card has no bytes for the window to upload: the card renderer draws it.
+    if cards_on() || l.picture.as_ref().is_some_and(|f| f.card.is_some()) { return false; }
     let look = ClipLook::read(&l.clip);
     let transform = crate::render::keyframes::transform_at(&l.clip, l.time);
     look.blend == BlendMode::Normal
@@ -119,13 +121,23 @@ pub fn is_simple(layers: &[LayerInput]) -> bool {
 }
 
 /// Every picture of the layer list (nested ones too), by file and media time.
-type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Picture>>>;
+type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Pic>>>;
+
+/// A layer's picture as the export's drawer takes it: bytes, or a picture left on the graphics card (then the
+/// bytes are empty and only the card renderer can draw it).
+struct Pic {
+    picture: Picture,
+    card: Option<crate::media::CardFrame>,
+}
 
 fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
     for l in layers {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
-            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(to_picture(f)));
+            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
+                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![] }, card: Some(card.clone()) },
+                None => Pic { picture: to_picture(f), card: None },
+            }));
         }
         collect_pictures(&l.nested, out);
     }
@@ -143,7 +155,7 @@ pub fn to_picture(f: &Frame) -> Picture {
 }
 
 /// The nearest picture there is of a file to a media time.
-fn nearest(pictures: &BTreeMap<i64, Arc<Picture>>, t: i64) -> Option<Arc<Picture>> {
+fn nearest<T>(pictures: &BTreeMap<i64, Arc<T>>, t: i64) -> Option<Arc<T>> {
     let before = pictures.range(..=t).next_back();
     let after = pictures.range(t..).next();
     match (before, after) {
@@ -156,14 +168,16 @@ fn nearest(pictures: &BTreeMap<i64, Arc<Picture>>, t: i64) -> Option<Arc<Picture
 struct LayerVideo {
     pictures: Arc<Pictures>,
     path: PathBuf,
-    current: Option<Arc<Picture>>,
+    current: Option<Arc<Pic>>,
 }
 
 impl VideoSource for LayerVideo {
     fn advance(&mut self, source_time: Time) {
         self.current = self.pictures.get(&self.path).and_then(|p| nearest(p, source_time.0));
     }
-    fn picture(&self) -> Option<&Picture> { self.current.as_deref() }
+    /// None for a picture on the card: the card renderer takes `card` instead.
+    fn picture(&self) -> Option<&Picture> { self.current.as_deref().filter(|p| p.card.is_none()).map(|p| &p.picture) }
+    fn card(&self) -> Option<&crate::media::CardFrame> { self.current.as_deref().and_then(|p| p.card.as_ref()) }
 }
 
 /// Titles drawn by Windows' text engine, kept by their look and size.
@@ -188,7 +202,8 @@ impl Media for LayerMedia<'_> {
     }
 
     fn still(&mut self, path: &Path, _: u32) -> Result<Picture, String> {
-        self.pictures.get(path).and_then(|p| nearest(p, 0)).map(|p| (*p).clone()).ok_or_else(|| "not decoded yet".into())
+        self.pictures.get(path).and_then(|p| nearest(p, 0)).filter(|p| p.card.is_none()).map(|p| p.picture.clone())
+            .ok_or_else(|| "not decoded yet".into())
     }
 
     fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String> {
@@ -240,6 +255,26 @@ static RENDER_STATE: std::sync::OnceLock<eframe::egui_wgpu::RenderState> = std::
 /// Lets full frames be drawn on the window's own graphics device and shown without copying them back.
 pub fn set_render_state(state: Option<eframe::egui_wgpu::RenderState>) {
     if let Some(s) = state { let _ = RENDER_STATE.set(s); }
+}
+
+/// Whether decoded video stays on the graphics card (`enable_cards`).
+static CARDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn cards_on() -> bool { CARDS.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Lets the decoders leave their pictures on the window's graphics card, where the card renderer draws them with
+/// no copy, when that can work: the window's device is Direct3D 12 with NV12 textures, the card renderer starts on
+/// it, and DESTINOVA_RENDERER=cpu doesn't ask for the processor. Call once, after `set_render_state`. True if on.
+pub fn enable_cards(frames: &crate::media::FrameServer) -> bool {
+    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return false; }
+    let Some(state) = RENDER_STATE.get() else { return false };
+    if state.adapter.get_info().backend != wgpu::Backend::Dx12
+        || !state.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return false; }
+    // The drawing thread makes its renderer the same way: if this one can't start, neither will that one.
+    if crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()).is_err() { return false; }
+    let on = frames.send_to_card(Some(&state.device));
+    CARDS.store(on, std::sync::atomic::Ordering::Relaxed);
+    on
 }
 
 /// The graphics-card renderer the drawing thread uses, if any.
@@ -630,6 +665,43 @@ mod tests {
                 assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 3), "at {t} s ({x}, {y}): {a:?} vs {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn pictures_on_the_card_go_to_the_card_renderer_only() {
+        // Any card will do, a software one included; NV12 textures only where the adapter has them.
+        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let nv12 = g.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12);
+        let texture = g.device().create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 16, height: 8, depth_or_array_layers: 1 }, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+        });
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
+        let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), time: Time::ZERO });
+        let p = project();
+        let f = on_card.clone();
+        let mut fetch_card = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+        let l = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch_card);
+        // Never the window's own upload; the drawer gets the card picture and no bytes.
+        assert!(!is_simple(&l));
+        let mut pictures = Pictures::new();
+        collect_pictures(&l, &mut pictures);
+        let mut video = LayerVideo { pictures: Arc::new(pictures), path: "media/a.mp4".into(), current: None };
+        video.advance(Time::ZERO);
+        assert!(video.picture().is_none() && video.card().is_some());
+        if !nv12 { eprintln!("skipped drawing: this adapter has no NV12 textures"); return; }
+        // Drawn on the card, the card picture is used: not the black of a picture that isn't there.
+        let mut gpu = Gpu::Headless(g);
+        let scene = |layers| Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers, canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(0.5), read_back: true };
+        let luts = Arc::new(LutLibrary::new(None));
+        let drawn = render(&scene(l), &luts, &mut Titles::default(), &mut gpu).frame.unwrap();
+        let mut none = |_: &Path, _: Time, _: MediaKind| None;
+        let missing = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut none);
+        let blank = render(&scene(missing), &luts, &mut Titles::default(), &mut gpu).frame.unwrap();
+        assert_ne!(px(&drawn, 8, 4), px(&blank, 8, 4));
     }
 
     #[test]

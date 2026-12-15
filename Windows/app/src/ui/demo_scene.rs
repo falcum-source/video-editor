@@ -38,6 +38,8 @@ pub struct Scene {
     pub mixer: bool,
     /// "multicam": the multi-camera view.
     pub multicam_view: bool,
+    /// "key-lines": the timeline shows keyframe lines over its clips.
+    pub key_lines: bool,
 }
 
 pub fn apply(editor: &mut Editor) -> Scene {
@@ -86,6 +88,18 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "title" => {
             editor.selection = title;
             if let Some(clip) = editor.project().clip(title.unwrap_or_default()).map(|c| c.start) { editor.seek(clip + secs(1.0)); }
+        }
+        "key-lines" => {
+            let Some((clip, start)) = first_video else { return scene };
+            editor.edit("Demo", |p| {
+                looks::set_keyframe(p, ClipProperty::Opacity, clip, start + secs(0.5), 1.0, Easing::EaseInOut)?;
+                looks::set_keyframe(p, ClipProperty::Opacity, clip, start + secs(2.0), 0.25, Easing::Linear)?;
+                looks::set_keyframe(p, ClipProperty::Opacity, clip, start + secs(3.5), 0.8, Easing::Hold)?;
+                Ok(())
+            });
+            editor.set_selection(Some(clip), vec![]);
+            editor.seek(start + secs(2.0));
+            scene.key_lines = true;
         }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.
