@@ -1099,3 +1099,152 @@ EditorModel (App/Sources/Engine/EditorModel+EffectPresets.swift):
 Suggested interface: a "Gaming" group in the Effects browser (`EffectKind.gaming`), a Presets row above it
 (`EffectPreset.builtIn`), pickers for settings with `options`, and in the transition picker the new kinds (with
 `suggestedDuration` as the starting length) and an easing menu (`Easing.presets`) calling `setTransitionEasing`.
+## Text-based editing, shapes and stickers (Core: Transcript.swift, TranscriptEdits.swift, Graphics.swift, GraphicTemplates.swift, StillAnimation.swift; engine: Transcripts.swift, EditorModel+Transcripts.swift, EditorModel+Graphics.swift, GraphicRenderer.swift, AnimatedImages.swift)
+
+### Transcripts and editing from the text (like Premiere's Text panel)
+Each media file with sound is transcribed once, with the same speech recogniser as the captions, heard alone (no
+music or other clips). Its words are timed in the FILE's own time and kept beside the project (the project's
+`Transcripts/<media id>.json`), not in it: nothing in a transcript is undone. The timeline's words are worked out
+from them through every clip's timing (speed, ramps, reverse, `Clip.timelineTime(atSource:)`), so they follow every
+edit. A word counts in a clip when at least half of it is in the clip's piece of the file. Words come from clips
+whose sound plays: sound clips and video clips that play their own sound (a linked picture gives its words once,
+through its sound clip); muted clips and freeze frames give none; compound clips aren't looked into.
+
+```swift
+// Core
+public struct TranscriptWord { text; start; duration; confidence: Double; speaker: Int? }   // file time
+public struct Transcript { mediaID; locale: String; words: [TranscriptWord]; speakers: [String]
+                           text; turns: [SpeakerTurn]
+                           func sourceRange(words: ClosedRange<Int>, frameRate:, mediaLength:) -> TimeRange? }
+public struct TimelineWord: Identifiable { text; range: TimeRange; clipID; trackID; mediaID; index; confidence; speaker }
+Project.timelineWords(_ transcripts: [UUID: Transcript], audibleOnly: Bool = false) -> [TimelineWord]
+Project.timelineRange(of words: [TimelineWord], _ run: ClosedRange<Int>) -> TimeRange?   // on whole frames
+Project.extract(ranges: [TimeRange], tracks: [UUID]? = nil) throws -> [TimeRange]   // ripple delete, merged, on frames
+Project.lift(ranges: [TimeRange], tracks: [UUID]? = nil) throws -> [TimeRange]      // leaves gaps
+Project.insertSourceRange(media:range:mode:at:videoTrack:audioTrack:) throws -> [Clip]  // a three-point edit
+Project.findFillers(in: [TimelineWord], settings: FillerSettings, quiet: [TimeRange]?) -> [TranscriptCut]
+Project.searchTranscript(_ query: String, in: [TimelineWord]) -> [TimeRange]
+TranscriptSearch.matches(_ query: String, in words: [String]) -> [ClosedRange<Int>]
+Waveform.quietStretches(below: Double, minLength: Time) -> [TimeRange]
+FillerSettings(language: "en", fillers: [code: [words or phrases]], removeFillers, removePauses,
+               minPause: 1 s, keepPause: 0.25 s, quietLevel: 0.03)          // defaultFillers: en, nl, fr, de, es, it, pt
+TranscriptCut { reason: .filler / .pause; range (timeline, frames); text; words: ClosedRange<Int>? }
+
+// Engine (EditorModel); word runs are index ranges into `timelineTranscript` as it is at the call
+let transcripts: TranscriptStore                 // observe: `all` [media id: Transcript]
+let transcriptProgress: CaptionProgress           // observe: fraction 0…1, isRunning
+func transcript(of mediaID: UUID) -> Transcript?
+var timelineTranscript: [TimelineWord]
+var untranscribedMedia: [UUID]
+@MainActor func transcribe(mediaID: UUID, locale: Locale = .current) async -> Bool
+@MainActor func transcribeTimeline(locale: Locale = .current) async -> Bool   // every file not done yet
+func cancelTranscription()
+func correctTranscriptWord(mediaID:index:to:)    // fix a misheard word (not an undo step)
+func renameSpeaker(mediaID:speaker:to:)
+func transcriptWordIndex(at: Time, in: [TimelineWord]) -> Int?   // the word being said, for highlighting
+func markTranscriptRange(_ words: ClosedRange<Int>)              // in and out around them ("Mark words")
+func deleteTranscriptRange(_ words: ClosedRange<Int>, tracks: [UUID]? = nil) -> Bool   // "Delete words"
+func deleteTranscriptRanges(_ runs: [ClosedRange<Int>], tracks: [UUID]? = nil) -> Bool
+func liftTranscriptRange(_ words: ClosedRange<Int>, tracks: [UUID]? = nil) -> Bool     // "Lift words"
+func insertSourceWords(_ words: ClosedRange<Int>, of mediaID: UUID, at: Time? = nil,
+                       mode: SourceEditMode = .insert) -> Bool          // indices into that file's Transcript.words
+@MainActor func fillerPreview(settings: FillerSettings) async -> [TranscriptCut]
+func removeFillers(_ cuts: [TranscriptCut]) -> Bool                    // "Remove fillers", one undo step
+@MainActor func removeFillers(settings: FillerSettings) async -> Bool  // preview and apply in one go
+func searchTranscript(_ query: String) -> [TimeRange]
+func transcriptMatches(_ query: String) -> [ClosedRange<Int>]          // for highlighting in the text
+```
+Rules: cuts are widened to whole frames (a word's start floored, its end rounded up), merged where they touch, and
+cut from the last to the first. Every unlocked track is cut (or only `tracks`), and the tracks of clips linked to
+what is cut, so picture and sound stay together; a locked one there refuses the edit (`trackLocked`). Deleting keeps
+the playhead on the same moment (`Project.timeAfterCuts`). Fillers are matched as whole words or phrases ("you
+know"), case and punctuation ignored, and cut without biting into the words either side. A pause is a gap between
+words of at least `minPause`, kept `keepPause` long, and only where the waveform is also quiet (below
+`quietLevel`); without words, quiet stretches alone. "like" and "so" are words too: the preview lets them be
+unticked.
+
+Suggested interface (ChatGPT's side): a "Text" panel beside the timeline (a sheet on iPhone): a "Transcribe" button
+(language picker, `transcriptProgress` bar with Cancel) while `untranscribedMedia` isn't empty; then the words as
+flowing text in paragraphs per speaker, the word being said highlighted while playing (`transcriptWordIndex`),
+tapping a word seeks there (`word.start`), low-confidence words (< 0.5) underlined. Dragging across words selects
+a run; its menu: Delete (ripple), Lift (gap), Mark in/out, Copy text. A search field with previous/next and the
+match count (`transcriptMatches`). "Remove fillers and pauses…" opens a sheet with the language, the filler list
+(editable chips), the pause length slider (0.3…3 s), then a preview list of `TranscriptCut`s with ticks and their
+times, and "Remove n" (`removeFillers(_:)` with the ticked ones). In the source viewer, the file's own transcript
+with the same selection, and Insert / Overwrite buttons (`insertSourceWords`). Long-press a word to correct it.
+
+### Shapes and graphics
+A graphic is a title clip (media kind `.title`, no file) with `Clip.graphic`: its shapes, drawn under the title's
+words. Moving, trimming, transform, opacity, keyframes, effects, masks and blend modes work as on any title, and the
+title's words sit on top (a button's label). Shapes are placed like a transform: `x`, `y` from the centre in frame
+widths and heights, `width` in frame widths, `height` in frame heights; the clip's transform moves them together.
+
+```swift
+public enum ShapeKind { rectangle, roundedRectangle, ellipse, line, arrow, polygon, star }   // .title, .isOpen
+public enum GraphicParameter { x, y, width, height, rotation, cornerRadius, strokeWidth, reveal, opacity }
+    // .title, .range, .defaultValue; cornerRadius: share of the shorter side 0…0.5; strokeWidth: frame heights
+    // 0…0.2; reveal 0…1 shows it from its left edge (a progress bar)
+public struct GraphicShape { id; kind; parameters: [String: Animatable]; sides (3…24); innerRatio (star);
+                             fill: RGBA?; gradient: GraphicGradient?; stroke: RGBA?; shadow: GraphicShadow?;
+                             arrowHead; revealFollowsClip: Bool
+                             func value(_: GraphicParameter, at sourceTime: Time) -> Double
+                             mutating func set(_: GraphicParameter, _ value: Double) }
+public struct GraphicGradient { colors: [RGBA]; angle: Double (degrees); radial: Bool }
+public struct GraphicShadow { color; radius; offsetX; offsetY }        // frame heights
+public struct GraphicCounter { mode: .countdown / .countUp; format: .seconds / .minutesSeconds /
+                               .hoursMinutesSeconds; from: Time?; prefix; suffix }   // replaces the words each frame
+public struct GraphicContent { shapes: [GraphicShape]; counter: GraphicCounter?
+                               static func shape(_ kind: ShapeKind, fill: RGBA? = .white) -> GraphicContent }
+public var graphic: GraphicContent?                                    // on Clip
+// Core (Project)
+func isGraphic(_ clip: Clip) -> Bool
+mutating func insertGraphic(_:title:name:inTrack:at:duration:mode:) throws -> Clip
+mutating func setGraphic(_ clipID: UUID, _ content: GraphicContent?) throws     // GraphicError.notAGraphic
+mutating func setShapeParameter(_:of:in:to:at:) throws                 // as setEffectParameter
+mutating func setShapeKeyframing(_ on: Bool, parameter:of:in:at:) throws
+mutating func setShapeKeyframeEasing(_:_:of:in:at:) throws
+mutating func removeShapeKeyframe(_:of:in:at:) throws
+// Engine (EditorModel)
+func addGraphic(_ content: GraphicContent, title: TitleContent? = nil) -> Bool   // "Add graphic", at the playhead
+var selectedGraphic: GraphicContent?
+func setSelectedGraphic(_ content: GraphicContent)                     // "Edit graphic"; drag: beginDrag/endDrag
+func setShapeParameter(_:of:in:to:) -> Bool                            // keyframe at the playhead when animated
+func setShapeKeyframing(_ on: Bool, _:of:in:) -> Bool
+func setShapeKeyframeEasing(_:_:of:in:at:) -> Bool
+func removeShapeKeyframe(_:of:in:at:) -> Bool
+```
+
+### Templates
+`GraphicTemplate`: `lowerThird`, `subscribeButton`, `progressBar` (fills over the clip by itself), `countdown`
+(a ring with seconds counting down to 0 at the clip's end), `killFeed` (a gaming kill-feed banner: two names and an
+arrow), `facecamFrame` (a glowing border for a 4:3 camera picture in the lower left, with a label). A template is a
+few ordinary clips: each part on a video track of its own above the lowest one (new tracks on top where none is
+free), at the same place and length, linked, so they move and trim together and each stays editable; with `nest`,
+one compound clip. `TemplateOptions(text:detail:accent:fontName:)` gives the words and colour
+(`TemplateOptions.defaults(for:)`); `duration` nil: the template's own (to the end of the timeline for the progress
+bar and facecam frame).
+
+```swift
+Project.addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, at: Time, duration: Time? = nil,
+                    nest: Bool = false) throws -> [UUID]
+GraphicTemplate.parts(_ options: TemplateOptions, aspect: Double) -> [TemplatePart]   // for a preview
+EditorModel.graphicTemplates: [GraphicTemplate]
+func addTemplate(_ template: GraphicTemplate, options: TemplateOptions? = nil, duration: Time? = nil,
+                 nest: Bool = false) -> Bool                           // at the playhead, the first part selected
+```
+
+### Stickers and moving pictures
+Pictures were imported already (still: `kind == .image`); a transparent PNG keeps its alpha. Animated GIF, APNG,
+animated WebP and HEIC sequences now import as pictures with `MediaItem.animation: StillAnimation?`
+(`frameDurations`, `loopCount` 0 for ever, `loopLength`, `frameIndex(at:)`): like any picture they can be any
+length, and their frames play by the clip's own clock (`Clip.sourceTime(at:)`: a split clip goes on where it was;
+speed plays them faster), looping as the file says. `Project.animationFrame(of:at:)` gives the frame shown.
+
+Suggested interface: an "Add" menu with Title, Shape (the seven kinds as icons), Template (a grid of the six with
+their names, then a short form for the words and an accent colour, and a "Keep together as one clip" switch for
+`nest`), and Sticker (the photo picker or Files, pictures only). The inspector of a graphic: a shape list (add,
+remove, reorder; tap to edit), per shape the kind, fill colour or gradient (two colours, angle, radial switch),
+stroke colour and width, corner radius (rounded rectangle), sides and inner ratio (polygon, star), shadow, and
+sliders for position, size, rotation, opacity and reveal, each with a keyframe diamond as in Effect Controls; for
+a countdown the mode, format and start. Draw a graphic clip on the timeline with a small shape icon and its media
+name; a moving picture with a "GIF" badge.
