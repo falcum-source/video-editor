@@ -10,7 +10,8 @@ use serde_json::Value;
 
 /// How a value goes from one keyframe to the next: the core's curves, the same numbers as Swift's to the bit.
 pub use editor_core::Easing;
-/// A value at a moment of a clip (its source time): the core's.
+
+/// A value at a moment of a clip: the core's (keyframes.rs).
 pub use editor_core::Keyframe;
 
 /// A saved list of keyframes, sorted by time. Keys that aren't numbers are left out.

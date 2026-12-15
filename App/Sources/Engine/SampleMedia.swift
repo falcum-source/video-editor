@@ -219,6 +219,36 @@ enum SampleMedia {
         return made
     }
 
+    #if DEBUG
+    /// The UI test exercises actual source tracks without recording or requesting speech access.
+    private static func microphoneDemo(_ first: URL, library: MediaLibrary) async throws -> MediaItem {
+        let folder = first.deletingLastPathComponent()
+        let second = folder.appendingPathComponent("Guest.m4a")
+        try makeTone(at: second, seconds: 9, frequency: 660)
+        let composition = AVMutableComposition()
+        for url in [first, second] {
+            let asset = AVURLAsset(url: url)
+            guard let source = try await asset.loadTracks(withMediaType: .audio).first,
+                  let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw Failure.cannotWrite }
+            let range = try await source.load(.timeRange)
+            try target.insertTimeRange(range, of: source, at: .zero)
+        }
+        let movie = folder.appendingPathComponent("Interview.mov")
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)
+        else { throw Failure.cannotWrite }
+        session.outputURL = movie
+        session.outputFileType = .mov
+        await session.export()
+        guard session.status == .completed else { throw Failure.cannotWrite }
+        var media = try await library.importFile(at: movie, name: "Studio interview")
+        guard media.audioStreams?.count == 2 else { throw Failure.cannotWrite }
+        media.audioStreams?[0].name = "Host mic"
+        media.audioStreams?[1].name = "Guest mic"
+        return media
+    }
+    #endif
+
     /// A small project for screenshots and tests, saved in `store`: on V1 a red, a green and a blue clip of
     /// 3 s each (640×360, 30 fps) back to back from 0; a second video track with a yellow 400×400 picture from
     /// 2 s to 5 s at scale 0.5; a 9 s tone on A1. Project 1280×720 at 30 fps, named "Demo".
@@ -260,7 +290,16 @@ enum SampleMedia {
 
         let toneFile = scratch.appendingPathComponent("Tone.m4a")
         try makeTone(at: toneFile, seconds: 9)
-        let tone = try await library.importFile(at: toneFile, name: "Tone")
+        let tone: MediaItem
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-demoMicrophones") {
+            tone = try await microphoneDemo(toneFile, library: library)
+        } else {
+            tone = try await library.importFile(at: toneFile, name: "Tone")
+        }
+        #else
+        tone = try await library.importFile(at: toneFile, name: "Tone")
+        #endif
         project.media.append(tone)
         let sound = try project.insert(media: tone.id, inTrack: a1, at: .zero)
         if sound.duration > Time(seconds: 9) {

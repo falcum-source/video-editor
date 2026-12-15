@@ -32,6 +32,8 @@ struct MediaInspector: View {
     @State private var first: Int64 = 0
     @State private var end: Int64 = 0
     @State private var saved = false
+    @State private var targets = SourceEditTargets()
+    @State private var failed = false
 
     private var rate: FrameRate { model.rootProject.settings.frameRate }
     private var span: TimeRange {
@@ -54,10 +56,9 @@ struct MediaInspector: View {
             loaded = true
             name = item.name
             notes = item.notes
-            if let range = (item.isSubclip ? nil : model.rootProject.sourceRange(of: item.id)) ?? item.sourceRange {
-                first = rate.frameIndex(at: rate.snap(range.start))
-                end = rate.frameIndex(at: rate.snap(range.end))
-            }
+            let initial = model.defaultSourceTargets(for: item.mediaID)
+            targets = SourceEditTargets(video: initial.video, audio: initial.audio)
+            loadRange()
         }
         .task(id: model.rootProject) {
             let project = model.rootProject
@@ -65,6 +66,14 @@ struct MediaInspector: View {
             let found = await Task.detached { project.whereUsed(id) }.value
             if !Task.isCancelled { uses = found }
         }
+    }
+
+    private func loadRange() {
+        let project = model.rootProject
+        guard let range = item.isSubclip ? project.sourceRange(ofItem: item.id) : project.sourceRange(of: item.id)
+        else { return }
+        end = rate.frameIndex(at: rate.floor(range.end))
+        first = max(0, min(end - 1, rate.frameIndex(at: rate.snap(range.start))))
     }
 
     private var form: some View {
@@ -95,11 +104,13 @@ struct MediaInspector: View {
                     set: { model.setRating($0, of: [item.id]) }), in: 0...5)
                 BinDestinationMenu(model: model, id: item.id)
             }
-            if let range = item.sourceRange {
-                let lo = rate.frameIndex(at: rate.snap(range.start))
-                let hi = rate.frameIndex(at: rate.snap(range.end))
-                if hi > lo && end > first && first >= lo && end <= hi {
-                    source(lo: lo, hi: hi)
+            if let range = model.rootProject.sourceRange(ofItem: item.mediaID),
+               let media = model.rootProject.mediaItem(item.mediaID) {
+                let hi = rate.frameIndex(at: rate.floor(range.end))
+                if end > first && first >= 0 && end <= hi {
+                    let inside = SourceEditTargets.contains(span, item: item.id, in: model.rootProject)
+                    source(hi: hi, media: media, inside: inside)
+                    placement(media: media, inside: inside)
                 }
             }
             if !uses.isEmpty {
@@ -130,33 +141,116 @@ struct MediaInspector: View {
         .disabled(!model.isOpen || model.isDragging)
     }
 
-    private func source(lo: Int64, hi: Int64) -> some View {
+    private func source(hi: Int64, media: MediaItem, inside: Bool) -> some View {
         Section("Source range") {
             if item.category == .video {
                 HStack {
                     SourceFrame(model: model, item: item, time: span.start)
                     SourceFrame(model: model, item: item, time: rate.time(ofFrame: end - 1))
                 }
-                Text("First and last frames · Out is exclusive").font(.caption).foregroundStyle(.secondary)
             }
-            mark("In", value: $first, limits: lo...(end - 1))
+            Text("Duration  " + rate.timecode(span.duration) + " · Out is exclusive")
+                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+            mark("In", value: $first, limits: 0...(end - 1))
             mark("Out", value: $end, limits: (first + 1)...hi)
+            if item.isSubclip {
+                let unchanged = model.rootProject.sourceRange(ofItem: item.id) == span
+                HStack {
+                    Button("Update subclip range") { failed = !model.setSubclipRange(item.id, span) }
+                        .disabled(unchanged)
+                    Spacer()
+                    Button("Revert") { loadRange() }.disabled(unchanged)
+                }.buttonStyle(.borderless).frame(minHeight: 44)
+                Text(inside ? "Clips already on the timeline stay unchanged." :
+                        "Update the subclip range before using frames outside it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if media.kind == .video || media.kind == .audio {
+                let marks = model.rootProject.sourceMarks(of: media.id)
+                let matches = marks?.inPoint == span.start && marks?.outPoint == span.end
+                HStack {
+                    Button(matches ? "Source marks saved" : "Save source marks") {
+                        failed = !model.editProject("Save source marks") {
+                            try SourceEditTargets.save(span, mediaID: media.id, in: &$0)
+                        }
+                    }.disabled(matches)
+                    Spacer()
+                    Button("Clear marks") {
+                        failed = !model.editProject("Clear source marks") { $0.clearSourceMarks(media.id) }
+                        if !failed { loadRange() }
+                    }.disabled(marks == nil)
+                }.buttonStyle(.borderless).frame(minHeight: 44)
+            }
+            if failed {
+                Text("Couldn’t save this range. Check the source and try again.").font(.caption).foregroundStyle(.orange)
+            }
             TextField("New subclip name", text: $subclipName)
             Button(saved ? "Subclip created" : "Create subclip") {
                 saved = model.makeSubclip(of: item.id, range: span, name: subclipName, in: item.bin) != nil
             }
-            .disabled(saved)
-            .onChange(of: span) { saved = false }
+            .disabled(saved || !inside)
+            .onChange(of: span) { saved = false; failed = false }
             .onChange(of: subclipName) { saved = false }
-            HStack {
-                Button("Insert") { place(.insert) }
-                Spacer()
-                Button("Overwrite") { place(.overwrite) }
-                if model.markedRange != nil {
-                    Spacer()
-                    Button("Fit to fill") { place(.overwrite, fit: true) }
+        }
+    }
+
+    private func placement(media: MediaItem, inside: Bool) -> some View {
+        let project = model.project
+        let warning = targets.warning(in: project, mediaID: media.id)
+        let speed = SourceEditTargets.fitSpeed(span, in: project)
+        return Section("Timeline targets") {
+            if Project.fits(media, on: .video) {
+                target("Video", tracks: project.videoTracks, selection: $targets.video)
+            }
+            if Project.fits(media, on: .audio) {
+                target("Audio", tracks: project.audioTracks, selection: $targets.audio)
+                if targets.audio != nil && project.settings.audioStreamLayout == .separate && media.audioStreamCount > 1 {
+                    Text("The \(media.audioStreamCount) streams start here and continue on unlocked audio tracks. New tracks are added as needed.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }.buttonStyle(.borderless).frame(minHeight: 44)
+            }
+            if let warning {
+                Text(warning).font(.caption).foregroundStyle(.orange)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { actions(speed: speed) }
+                VStack { actions(speed: speed) }
+            }
+            .buttonStyle(.borderless)
+            .disabled(!inside || warning != nil)
+            if let speed {
+                Text(Project.speedRange.contains(speed)
+                     ? "Fit to fill · " + speed.formatted(.percent.precision(.fractionLength(0...2))) + " speed"
+                     : "Fit to fill requires a speed between 5% and 2,000%.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Set timeline In and Out to fit this range to length.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(speed: Double?) -> some View {
+        Button { place(.insert) } label: { actionTitle("Insert") }
+        Button { place(.overwrite) } label: { actionTitle("Overwrite") }
+        Button { place(.overwrite, fit: true) } label: { actionTitle("Fit to fill") }
+            .disabled(!(speed.map { Project.speedRange.contains($0) } ?? false))
+    }
+
+    private func actionTitle(_ title: String) -> some View {
+        Text(title).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+    }
+
+    private func target(_ title: String, tracks: [Track], selection: Binding<UUID?>) -> some View {
+        Picker(title, selection: selection) {
+            Text("Off").tag(nil as UUID?)
+            if let id = selection.wrappedValue, !tracks.contains(where: { $0.id == id }) {
+                Text("Unavailable").tag(Optional(id)).disabled(true)
+            }
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                let number = (track.kind == .video ? "V" : "A") + String(index + 1)
+                let label = track.name == number ? number : number + " · " + track.name
+                Text(label + (track.locked ? " · Locked" : ""))
+                    .tag(Optional(track.id)).disabled(track.locked)
+            }
         }
     }
 
@@ -174,8 +268,13 @@ struct MediaInspector: View {
     }
 
     private func place(_ mode: SourceEditMode, fit: Bool = false) {
+        let project = model.project
+        guard targets.warning(in: project, mediaID: item.mediaID) == nil,
+              SourceEditTargets.contains(span, item: item.id, in: model.rootProject) else { return }
+        if fit {
+            guard let speed = SourceEditTargets.fitSpeed(span, in: project), Project.speedRange.contains(speed) else { return }
+        }
         model.player.pause()
-        let targets = model.defaultSourceTargets(for: item.mediaID)
         if model.sourceEditItem(item.id, marks: span, mode: mode, videoTrack: targets.video,
                                 audioTrack: targets.audio, fitToFill: fit) { dismiss() }
     }

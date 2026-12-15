@@ -190,7 +190,7 @@ extension EditorModel {
     /// The gain and limiter an export needs to reach `target` over `range` (nil: no target). Throws
     /// `CancellationError` when the export's own task was cancelled.
     @MainActor
-    func exportFinish(_ target: LoudnessTarget?, range: TimeRange) async throws -> AudioFinish? {
+    func exportFinish(_ target: LoudnessTarget?, project: Project, range: TimeRange) async throws -> AudioFinish? {
         guard let target else { return nil }
         guard let made = CompositionBuilder.build(project, library: library, filler: nil) else { return nil }
         let timeline = MeasuredTimeline(built: made)

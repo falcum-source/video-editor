@@ -1,0 +1,66 @@
+import Foundation
+
+/// Evidence for one transcript word, collected one stream at a time. Never retain the PCM.
+/// A failed pitch estimate does not mean that a competing microphone was silent.
+struct SpeakerCapture {
+    private struct Input {
+        let stream: Int
+        let peak: Double
+        let power: Double
+        let reading: SpeakerReading?
+        let complete: Bool
+    }
+
+    private var inputs: [Input] = []
+    private var invalid = false
+
+    /// Only individual microphones can help distinguish similar voices. A game, chat bus or mixed
+    /// program may contain many voices even if the recorder calls it "Voice" or writes it in mono.
+    static func individualMic(channels: Int, name: String?) -> Bool {
+        let label = (name ?? "").lowercased()
+        let buses = ["game", "mix", "chat", "party", "discord", "music", "system", "desktop",
+                     "program", "output", "master", "comms", "teamspeak", "soundtrack"]
+        guard !buses.contains(where: label.contains) else { return false }
+        let mics = ["mic", "headset", "lavalier", "boom", "voice", "commentary", "narrat"]
+        return channels == 1 || mics.contains(where: label.contains)
+    }
+
+    /// Keep a short-time peak as well as mean square power so a brief interjection on a second mic
+    /// cannot disappear into the quiet part of a long word. Remove DC in each 20 ms block at 48 kHz.
+    mutating func add(_ pcm: ArraySlice<Float>, stream: Int, complete: Bool) {
+        guard !pcm.isEmpty else { return }
+        var energy = 0.0, peak = 0.0
+        for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: 960) {
+            let end = min(start + 960, pcm.endIndex)
+            var sum = 0.0, squares = 0.0
+            for i in start..<end {
+                let x = Double(pcm[i])
+                sum += x
+                squares += x * x
+            }
+            guard squares.isFinite else { invalid = true; return }
+            let n = Double(end - start)
+            let power = max(0, squares - sum * sum / n)
+            energy += power
+            peak = max(peak, power / max(n, 240))
+        }
+        let reading = complete ? SpeakerReading.measure(pcm) : nil
+        inputs.append(Input(stream: stream, peak: peak, power: energy / Double(pcm.count),
+                            reading: reading, complete: complete))
+    }
+
+    /// A lead of 18 dB in both measures is required for separate microphones. Even a quieter,
+    /// clearly voiced second speaker invalidates the word when pitch or timbre disagree.
+    func resolve(mediaID: UUID, microphoneCount: Int?) -> SpeakerReading? {
+        guard !invalid, let best = inputs.max(by: { $0.peak < $1.peak }), var reading = best.reading else { return nil }
+        for other in inputs where other.stream != best.stream {
+            guard best.peak > 64 * other.peak, best.power > 64 * other.power else { return nil }
+            if let second = other.reading, abs(second.pitch - reading.pitch) > 1
+                || abs(second.brightness - reading.brightness) > 3 { return nil }
+        }
+        if let microphoneCount, microphoneCount > 1, inputs.count == microphoneCount, inputs.allSatisfy(\.complete) {
+            reading.microphone = SpeakerMicrophone(mediaID: mediaID, stream: best.stream)
+        }
+        return reading
+    }
+}

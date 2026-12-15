@@ -18,14 +18,32 @@ final class NearbyTransfer: ObservableObject {
     private var count = 0
     private var task: Task<Void, Never>?
     private var answer: CheckedContinuation<Void, Error>?
+    private var promptTimeout: Task<Void, Never>?
+    private var finalizing = false
     private let queue = DispatchQueue(label: "studio.nearby")
 
-    func stop(_ message: String = "Transfer stopped. Choose the same files in the same order to resume.") {
+    func stop() {
+        // Once done may be in flight, close the socket but keep the task alive to report
+        // the actual publication result. Do not start a second session in the meantime.
+        if finalizing {
+            status = "Checking transfer result…"
+            link?.forceCancel()
+            link = nil
+            return
+        }
+        stop("Transfer stopped. Choose the same files in the same order to resume.")
+    }
+
+    private func stop(_ message: String, drain: Bool = false) {
+        finalizing = false
+        promptTimeout?.cancel()
+        promptTimeout = nil
         answer?.resume(throwing: CancellationError())
         answer = nil
         task?.cancel()
         task = nil
-        link?.cancel()
+        // Let a successful transfer's final confirmation drain before closing TCP.
+        if drain { link?.cancel() } else { link?.forceCancel() }
         link = nil
         browser?.cancel()
         browser = nil
@@ -39,15 +57,25 @@ final class NearbyTransfer: ObservableObject {
         busy = false
     }
 
-    private func ask(_ prompt: String) async throws {
+    func ask(_ prompt: String, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { reply in
             question = prompt
             answer = reply
+            // An orderly peer close may only be observable on the next read. Expire
+            // before the peer's five-minute read deadline even if no state update arrives.
+            promptTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.stop("Confirmation timed out. Connect again to continue.")
+            }
         }
     }
 
     func confirm() {
+        guard answer != nil else { return }
+        promptTimeout?.cancel()
+        promptTimeout = nil
         question = nil
         answer?.resume()
         answer = nil
@@ -74,7 +102,9 @@ final class NearbyTransfer: ObservableObject {
             Task { @MainActor in
                 guard let self, let search, self.browser === search else { return }
                 switch state {
-                case .failed, .waiting: self.stop("Check Local Network access in Settings and try again.")
+                case .failed: self.stop("Check Local Network access in Settings and try again.")
+                case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
+                case .ready: self.status = "Choose a receiver for \(title). Tap Receive on the other device."
                 default: break
                 }
             }
@@ -101,7 +131,9 @@ final class NearbyTransfer: ObservableObject {
                 Task { @MainActor in
                     guard let self, let server, self.listener === server else { return }
                     switch state {
-                    case .failed, .waiting: self.stop("Check Local Network access in Settings and try again.")
+                    case .failed: self.stop("Check Local Network access in Settings and try again.")
+                    case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
+                    case .ready: self.status = "On the sending device choose \(name)."
                     default: break
                     }
                 }
@@ -123,8 +155,18 @@ final class NearbyTransfer: ObservableObject {
         peers = []
         status = "Connecting…"
         link = connection
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            switch state {
+            case .failed, .cancelled:
+                Task { @MainActor in
+                    guard let self, let connection, self.link === connection, self.question != nil else { return }
+                    self.stop("The other device disconnected. Connect again to continue.")
+                }
+            default: break
+            }
+        }
         connection.start(queue: queue)
-        let channel = NearbyLink(connection)
+        let channel = NearbyLink(NearbyTCP(connection)) { @MainActor in try self.beginFinalization() }
         task = Task { [files] in
             do {
                 try await channel.pair(sending: files != nil) { code in
@@ -144,17 +186,30 @@ final class NearbyTransfer: ObservableObject {
                     let result = try await channel.download(accept: { batch in
                         try await self.review(batch)
                     }, progress: update)
-                    try Task.checkCancellation()
-                    received = result
+                    finishReceiving(result)
+                    return
                 }
-                try Task.checkCancellation()
-                stop(files == nil ? "Saved in Files under Destinova Studio." : "\(count) sent.")
+                stop("\(count) sent.", drain: true)
+            } catch NearbyError.unconfirmed {
+                if !Task.isCancelled { stop("No final confirmation. Check the receiving device before retrying.") }
             } catch NearbyError.singleOnly {
                 if !Task.isCancelled { stop("This device only accepts one file per transfer.") }
             } catch {
                 if !Task.isCancelled { stop("Transfer interrupted. Check file names, storage and connection. Retry with the same files in the same order to resume.") }
             }
         }
+    }
+
+    func beginFinalization() throws {
+        try Task.checkCancellation()
+        finalizing = true
+        status = files == nil ? "Saving files…" : "Waiting for final confirmation…"
+    }
+
+    func finishReceiving(_ result: NearbyLink.Receipt) {
+        received = result.files
+        stop(result.confirmed ? "Saved in Files under Destinova Studio."
+             : "Saved in Files. The sender may not have received confirmation.", drain: result.confirmed)
     }
 
     private func review(_ batch: TransferBatch) async throws {

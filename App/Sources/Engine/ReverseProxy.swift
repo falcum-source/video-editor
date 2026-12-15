@@ -33,6 +33,8 @@ final class ReversedMedia {
 
     func set(_ copy: Copy, for mediaID: UUID) { lock.withLock { copies[mediaID] = copy } }
 
+    func forget(_ mediaID: UUID) { lock.withLock { copies[mediaID] = nil } }
+
     /// The project folder's place for the copies of a media file (by its file name, so a relinked file gets copies
     /// of its own).
     static func urls(for item: MediaItem, mediaFolder: URL) -> (video: URL, audio: URL) {

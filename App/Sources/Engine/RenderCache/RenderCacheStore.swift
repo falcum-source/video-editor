@@ -46,17 +46,16 @@ final class RenderCacheStore: @unchecked Sendable {
         return out
     }
 
-    /// Opens a finished file for playing; nil if it can't be read (it is removed then).
+    /// Opens a finished file for playing. The controller checks the request is current before deleting a bad file.
     func open(_ hash: String) async -> RenderedFile? {
         let url = url(for: hash)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let (range, transform) = try? await track.load(.timeRange, .preferredTransform),
               range.duration.isNumeric, range.duration > .zero else {
-            try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return RenderedFile(video: track, range: range, preferredTransform: transform)
+        return RenderedFile(asset: asset, video: track, range: range, preferredTransform: transform)
     }
 
     /// Marks files as used now, for least-recently-used eviction.
@@ -106,6 +105,8 @@ final class RenderCacheStore: @unchecked Sendable {
         guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
         var out: [RenderFileInfo] = []
         for case let url as URL in walk where url.pathExtension == fileExtension {
+            // Eviction from another project must never unlink a writer's active output.
+            guard !url.deletingPathExtension().lastPathComponent.hasSuffix(partialSuffix) else { continue }
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
             out.append(RenderFileInfo(id: url.standardizedFileURL.path, bytes: Int64(values.fileSize ?? 0),
                                       lastUsed: values.contentModificationDate ?? .distantPast))

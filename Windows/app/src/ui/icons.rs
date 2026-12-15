@@ -45,6 +45,7 @@ pub const MUTED: &str = "\u{e1ac}";
 pub const LINK: &str = "\u{e102}";
 pub const UNLINK: &str = "\u{e19c}";
 pub const FOLDER: &str = "\u{e247}";
+pub const FOLDER_PLUS: &str = "\u{e0d9}";
 pub const IMAGE: &str = "\u{e0f6}";
 pub const MUSIC: &str = "\u{e122}";
 pub const CHECK: &str = "\u{e06c}";

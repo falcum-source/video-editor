@@ -33,12 +33,27 @@ a clip's look as typed core rules. Releases publish to the Releases page and the
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
-1. Screens for beats/scenes/silence (core and app analysis are in: `analysis/{beats,scenes,silence,sound_sync}.rs`):
-   "Detect beats" adding markers, "Split at scene cuts", "Remove silences", "Sync by sound" for multicam.
-2. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
-3. Duplicate for a multi-selection; Recent projects' first-frame thumbnails.
-4. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
-   the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
+The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
+piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
+Done: 1 detection screens, 2 bins/transcript/templates (win-screens), 3, 5 (win-analysis-ui), 9, 12–14 (win-parity
+and win-design), 7 (win-docking).
+- win-parity: 15 export presets and an export queue.
+- win-screens: 17 captions (style presets, word highlight, SRT/VTT round trip); then keyframes on shape parameters.
+- win-analysis-ui: 16 proxies (background making with progress, Program toggle, relink to originals).
+- win-docking: 20 undo history panel, autosave status, crash-report window; 21 shortcut editor; keys in separate windows.
+- win-core-analysis: 6 (FCPXML/EDL/XMEML export, chapters); then 19 loudness, ducking, noise reduction.
+- win-design: 22 UI scale and high contrast; then a consistency pass over every window (no new features).
+- win-gpu-decode: scrub latency under 100 ms on the CI machine (warm decoders, smaller decode while scrubbing); then 23.
+- win-gpu-render: 10-bit and HDR exports on the card; then 18 Lumetri-like colour sections.
+- win-e2e: self-test checks for clip tools, relink, stills/GIF, templates, burn-in; then 24 installer.
+- win-mixer-nesting-ui: audio effects UI, microphone picker, record-arm per track (voice-over target).
+- win-looks-core: keyframe graph port; win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
+- Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
+- Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
+  and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.
+
+Still unassigned (ask the lead first): 25 more ideas welcome — multicam polish, a titler with motion presets, LUT
+browser, a stock-music library folder, a render queue in the background while editing.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

@@ -238,6 +238,29 @@ final class PreviewSpeedTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAdaptiveDropAfterWindowGrowthCannotUpscaleDuringPlayback() async throws {
+        let (_, built) = try await demo()
+        let engine = PlayerEngine(previewQuality: .auto)
+        let start = CGSize(width: 640, height: 360)
+        engine.setViewPixelSize(start)
+        engine.load(built)
+        XCTAssertEqual(engine.drawingSize, start)
+        engine.play()
+        engine.setViewPixelSize(CGSize(width: 1280, height: 720))
+        engine.adaptiveScale = 0.75
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(engine.drawingSize, start)
+        XCTAssertTrue(engine.update(built))
+        XCTAssertEqual(engine.drawingSize, start)
+        engine.pause()
+        XCTAssertEqual(engine.drawingSize, CGSize(width: 960, height: 540))
+        engine.play()
+        engine.adaptiveScale = 0.5
+        XCTAssertEqual(engine.drawingSize, start)
+        engine.pause()
+    }
+
     /// Only the player's copy is drawn smaller; the built timeline (what export uses) keeps the project's size.
     @MainActor
     func testPreviewQualityOnlyChangesThePlayer() async throws {
