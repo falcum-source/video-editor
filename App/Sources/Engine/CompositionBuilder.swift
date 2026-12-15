@@ -13,8 +13,9 @@ enum CompositionBuilder {
     /// Turns a project into a composition. Fast (no file is read: the media is already open in the library), so it
     /// runs after every edit. `media`: which file to read for each item (`MediaResolver`); nil, the originals, as
     /// export always reads.
+    /// `meters`: where the lanes' levels go while it plays (the player's timeline only).
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
-                      media resolver: MediaResolver? = nil) -> BuiltTimeline? {
+                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil) -> BuiltTimeline? {
         let resolver = resolver ?? .originals(library)
         let duration = project.duration
         guard duration > .zero else { return nil }
@@ -36,6 +37,8 @@ enum CompositionBuilder {
             var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
             /// The clips with audio effects on each audio lane, for its effects tap.
             var programs = [AudioLaneProgram(), AudioLaneProgram()]
+            // The mixer: fader times master, 0 when muted or soloed out (Mixer.swift).
+            let trackGain = project.mixGain(of: track)
             var lane = 0
             let played = project.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -64,7 +67,7 @@ enum CompositionBuilder {
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
-                if !track.muted, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                if trackGain > 0, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
                    project.playsOwnSound(clip), let from = media.audio {
                     if audioLanes[lane] == nil {
                         audioLanes[lane] = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -74,8 +77,8 @@ enum CompositionBuilder {
                     }
                     if let to = audioLanes[lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
                        let mix = mixes2[lane] {
-                        Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window)
-                        programs[lane].add(clip, before: before, after: after)
+                        let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: trackGain)
+                        programs[lane].add(clip, before: before, after: after, boost: boost)
                     }
                 }
             }
@@ -88,8 +91,14 @@ enum CompositionBuilder {
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
                     } else if let mix = mixes2[l] {
-                        // Only lanes with audio effects get a tap: the others cost nothing extra.
-                        if !programs[l].isEmpty { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
+                        // Only lanes with audio effects, gain over 1, pan or meters get a tap: the others cost
+                        // nothing extra.
+                        programs[l].pan = track.pan
+                        if let meters {
+                            programs[l].meters = meters
+                            programs[l].meterSlot = meters.slot()
+                        }
+                        if programs[l].needsTap { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
                         mixes.append(mix)
                     }
                 }
@@ -214,16 +223,22 @@ private struct Handles {
     }
 }
 
-/// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades) as the
-/// mix's volume ramps.
+/// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades), times
+/// its track's mixer gain, as the mix's volume ramps. Volumes over 1 are taken as 1 by the mix, so the curve is
+/// scaled down under 1 and the rest given back: the returned boost, which the lane's tap applies.
 private enum Volume {
-    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
+    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?,
+                      gain: Double = 1) -> Double {
         let points = clip.loudness(rise: into, fall: outOf)
-        guard let first = points.first else { return }
-        mix.setVolume(Float(first.gain), at: first.time.cm)
+        guard let first = points.first else { return 1 }
+        let loudest = (points.map(\.gain).max() ?? 1) * gain
+        let headroom = max(1, loudest.isFinite ? loudest : 1)
+        let scale = gain / headroom
+        mix.setVolume(Float(first.gain * scale), at: first.time.cm)
         for (a, b) in zip(points, points.dropFirst()) where b.time > a.time {
-            mix.setVolumeRamp(fromStartVolume: Float(a.gain), toEndVolume: Float(b.gain),
+            mix.setVolumeRamp(fromStartVolume: Float(a.gain * scale), toEndVolume: Float(b.gain * scale),
                               timeRange: TimeRange(start: a.time, end: b.time).cm)
         }
+        return headroom
     }
 }

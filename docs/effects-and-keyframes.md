@@ -167,6 +167,7 @@ and silent videos are refused with `EditError.noSound`. Keyframe times are sourc
 ```swift
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
+    case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
@@ -196,6 +197,9 @@ Parameters (key: range, default, unit):
 - delay (title "Echo"): time 1...2000, 250, "ms"; feedback 0...0.95, 0.35, ""; mix 0...1, 0.3, ""
 - pitch: semitones −12...12, 0, "st" (keeps the speed)
 - voiceEnhance: amount 0...1, 0.5, "" (high pass, less mud, more presence, gentle compression)
+- denoise (title "Noise reduction"): amount 0...1, 0.6, "" (0 nothing, 1 up to 30 dB less noise)
+- deEss (title "De-esser"): frequency 2000...12000, 6000, "Hz"; threshold −60...0, −30, "dB"; range 0...24, 8, "dB"
+- deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
@@ -817,3 +821,84 @@ the middle without showing an edge. Change the project's shape first (e.g. 1080 
   preview), calling `attach`.
 - "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
   after it ran (running it again replaces the keyframes).
+
+## Loudness, noise reduction and mixer (Core: LoudnessMeter.swift, TruePeakLimiter.swift, SpectralDenoise.swift, DeEssHum.swift, Mixer.swift; engine: Audio/, Export/ExportAudioFinish.swift, EditorModel+Audio.swift)
+
+Plain-Swift DSP in the core (shared with other ports); the app feeds it the mixed sound and uses Accelerate's FFT.
+```swift
+// Core – loudness (EBU R128 / ITU-R BS.1770-4)
+final class LoudnessMeter(sampleRate:channels:keepsHistory: = true, truePeak: = true)
+    process(interleaved:frames:), process(planar:frames:), process(_ [Float]), reset()
+    momentary (400 ms), shortTerm (3 s), integrated (gated: −70 LUFS, then −10 LU), loudnessRange (EBU Tech 3342),
+    truePeak (dBTP, 4× oversampled), samplePeak, maxMomentary, maxShortTerm, report: LoudnessReport
+struct LoudnessReport { integrated: Double? (LUFS), loudnessRange (LU), truePeak: Double? (dBTP), samplePeak,
+                        maxMomentary, maxShortTerm, seconds; func gain(to: LoudnessTarget) -> Double? (dB); .silent }
+enum LoudnessTarget { .streaming (−14), .podcast (−16), .broadcast (−23), .custom(Double) (−40…−5);
+                      lufs, title, presets, truePeakCeiling (−1 dBTP) }
+KWeighting.shelf(sampleRate:), .highPass(sampleRate:), .channelWeights(_:);  lufs(meanSquare:), meanSquare(lufs:)
+TruePeakDetector, BiquadSection (.notch, .highPass, .bandPass, .highShelf, magnitude), BiquadMemory
+final class TruePeakLimiter(sampleRate:channels:ceiling: = −1, lookahead: 5 ms, release: 0.1 s)
+    latency (frames), process(interleaved:frames:gain:), flush(into:), processWhole(_:gain:), deepestGain
+// Core – noise reduction, de-esser, hum
+protocol SpectralTransform (size, forward, inverse); RadixTwoFFT(size:); SpectralFrames.size(sampleRate:)/hop/window
+struct NoiseProfile { sampleRate, frameSize, power: [Float];
+    static learn(from: [Float], sampleRate:, range: Range<Int>? = nil, quietest: 0.1, transform:) -> NoiseProfile?
+    power(frameSize:sampleRate:), isSound }
+final class SpectralDenoiser(sampleRate:channels:transform:) { amount, latency, setProfile(_:), process, reset }
+final class DeEsser(sampleRate:channels:) { set(frequency:threshold:range:), process, reset, lastReduction }
+final class DeHummer(sampleRate:channels:) { set(frequency:harmonics:amount:), process, reset }
+AudioEffect.noiseProfile: NoiseProfile?                // on .denoise; nil: the noise is followed as it plays
+mutating func setNoiseProfile(_: NoiseProfile?, of effectID: UUID, in clipID: UUID) throws
+func soundClip(for clipID: UUID) -> Clip?               // the clip that plays a clip's sound (itself or linked)
+// Core – mixer
+Track.volume (0…4, 1), Track.pan (−1…1, 0), Track.solo;  Project.masterVolume (0…4, 1)
+Project.hasSolo, isAudible(_ track), mixGain(of: track)   // fader × master, 0 when muted or soloed out
+mutating setTrackVolume(_:to:), setTrackPan(_:to:), setTrackMuted(_:_:), setTrackSolo(_:_:exclusive: = false),
+         setMasterVolume(_:), changeClipGain(_ clipID, by dB) throws -> Double   // dB really applied
+Mixer.panGains(_:) -> (left, right), Mixer.decibels(_:), Mixer.gain(decibels:), Mixer.volumeRange, panRange
+ExportSettings.loudnessTarget: LoudnessTarget?, AudioExportSettings.loudnessTarget   // nil: as mixed
+
+// Engine (EditorModel)
+enum LoudnessScope { case clip(UUID), track(UUID), mix }
+@MainActor func measureLoudness(scope:) async -> LoudnessReport          // .silent when silent or cancelled
+@MainActor @discardableResult func normalizeLoudness(target:scope:) async -> Bool   // "Normalise loudness"
+@MainActor @discardableResult func learnNoiseProfile(clipID:range: TimeRange?) async -> Bool   // "Learn noise"
+model.loudnessProgress: LoudnessProgress   // fraction, isMeasuring, lastReport, cancel()
+setTrackVolume(_:_:), setTrackPan(_:_:), setTrackMuted(_:_:), setTrackSolo(_:_:exclusive:), setMasterVolume(_:)
+model.audioMeters: AudioMeters             // levels: AudioLevels (channels [L, R]: ChannelLevel peak, rms dBFS,
+                                           // clipped; momentary LUFS?), peakHold, resetPeakHold()
+```
+- **Loudness**: K-weighting (coefficients worked out for any sample rate, equal to BS.1770's at 48 kHz), 100 ms
+  blocks, 400 ms gating blocks every 100 ms. A 1 kHz sine at −23 dBFS in both stereo channels reads −23.0 LUFS
+  (EBU Tech 3341 case 1); a −20 dBFS sine reads −20 LUFS in stereo and −23 LUFS in one channel only. The engine
+  measures by reading the mixed sound like export does (`LoudnessAnalyzer`, 48 kHz stereo) on a background thread.
+  `.clip` measures the clip's own sound (its volume and effects, not its track's fader or pan); `.track` the
+  track alone with its fader and pan; `.mix` everything.
+- **Normalise**: `.clip` and `.track` change each clip's volume (and volume keyframes) by the gain it needs, up
+  to +12 dB at its loudest point (`message` says when a clip couldn't get there); `.mix` changes the master fader.
+  Peaks aren't limited while playing.
+- **Export with a loudness target**: the export first measures the mix over its range (the job stays in
+  `.preparing` meanwhile), then puts the sound through that gain and `TruePeakLimiter` at −1 dBTP between the
+  reader and the writer. The limiter's delay is taken out, so the sound stays in sync.
+- **Noise reduction**: frames of about 21 ms (1024 samples at 48 kHz), a quarter hop, square-root Hann windows; a
+  Wiener gain with the decision-directed estimate, smoothed over neighbouring frequencies, never below
+  −30 dB × amount. With a learned profile that is the noise; without, the noise floor is followed from the quiet
+  moments as it plays (it may rise about 3 dB a second). The effect delays its clip's sound by one frame (about
+  21 ms): an effects tap can't read ahead. `learnNoiseProfile` with a `range` (timeline, inside the clip) takes
+  that stretch as noise only; without, the quietest tenth of the clip (at most its first two minutes).
+- **De-esser**: a high shelf at `frequency` comes down by three quarters of how far the high band is over the
+  threshold, at most `range` dB. **Hum removal**: narrow notches (about 5 Hz wide) at the frequency and its
+  harmonics.
+- **Mixer**: a track's fader and the master multiply its clips' volume curves; pan is an equal-power balance
+  (centred: unchanged). When any track is soloed only soloed tracks are heard; a muted track is never heard.
+  Mixer changes are allowed on locked tracks. Gains over 1 are given by the lane's tap (the audio mix's volume
+  stops at 1).
+- **Meters**: about 20 times a second while sound plays. AVFoundation has no tap on the finished mix, so each
+  lane's tap reports its own level and they are added: peaks add (worst case), RMS and loudness add as power.
+  Exact with one track playing.
+
+Suggested interface (ChatGPT's side): a Mixer panel with a strip per track (fader in dB, pan knob, M and S
+buttons) and a master strip with the meters and momentary LUFS; a "Loudness" sheet with Measure (clip, track or
+mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
+Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
+automatic).

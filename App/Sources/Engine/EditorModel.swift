@@ -46,6 +46,9 @@ final class EditorModel: ObservableObject {
     let reverseProgress = ReverseProgress()
     /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
     let analysis = AnalysisProgress()
+    /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
+    let audioMeters = AudioMeters()
+    let loudnessProgress = LoudnessProgress()
 
     var project: Project { history.project }
     var selectedClip: Clip? { selection.flatMap { project.clip($0) } }
@@ -461,7 +464,8 @@ final class EditorModel: ObservableObject {
         if let id = selection, project.clip(id) == nil { selection = nil }
         if mediaIsOpen, shown != project {
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
+            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus))
             if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != project { scheduleSave() } else { cancelSave() }
@@ -475,7 +479,8 @@ final class EditorModel: ObservableObject {
             return
         }
         shown = project
-        player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia))
+        player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus))
     }
 
     /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
@@ -507,7 +512,8 @@ final class EditorModel: ObservableObject {
         guard dragStart != nil, mediaIsOpen, let shown, shown != project,
               EditorModel.timing(of: project) == EditorModel.timing(of: shown) else { return }
         lastLivePreview = ProcessInfo.processInfo.systemUptime
-        guard let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia),
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                    meters: audioMeters.bus),
               player.update(built)
         else { return }
         self.shown = project

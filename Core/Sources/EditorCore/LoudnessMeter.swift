@@ -196,6 +196,8 @@ public final class LoudnessMeter {
     public let sampleRate: Double
     public let channels: Int
     public let keepsHistory: Bool
+    /// Whether the true peak is measured (48 multiplications a sample per channel: a live meter can leave it out).
+    public let measuresTruePeak: Bool
     /// Samples in 100 ms.
     public let blockLength: Int
 
@@ -217,8 +219,9 @@ public final class LoudnessMeter {
     public private(set) var maxShortTerm = -Double.infinity
     public private(set) var frames = 0
 
-    public init(sampleRate: Double, channels: Int, keepsHistory: Bool = true) {
+    public init(sampleRate: Double, channels: Int, keepsHistory: Bool = true, truePeak: Bool = true) {
         self.sampleRate = sampleRate
+        measuresTruePeak = truePeak
         self.channels = max(1, channels)
         self.keepsHistory = keepsHistory
         blockLength = max(1, Int((sampleRate / 10).rounded()))
@@ -275,12 +278,12 @@ public final class LoudnessMeter {
         let y = highPassMemory[c].run(shelfMemory[c].run(v, shelf), highPass)
         sums[c] += y * y
         samplePeakLinear = max(samplePeakLinear, abs(v))
-        truePeakLinear = max(truePeakLinear, peakDetector.push(x, channel: c))
+        if measuresTruePeak { truePeakLinear = max(truePeakLinear, peakDetector.push(x, channel: c)) }
     }
 
     @inline(__always)
     private func endFrame() {
-        peakDetector.advance()
+        if measuresTruePeak { peakDetector.advance() }
         frames += 1
         inBlock += 1
         guard inBlock == blockLength else { return }
@@ -309,8 +312,11 @@ public final class LoudnessMeter {
     public var momentary: Double { lufs(meanSquare: meanOfLast(4)) }
     /// LUFS over the last 3 s.
     public var shortTerm: Double { lufs(meanSquare: meanOfLast(30)) }
-    /// dBTP, −∞ for silence.
-    public var truePeak: Double { truePeakLinear > 0 ? 20 * log10(max(truePeakLinear, samplePeakLinear)) : -.infinity }
+    /// dBTP, −∞ for silence (the sample peak when the true peak isn't measured).
+    public var truePeak: Double {
+        let p = max(truePeakLinear, samplePeakLinear)
+        return p > 0 ? 20 * log10(p) : -.infinity
+    }
     /// dBFS of the largest sample.
     public var samplePeak: Double { samplePeakLinear > 0 ? 20 * log10(samplePeakLinear) : -.infinity }
 
