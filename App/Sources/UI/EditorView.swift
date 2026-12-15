@@ -19,6 +19,7 @@ struct EditorView: View {
         case browser, monitor, sequence
     }
 
+    @State private var inspectorTool: InspectorTool?
     @State private var activeMask: UUID?
     @State private var tab = Tab.project
     @State private var cut: TransitionCut?
@@ -143,6 +144,8 @@ struct EditorView: View {
                 model.close()
             }
         }
+        .environment(\.inspectorTool, $inspectorTool)
+        .onChange(of: model.selection) { _, _ in inspectorTool = nil }
         .alert("Destinova Studio", isPresented: Binding(
             get: { model.message != nil },
             set: { if !$0 { model.message = nil } }
