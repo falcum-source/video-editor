@@ -39,6 +39,7 @@ struct EditorView: View {
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
     @State private var browsePhotos = true
+    @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
     @State private var showPlaybackStats = false
 
@@ -136,7 +137,7 @@ struct EditorView: View {
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
-                MediaImportProgress(progress: model.galleryImport)
+                MediaImportProgress(progress: model.pasteProgress.isRunning ? model.pasteProgress : model.galleryImport)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     .padding(8)
                     .allowsHitTesting(false)
@@ -194,6 +195,8 @@ struct EditorView: View {
         } message: {
             Text(model.message ?? "")
         }
+        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
     }
 
     private var arrangement: PanelArrangement {
@@ -535,6 +538,14 @@ struct EditorView: View {
                 browserPercent = 42
                 dockData = Data()
             }
+            Divider()
+            Button("Command palette", systemImage: "command") {
+                activeMask = nil
+                commandSheet = .palette(inputID: nil)
+            }
+                .disabled(cannotLeaveProject)
+            Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
+                .disabled(cannotLeaveProject)
         } label: {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
