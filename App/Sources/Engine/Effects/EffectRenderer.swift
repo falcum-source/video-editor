@@ -114,7 +114,7 @@ enum EffectRenderer {
     // MARK: - Kernels
 
     /// The app's compiled Metal kernels (EffectKernels.metal).
-    private static let library: Data? = {
+    static let library: Data? = {
         guard let url = Bundle(for: Compositor.self).url(forResource: "default", withExtension: "metallib") else { return nil }
         return try? Data(contentsOf: url)
     }()

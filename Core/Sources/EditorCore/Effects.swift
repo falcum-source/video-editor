@@ -105,9 +105,10 @@ public struct Effect: Identifiable, Hashable, Codable, Sendable {
 }
 
 extension Clip {
-    /// New ids for its effects, for a copy of a clip.
+    /// New ids for its effects (and masks), for a copy of a clip.
     mutating func renewEffectIDs() {
         for i in effects.indices { effects[i].id = UUID() }
+        renewMaskIDs()
     }
 }
 

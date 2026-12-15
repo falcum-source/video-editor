@@ -147,12 +147,21 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     picture = EffectRenderer.apply(clip.effects, to: picture, context)
                 }
                 picture = Compositor.adjust(picture, clip.color)
+                // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
+                if !clip.masks.isEmpty {
+                    picture = MaskRenderer.apply(clip.masks, to: picture,
+                                                 pixelScale: Compositor.pixelScale(picture.extent, in: size),
+                                                 sourceTime: sourceTime)
+                }
                 picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
                                            shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime))
                 if let dip, dip.1 > 0 {
                     let color = dip.0
-                    picture = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
-                        .cropped(to: picture.extent).composited(over: picture)
+                    let wash = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
+                        .cropped(to: picture.extent)
+                    // A masked clip dips only where it shows, so what its masks cut away stays cut away.
+                    picture = clip.masks.isEmpty ? wash.composited(over: picture)
+                        : wash.applyingFilter("CISourceAtopCompositing", parameters: [kCIInputBackgroundImageKey: picture])
                 }
                 if let wipe { picture = picture.cropped(to: wipe) }
                 if strength < 1 {
@@ -160,7 +169,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                         "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(strength)),
                     ])
                 }
-                image = picture.composited(over: image)
+                // Opacity, fades and dissolves are already in the picture's alpha, so they weaken the blend too.
+                image = MaskRenderer.blend(picture, over: image, clip.blendMode)
             }
             self.context.render(image.cropped(to: frame), to: output, bounds: frame, colorSpace: self.colorSpace)
             request.finish(withComposedVideoFrame: output)

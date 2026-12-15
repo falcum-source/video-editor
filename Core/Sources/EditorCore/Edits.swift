@@ -3,6 +3,7 @@ import Foundation
 public enum EditError: Error, Equatable {
     case noSuchClip, noSuchTrack, noSuchMedia, wrongTrackKind, trackLocked, outOfRange, lastTrack, noSound
     case noSuchEffect
+    case noSuchMask
 }
 
 /// How a clip takes its place when something is already there.
@@ -238,6 +239,8 @@ extension Project {
         sound.title = nil
         sound.effects = []
         sound.keyframes = ClipKeyframes(volume: clip.keyframes.volume)
+        sound.blendMode = .normal
+        sound.masks = []
         tracks[at.track].clips[at.clip].muted = true
         tracks[t].clips.append(sound)
         tracks[t].clips.sort { $0.start < $1.start }
@@ -378,6 +381,8 @@ extension Project {
         clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
         clip.transitionIn = old.transitionIn
         clip.effects = old.effects; clip.keyframes = old.keyframes
+        // Blend mode and masks go through their own edits (setBlendMode, the mask edits).
+        clip.blendMode = old.blendMode; clip.masks = old.masks
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -423,6 +428,7 @@ extension Project {
     public func problems() -> [String] {
         var out: [String] = []
         var seen = Set<UUID>(), effectsSeen = Set<UUID>()
+        var masksSeen = Set<UUID>()
         var audioSeen = false
         for track in tracks {
             if track.kind == .audio { audioSeen = true } else if audioSeen { out.append("video track \(track.name) after an audio track") }
@@ -446,6 +452,7 @@ extension Project {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
+                out += maskProblems(clip, on: track, seen: &masksSeen)
                 cursor = clip.end
             }
         }

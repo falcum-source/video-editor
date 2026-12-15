@@ -404,7 +404,7 @@ final class RandomEditTests: XCTestCase {
                 let name = "seed \(seed) step \(step)"
                 do {
                     try h.perform(name) { p in
-                        switch Int.random(in: 0..<22, using: &dice) {
+                        switch Int.random(in: 0..<25, using: &dice) {
                         case 0, 1:
                             let item = media.randomElement(using: &dice)!
                             // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -478,6 +478,41 @@ final class RandomEditTests: XCTestCase {
                                     try p.removeKeyframe(property, of: clip.id, at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
                                 } else {
                                     try p.clearKeyframes(property, of: clip.id)
+                                }
+                            }
+                        case 22:
+                            if let clip {
+                                if Bool.random(using: &dice) {
+                                    try p.setBlendMode(BlendMode.allCases.randomElement(using: &dice)!, of: clip.id)
+                                } else if let mask = clip.masks.randomElement(using: &dice), Bool.random(using: &dice) {
+                                    try p.removeMask(mask.id, from: clip.id)
+                                } else {
+                                    try p.addMask(MaskShape.allCases.randomElement(using: &dice)!, to: clip.id)
+                                }
+                            }
+                        case 23:
+                            if let clip, let mask = clip.masks.randomElement(using: &dice) {
+                                let parameter = MaskParameter.allCases.randomElement(using: &dice)!
+                                let value = Double.random(in: -600...600, using: &dice)
+                                switch Int.random(in: 0..<4, using: &dice) {
+                                case 0: try p.setMaskParameter(parameter, of: mask.id, in: clip.id, to: value, at: time)
+                                case 1: try p.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value,
+                                                              easing: Easing.allCases.randomElement(using: &dice)!)
+                                case 2: try p.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
+                                default:
+                                    try p.updateMask(mask.id, in: clip.id) {
+                                        $0.inverted.toggle()
+                                        $0[parameter].value = value
+                                        $0[parameter].keyframes = [Keyframe(time: time, value: .nan)]   // ignored
+                                    }
+                                }
+                            }
+                        case 24:
+                            if let clip, let mask = clip.masks.randomElement(using: &dice) {
+                                let parameter = MaskParameter.allCases.randomElement(using: &dice)!
+                                if let k = mask[parameter].keyframes.randomElement(using: &dice) {
+                                    try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
+                                                             at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
                                 }
                             }
                         case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))

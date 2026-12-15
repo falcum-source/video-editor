@@ -65,5 +65,39 @@ float4 chromaKey(sample_t s, float keyHue, float tolerance, float softness, floa
     return float4(c * a, a);
 }
 
+// One mask added to what the clip's masks show so far (`shown`, the same number in every channel): a shape's
+// coverage (Mask.coverage in the core does the same) is united with it, or for an inverted mask cut out of it.
+// `center` and `halfSize` are in the picture's pixels (y up), `turn` is the cos and sin of the shape's clockwise
+// turn, `soft` the feather's width in pixels, `ellipse` 1 for an ellipse and 0 for a rectangle.
+float4 maskStep(sample_t shown, float2 center, float2 halfSize, float2 turn, float soft, float roundness,
+                float ellipse, float opacity, float inverted, destination dest) {
+    float2 d = dest.coord() - center;
+    // Into the shape's own axes (undoing a clockwise turn with y pointing up).
+    float2 p = float2(d.x * turn.x - d.y * turn.y, d.x * turn.y + d.y * turn.x);
+    float distance;
+    if (halfSize.x <= 0.0 || halfSize.y <= 0.0) {
+        distance = 1.0e6;
+    } else if (ellipse > 0.5) {
+        // A close estimate of the distance to an ellipse's edge.
+        float k0 = length(p / halfSize);
+        float k1 = length(p / (halfSize * halfSize));
+        distance = k1 > 0.0 ? k0 * (k0 - 1.0) / k1 : -min(halfSize.x, halfSize.y);
+    } else {
+        float r = roundness * min(halfSize.x, halfSize.y);
+        float2 q = abs(p) - (halfSize - r);
+        distance = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    }
+    float t = clamp((distance + soft * 0.5) / soft, 0.0, 1.0);
+    float cover = (1.0 - t * t * (3.0 - 2.0 * t)) * opacity;
+    float a = inverted > 0.5 ? shown.r * (1.0 - cover) : max(shown.r, cover);
+    return float4(a, a, a, a);
+}
+
+// The picture with only what its masks show (`shown`, from maskStep). Pictures are premultiplied, so every channel
+// is scaled.
+float4 maskApply(sample_t s, sample_t shown) {
+    return s * shown.r;
+}
+
 }
 }

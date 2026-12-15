@@ -71,6 +71,10 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var effects: [Effect]
     /// Animation of the clip's own settings.
     public var keyframes: ClipKeyframes
+    /// How its picture mixes with the tracks under it.
+    public var blendMode: BlendMode = .normal
+    /// Shapes that cut out part of its picture, in the clip's own picture (see `Mask`).
+    public var masks: [Mask] = []
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -88,6 +92,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, mediaID, start, duration, sourceStart, speed, volume, muted, opacity, transform
         case fadeIn, fadeOut, color, transitionIn, title, effects, keyframes
+        case blendMode, masks
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +114,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         title = try c.decodeIfPresent(TitleContent.self, forKey: .title)
         effects = try c.decodeIfPresent([Effect].self, forKey: .effects) ?? []
         keyframes = try c.decodeIfPresent(ClipKeyframes.self, forKey: .keyframes) ?? .none
+        blendMode = try c.decodeIfPresent(BlendMode.self, forKey: .blendMode) ?? .normal
+        masks = try c.decodeIfPresent([Mask].self, forKey: .masks) ?? []
     }
 
     public var end: Time { start + duration }

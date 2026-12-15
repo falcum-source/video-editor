@@ -69,3 +69,52 @@ public mutating func setKeyframe(_ property: ClipProperty, of clipID: UUID, at t
 public mutating func removeKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func clearKeyframes(_ property: ClipProperty, of clipID: UUID) throws
 ```
+
+## Blend modes and masks (Core: Masks.swift)
+
+```swift
+public enum BlendMode: String, Codable, CaseIterable, Sendable {
+    case normal, multiply, screen, overlay, softLight, hardLight, darken, lighten, colorDodge, colorBurn
+    case difference, exclusion, add, hue, saturation, color, luminosity
+    public var title: String
+}
+public enum MaskShape: String, Codable, CaseIterable, Sendable { case rectangle, ellipse; public var title: String }
+public enum MaskParameter: String, CaseIterable, Sendable {
+    case centerX, centerY, width, height, rotation, feather, roundness, opacity
+    public var title: String; public var range: ClosedRange<Double>; public var defaultValue: Double; public var unit: String
+}
+public struct Mask: Identifiable, Hashable, Codable, Sendable {
+    public var id: UUID
+    public var shape: MaskShape
+    public var inverted: Bool
+    public var centerX, centerY, width, height, rotation, feather, roundness, opacity: Animatable
+    public init(shape: MaskShape, inverted: Bool = false)       // all defaults
+    public subscript(_ parameter: MaskParameter) -> Animatable
+    public func value(_ parameter: MaskParameter, at sourceTime: Time) -> Double   // clamped to the range
+}
+// Clip gains (decodeIfPresent): blendMode: BlendMode (.normal), masks: [Mask] ([])
+```
+Mask numbers (range, default, unit), in the clip's OWN picture (they move, scale and turn with the clip):
+- centerX, centerY: −2…2, 0: from the picture's centre in picture widths/heights, y down (like ClipTransform)
+- width, height: 0…4, 0.5: share of the picture's width/height
+- rotation: −36000…36000, 0, "°" clockwise · feather: 0…500, 20, "px" (at a 1080-high frame, centred on the edge)
+- roundness: 0…1, 0 (rectangle corners) · opacity: 0…1, 1
+
+Combining: what any non-inverted mask covers shows (the strongest wins); each inverted mask then cuts a hole. Only
+inverted masks: everything shows but their holes. Keyframes are in source time, as for effects.
+
+Project edits (EditError; locked track refused; masks and blend modes only on video-track clips):
+```swift
+public mutating func setBlendMode(_ mode: BlendMode, of clipID: UUID) throws
+@discardableResult public mutating func addMask(_ shape: MaskShape, to clipID: UUID) throws -> Mask
+public mutating func removeMask(_ maskID: UUID, from clipID: UUID) throws                       // .noSuchMask
+/// Shape, inverted and plain values (clamped); id and keyframes are kept.
+public mutating func updateMask(_ maskID: UUID, in clipID: UUID, _ change: (inout Mask) -> Void) throws
+/// Like setEffectParameter: no keyframes → the value; with keyframes → the keyframe at `time`.
+public mutating func setMaskParameter(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, to value: Double, at time: Time?) throws
+public mutating func setMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time, value: Double, easing: Easing = .linear) throws
+public mutating func removeMaskKeyframe(_ p: MaskParameter, of maskID: UUID, in clipID: UUID, at time: Time) throws
+public mutating func clearMaskKeyframes(_ p: MaskParameter, of maskID: UUID, in clipID: UUID) throws
+```
+`adjust` doesn't change blend modes or masks; use these. `hasKeyframe(mask[p].keyframes, of: clip, at:)` for a
+filled keyframe button.
