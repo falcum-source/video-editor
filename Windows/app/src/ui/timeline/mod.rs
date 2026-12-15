@@ -116,6 +116,8 @@ pub struct Timeline {
     pub tool: Tool,
     /// Heights of the tracks resized by hand.
     heights: HashMap<Id, f32>,
+    /// Tracks folded to their thinnest (the header's arrow).
+    collapsed: std::collections::HashSet<Id>,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
@@ -157,7 +159,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), collapsed: Default::default(), snap_line: None, readout: None, trim_base: Time::ZERO,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -225,8 +227,10 @@ impl Timeline {
             self.view.fit(editor.project().duration());
             self.fitted = true;
         }
-        let heights = &self.heights;
-        let (rows, total) = geometry::sized_rows(editor.project(), |id| heights.get(&id).copied());
+        let (heights, collapsed) = (&self.heights, &self.collapsed);
+        let (rows, total) = geometry::sized_rows(editor.project(), |id| {
+            if collapsed.contains(&id) { Some(geometry::MIN_ROW) } else { heights.get(&id).copied() }
+        });
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -834,6 +838,29 @@ impl Timeline {
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
                 if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); }
+                let folded = self.collapsed.contains(&id);
+                if widgets::menu_check(ui, "Collapse", "", folded) {
+                    if folded { self.collapsed.remove(&id); } else { self.collapsed.insert(id); }
+                }
+                ui.separator();
+                ui.label("Colour");
+                ui.horizontal(|ui| {
+                    let current = draw::label_colour(&track);
+                    let none = ui.add(egui::Button::new("—").min_size(egui::vec2(18.0, 18.0))
+                        .stroke(if current.is_none() { egui::Stroke::new(2.0_f32, egui::Color32::WHITE) } else { egui::Stroke::NONE }));
+                    none.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current.is_none(), "Usual colour"));
+                    if none.on_hover_text("The usual colour").clicked() { editor.change_track(id, |t| { t.extra.remove("labelColor"); }); }
+                    for colour in MarkerColor::ALL {
+                        let (fill, label) = draw::marker_colour(colour);
+                        let b = ui.add(egui::Button::new("").fill(fill).min_size(egui::vec2(18.0, 18.0))
+                            .stroke(if current == Some(colour) { egui::Stroke::new(2.0_f32, egui::Color32::WHITE) } else { egui::Stroke::NONE }));
+                        b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current == Some(colour), label));
+                        if b.on_hover_text(label).clicked() {
+                            let value = serde_json::to_value(colour).unwrap_or_default();
+                            editor.change_track(id, |t| { t.extra.insert("labelColor".into(), value); });
+                        }
+                    }
+                });
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -868,9 +895,19 @@ impl Timeline {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.set_clip_rect(clip);
             child.spacing_mut().item_spacing.x = 6.0;
+            // Folding: the arrow shrinks the track to its thinnest and back.
+            let folded = self.collapsed.contains(&track.id);
+            let arrow = if folded { icons::RIGHT } else { icons::DOWN };
+            let fold_label = if folded { format!("Expand {}", track.name) } else { format!("Collapse {}", track.name) };
+            let fold = child.add(egui::Button::new(egui::RichText::new(arrow).size(11.0).color(theme::TEXT_DIM)).frame(false)
+                .min_size(egui::vec2(12.0, 18.0)));
+            fold.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &fold_label));
+            if fold.on_hover_text(fold_label.clone()).clicked() {
+                if !self.collapsed.remove(&track.id) { self.collapsed.insert(track.id); }
+            }
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
-            let colour = draw::badge_colour(track.kind, audio);
+            let colour = draw::track_colour(&track, audio);
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
             let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
@@ -892,6 +929,13 @@ impl Timeline {
                 } else {
                     let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
                     if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
+                    // Solo: only soloed tracks are heard (as the mixer's S).
+                    let label = if track.solo { format!("Stop soloing {}", track.name) } else { format!("Solo {}: hear only the soloed tracks", track.name) };
+                    if widgets::toggle(ui, "S", &label, track.solo, size).clicked() { editor.change_track(track.id, |t| t.solo = !t.solo); }
+                    // Record: a voice-over goes on the armed track.
+                    let armed = editor.record_track == Some(track.id);
+                    let label = if armed { format!("Voice-overs go on {}: click to disarm", track.name) } else { format!("Record voice-overs onto {}", track.name) };
+                    if widgets::toggle(ui, "R", &label, armed, size).clicked() { editor.record_track = if armed { None } else { Some(track.id) }; }
                 }
             });
         }

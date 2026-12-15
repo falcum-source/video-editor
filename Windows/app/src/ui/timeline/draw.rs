@@ -63,6 +63,20 @@ pub fn badge_colour(kind: TrackKind, audio_index: usize) -> Color32 {
     }
 }
 
+/// A track's label colour, chosen from its header's menu (kept in the project as `labelColor`, a marker colour's
+/// name); None when it has the usual one.
+pub fn label_colour(track: &editor_core::Track) -> Option<MarkerColor> {
+    track.extra.get("labelColor").and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+/// The badge's colour: the label colour when one was chosen, else the kind's.
+pub fn track_colour(track: &editor_core::Track, audio_index: usize) -> Color32 {
+    match label_colour(track) {
+        Some(c) => marker_colour(c).0.gamma_multiply(0.85),
+        None => badge_colour(track.kind, audio_index),
+    }
+}
+
 /// Which sound track (0 for the first) each track is, for the colours.
 pub fn audio_index(project: &Project, track: usize) -> usize {
     project.tracks[..track].iter().filter(|t| t.kind == TrackKind::Audio).count()
