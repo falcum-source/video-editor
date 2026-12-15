@@ -20,6 +20,7 @@ final class ExportQueueRunner: ObservableObject {
     /// The export going on (progress, time left, paused in the background…); nil between exports.
     @Published private(set) var job: ExportJob?
 
+    @Published private(set) var persistenceWarning: String?
     let store: ProjectStore
     /// Where the queue's file is kept.
     let folder: URL
@@ -86,7 +87,7 @@ final class ExportQueueRunner: ObservableObject {
         let item = try ExportQueueItem(project: project, settings: settings, title: title, presetID: presetID)
         queue.add(item)
         save()
-        Task { await ExportNotifications.askIfNeeded() }
+        if store === ProjectStore.shared { Task { await ExportNotifications.askIfNeeded() } }
         userStarted = true
         pump()
         return item
@@ -287,8 +288,9 @@ final class ExportQueueRunner: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try ExportQueue.encode(queue).write(to: queueFile, options: .atomic)
+            if persistenceWarning != nil { persistenceWarning = nil }
         } catch {
-            // The queue still runs; it just won't outlive the app this time.
+            persistenceWarning = "Couldn’t save the queue. Keep Studio open and check available storage."
         }
     }
 

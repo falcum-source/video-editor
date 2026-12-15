@@ -51,19 +51,29 @@ struct ProjectsView: View {
             }
             .navigationTitle("Projects")
             .toolbar {
-                Button { transferring = true } label: {
-                    Label("Nearby transfer", systemImage: "antenna.radiowaves.left.and.right")
-                        .frame(minWidth: 44, minHeight: 44)
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        ExportQueueScreen(runner: library.exportQueue)
+                    } label: {
+                        Label("Export queue", systemImage: "list.bullet.rectangle")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
                 }
-                OpenArchiveButton(session: session)
-                Button { importRequest = ProjectImportRequest() } label: {
-                    Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { transferring = true } label: {
+                        Label("Nearby transfer", systemImage: "antenna.radiowaves.left.and.right")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    OpenArchiveButton(session: session)
+                    Button { importRequest = ProjectImportRequest() } label: {
+                        Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Import Project")
+                    Button { creating = true } label: {
+                        Label("New Project", systemImage: "plus").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("New Project")
                 }
-                .accessibilityLabel("Import Project")
-                Button { creating = true } label: {
-                    Label("New Project", systemImage: "plus").frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("New Project")
             }
         }
         .sheet(isPresented: $transferring) { NearbySheet() }

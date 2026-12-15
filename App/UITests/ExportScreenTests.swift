@@ -18,6 +18,24 @@ final class ExportScreenTests: XCTestCase {
     }
 
     @MainActor
+    func testQueueSnapshotAndSiteGuides() throws {
+        let app = try openExport()
+        app.buttons["Platform preset"].tap()
+        let reels = app.buttons["Instagram Reels 1080×1920"]
+        XCTAssertTrue(reels.waitForExistence(timeout: 5))
+        reels.tap()
+        let zones = app.buttons["Safe zones"].firstMatch
+        if !zones.isHittable { app.swipeUp() }
+        XCTAssertTrue(zones.waitForExistence(timeout: 5))
+        zones.tap()
+        capture("Site checks", in: app)
+        app.buttons["Add to queue"].tap()
+        XCTAssertTrue(app.navigationBars["Export queue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Instagram Reels 1080×1920"].waitForExistence(timeout: 5))
+        capture("Queued video", in: app)
+    }
+
+    @MainActor
     func testDemoExport() throws {
         let app = try openExport()
         capture("Export options", in: app)

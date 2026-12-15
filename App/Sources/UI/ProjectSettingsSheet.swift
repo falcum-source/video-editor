@@ -19,10 +19,12 @@ struct ProjectSettingsSheet: View {
     @State private var canvas: Canvas
     @State private var rate: FrameRate
     @State private var audioLayout: AudioStreamLayout
+    @State private var color: ProjectDynamicRange
     @State private var failed = false
 
     init(model: EditorModel) {
         self.model = model
+        _color = State(initialValue: model.dynamicRange)
         _audioLayout = State(initialValue: model.audioStreamLayout)
         _canvas = State(initialValue: Canvas(model.project.settings))
         _rate = State(initialValue: model.project.settings.frameRate)
@@ -76,6 +78,18 @@ struct ProjectSettingsSheet: View {
                 } footer: {
                     Text("Applies to new clips. Existing clips stay as they are.")
                 }
+                Section("Colour") {
+                    Picker("Dynamic range", selection: $color) {
+                        ForEach(ProjectDynamicRange.allCases) { Text($0.title).tag($0) }
+                    }.frame(minHeight: 44)
+                    if let suggested = model.suggestedDynamicRange, color != suggested {
+                        Button("Match HDR footage · " + suggested.title) { color = suggested }.frame(minHeight: 44)
+                    }
+                    if color.isHDR && !model.screenShowsHDR {
+                        Text("This display shows a standard range preview. Export in HEVC to keep HDR.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if failed { Text("Couldn’t change project settings.").foregroundStyle(.red) }
             }
             .navigationTitle("Project settings")
@@ -90,13 +104,14 @@ struct ProjectSettingsSheet: View {
                         let applied = !canvasChanged || model.setProjectSettings(
                             width: canvas.width, height: canvas.height, frameRate: rate)
                         if applied && (audioLayout == model.audioStreamLayout || model.setAudioStreamLayout(audioLayout)) {
+                            if color != model.dynamicRange { model.setDynamicRange(color) }
                             dismiss()
                         } else {
                             failed = true
                         }
                     }
                     .frame(minHeight: 44)
-                    .disabled(canvas == Canvas(settings) && rate == settings.frameRate && audioLayout == model.audioStreamLayout)
+                    .disabled(canvas == Canvas(settings) && rate == settings.frameRate && audioLayout == model.audioStreamLayout && color == model.dynamicRange)
                 }
             }
         }
