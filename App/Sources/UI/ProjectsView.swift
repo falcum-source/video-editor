@@ -2,7 +2,8 @@ import EditorCore
 import SwiftUI
 
 struct ProjectsView: View {
-    let session: AppSession
+    @ObservedObject var session: AppSession
+    @State private var recovering: ProjectRecovery?
     @ObservedObject private var store: ProjectStore
     @StateObject private var library: EditorModel
     @State private var creating = false
@@ -24,6 +25,11 @@ struct ProjectsView: View {
         let lastID = session.lastProjectID
         NavigationStack {
             ScrollView {
+                ForEach(session.recoveries) { item in
+                    ProjectRecoveryCard(item: item, recover: { recovering = item },
+                                        dismiss: { session.dismissRecovery(item) })
+                        .padding(.horizontal)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
                     ForEach(store.summaries) { project in
                         card(project, lastOpened: project.id == lastID)
@@ -32,11 +38,11 @@ struct ProjectsView: View {
                 .padding()
             }
             .overlay {
-                if copying != nil {
-                    ProgressView("Duplicating project…")
+                if copying != nil || recovering != nil {
+                    ProgressView(recovering == nil ? "Duplicating project…" : "Checking recovery…")
                         .padding(24)
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                } else if store.summaries.isEmpty {
+                } else if store.summaries.isEmpty && session.recoveries.isEmpty {
                     ContentUnavailableView("No projects", systemImage: "film",
                                            description: Text("Use New Project to start editing."))
                 }
@@ -65,7 +71,27 @@ struct ProjectsView: View {
                 creating = false
             }
         }
-        .disabled(copying != nil)
+        #if DEBUG
+        .onAppear { ProjectRecoveryCard.previewIfRequested(in: session) }
+        #endif
+        .disabled(copying != nil || recovering != nil)
+        .task(id: recovering) {
+            guard let item = recovering else { return }
+            defer { recovering = nil }
+            // Another window may have repaired the project since launch. Check again in
+            // a separate session so this window's dismissed notices stay dismissed.
+            let check = AppSession(store: session.store)
+            await check.checkForRecoveries()
+            guard !Task.isCancelled, session.current == nil, session.recoveries.contains(item) else { return }
+            guard check.recoveries.contains(item) else {
+                session.dismissRecovery(item)
+                problem = "This project changed since launch. Reopen the app to check it again."
+                return
+            }
+            // NEEDS ENGINE: recover(_:) must also reject files repaired after this scan.
+            do { open(try session.recover(item)) }
+            catch { problem = error.localizedDescription }
+        }
         .task(id: copying) {
             guard let copying else { return }
             defer { self.copying = nil }
