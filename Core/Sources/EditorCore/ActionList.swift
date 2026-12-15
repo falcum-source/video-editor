@@ -39,6 +39,9 @@ extension ActionSpec {
     static let media: [ActionSpec] = [
         ActionSpec("media.paste", "Paste Media", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
                    summary: "Adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
+        ActionSpec("media.replaceEverywhere", "Replace Media Everywhere", .media, symbol: "arrow.triangle.2.circlepath",
+                   parameter: ActionParameter("media", .media, "The media item to use instead.", required: true),
+                   summary: "Puts a media item in place of every use of the selected clip's media, at the same media times."),
     ]
 
     static let edit: [ActionSpec] = [
@@ -171,6 +174,9 @@ extension ActionSpec {
         ActionSpec("markers.remove", "Remove Marker", .markers, symbol: "bookmark.slash", shortcut: K("m", opt),
                    parameter: ActionParameter("marker", .marker, "The marker; the one at the playhead when left out."),
                    summary: "Removes a marker."),
+        ActionSpec("markers.addSceneMarkers", "Add Markers at Scene Changes", .markers, symbol: "bookmark.square",
+                   effect: .background, parameter: clipParameter,
+                   summary: "Finds the cuts between shots in a video clip and puts a marker at each."),
     ]
 
     static let clip: [ActionSpec] = {
@@ -192,7 +198,24 @@ extension ActionSpec {
                        summary: "Fills the frame with the clip and keeps its subject in the middle (for vertical video)."),
             ActionSpec("clip.resetColor", "Reset Colour", .clip, symbol: "paintpalette",
                        summary: "Puts the selected clip's colour (correction, look and grade) back to none."),
+            ActionSpec("clip.sceneEditDetection", "Scene Edit Detection", .clip, symbol: "rectangle.split.3x1",
+                       effect: .background, parameter: clipParameter,
+                       summary: "Finds the cuts between shots in a video clip and splits it there, its sound too."),
+            ActionSpec("clip.replaceWithMedia", "Replace with Clip", .clip, symbol: "arrow.left.arrow.right.square",
+                       parameter: ActionParameter("media", .media, "The media item to use, from its source in mark.", required: true),
+                       summary: "Puts a media item in the selected clip's place, keeping its effects, keyframes, colour, speed and length."),
+            ActionSpec("clip.resetLayout", "Reset Layout", .clip, symbol: "arrow.up.left.and.arrow.down.right",
+                       summary: "Puts the selected clip back to the whole frame: no layout position, scale or crop."),
         ]
+        for layout in SplitLayout.allCases {
+            list.append(ActionSpec("clip.layout.\(layout.rawValue)", "Split Screen: \(layout.title)", .clip,
+                                   symbol: layout.symbol,
+                                   summary: "Arranges the clips under the playhead (top track first) \(layout.title.lowercased())."))
+        }
+        for corner in LayoutCorner.allCases {
+            list.append(ActionSpec("clip.pip.\(corner.rawValue)", "Picture in Picture: \(corner.title)", .clip, symbol: "pip",
+                                   summary: "Shrinks the selected clip into the \(corner.title.lowercased()) corner over what is under it."))
+        }
         for fit in FitMode.allCases {
             list.append(ActionSpec("clip.fit.\(fit.rawValue)", "Fit: \(fit.title)", .clip, symbol: "aspectratio",
                                    summary: "Sizes the selected clip's picture to the frame: \(fit.title.lowercased())."))

@@ -227,6 +227,11 @@ final class EditorModel: ObservableObject {
         return true
     }
 
+    /// The same as `editProject` (the main timeline as `tracks` even while a nested sequence is open), under the
+    /// name the scene tools use.
+    @discardableResult
+    func editRoot(_ name: String, _ change: (inout Project) throws -> Void) -> Bool { editProject(name, change) }
+
     /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
     /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
     func amendWithoutUndo(_ change: (inout Project) -> Void) {

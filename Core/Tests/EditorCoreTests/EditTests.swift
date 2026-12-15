@@ -642,6 +642,11 @@ final class RandomEditTests: XCTestCase {
                     case let k where (56...59).contains(k):   // AudioAnalysisTests.swift
                         try AudioAnalysisEdits.random(&p, kind: k, clip: clip, time: time, dice: &dice)
                     case 68...71: try BinEdits.random(&p, clip: clip, time: time, media: media, dice: &dice)   // BinTests.swift
+                    // Replace with clip, layouts and scene cuts (SceneToolTests.swift).
+                    case 60: try SceneEdits.random(&p, case: 60, clip: clip, time: time, media: media, dice: &dice)
+                    case 61: try SceneEdits.random(&p, case: 61, clip: clip, time: time, media: media, dice: &dice)
+                    case 62: try SceneEdits.random(&p, case: 62, clip: clip, time: time, media: media, dice: &dice)
+                    case 63: try SceneEdits.random(&p, case: 63, clip: clip, time: time, media: media, dice: &dice)
                     case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
                     default: try p.removeTrack(p.tracks.randomElement(using: &dice)!.id)
                     }
