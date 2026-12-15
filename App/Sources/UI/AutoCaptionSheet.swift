@@ -31,6 +31,20 @@ struct AutoCaptionButton: View {
 struct AutoCaptionSheet: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: CaptionProgress
+    @ObservedObject private var transcripts: TranscriptStore
+    @State private var microphoneChoices = CaptionMicrophoneChoices()
+    @State private var unreadable: [MediaItem] = []
+
+    private var pendingRecordings: [MediaItem] {
+        detecting ? CaptionMicrophoneChoices.pending(in: model.project) : []
+    }
+
+    init(model: EditorModel, progress: CaptionProgress) {
+        self.model = model
+        self.progress = progress
+        self.transcripts = model.transcripts
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     private enum Source: String {
@@ -244,7 +258,7 @@ struct AutoCaptionSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(sky, in: .rect(cornerRadius: 10))
             }
-            .disabled(!model.isOpen || model.isImporting)
+            .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
             .confirmationDialog("Review caption generation", isPresented: Binding(
                 get: { review != nil }, set: { if !$0 { review = nil } }
             ), titleVisibility: .visible, presenting: review) { checked in
@@ -299,6 +313,27 @@ struct AutoCaptionSheet: View {
             .accessibilityIdentifier("captions.onDeviceOnly")
             .accessibilityHint("When off, Apple may process speech on its servers.")
         }
+        if detecting {
+            let pending = pendingRecordings
+            if pending.isEmpty {
+                let recordings = CaptionMicrophoneChoices.recordings(in: model.project)
+                if !recordings.isEmpty { microphoneMenu(recordings) }
+            } else if pending == unreadable {
+                Button { unreadable = [] } label: {
+                    Label("Couldn’t read microphones. Retry", systemImage: "arrow.clockwise")
+                        .foregroundStyle(sky).padding(.horizontal, 10).frame(minHeight: 44)
+                }
+            } else {
+                ProgressView("Checking microphones…")
+                    .controlSize(.small).padding(.horizontal, 10).frame(minHeight: 44)
+                    .task(id: pending) {
+                        // Discover legacy source tracks before the review snapshot and the speech prompt.
+                        await model.fillAudioStreams(for: pending)
+                        guard !Task.isCancelled, pending == pendingRecordings else { return }
+                        unreadable = pending
+                    }
+            }
+        }
         if needsSpeech {
             Menu {
                 ForEach(languages) { option in
@@ -317,6 +352,67 @@ struct AutoCaptionSheet: View {
             .disabled(!loadedLanguages || languages.isEmpty)
             .accessibilityLabel("Spoken language")
             .accessibilityValue(selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
+        }
+    }
+
+    private func microphoneMenu(_ recordings: [MediaItem]) -> some View {
+        let editable = recordings.filter { transcripts.transcript($0.id) == nil }
+        let custom = editable.compactMap { microphoneChoices.selection($0) }
+        let summary = editable.isEmpty ? "Saved" : custom.isEmpty ? "Automatic"
+            : editable.count == 1 ? "\(custom[0].count) selected" : "\(custom.count) custom"
+        return VStack(alignment: .leading, spacing: 0) {
+            Menu {
+                ForEach(recordings) { item in
+                    Section(item.name) {
+                        if transcripts.transcript(item.id) != nil {
+                            if let indices = transcripts.sourceStreams(item.id) {
+                                ForEach(indices, id: \.self) { index in
+                                    let name = item.audioStream(index).map(streamName) ?? "Unavailable track"
+                                    Label("Saved · " + name, systemImage: "lock")
+                                }
+                            } else {
+                                Label("Saved · Automatic", systemImage: "lock")
+                            }
+                        } else {
+                            microphoneOptions(item)
+                        }
+                    }
+                }
+            } label: {
+                field("Microphones", value: summary)
+            }
+            .accessibilityLabel("Microphones")
+            .accessibilityValue(summary)
+            .accessibilityIdentifier("captions.microphones")
+            Text("Saved transcripts keep their words and microphone choices.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).padding(.bottom, 6)
+        }
+    }
+
+    private func streamName(_ stream: MediaAudioStream) -> String {
+        guard let name = stream.name, !name.isEmpty else { return stream.label }
+        return "\(stream.index + 1) · " + name
+    }
+
+    @ViewBuilder private func microphoneOptions(_ item: MediaItem) -> some View {
+        let automatic = model.automaticSpeakerMicrophones(for: item)
+        let explicit = microphoneChoices.selection(item)
+        let current = explicit ?? automatic
+        Button { microphoneChoices.reset(item.id) } label: {
+            if explicit == nil { Label("Automatic", systemImage: "checkmark") }
+            else { Text("Automatic") }
+        }
+        ForEach(model.audioStreams(of: item.id), id: \.index) { stream in
+            let selected = current.contains(stream.index)
+            Button {
+                microphoneChoices.toggle(stream.index, for: item, automatic: automatic)
+            } label: {
+                if selected { Label(streamName(stream), systemImage: "checkmark") }
+                else { Text(streamName(stream)) }
+            }
+            .disabled(selected && current.count == 1)
         }
     }
 
@@ -481,7 +577,7 @@ struct AutoCaptionSheet: View {
     }
 
     private func reviewGeneration() {
-        guard !busy else { return }
+        guard !busy, pendingRecordings.isEmpty else { return }
         let visible = trackID == nil ? model.project.captionTracks.filter { !$0.hidden } : []
         let saved = trackID == nil && source != .audio
         // Detection transcribes missing files. Only review coverage once those words have arrived.
@@ -560,6 +656,11 @@ struct AutoCaptionSheet: View {
                 error = "Wait for transcription to finish before detecting speakers."
                 return
             }
+            guard let microphones = microphoneChoices.resolved(in: model.project, missing: Set(model.untranscribedMedia)) else {
+                microphoneChoices = CaptionMicrophoneChoices()
+                error = "A recording changed. Check the microphone choices again."
+                return
+            }
             submitting = true
             detection = Task { @MainActor in
                 // Keep the controls locked until the engine has stopped, even if it finishes after Cancel.
@@ -569,7 +670,7 @@ struct AutoCaptionSheet: View {
                     cancelling = false
                 }
                 guard !Task.isCancelled else { return }
-                let detected = await model.detectTimelineSpeakers(locale: locale)
+                let detected = await model.detectTimelineSpeakers(locale: locale, microphones: microphones)
                 guard !Task.isCancelled, !cancelling else { return }
                 guard detected, model.isOpen else {
                     finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
