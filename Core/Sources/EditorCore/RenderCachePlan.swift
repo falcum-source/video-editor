@@ -311,30 +311,22 @@ public enum RenderCachePlan {
             let pipeline: ColorPipeline
             let media: [MediaItem?]
         }
-        /// Enough for every unit of several long timelines; past it everything is forgotten and made again.
-        static let limit = 20_000
+        // A fixed table bounds retention. Replace just one entry on collision so that an edit
+        // never drops the entire timeline or releases thousands of clips under the lock.
+        private static let capacity = 4096
         private let lock = NSLock()
-        private var hashes: [Key: String] = [:]
+        private var entries = [(Key, String)?](repeating: nil, count: capacity)
 
         func hash(for key: Key) -> String? {
-            lock.lock(); defer { lock.unlock() }
-            return hashes[key]
+            let slot = key.hashValue & (Self.capacity - 1)
+            let entry = lock.withLock { entries[slot] }
+            guard let (saved, value) = entry, saved == key else { return nil }
+            return value
         }
 
         func keep(_ hash: String, for key: Key) {
-            lock.lock(); defer { lock.unlock() }
-            if hashes.count >= HashMemo.limit { hashes.removeAll() }
-            hashes[key] = hash
-        }
-
-        func removeAll() {
-            lock.lock(); defer { lock.unlock() }
-            hashes.removeAll()
-        }
-
-        var count: Int {
-            lock.lock(); defer { lock.unlock() }
-            return hashes.count
+            let slot = key.hashValue & (Self.capacity - 1)
+            lock.withLock { entries[slot] = (key, hash) }
         }
     }
 
