@@ -12,6 +12,8 @@ struct EditorView: View {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
     }
 
+    @StateObject private var timelineZoom = TimelineZoom()
+
     private enum Panel: String {
         case browser, monitor, sequence
     }
@@ -119,6 +121,7 @@ struct EditorView: View {
             CutPicker(model: model, clipID: cut.id)
         }
         .environment(\.editingMask, $activeMask)
+        .environmentObject(timelineZoom)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
@@ -269,6 +272,10 @@ struct EditorView: View {
             HStack(spacing: 0) {
                 if docked {
                     panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
+                    ViewThatFits(in: .horizontal) {
+                        TimelineZoomButtons(zoom: timelineZoom)
+                        zoomMenu
+                    }
                 } else {
                     tabs(first: .timeline)
                 }
@@ -304,6 +311,16 @@ struct EditorView: View {
         }
     }
 
+    private var zoomMenu: some View {
+        Menu {
+            Button("Zoom in timeline", systemImage: "plus") { timelineZoom.surface?.changeZoom(.wider) }
+            Button("Zoom out timeline", systemImage: "minus") { timelineZoom.surface?.changeZoom(.narrower) }
+            Button("Fit sequence", systemImage: "arrow.left.and.right") { timelineZoom.surface?.changeZoom(.fit) }
+        } label: {
+            Label("Timeline zoom", systemImage: "plus.magnifyingglass").frame(minHeight: 44)
+        }
+    }
+
     private var cannotLeaveProject: Bool {
         model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
     }
@@ -335,6 +352,7 @@ struct EditorView: View {
                     }
                 }
             }
+            if !docked && (tab == .timeline || tab == .project) { zoomMenu }
             Button("Restore layout") {
                 splitEffects = false
                 timelineFirst = false

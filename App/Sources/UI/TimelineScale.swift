@@ -15,7 +15,15 @@ struct TimelineScale {
     }
 
     mutating func zoom(from initial: CGFloat, by factor: CGFloat) {
-        pointsPerSecond = min(2048, max(4, initial * factor))
+        // Long sequences can fit below the normal minimum. Pinching back in stays continuous.
+        pointsPerSecond = min(2048, max(min(4, initial), initial * factor))
+    }
+
+    func fittedScale(width: CGFloat, around position: Time) -> CGFloat {
+        // With a centred playhead the longer side must fit in half of the viewport.
+        let longest = max(position, duration - position)
+        guard width > 0, longest > .zero else { return pointsPerSecond }
+        return min(2048, width / 2 / CGFloat(longest.seconds))
     }
 
     var tickFrames: Int64 {

@@ -6,10 +6,12 @@ import UIKit
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
 
+    @EnvironmentObject private var zoom: TimelineZoom
     let openCut: (UUID) -> Void
 
     func makeUIView(context: Context) -> TimelineSurface { TimelineSurface(frame: .zero) }
     func updateUIView(_ view: TimelineSurface, context: Context) {
+        view.attach(zoom)
         view.openCut = openCut
         view.update(model)
     }
@@ -40,6 +42,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var position = Time.zero
     private var updating = false
     private var zoomStart: CGFloat?
+    private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
     private weak var activeRecognizer: UIGestureRecognizer?
@@ -232,6 +235,30 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scroll.contentOffset.x = scale.x(position)
     }
 
+    func attach(_ controls: TimelineZoom) {
+        guard zoom !== controls else { return }
+        zoom = controls
+        controls.surface = self
+        if let saved = controls.lastScale { scale.pointsPerSecond = saved }
+    }
+
+    func changeZoom(_ step: TimelineZoom.Step) {
+        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
+              scale.duration > .zero, scroll.bounds.width > 0 else { return }
+        model?.player.pause()
+        let fit = scale.fittedScale(width: scroll.bounds.width, around: position)
+        switch step {
+        case .fit: scale.pointsPerSecond = fit
+        case .wider: scale.zoom(from: scale.pointsPerSecond, by: 1.5)
+        case .narrower:
+            let minimum = min(4, fit, scale.pointsPerSecond)
+            scale.pointsPerSecond = max(minimum, scale.pointsPerSecond / 1.5)
+        }
+        zoom?.lastScale = scale.pointsPerSecond
+        recycle(Set(visible.keys))
+        setNeedsLayout()
+    }
+
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -245,6 +272,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             setNeedsLayout()
         default:
             zoomStart = nil
+            zoom?.lastScale = scale.pointsPerSecond
             recycle(Set(visible.keys))
             setNeedsLayout()
         }
