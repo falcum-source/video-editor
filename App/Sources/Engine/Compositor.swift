@@ -17,6 +17,9 @@ struct FrameLayer {
     /// Its start, sourceStart and speed turn a timeline time into the media's own (`clip.sourceTime(at:)`).
     var clip: Clip
     var transition: RenderSegment.LayerTransition? = nil
+    /// The picture's width at one file pixel per frame pixel, in frame widths, for `FitMode.original` (0: unknown,
+    /// drawn as `.fit`).
+    var original: CGFloat = 0
 
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
@@ -137,7 +140,8 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 // Effects and their keyframes run on the media's own time.
                 let sourceTime = clip.sourceTime(at: time)
                 if clip.effects.contains(where: \.enabled) {
-                    var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size),
+                    var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
+                                                                                           original: layer.original),
                                                          sourceTime: sourceTime)
                     if case .track(let id, _) = layer.source,
                        let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
@@ -150,11 +154,13 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
                 if !clip.masks.isEmpty {
                     picture = MaskRenderer.apply(clip.masks, to: picture,
-                                                 pixelScale: Compositor.pixelScale(picture.extent, in: size),
+                                                 pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
+                                                                                   original: layer.original),
                                                  sourceTime: sourceTime)
                 }
                 picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
-                                           shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime))
+                                           shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime),
+                                           original: layer.original)
                 if let dip, dip.1 > 0 {
                     let color = dip.0
                     let wash = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
@@ -218,31 +224,51 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         return out.cropped(to: picture.extent)
     }
 
-    /// Fits a picture inside the frame, then applies the clip's own scale, turn and position.
-    static func place(_ picture: CIImage, in size: CGSize, _ t: ClipTransform) -> CIImage {
+    /// Sizes a picture to the frame by the clip's fit mode, then applies the clip's own scale, turn and position.
+    /// `original`: see `FrameLayer.original`.
+    static func place(_ picture: CIImage, in size: CGSize, _ t: ClipTransform, original: CGFloat = 0) -> CIImage {
         let extent = picture.extent
         guard extent.width > 0, extent.height > 0 else { return picture }
-        let fit = min(size.width / extent.width, size.height / extent.height) * CGFloat(t.scale)
-        return picture.transformed(by: placement(extent, in: size, t), highQualityDownsample: fit < 0.5)
+        let base = baseScale(extent, in: size, t.fit, original: original)
+        let smallest = min(base.width, base.height) * CGFloat(t.scale)
+        return picture.transformed(by: placement(extent, in: size, t, original: original), highQualityDownsample: smallest < 0.5)
+    }
+
+    /// How much a picture with this extent is scaled across and up to be sized to the frame by a fit mode (the
+    /// clip's own scale aside).
+    static func baseScale(_ extent: CGRect, in size: CGSize, _ fit: FitMode, original: CGFloat) -> CGSize {
+        guard extent.width > 0, extent.height > 0 else { return CGSize(width: 1, height: 1) }
+        let across = size.width / extent.width, up = size.height / extent.height
+        let inside = min(across, up)
+        switch fit {
+        case .fit: return CGSize(width: inside, height: inside)
+        case .fill: return CGSize(width: max(across, up), height: max(across, up))
+        case .stretch: return CGSize(width: across, height: up)
+        case .original:
+            guard original > 0, original.isFinite else { return CGSize(width: inside, height: inside) }
+            let s = size.width * original / extent.width
+            return CGSize(width: s, height: s)
+        }
     }
 
     /// Where `place` puts a picture with this extent.
-    static func placement(_ extent: CGRect, in size: CGSize, _ t: ClipTransform) -> CGAffineTransform {
-        let fit = min(size.width / extent.width, size.height / extent.height) * CGFloat(t.scale)
+    static func placement(_ extent: CGRect, in size: CGSize, _ t: ClipTransform, original: CGFloat = 0) -> CGAffineTransform {
+        let base = baseScale(extent, in: size, t.fit, original: original)
         var m = CGAffineTransform(translationX: -extent.midX, y: -extent.midY)
-        m = m.concatenating(CGAffineTransform(scaleX: fit, y: fit))
+        // Stretched before it is turned: a stretched picture turns as the frame-shaped picture it now is.
+        m = m.concatenating(CGAffineTransform(scaleX: base.width * CGFloat(t.scale), y: base.height * CGFloat(t.scale)))
         // Core Image's y axis points up; the editor's turns are clockwise and its y points down.
         m = m.concatenating(CGAffineTransform(rotationAngle: -CGFloat(t.rotation) * .pi / 180))
         m = m.concatenating(CGAffineTransform(translationX: size.width * (0.5 + CGFloat(t.x)), y: size.height * (0.5 - CGFloat(t.y))))
         return m
     }
 
-    /// The picture's pixels per pixel of a 1080-high frame, where it fits in the frame (the clip's own scale
-    /// aside, so a blur grows with the clip when it is zoomed in, as if it were part of the picture).
-    static func pixelScale(_ extent: CGRect, in size: CGSize) -> CGFloat {
+    /// The picture's pixels per pixel of a 1080-high frame, where its fit mode puts it in the frame (the clip's
+    /// own scale aside, so a blur grows with the clip when it is zoomed in, as if it were part of the picture).
+    static func pixelScale(_ extent: CGRect, in size: CGSize, _ fit: FitMode = .fit, original: CGFloat = 0) -> CGFloat {
         guard extent.width > 0, extent.height > 0, size.height > 0 else { return 1 }
-        let fit = min(size.width / extent.width, size.height / extent.height)
-        return size.height / 1080 / fit
+        let up = baseScale(extent, in: size, fit, original: original).height
+        return up > 0 ? size.height / 1080 / up : 1
     }
 
     /// Which way up a video track's frames are, from its preferred transform (iPhone videos are stored sideways).
