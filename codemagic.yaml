@@ -1,0 +1,187 @@
+# Destinova Studio on Codemagic (codemagic.io; free tier: about 500 Mac minutes a month), next to the GitHub Mac
+# builds. Only started by hand (no triggers), so it never uses minutes on its own. Setup: CODEMAGIC_SETUP.md.
+#
+# Two workflows:
+# - "Check (simulator)": builds the app and runs its tests in the iPhone simulator, like GitHub's App check.
+# - "TestFlight": builds, signs and uploads to App Store Connect, like GitHub's TestFlight workflow.
+workflows:
+  check:
+    name: Check (simulator)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Make the Xcode project
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          cd App && xcodegen generate
+      - name: Build, then test in the simulator
+        script: |
+          set -euo pipefail
+          cd App
+          # The newest iPhone simulator this Xcode has.
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          best = None
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if "iOS" not in runtime: continue
+              version = tuple(int(n) for n in re.findall(r"\d+", runtime.split("iOS")[-1]))
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone") and (best is None or version > best[0]):
+                      best = (version, d["udid"])
+          if best is None: sys.exit("No iPhone simulator found")
+          print(best[1])')
+          echo "Simulator $udid"
+          xcodebuild test -project Editor.xcodeproj -scheme Editor -destination "id=$udid" \
+            -resultBundlePath "$CM_BUILD_DIR/Editor.xcresult" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            > "$CM_BUILD_DIR/xcodebuild.log" 2>&1 || { tail -n 200 "$CM_BUILD_DIR/xcodebuild.log"; exit 1; }
+          tail -n 20 "$CM_BUILD_DIR/xcodebuild.log"
+    artifacts:
+      - xcodebuild.log
+      - Editor.xcresult
+
+  testflight:
+    name: TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: latest
+      # Codemagic -> the app's Environment variables (or Teams -> Global variables), group "app_store":
+      # APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY (the same values
+      # as GitHub's APPSTORE_* secrets).
+      groups:
+        - app_store
+      vars:
+        BUNDLE_ID: com.destinovacall.editor
+    scripts:
+      - name: Check the App Store Connect key
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, os, re, sys
+          env = open(os.environ["CM_ENV"], "a")
+          # CM_ENV only reaches the next steps: this step's own check reads the cleaned values from here.
+          now = open(os.path.join(os.environ["HOME"], "asc_now.sh"), "w")
+          bad = []
+          def clean(name):
+              v = os.environ.get(name, "")
+              v = v.strip().strip('"').strip("'").strip()
+              if not v: bad.append(f"{name} is missing (group app_store not added to this app, or empty)")
+              return v
+          issuer = clean("APP_STORE_CONNECT_ISSUER_ID")
+          key_id = clean("APP_STORE_CONNECT_KEY_IDENTIFIER")
+          key = clean("APP_STORE_CONNECT_PRIVATE_KEY")
+          if issuer and not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", issuer):
+              bad.append(f"APP_STORE_CONNECT_ISSUER_ID isn't an issuer ID (should look like 57246542-96fe-1a63-e053-0824d011072a; it has {len(issuer)} characters)")
+          if key_id and not re.fullmatch(r"[A-Z0-9]{10}", key_id):
+              bad.append(f"APP_STORE_CONNECT_KEY_IDENTIFIER isn't a key ID (10 capital letters/digits, like 2X9R4HXF34; it has {len(key_id)} characters)")
+          if issuer and key_id and re.fullmatch(r"[A-Z0-9]{10}", issuer):
+              bad.append("the issuer ID and key ID look swapped")
+          if key:
+              body = key.replace("\\n", "\n")
+              body = re.sub(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----", "", body)
+              body = re.sub(r"\s+", "", body)
+              try:
+                  der = base64.b64decode(body, validate=True)
+              except Exception:
+                  der = b""
+              if len(der) < 100:
+                  bad.append("APP_STORE_CONNECT_PRIVATE_KEY isn't the .p8 file's text (open AuthKey_XXXX.p8 in a text editor and paste all of it)")
+              else:
+                  lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+                  path = os.path.join(os.environ["HOME"], "asc_key.p8")
+                  with open(path, "w") as f:
+                      f.write(f"-----BEGIN PRIVATE KEY-----\n{lines}\n-----END PRIVATE KEY-----\n")
+                  env.write(f"APP_STORE_CONNECT_PRIVATE_KEY=@file:{path}\n")
+                  now.write(f"export APP_STORE_CONNECT_PRIVATE_KEY='@file:{path}'\n")
+          for name, v in (("APP_STORE_CONNECT_ISSUER_ID", issuer), ("APP_STORE_CONNECT_KEY_IDENTIFIER", key_id)):
+              if v and re.fullmatch(r"[0-9A-Za-z-]+", v):
+                  env.write(f"{name}={v}\n")
+                  now.write(f"export {name}={v}\n")
+          now.close()
+          if bad:
+              print("App Store Connect key problems:\n- " + "\n- ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f"Key values look right (key ID ending ...{key_id[-3:]})")
+          # Short fingerprints (never the values), to compare two places' keys without showing them.
+          import hashlib, subprocess
+          fp = lambda b: hashlib.sha256(b).hexdigest()[:12]
+          print(f"Issuer ID fingerprint: {fp(issuer.lower().encode())}")
+          print(f"Key ID fingerprint:    {fp(key_id.encode())}")
+          if key and len(der) >= 100:
+              pub = subprocess.run(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"], capture_output=True).stdout
+              print(f".p8 key fingerprint:   {fp(pub) if pub else 'openssl could not read the key'}")
+          PY
+          . "$HOME/asc_now.sh"
+          # Sign in once, so a wrong key stops here with a clear message rather than later.
+          if ! app-store-connect apps list >/dev/null 2>"$HOME/asc_check.txt"; then
+            cat "$HOME/asc_check.txt" >&2
+            echo "Apple still refuses the key. The values are well formed, so they don't belong together or the key was revoked:" >&2
+            echo "check in App Store Connect -> Users and Access -> Integrations -> App Store Connect API that the key ID" >&2
+            echo "is listed (Active, Admin or App Manager), that the issuer ID is the one shown above that list, and that the" >&2
+            echo ".p8 is the one downloaded for that same key. Or paste the exact values GitHub's APPSTORE_* secrets have." >&2
+            echo "It must be a Team key (Team Keys tab): an Individual key has no issuer ID and always gets 401 here." >&2
+            exit 1
+          fi
+          echo "Apple accepts the key"
+      - name: Make the Xcode project
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          cd App
+          sed -i '' "s/com\.destinovacall\.editor/$BUNDLE_ID/g" project.yml
+          xcodegen generate
+      - name: Build number
+        script: |
+          set -euo pipefail
+          # One above the newest build Apple has, so Codemagic and GitHub builds never collide.
+          app_id=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json \
+            | python3 -c 'import json,sys; apps=json.load(sys.stdin); print(apps[0]["id"] if apps else "")')
+          if [ -z "$app_id" ]; then
+            echo "There is no app with the bundle ID $BUNDLE_ID in App Store Connect: make it there first (New App)." >&2
+            exit 1
+          fi
+          latest=$(app-store-connect get-latest-testflight-build-number "$app_id" 2>/dev/null || echo 0)
+          echo "APP_BUILD=$((latest + 1))" >> "$CM_ENV"
+          echo "Build $((latest + 1))"
+      - name: Get App Store signing files
+        script: |
+          set -euo pipefail
+          ssh-keygen -t rsa -b 2048 -m PEM -f "$HOME/cert_key" -q -N ""
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --platform IOS --type IOS_APP_STORE \
+            --certificate-key "@file:$HOME/cert_key" --create
+          keychain add-certificates
+          xcode-project use-profiles --project App/Editor.xcodeproj
+      - name: Build the app
+        script: |
+          set -euo pipefail
+          cd App
+          xcodebuild -project Editor.xcodeproj -scheme Editor -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$HOME/Editor.xcarchive" archive CURRENT_PROJECT_VERSION="$APP_BUILD" \
+            COMPILER_INDEX_STORE_ENABLE=NO > "$CM_BUILD_DIR/xcodebuild.log" 2>&1 \
+            || { tail -n 200 "$CM_BUILD_DIR/xcodebuild.log"; exit 1; }
+          tail -n 5 "$CM_BUILD_DIR/xcodebuild.log"
+      - name: Sign and upload to App Store Connect
+        script: |
+          set -euo pipefail
+          xcodebuild -exportArchive -archivePath "$HOME/Editor.xcarchive" -exportOptionsPlist ~/export_options.plist \
+            -exportPath "$HOME/export"
+          app-store-connect publish --path "$HOME"/export/*.ipa
+    artifacts:
+      - $HOME/export/*.ipa
+      - xcodebuild.log
+    publishing:
+      # Runs even when the build failed: revoke the build's signing certificate, so they don't pile up (Apple allows
+      # only a few). Builds already uploaded aren't affected.
+      scripts:
+        - name: Revoke the build's signing certificate
+          script: |
+            [ -f "$HOME/cert_key" ] || exit 0
+            for id in $(app-store-connect certificates list --certificate-key "@file:$HOME/cert_key" --json 2>/dev/null \
+                | python3 -c 'import json,sys; print(" ".join(c["id"] for c in json.load(sys.stdin)))'); do
+              app-store-connect certificates delete "$id" && echo "Revoked certificate $id"
+            done
+            rm -f "$HOME/cert_key"

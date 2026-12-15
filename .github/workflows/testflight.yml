@@ -107,6 +107,16 @@ jobs:
             --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
           keychain add-certificates
           xcode-project use-profiles --project App/Editor.xcodeproj
+          # One above the newest build Apple has, so GitHub and Codemagic builds never collide.
+          app_id=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json \
+            | python3 -c 'import json,sys; apps=json.load(sys.stdin); print(apps[0]["id"] if apps else "")')
+          if [ -z "$app_id" ]; then
+            echo "::error::There is no app with the bundle ID $BUNDLE_ID in App Store Connect: make it there first (New App)."
+            exit 1
+          fi
+          latest=$(app-store-connect get-latest-testflight-build-number "$app_id" 2>/dev/null || echo 0)
+          echo "APP_BUILD=$((latest + 1))" >> "$GITHUB_ENV"
+          echo "Build $((latest + 1))"
       - name: Build
         if: steps.claim.outputs.won == 'true'
         timeout-minutes: 30
@@ -115,7 +125,7 @@ jobs:
           cd App
           xcodebuild -project Editor.xcodeproj -scheme Editor -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Editor.xcarchive" archive \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" COMPILER_INDEX_STORE_ENABLE=NO > "$RUNNER_TEMP/build.log" 2>&1 \
+            CURRENT_PROJECT_VERSION="$APP_BUILD" COMPILER_INDEX_STORE_ENABLE=NO > "$RUNNER_TEMP/build.log" 2>&1 \
             || { tail -n 200 "$RUNNER_TEMP/build.log"; exit 1; }
           tail -n 5 "$RUNNER_TEMP/build.log"
       - name: Sign and upload to App Store Connect
