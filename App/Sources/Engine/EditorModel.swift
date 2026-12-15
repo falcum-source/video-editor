@@ -19,6 +19,8 @@ final class EditorModel: ObservableObject {
     let waveforms: WaveformCache
     /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
     let mediaManager: MediaManager
+    /// Heavy stretches rendered ahead of time; see EditorModel+RenderCache.swift. Observe it for the render bar.
+    lazy var renderCache = RenderCacheController(model: self)
 
     @Published private(set) var history: History
     /// The selected clip, if any.
