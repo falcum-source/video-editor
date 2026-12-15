@@ -1,7 +1,7 @@
 # The Windows app (all of Windows/). Three jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
-# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves screenshots,
 #   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
 # - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
 #   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
@@ -107,8 +107,9 @@ jobs:
       - name: Build the app
         working-directory: Windows
         run: cargo build --locked --release -p destinova-studio
-      # Starts the app twice: the projects screen, then the demo project in the editor. Each run saves a picture of
-      # its window and quits. This machine has no graphics card, so the app draws with Windows' software one (WARP).
+      # Starts the app several times: the projects screen, then the demo project in the editor and some of its
+      # screens (DESTINOVA_DEMO_SCENE). Each run saves a picture of its window and quits. This machine has no graphics
+      # card, so the app draws with Windows' software one (WARP).
       - name: Start the app and take screenshots
         working-directory: Windows
         shell: pwsh
@@ -120,13 +121,18 @@ jobs:
           $runs = @(
             @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
             @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
-            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") },
+            @{ Name = 'mixer';    Scene = 'mixer';    Args = @('--demo', '--screenshot', "$shots\mixer.png") },
+            @{ Name = 'multicam'; Scene = 'multicam'; Args = @('--demo', '--screenshot', "$shots\multicam.png") },
+            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name
             $png = Join-Path $shots "$name.png"
             $out = Join-Path $shots "$name-output.log"
             $err = Join-Path $shots "$name-errors.log"
+            # A screen set up for the picture (demo_scene.rs); the app inherits this.
+            if ($run.Scene) { $env:DESTINOVA_DEMO_SCENE = $run.Scene } else { Remove-Item Env:DESTINOVA_DEMO_SCENE -ErrorAction SilentlyContinue }
             Write-Host "== ${name}: DestinovaStudio.exe $($run.Args -join ' ')"
             $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $shots `
               -RedirectStandardOutput $out -RedirectStandardError $err
@@ -210,7 +216,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       BUILD: ${{ github.run_number }}
       TAG: windows-build-${{ github.run_number }}
-      ZIP: DestinovaStudio-windows-x64.zip
+      ZIP_NAME: DestinovaStudio-windows-x64.zip
       KEEP: '10'
     steps:
       - uses: actions/checkout@v4
@@ -225,13 +231,13 @@ jobs:
         run: |
           set -euo pipefail
           test -f "dist/Destinova Studio/DestinovaStudio.exe"
-          (cd dist && zip -r -9 "../$ZIP" "Destinova Studio")
+          (cd dist && zip -r -9 "../$ZIP_NAME" "Destinova Studio")
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Windows/Cargo.toml | head -n1)
-          sha=$(sha256sum "$ZIP" | cut -d' ' -f1)
-          size=$(stat -c %s "$ZIP")
+          sha=$(sha256sum "$ZIP_NAME" | cut -d' ' -f1)
+          size=$(stat -c %s "$ZIP_NAME")
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           jq -n --argjson build "$BUILD" --arg version "${version:-0.0.0}" --arg sha256 "$sha" --argjson size "$size" \
-            --arg date "$date" --arg zip "$ZIP" --arg commit "$GITHUB_SHA" \
+            --arg date "$date" --arg zip "$ZIP_NAME" --arg commit "$GITHUB_SHA" \
             '{build: $build, version: $version, sha256: $sha256, size: $size, date: $date, zip: $zip, commit: $commit}' \
             > update.json
           cat update.json
@@ -256,7 +262,7 @@ jobs:
             echo
             if [ -n "$changes" ]; then echo "$intro"; echo; echo "$changes"; else echo "Small fixes and improvements."; fi
             echo
-            echo "To install: download $ZIP below, unzip it and double-click DestinovaStudio.exe."
+            echo "To install: download $ZIP_NAME below, unzip it and double-click DestinovaStudio.exe."
             echo "If you already have it, the app offers this update by itself."
           } > notes.md
           cat notes.md
@@ -265,9 +271,9 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A re-run of the same workflow run: replace the files.
-            gh release upload "$TAG" "$ZIP" update.json --clobber
+            gh release upload "$TAG" "$ZIP_NAME" update.json --clobber
           else
-            gh release create "$TAG" "$ZIP" update.json --target "$GITHUB_SHA" \
+            gh release create "$TAG" "$ZIP_NAME" update.json --target "$GITHUB_SHA" \
               --title "Destinova Studio for Windows, build $BUILD" --notes-file notes.md --latest
           fi
       - name: Keep only the newest releases

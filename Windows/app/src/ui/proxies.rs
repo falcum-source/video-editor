@@ -1,17 +1,13 @@
 //! The Proxies panel, as the iPad's proxy settings (Proxies/MediaManager.swift): when proxies are made (Off,
 //! Automatic, Always), whether the preview plays them, and the project's videos with each one's proxy: waiting,
 //! being made (with progress), ready or failed, with Make, Cancel and Delete. The proxies are made one at a time in
-//! the background by `analysis::proxies::ProxyManager`; the preview asks `ProxiesPanel::preview_file` which file to
-//! decode.
-
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
+//! the background by `analysis::proxies::ProxyManager`; the preview plays the ready ones (`ProxiesPanel::proxy_for`).
 
 use super::analysis_jobs::hint;
 use super::{icons, theme, widgets};
 use crate::analysis::proxies::{ProxyMaker, ProxyManager, ProxyMode, ProxySource, ProxyStatus};
 use crate::editor::Editor;
-use editor_core::{Id, MediaItem};
+use editor_core::Id;
 use egui::RichText;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -61,12 +57,11 @@ impl Default for ProxiesPanel {
 }
 
 impl ProxiesPanel {
-    /// A panel with its own cache folder and maker, its settings not kept on disk (tests and screenshots).
+    /// A panel with its own cache folder and maker, its settings not kept on disk.
+    #[cfg(test)]
     pub fn with_maker(cache: PathBuf, maker: Arc<dyn ProxyMaker>, settings: ProxySettings) -> ProxiesPanel {
         ProxiesPanel { manager: None, settings, sources: vec![], custom: Some((cache, maker)), persist: false }
     }
-
-    pub fn settings(&self) -> ProxySettings { self.settings }
 
     fn manager(&mut self) -> &ProxyManager {
         let mode = self.settings.mode;
@@ -90,12 +85,6 @@ impl ProxiesPanel {
             self.manager().set_sources(sources.clone());
             self.sources = sources;
         }
-    }
-
-    /// The file the preview decodes for a media item: its proxy when one is ready and proxies are used for the
-    /// preview, else the original. Never waits.
-    pub fn preview_file(&self, editor: &Editor, item: &MediaItem) -> PathBuf {
-        self.proxy_for(item.id).unwrap_or_else(|| editor.media_path(item))
     }
 
     /// The ready proxy the preview should play for a media item, if any.

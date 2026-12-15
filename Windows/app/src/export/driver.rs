@@ -9,7 +9,7 @@ use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
-use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
+use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
 use crate::media::audio_fx::LoudnessTarget;
 use crate::media::mix::{self, FinishedMix, OfflineMix, OpenSound, TrackMix};
 use std::cell::RefCell;
@@ -42,6 +42,13 @@ pub trait Media {
 /// Writes the file. Times and lengths are in 100 ns steps.
 pub trait Encoder {
     fn video(&mut self, nv12: &[u8], time: i64, duration: i64) -> Result<(), String>;
+    /// A 10-bit frame (P010: NV12's layout, each value in the top 10 bits of 16). An encoder that only takes 8 bits
+    /// gets it rounded to NV12.
+    fn video_p010(&mut self, p010: &[u16], time: i64, duration: i64) -> Result<(), String> {
+        let mut nv12 = vec![];
+        picture::p010_to_nv12(p010, &mut nv12);
+        self.video(&nv12, time, duration)
+    }
     /// 48 kHz stereo, 16-bit.
     fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String>;
     /// Finishes the file.
@@ -67,7 +74,7 @@ struct Drawer<'a> {
     size: (usize, usize),
     /// One frame of the export: a motion blur's shutter is a share of it.
     frame: Time,
-    luts: LutLibrary,
+    luts: Arc<LutLibrary>,
     /// By clip id (a compound clip's content has ids of its own, made from the compound clip's).
     visuals: HashMap<Id, Visual>,
     stills: HashMap<PathBuf, Arc<Image>>,
@@ -80,7 +87,11 @@ struct Drawer<'a> {
 
 impl<'a> Drawer<'a> {
     fn new(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time) -> Drawer<'a> {
-        Drawer { project, folder, size: (width as usize, height as usize), frame, luts: LutLibrary::for_media_folder(folder),
+        Drawer::with_luts(project, folder, width, height, frame, Arc::new(LutLibrary::for_media_folder(folder)))
+    }
+
+    fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
+        Drawer { project, folder, size: (width as usize, height as usize), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
                  missing: HashSet::new() }
     }
@@ -219,6 +230,16 @@ impl<'a> Drawer<'a> {
     }
 }
 
+/// For the preview: the whole frame at `t`, drawn exactly as the export draws it, `width` × `height`, with the
+/// pictures `media` gives (opaque, linear light). `timeline` is `Timeline::new(project)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_frame(project: &Project, timeline: &Timeline, folder: &Path, luts: Arc<LutLibrary>, width: u32, height: u32,
+                         frame: Time, t: Time, media: &mut dyn Media) -> Image {
+    let mut canvas = Image::new(width as usize, height as usize);
+    Drawer::with_luts(project, folder, width, height, frame, luts).frame(timeline, t, &mut canvas, media);
+    canvas
+}
+
 /// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
 fn dip(placed: &mut Placed, white: f32, k: f32, only_where_shown: bool) {
     let (x0, y0, x1, y1) = placed.area();
@@ -250,20 +271,28 @@ fn wipe(placed: &mut Placed, from: f64, to: f64) {
 struct Packet {
     frame: i64,
     nv12: Vec<u8>,
+    /// Instead of `nv12` in a 10-bit export.
+    p010: Vec<u16>,
     pcm: Vec<i16>,
     first_sample: i64,
 }
 
-/// Exports the whole project. A file that can't be read is drawn black and silent and is listed in
-/// `shared.missing`; the export goes on.
+/// Exports `settings.range` of the project (all of it when None); the file starts at the range's start. A file
+/// that can't be read is drawn black and silent and is listed in `shared.missing`; the export goes on. `deep`:
+/// frames go to the encoder as 10-bit P010 (`Encoder::video_p010`), drawn from the float picture.
 pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &mut dyn Media, make_encoder: MakeEncoder,
-           shared: &Shared) -> Result<(), String> {
+           shared: &Shared, deep: bool) -> Result<(), String> {
     let rate = settings.frame_rate;
     let (width, height) = (settings.width, settings.height);
     let timeline = Timeline::new(project);
     let sounds = plan::sounds(project, &timeline);
-    let total = plan::frame_count(project.duration(), rate);
-    if total == 0 { return Err("There is nothing to export: the timeline is empty.".into()); }
+    let Some(range) = settings.resolved_range(project) else {
+        return Err("There is nothing to export: the timeline (or the part chosen) is empty.".into());
+    };
+    let total = plan::frame_count(range.duration, rate);
+    if total == 0 { return Err("There is nothing to export: the timeline (or the part chosen) is empty.".into()); }
+    // Sound sample of the range's start: the file's sample 0.
+    let first_sample = plan::sample_index(range.start);
     let threads = picture::threads();
     // The pictures and the sound both read files through `media`, the sound sometimes from inside the mix.
     let media = RefCell::new(media);
@@ -275,7 +304,6 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
     let mut finished_mix = match settings.loudness_target {
         None => None,
         Some(target) => {
-            let range = TimeRange::new(Time::ZERO, project.duration());
             let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
             let report = mix::measure(project, folder, open, range, &mut |x| shared.set_progress((x * measuring_share) as f32),
                                       &|| shared.is_cancelled())
@@ -295,7 +323,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             for p in packets.iter() {
                 if shared.is_cancelled() { return Err(CANCELLED.to_string()); }
                 let (t0, t1) = (plan::to_100ns(plan::frame_time(p.frame, rate)), plan::to_100ns(plan::frame_time(p.frame + 1, rate)));
-                encoder.video(&p.nv12, t0, t1 - t0)?;
+                if deep { encoder.video_p010(&p.p010, t0, t1 - t0)?; } else { encoder.video(&p.nv12, t0, t1 - t0)?; }
                 if !p.pcm.is_empty() {
                     let a0 = plan::sample_to_100ns(p.first_sample);
                     let a1 = plan::sample_to_100ns(p.first_sample + (p.pcm.len() / 2) as i64);
@@ -316,22 +344,23 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 
         for n in 0..total {
             if shared.is_cancelled() { break; }
-            let t = plan::frame_time(n, rate);
+            let t = range.start + plan::frame_time(n, rate);
 
             // The picture.
             drawer.frame(&timeline, t, &mut canvas, &mut **media.borrow_mut());
-            canvas.write_bgra_premultiplied(&mut finished.bgra);
+            if !deep { canvas.write_bgra_premultiplied(&mut finished.bgra); }
 
             // The sound of this frame.
             let s0 = plan::sample_index(t);
-            let s1 = plan::sample_index(plan::frame_time(n + 1, rate));
+            let s1 = plan::sample_index(range.start + plan::frame_time(n + 1, rate));
             let until = Time(s1 * FLICKS_PER_SAMPLE);
             while finished_mix.is_none() && next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
                 let s = sounds[next_sound];
                 next_sound += 1;
                 let clip = &project.tracks[s.track].clips[s.clip];
                 let Some(item) = project.media_item(clip.media_id) else { continue };
-                let from = clip.source_time(s.envelope.first).max(Time::ZERO);
+                // A sound that began before the range is read from the range's start.
+                let from = clip.source_time(s.envelope.first.max(range.start)).max(Time::ZERO);
                 let path = folder.join(&item.file_name);
                 let opened = media.borrow_mut().sound(&path, from);
                 match opened {
@@ -353,10 +382,10 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
                 playing.retain(|p| !p.finished_by(s1));
             }
 
-            let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], pcm: vec![], first_sample: 0 });
+            let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], p010: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
-            packet.first_sample = s0;
-            picture::to_nv12(&finished, &mut packet.nv12, threads);
+            packet.first_sample = s0 - first_sample;
+            if deep { picture::to_p010(&canvas, &mut packet.p010); } else { picture::to_nv12(&finished, &mut packet.nv12, threads); }
             sound::to_pcm16(&mix, &mut packet.pcm);
             // The encoder stopped (it failed): its error is the export's.
             if to_encoder.send(packet).is_err() { break; }
@@ -379,7 +408,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
 mod tests {
     use super::*;
     use crate::export::{Codec, Quality};
-    use editor_core::{FrameRate, TrackKind, Transition, TransitionKind};
+    use editor_core::{FrameRate, TimeRange, TrackKind, Transition, TransitionKind};
     use parking_lot::Mutex;
 
     /// Every frame of a file is one flat colour: its blue is the frame's number (at 10 frames a second).
@@ -469,11 +498,16 @@ mod tests {
 
     fn export_to(p: &Project, media: &mut FakeMedia, shared: &Shared, loudness_target: Option<LoudnessTarget>)
                  -> (Result<(), String>, Written) {
+        export_part(p, media, shared, loudness_target, None, false)
+    }
+
+    fn export_part(p: &Project, media: &mut FakeMedia, shared: &Shared, loudness_target: Option<LoudnessTarget>,
+                   range: Option<TimeRange>, deep: bool) -> (Result<(), String>, Written) {
         let written = Arc::new(Mutex::new(Written::default()));
         let w = written.clone();
         let settings = ExportSettings { width: 16, height: 8, frame_rate: p.settings.frame_rate, quality: Quality::High,
-                                        codec: Codec::H264, loudness_target };
-        let result = run(p, Path::new("media"), &settings, media, Box::new(move || Ok(Box::new(FakeEncoder(w)) as Box<dyn Encoder>)), shared);
+                                        codec: Codec::H264, loudness_target, range };
+        let result = run(p, Path::new("media"), &settings, media, Box::new(move || Ok(Box::new(FakeEncoder(w)) as Box<dyn Encoder>)), shared, deep);
         let out = written.lock().clone();
         (result, out)
     }
@@ -614,6 +648,42 @@ mod tests {
         assert!(w.frames[9].2 > w.frames[0].2);
     }
 
+    #[test]
+    fn a_part_of_the_timeline_starts_the_file() {
+        let p = project(&["a.mp4", "b.mp4"]);
+        let (_, whole) = export(&p, &mut FakeMedia::default(), &Shared::default());
+        let mut media = FakeMedia::default();
+        // 0.48 s (frame 12) for a second: the end of a, the start of b.
+        let part = TimeRange::new(Time::seconds(0.48), Time::seconds(1.0));
+        let (result, w) = export_part(&p, &mut media, &Shared::default(), None, Some(part), false);
+        assert_eq!(result, Ok(()));
+        assert_eq!(w.frames.len(), 25);
+        assert_eq!(w.frames[0].0, 0);
+        assert_eq!(w.frames[0].2, whole.frames[12].2);
+        assert_eq!(w.frames[24].2, whole.frames[36].2);
+        assert_eq!(w.audio[0].0, 0);
+        assert_eq!(w.pcm.len(), 48_000 * 2);
+        // a is opened where the part starts, not at its own start.
+        assert_eq!(media.opened[0], ("a.mp4".to_string(), Time::seconds(0.48)));
+        // Past the end, or empty: refused.
+        let after = TimeRange::new(Time::seconds(5.0), Time::seconds(1.0));
+        assert!(export_part(&p, &mut FakeMedia::default(), &Shared::default(), None, Some(after), false).0.unwrap_err().contains("nothing to export"));
+    }
+
+    #[test]
+    fn ten_bit_frames_reach_an_eight_bit_encoder_rounded() {
+        let p = project(&["a.mp4"]);
+        let (_, eight) = export(&p, &mut FakeMedia::default(), &Shared::default());
+        let (result, deep) = export_part(&p, &mut FakeMedia::default(), &Shared::default(), None, None, true);
+        assert_eq!(result, Ok(()));
+        assert_eq!(deep.frames.len(), eight.frames.len());
+        // The same picture, at most a step apart where 8-bit rounding differs.
+        for (a, b) in deep.frames.iter().zip(&eight.frames) {
+            assert_eq!((a.0, a.1), (b.0, b.1));
+            assert!((a.2 as i32 - b.2 as i32).abs() <= 1, "{} {}", a.2, b.2);
+        }
+    }
+
     /// The integrated loudness of exported sound, LUFS.
     fn loudness_of(pcm: &[i16]) -> f64 {
         let mut meter = crate::media::audio_fx::LoudnessMeter::new(48_000.0, 2, true, false);
@@ -719,7 +789,7 @@ mod tests {
         let p = project(&["a.mp4"]);
         let settings = ExportSettings::for_project(&p);
         let result = run(&p, Path::new("m"), &settings, &mut FakeMedia::default(), Box::new(|| Err("No encoder".into())),
-                         &Shared::default());
+                         &Shared::default(), false);
         assert_eq!(result, Err("No encoder".into()));
     }
 }

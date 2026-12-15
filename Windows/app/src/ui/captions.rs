@@ -3,9 +3,6 @@
 //! and out, ready-made looks, and the caption lines themselves, whose words and times can be typed. Every change is
 //! one undo step; hearing the speech runs in the background with a progress bar and Cancel.
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::analysis_jobs::{hint, FileAsk, Finished, JobSlot};
 use super::{icons, theme, widgets};
 use crate::analysis::captions::{self, CaptionPreset, CaptionStyle, TimedCaption, TitleWord, TranscribedWord};
@@ -80,6 +77,21 @@ impl CaptionsPanel {
         let style = self.style();
         self.track = editor.apply_change("Import captions", |p| captions::import_subtitles(p, srt, &style));
         self.preset = "pop";
+    }
+
+    /// Asks for a subtitle file to import as a new Captions track.
+    pub fn ask_import(&mut self, ctx: &egui::Context) {
+        self.files.ask(ctx, FileKind::Import, || rfd::FileDialog::new().set_title("Import subtitles")
+            .add_filter("Subtitles", &["srt", "vtt"]).pick_file());
+    }
+
+    /// Asks where to save the shown caption track as SRT (`srt`) or WebVTT.
+    pub fn ask_export(&mut self, ctx: &egui::Context, editor: &mut Editor, srt: bool) {
+        if self.current_track(editor.project()).is_none() { editor.show_message("There are no captions to export."); return; }
+        let (kind, ext) = if srt { (FileKind::Srt, "srt") } else { (FileKind::Vtt, "vtt") };
+        let file = format!("{}.{ext}", editor.project().name);
+        self.files.ask(ctx, kind, move || rfd::FileDialog::new().set_title("Export subtitles")
+            .add_filter(ext.to_uppercase(), &[ext]).set_file_name(file).save_file());
     }
 
     /// Picks up a finished job and a file dialog's answer. Called by `ui`; also safe to call every frame when the
@@ -171,16 +183,12 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     ui.horizontal_wrapped(|ui| {
         let busy = state.files.is_open();
         if widgets::flat_tool(ui, icons::DOWNLOAD, "Import SRT / VTT…", "Import a subtitle file (SRT or WebVTT) as a new Captions track", !busy, true, None).clicked() {
-            state.files.ask(ui.ctx(), FileKind::Import, || rfd::FileDialog::new().set_title("Import subtitles")
-                .add_filter("Subtitles", &["srt", "vtt"]).pick_file());
+            state.ask_import(ui.ctx());
         }
-        let name = editor.project().name.clone();
-        for (kind, ext, label) in [(FileKind::Srt, "srt", "Export SRT…"), (FileKind::Vtt, "vtt", "Export VTT…")] {
-            let tip = format!("Save the track's captions as a {} file", ext.to_uppercase());
+        for (srt, label) in [(true, "Export SRT…"), (false, "Export VTT…")] {
+            let tip = format!("Save the track's captions as a {} file", if srt { "SRT" } else { "VTT" });
             if widgets::flat_tool(ui, icons::SHARE, label, &tip, !busy && track.is_some(), true, None).clicked() {
-                let file = format!("{name}.{ext}");
-                state.files.ask(ui.ctx(), kind, move || rfd::FileDialog::new().set_title("Export subtitles")
-                    .add_filter(ext.to_uppercase(), &[ext]).set_file_name(file).save_file());
+                state.ask_export(ui.ctx(), editor, srt);
             }
         }
     });

@@ -2,9 +2,6 @@
 //! with its progress bar and Cancel button, a change made on a copy of the project and kept as one undo step, and a
 //! file dialog that runs on its own thread so the window keeps drawing.
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::{icons, theme};
 use crate::analysis::job::{AnalysisError, Job};
 use crate::editor::Editor;
@@ -44,8 +41,6 @@ impl<T: Send + 'static> JobSlot<T> {
     }
 
     pub fn is_running(&self) -> bool { self.job.is_some() }
-    pub fn is_cancelling(&self) -> bool { self.cancelling }
-    pub fn label(&self) -> &str { &self.label }
     /// 0…1 while running.
     pub fn progress(&self) -> Option<f64> { self.job.as_ref().map(|j| j.progress()) }
 
@@ -157,7 +152,7 @@ mod tests {
         assert!(slot.poll().is_none() && slot.progress().is_none());
         slot.start("Counting", Job::spawn("t", |_, report| { report(0.5); Ok(3) }));
         assert!(slot.is_running());
-        assert_eq!(slot.label(), "Counting");
+        assert_eq!(slot.label, "Counting");
         assert_eq!(wait(&mut slot), Finished::Done(3));
         assert!(!slot.is_running());
         assert!(slot.poll().is_none());
@@ -174,9 +169,9 @@ mod tests {
         assert_eq!(slot.progress(), Some(0.25));
         assert!(slot.poll().is_none());
         slot.cancel();
-        assert!(slot.is_cancelling());
+        assert!(slot.cancelling);
         assert_eq!(wait(&mut slot), Finished::Cancelled);
-        assert!(!slot.is_cancelling());
+        assert!(!slot.cancelling);
     }
 
     #[test]
@@ -191,7 +186,7 @@ mod tests {
         let mut slot: JobSlot<u8> = JobSlot::default();
         slot.start("Old", Job::spawn("t", |cancel, _| loop { cancel.check()?; std::thread::sleep(Duration::from_millis(1)); }));
         slot.start("New", Job::spawn("t", |_, _| Ok(9)));
-        assert_eq!(slot.label(), "New");
+        assert_eq!(slot.label, "New");
         assert_eq!(wait(&mut slot), Finished::Done(9));
     }
 }

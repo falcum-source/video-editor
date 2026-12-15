@@ -6,9 +6,6 @@
 //! The panel is in two parts: `ui` (the card in the inspector) and `overlay` (drawn over the preview's picture,
 //! where the box is drawn and the tracked box is shown at the playhead).
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::analysis_jobs::{hint, Finished, JobSlot};
 use super::{icons, preview, theme, widgets};
 use crate::analysis::tracking::{self, KeyframeReducer, PictureBox, TrackedPath, TRACK_TOLERANCE};
@@ -139,8 +136,6 @@ fn masks(clip: &Clip) -> Vec<(Id, String)> {
 
 impl TrackingPanel {
     pub fn is_busy(&self) -> bool { self.job.is_running() }
-    /// Whether the next drag on the preview draws a box (the preview may want to leave its own dragging then).
-    pub fn is_drawing(&self) -> bool { self.drawing }
     /// Starts drawing a box on the preview (for a menu item or shortcut).
     pub fn start_drawing(&mut self) { self.drawing = true; }
 
