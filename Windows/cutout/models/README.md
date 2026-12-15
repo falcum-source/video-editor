@@ -42,3 +42,7 @@ frames took both people (IoU 0.48).
 Speed on a 4-core CPU without a graphics card: about 18 s for the click frame, about 20 s a frame while following
 (SAM 2 plus two BEN2 passes). This is the full-quality path for export; a graphics card (DirectML / Windows ML)
 and a reduced preview path are next.
+
+Tried and dropped (Dec 15, 2026): one BEN2 pass a frame while following, with the crop taken from the previous
+frame's result. It's a third faster, but where the two people first touch, the crop cut the other person in half
+and the half wasn't recognised as someone else (IoU 0.91, leak 8.6 instead of 0.95 and 2.1).
