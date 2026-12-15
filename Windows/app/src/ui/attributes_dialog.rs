@@ -25,7 +25,6 @@ impl AttributesDialog {
         self.chosen = offered;
     }
 
-    pub fn is_open(&self) -> bool { self.mode.is_some() }
 
     pub fn ui(&mut self, ctx: &egui::Context, editor: &mut Editor, board: &Clipboard) {
         let Some(mode) = self.mode else { return };
