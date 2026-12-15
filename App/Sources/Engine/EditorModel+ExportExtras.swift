@@ -153,6 +153,25 @@ extension EditorModel {
         ExportTextTracks.canWrite(.chapters, fileType: fileType.avFileType)
     }
 
+    func hasSubtitleSpeakers(on track: Track, range: ExportRange) -> Bool {
+        guard let window = range.resolve(in: rootProject) else { return false }
+        return track.clips.contains { clip in
+            guard clip.start < window.end, clip.end > window.start, let title = clip.title,
+                  !title.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return title.words.contains { word in
+                guard let index = word.speaker else { return false }
+                return (0..<64).contains(index)
+            }
+        }
+    }
+
+    private var subtitleSpeakerNames: [Int: String] {
+        // The caption picker also works without a transcript. Only assigned words use these labels.
+        var names = captionSpeakerNames.mapValues { $0.components(separatedBy: .newlines).joined(separator: " ") }
+        for index in 0..<64 where names[index] == nil { names[index] = "Speaker \(index + 1)" }
+        return names
+    }
+
     /// The captions as SRT, WebVTT or a transcript. `track`: nil for the top captions track. For a range export,
     /// pass the same range: the cues are cut to it and timed from its start. The cues are the captions' own clips,
     /// so the file always matches the burned-in captions. With `speakerVoices`, WebVTT names each caption's
@@ -161,7 +180,7 @@ extension EditorModel {
                       range: ExportRange = .whole, speakerVoices: Bool = false) -> String {
         rootProject.subtitleText(format: format, options: SubtitleOptions(
             trackID: track, keepStyling: keepStyling, range: range,
-            speakerNames: speakerVoices ? captionSpeakerNames : [:]))
+            speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:]))
     }
 
     /// `subtitleText` written to a file (UTF-8) named after the project, for sharing. Throws when there are no
@@ -169,7 +188,7 @@ extension EditorModel {
     func exportSubtitles(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
                          range: ExportRange = .whole, speakerVoices: Bool = false) throws -> URL {
         let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range,
-                                      speakerNames: speakerVoices ? captionSpeakerNames : [:])
+                                      speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:])
         guard !rootProject.subtitleCues(options).isEmpty else {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }
