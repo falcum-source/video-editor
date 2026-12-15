@@ -14,8 +14,31 @@ final class TimelineClip: UIControl {
         bounds.insetBy(dx: -max(0, 44 - bounds.width) / 2, dy: 0).contains(point)
     }
 
+    private let diamonds = CAShapeLayer()
+
+    func showKeyframes(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+        let path = UIBezierPath()
+        for time in KeyframeTrack.positions(in: clip) {
+            let x = scale.x(time) - left
+            guard x >= 0, x <= bounds.width else { continue }
+            let y = bounds.midY
+            path.move(to: CGPoint(x: x, y: y - 6))
+            path.addLine(to: CGPoint(x: x + 6, y: y))
+            path.addLine(to: CGPoint(x: x, y: y + 6))
+            path.addLine(to: CGPoint(x: x - 6, y: y))
+            path.close()
+        }
+        if diamonds.superlayer == nil {
+            diamonds.fillColor = UIColor.systemYellow.cgColor
+            diamonds.strokeColor = UIColor.black.cgColor
+            layer.addSublayer(diamonds)
+        }
+        diamonds.path = path.cgPath
+    }
+
     override var isSelected: Bool {
         didSet {
+            diamonds.isHidden = !isSelected
             layer.borderWidth = isSelected ? 2 : 0
             accessibilityTraits = isSelected ? [.button, .selected] : .button
         }

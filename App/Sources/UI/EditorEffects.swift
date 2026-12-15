@@ -11,6 +11,7 @@ struct EditorEffects: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                    effectPanels(clip, on: model.project.tracks[location.track])
                     let track = model.project.tracks[location.track]
                     Text(model.project.mediaItem(clip.mediaID)?.name ?? "Clip")
                         .font(.headline).lineLimit(1)
@@ -64,11 +65,11 @@ struct EditorEffects: View {
         }
 
         if track.kind == .video {
-            adjustment("Scale", \.transform.scale, 0.1...4, percent: true)
-            adjustment("Horizontal position", \.transform.x, -1...1, percent: true)
-            adjustment("Vertical position", \.transform.y, -1...1, percent: true)
-            adjustment("Rotation", \.transform.rotation, -180...180)
-            adjustment("Opacity", \.opacity, 0...1, percent: true)
+            adjustment("Scale", .scale, \.transform.scale, 0.1...4, percent: true)
+            adjustment("Horizontal position", .x, \.transform.x, -1...1, percent: true)
+            adjustment("Vertical position", .y, \.transform.y, -1...1, percent: true)
+            adjustment("Rotation", .rotation, \.transform.rotation, -180...180)
+            adjustment("Opacity", .opacity, \.opacity, 0...1, percent: true)
             preset("Reset picture settings") {
                 $0.transform = .identity
                 $0.opacity = 1
@@ -82,7 +83,8 @@ struct EditorEffects: View {
                 set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
             ))
             .frame(minHeight: 44)
-            adjustment("Volume", \.volume, 0...4, percent: true)
+            // NEEDS ENGINE: the audio mix must sample clip.volume(at:) for preview and export.
+            adjustment("Volume", .volume, \.volume, 0...4, percent: true)
                 .disabled(clip.muted)
             if track.kind == .video {
                 action("Detach audio", id: clip.id, detach: true)
@@ -126,25 +128,31 @@ struct EditorEffects: View {
         .buttonStyle(.bordered)
     }
 
-    private func adjustment(_ name: String, _ path: WritableKeyPath<Clip, Double>,
+    @ViewBuilder
+    private func adjustment(_ name: String, _ property: ClipProperty, _ path: WritableKeyPath<Clip, Double>,
                             _ limits: ClosedRange<Double>, percent: Bool = false) -> some View {
-        let binding = Binding<Double>(
-            get: { model.selectedClip?[keyPath: path] ?? limits.lowerBound },
-            set: { value in model.adjustSelection(name) { $0[keyPath: path] = value } }
-        )
-        let value = (binding.wrappedValue * (percent ? 100 : 1)).formatted(.number.precision(.fractionLength(0)))
-        return VStack(spacing: 0) {
-            LabeledContent(name, value: "\(value)\(percent ? "%" : "°")")
-            Slider(value: binding, in: limits, step: percent ? 0.01 : 1) { editing in
+        if let clip = model.selectedClip {
+            ClipAdjustment(model: model, player: model.player, clip: clip, property: property, path: path,
+                           name: name, limits: limits, percent: percent) { editing in
                 if editing {
+                    model.player.pause()
                     activeAdjustment = name
                     model.beginDrag()
                 } else {
                     finishAdjustment()
                 }
             }
-            .frame(minHeight: 44)
-            .accessibilityLabel(name)
+        }
+    }
+
+    @ViewBuilder
+    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+        if !track.locked, track.kind == .video {
+            if controls {
+                EffectStack(model: model, clip: clip)
+            } else {
+                EffectBrowser(model: model, clip: clip, revealControls: revealControls)
+            }
         }
     }
 }
