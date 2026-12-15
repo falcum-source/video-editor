@@ -3,6 +3,7 @@ import SwiftUI
 
 struct EditorView: View {
     @ObservedObject var model: EditorModel
+    let showProjects: () -> Void
     @Environment(\.scenePhase) private var phase
 
     private enum Tab: String {
@@ -179,6 +180,9 @@ struct EditorView: View {
 
     private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
         Menu {
+            Button("Projects", systemImage: "folder", action: showProjects)
+                .disabled(model.isImporting || !model.isOpen || model.exporter.isExporting)
+            Divider()
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
