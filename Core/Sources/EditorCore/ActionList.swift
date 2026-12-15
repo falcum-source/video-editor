@@ -34,11 +34,14 @@ extension ActionSpec {
                    summary: "Writes the project to the device now (it also saves by itself)."),
     ]
 
-    // ⌘V: there is no copying and pasting of clips yet, so the key is media's. When clips get it, keep ⌘V here and
-    // let this action paste clips when the clipboard holds no media (one key, decided when it is pressed).
+    // ⌘V is one key for both kinds of paste (decided when it is pressed): the clips copied in the editor when the
+    // clipboard holds them (`edit.copy` put them there last), else the pictures, videos or sound copied in another app.
     static let media: [ActionSpec] = [
-        ActionSpec("media.paste", "Paste Media", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
-                   summary: "Adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
+        ActionSpec("media.paste", "Paste", .media, symbol: "doc.on.clipboard", shortcut: K("v", cmd),
+                   summary: "Pastes the clips copied in the editor over what is at the playhead; or adds the pictures, GIFs, videos or sound copied in another app, at the playhead."),
+        ActionSpec("media.replaceEverywhere", "Replace Media Everywhere", .media, symbol: "arrow.triangle.2.circlepath",
+                   parameter: ActionParameter("media", .media, "The media item to use instead.", required: true),
+                   summary: "Puts a media item in place of every use of the selected clip's media, at the same media times."),
     ]
 
     static let edit: [ActionSpec] = [
@@ -69,6 +72,31 @@ extension ActionSpec {
                    summary: "Selects the topmost clip under the playhead."),
         ActionSpec("edit.deselect", "Deselect", .edit, symbol: "cursorarrow.slash", shortcut: K("a", [.command, .shift]),
                    effect: .navigation, summary: "Clears the selection."),
+        ActionSpec("edit.selectAll", "Select All", .edit, symbol: "checklist.checked", shortcut: K("a", cmd),
+                   effect: .navigation, summary: "Selects every clip of the timeline."),
+        ActionSpec("edit.copy", "Copy", .edit, symbol: "doc.on.doc", shortcut: K("c", cmd), effect: .navigation,
+                   summary: "Copies the selected clips (with their linked and grouped clips) to the clipboard."),
+        ActionSpec("edit.cut", "Cut", .edit, symbol: "scissors", shortcut: K("x", cmd),
+                   summary: "Copies the selected clips to the clipboard and removes them, leaving a gap."),
+        ActionSpec("edit.paste", "Paste Clips", .edit, symbol: "doc.on.clipboard",
+                   summary: "Pastes the copied clips at the playhead, over what is there."),
+        ActionSpec("edit.pasteInsert", "Paste Insert", .edit, symbol: "arrow.right.doc.on.clipboard",
+                   shortcut: K("v", [.command, .shift]),
+                   summary: "Pastes the copied clips at the playhead; what comes later moves along to make room."),
+        ActionSpec("edit.pasteAttributes", "Paste Attributes…", .edit, symbol: "paintbrush", shortcut: K("v", [.command, .option]),
+                   parameter: ActionParameter("attributes", .text,
+                                              "Which settings, comma-separated: motion, opacity, effects, color, speed, volume, audioEffects, masks, titleStyle, fades, or all. Left out: the screens ask."),
+                   summary: "Puts settings of the copied clip (motion, effects, colour, speed…) on the selected clips."),
+        ActionSpec("edit.removeAttributes", "Remove Attributes…", .edit, symbol: "paintbrush.slash",
+                   parameter: ActionParameter("attributes", .text,
+                                              "Which settings, comma-separated (as for Paste Attributes), or all. Left out: the screens ask."),
+                   summary: "Puts settings of the selected clips (motion, effects, colour, speed…) back to their defaults."),
+        ActionSpec("edit.duplicate", "Duplicate", .edit, symbol: "plus.square.on.square", shortcut: K("d", [.command, .shift]),
+                   summary: "Puts copies of the selected clips right after them; what comes later moves along."),
+        ActionSpec("edit.group", "Group", .edit, symbol: "square.stack.3d.up", shortcut: K("g", cmd),
+                   summary: "Groups the selected clips, so they are selected, moved, trimmed and deleted together."),
+        ActionSpec("edit.ungroup", "Ungroup", .edit, symbol: "square.stack.3d.up.slash", shortcut: K("g", [.command, .shift]),
+                   summary: "Ungroups the groups the selected clips are in."),
     ]
 
     static let trim: [ActionSpec] = [
@@ -171,6 +199,9 @@ extension ActionSpec {
         ActionSpec("markers.remove", "Remove Marker", .markers, symbol: "bookmark.slash", shortcut: K("m", opt),
                    parameter: ActionParameter("marker", .marker, "The marker; the one at the playhead when left out."),
                    summary: "Removes a marker."),
+        ActionSpec("markers.addSceneMarkers", "Add Markers at Scene Changes", .markers, symbol: "bookmark.square",
+                   effect: .background, parameter: clipParameter,
+                   summary: "Finds the cuts between shots in a video clip and puts a marker at each."),
     ]
 
     static let clip: [ActionSpec] = {
@@ -192,7 +223,24 @@ extension ActionSpec {
                        summary: "Fills the frame with the clip and keeps its subject in the middle (for vertical video)."),
             ActionSpec("clip.resetColor", "Reset Colour", .clip, symbol: "paintpalette",
                        summary: "Puts the selected clip's colour (correction, look and grade) back to none."),
+            ActionSpec("clip.sceneEditDetection", "Scene Edit Detection", .clip, symbol: "rectangle.split.3x1",
+                       effect: .background, parameter: clipParameter,
+                       summary: "Finds the cuts between shots in a video clip and splits it there, its sound too."),
+            ActionSpec("clip.replaceWithMedia", "Replace with Clip", .clip, symbol: "arrow.left.arrow.right.square",
+                       parameter: ActionParameter("media", .media, "The media item to use, from its source in mark.", required: true),
+                       summary: "Puts a media item in the selected clip's place, keeping its effects, keyframes, colour, speed and length."),
+            ActionSpec("clip.resetLayout", "Reset Layout", .clip, symbol: "arrow.up.left.and.arrow.down.right",
+                       summary: "Puts the selected clip back to the whole frame: no layout position, scale or crop."),
         ]
+        for layout in SplitLayout.allCases {
+            list.append(ActionSpec("clip.layout.\(layout.rawValue)", "Split Screen: \(layout.title)", .clip,
+                                   symbol: layout.symbol,
+                                   summary: "Arranges the clips under the playhead (top track first) \(layout.title.lowercased())."))
+        }
+        for corner in LayoutCorner.allCases {
+            list.append(ActionSpec("clip.pip.\(corner.rawValue)", "Picture in Picture: \(corner.title)", .clip, symbol: "pip",
+                                   summary: "Shrinks the selected clip into the \(corner.title.lowercased()) corner over what is under it."))
+        }
         for fit in FitMode.allCases {
             list.append(ActionSpec("clip.fit.\(fit.rawValue)", "Fit: \(fit.title)", .clip, symbol: "aspectratio",
                                    summary: "Sizes the selected clip's picture to the frame: \(fit.title.lowercased())."))
@@ -273,7 +321,29 @@ extension ActionSpec {
                    parameter: lufs, summary: "Brings the whole mix to a loudness with the master fader."),
         ActionSpec("audio.voiceOver", "Record Voice-Over", .audio, symbol: "mic", shortcut: K("r", [.command, .shift]),
                    effect: .background, summary: "Starts recording a voice-over at the playhead, or stops and places it."),
+        ActionSpec("audio.detectBeats", "Detect Beats", .audio, symbol: "metronome", effect: .background,
+                   parameter: clipParameter, summary: "Finds the tempo, beats and bars of the selected clip's music."),
+        ActionSpec("audio.snapToBeats", "Snap to Beats", .audio, symbol: "metronome.fill", effect: .navigation,
+                   parameter: ActionParameter("on", .flag, "On or off; switches when left out."),
+                   summary: "Lets dragged clips and edges snap to the music's beats."),
+        ActionSpec("audio.beatMarkers", "Add Beat Markers", .audio, symbol: "bookmark.circle",
+                   parameter: beats, summary: "Puts a marker on every beat (or every few) of the selected music clip."),
+        ActionSpec("audio.cutToBeats", "Cut to the Beat", .audio, symbol: "scissors.circle", parameter: beats,
+                   summary: "Trims the selected clip and the ones after it on its track so every cut lands on a beat."),
+        ActionSpec("audio.splitAtBeats", "Split at Beats", .audio, symbol: "square.split.2x1", parameter: beats,
+                   summary: "Cuts the selected clip on the music's beats."),
+        ActionSpec("audio.syncBySound", "Sync by Sound", .audio, symbol: "waveform.path.badge.plus", effect: .background,
+                   parameter: ActionParameter("clip", .clip, "The clip to line up with; the one playing beside the selected clip when left out."),
+                   summary: "Moves the selected clip so its sound lines up with another recording of the same moment."),
+        ActionSpec("audio.removeSilences", "Remove Silences", .audio, symbol: "waveform.badge.minus", effect: .background,
+                   parameter: ActionParameter("threshold", .number, "Quieter than this (dB) is silence.",
+                                              minimum: SilenceSettings.thresholdRange.lowerBound,
+                                              maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
+                   summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
     ]
+
+    private static let beats = ActionParameter("beats", .integer, "How many beats apart.", minimum: 1, maximum: 64,
+                                               defaultValue: .integer(1))
 
     static let tracks: [ActionSpec] = [
         ActionSpec("tracks.addVideo", "Add Video Track", .tracks, symbol: "plus.rectangle.on.rectangle",

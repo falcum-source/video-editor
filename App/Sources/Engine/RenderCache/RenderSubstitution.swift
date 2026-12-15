@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorCore
+import ImageIO
 
 /// A rendered unit's file, opened: what the preview plays over that unit's stretch (RenderCacheStore).
 struct RenderedFile {

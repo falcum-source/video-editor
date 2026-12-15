@@ -16,6 +16,10 @@ public enum EditError: Error, Equatable {
     case noEditPoint
     /// Lift, extract and fit to fill need in and out marks on the timeline (Marks.swift).
     case noMarks
+    /// `group` needs clips of at least two different clips (a clip and the clips linked to it count as one).
+    case notGroupable
+    /// A paste was given a clipboard without clips (Clipboard.swift).
+    case nothingToPaste
 }
 
 /// How a clip takes its place when something is already there.
@@ -368,6 +372,7 @@ extension Project {
                 copy.start = copy.end
                 copy.transitionIn = nil
                 copy.linkID = link
+                copy.groupID = nil   // a copy isn't in the original's group
                 return (copy, at.track)
             }
             return try p.placeTogether(items, mode: .ripple)[0]
@@ -598,6 +603,7 @@ extension Project {
         // Blend mode and masks go through their own edits (setBlendMode, the mask edits).
         clip.blendMode = old.blendMode; clip.masks = old.masks
         clip.linkID = old.linkID   // links change through link and unlink
+        clip.groupID = old.groupID   // groups change through group and ungroup
         // Time remapping goes through its own edits (TimeRemap.swift).
         clip.speedRamp = old.speedRamp; clip.reversed = old.reversed; clip.freeze = old.freeze
         clip.slowMotionQuality = old.slowMotionQuality
@@ -686,6 +692,7 @@ extension Project {
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         out += nestedProblems()
         out += graphicProblems()
+        out += panelProblems()
         return out
     }
 }

@@ -23,8 +23,14 @@ final class EditorModel: ObservableObject {
     lazy var renderCache = RenderCacheController(model: self)
 
     @Published private(set) var history: History
-    /// The selected clip, if any.
-    @Published var selection: UUID? = nil
+    /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
+    /// chosen last. Setting it to a clip that isn't among `selectedClipIDs` selects that clip alone.
+    @Published var selection: UUID? = nil {
+        didSet { if selection != oldValue { selectionChanged() } }
+    }
+    /// Every clip chosen (tapped, Shift-tapped, Select All…), `selection` among them; the clips linked and grouped
+    /// with them are selected too (`selectedIDs`). See EditorModel+Clipboard.swift.
+    @Published var selectedClipIDs: Set<UUID> = []
     /// False until the project's media is open and the timeline can play.
     @Published private(set) var isOpen = false
     @Published private(set) var isImporting = false
@@ -57,6 +63,12 @@ final class EditorModel: ObservableObject {
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
     let audioMeters = AudioMeters()
     let loudnessProgress = LoudnessProgress()
+    /// Beat detection, sync by sound and silence finding going on; see EditorModel+AudioAnalysis.swift.
+    let audioAnalysis = AudioAnalysisProgress()
+    /// The media's sound read for analysis, kept while the project is open.
+    lazy var analysisAudio = AnalysisAudioCache(library: library)
+    /// Dragged clips and edges also snap to the music's beats (`snapPoints(ignoring:extra:)`).
+    @Published var snapToBeats = false
     /// The project's saved versions (automatic, before risky operations, and named); see EditorModel+Versions.swift.
     let versionKeeper: VersionKeeper
 
@@ -209,6 +221,39 @@ final class EditorModel: ObservableObject {
         return true
     }
 
+    /// `edit` on the whole project, even inside a nested sequence: for changes that need every timeline (media
+    /// housekeeping, the Project panel). One undo step; false (and nothing changes) if it isn't possible.
+    @discardableResult
+    func editProject(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
+        var next = history
+        do { try next.perform(name, change) } catch { return false }
+        guard next.project != history.project else { return true }
+        history = next
+        projectChanged()
+        return true
+    }
+
+    /// The same as `editProject` (the main timeline as `tracks` even while a nested sequence is open), under the
+    /// name the scene tools use.
+    @discardableResult
+    func editRoot(_ name: String, _ change: (inout Project) throws -> Void) -> Bool { editProject(name, change) }
+
+    /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
+    /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
+    func amendWithoutUndo(_ change: (inout Project) -> Void) {
+        let before = rootProject
+        let wasShown = shown == project
+        history.amendEverywhere(change)
+        if let start = dragStart {
+            var amended = start
+            change(&amended)
+            dragStart = amended
+        }
+        guard rootProject != before else { return }
+        if wasShown, rootProject.media == before.media { shown = project }
+        projectChanged()
+    }
+
     /// From here to `endDrag` or `cancelDrag`, edits change the project (the timeline follows the finger) but the
     /// player keeps its timeline and nothing is saved.
     func beginDrag() {
@@ -292,9 +337,17 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    /// Deletes the selected clips, with the clips linked and grouped with them. With `ripple`, the gaps close.
     func deleteSelection(ripple: Bool = false) {
-        guard let id = selection else { return }
-        edit(ripple ? "Ripple delete" : "Delete") { try $0.remove(id, ripple: ripple) }
+        let ids = selectedIDs
+        guard let id = selection ?? ids.first else { return }
+        let name = ripple ? "Ripple delete" : "Delete"
+        // One clip (and its links) alone: as it always was.
+        if ids.count <= 1 || Set(ids) == Set(project.linkedClips(of: id).map(\.id)) {
+            edit(name) { try $0.remove(id, ripple: ripple) }
+        } else {
+            edit(name) { try $0.remove(clips: ids, ripple: ripple) }
+        }
     }
 
     func addTrack(_ kind: TrackKind) {
@@ -327,7 +380,9 @@ final class EditorModel: ObservableObject {
         // The media must be open, or the file would come out black and silent.
         await open()
         // The whole project, also while a nested sequence is open.
-        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler) else {
+        // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
+        let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
+        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler, color: color) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -348,6 +403,8 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         isOpen = true
+        // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift).
+        Task { @MainActor in await self.fillMediaDetails() }
     }
 
     @MainActor
@@ -428,6 +485,7 @@ final class EditorModel: ObservableObject {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
             waitingMedia.append((items, time, track))
         }
+        await fillMediaDetails()
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
@@ -502,10 +560,25 @@ final class EditorModel: ObservableObject {
             timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
         }
         if let id = selection, project.clip(id) == nil { selection = nil }
+        if selectedClipIDs.contains(where: { project.clip($0) == nil }) {
+            selectedClipIDs = selectedClipIDs.filter { project.clip($0) != nil }
+        }
         if mediaIsOpen, shown != project {
+            let before = shown
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
-                                                    meters: audioMeters.bus))
+            let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                 meters: audioMeters.bus)
+            // A change that only draws or mixes differently (an effect turned on, a look picked, an undo of a
+            // colour change…) swaps the player's drawing and mix in place, as a drag does: no new player item, so
+            // the decoders keep their frames and the picture doesn't flash or stall. Anything that moves pieces of
+            // files in time loads the new timeline (`update` checks the layout itself and says no).
+            let swapped: Bool
+            if let built, let before, EditorModel.timing(of: before) == EditorModel.timing(of: project) {
+                swapped = player.update(built)
+            } else {
+                swapped = false
+            }
+            if !swapped { player.load(built) }
             if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != rootProject { scheduleSave() } else { cancelSave() }

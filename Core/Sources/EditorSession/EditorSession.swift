@@ -330,6 +330,8 @@ public final class EditorSession {
         case .noRoom: return "There's no room to go further that way."
         case .noEditPoint: return "A roll needs a clip that touches the next one."
         case .noMarks: return "Set in and out marks on the timeline first."
+        case .notGroupable: return "Choose at least two clips to group."
+        case .nothingToPaste: return "There are no clips to paste."
         }
     }
 

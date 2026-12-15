@@ -466,8 +466,22 @@ PreviewQuality.renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize   // e
 EditorModel.previewQuality: PreviewQuality       // get/set; saved in UserDefaults ("previewQuality"), default .auto
 EditorModel.playbackStats: PlaybackStats         // refreshed once a second while playing; observe `model.player`
 struct PlaybackStats { var framesPerSecond: Double; var averageRenderMilliseconds: Double
-                       var droppedFrames: Int; var framesDrawn: Int }   // dropped/drawn: since the timeline loaded
+                       var droppedFrames: Int; var framesDrawn: Int    // dropped/drawn: since the drawing was last swapped
+                       var slowestRenderMilliseconds: Double            // the slowest frame of the last second
+                       var targetFramesPerSecond: Double }              // the rate wanted (project rate × shuttle speed)
+model.editorSeek(_ time: Time)                   // a jump: always the exact frame
+model.editorScrub(_ time: Time)                  // a finger dragging the playhead or timeline (see below)
 ```
+- Playback overlay (suggested): `framesPerSecond` against `targetFramesPerSecond` (60 holds when they match),
+  `slowestRenderMilliseconds` (above about 16 ms at 60 fps a stutter is likely) and `droppedFrames`.
+- `editorScrub`: a seek that has to wait behind another (the finger moves faster than exact frames come) may show a
+  frame up to a quarter of a second away, which long-GOP video (4K HEVC) finds much faster; when the drag slows or
+  stops, the exact frame is shown. The playhead is always exact. A slow drag shows every frame exactly.
+- An edit that only changes how clips are drawn or mixed (an effect, a look, colour, opacity, volume…, and its
+  undo) swaps the player's drawing and mix in place (`PlayerEngine.update`), as a drag does: no new player item,
+  no flash, no stall. Edits that move pieces of files in time load the new timeline.
+- Every compositor draws with one of two shared Core Image contexts (`Compositor.previewContext`, and
+  `finalContext` for export, the render cache and thumbnails), so a swapped drawing doesn't set up a new one.
 - `.auto` draws about as many pixels as the preview view shows (`model.editorPreview` reports its size itself).
 - Only the player's copy of the video composition gets the smaller `renderSize` (`PlayerEngine.previewQuality`,
   `setViewPixelSize(_:)`); `BuiltTimeline.videoComposition` keeps the project's size for export.
@@ -679,26 +693,19 @@ session.dismissRecovery(_:)
   same folder and writes the version as the project. Show an alert or a banner on the projects list when
   `recoveries` isn't empty.
 
-### iCloud Drive (needs the owner to turn it on)
+### iCloud Drive
 ```swift
 session.cloudArchivesAvailable() async -> Bool
 session.saveArchiveToCloud(_ id: UUID, options:, progress:) async throws -> URL
 session.cloudArchives() async -> [CloudArchives.Item]      // name, isDownloaded, byteCount, modified
 session.importCloudArchive(_ item:, progress:) async throws -> ArchiveImport
 ```
-A "Destinova Studio" folder in iCloud Drive for archives only (live projects stay on the device). Until the
-capability is on, `cloudArchivesAvailable()` is false and the interface hides these. To turn it on (app id
-`com.destinovacall.editor`):
-1. Apple Developer portal, Certificates, Identifiers & Profiles: Identifiers, `com.destinovacall.editor`, tick
-   **iCloud** (with CloudKit support off is fine: only iCloud Documents is used). Under iCloud Containers create
-   `iCloud.com.destinovacall.editor` and assign it to the app id. Save; regenerate the provisioning profiles
-   (App Store and development) so they include it.
-2. Then in this repository: an entitlements file with `com.apple.developer.icloud-container-identifiers` =
-   [`iCloud.com.destinovacall.editor`], `com.apple.developer.icloud-services` = [`CloudDocuments`],
-   `com.apple.developer.ubiquity-container-identifiers` = [`iCloud.com.destinovacall.editor`], set as
-   `CODE_SIGN_ENTITLEMENTS` in App/project.yml. Not added yet: signing would fail until step 1 is done.
-3. The folder appears in iCloud Drive once the app's build number goes up (NSUbiquitousContainers is already in
-   the Info.plist).
+A "Destinova Studio" folder in iCloud Drive for archives only (live projects stay on the device).
+`cloudArchivesAvailable()` is false when the person isn't signed in to iCloud (or has iCloud Drive off); hide
+these then. The owner turned iCloud on for `com.destinovacall.editor` and made the container
+`iCloud.com.destinovacall.editor` (Dec 15, 2026); App/project.yml writes the entitlements
+(`Generated/Editor.entitlements`: container ids, CloudDocuments, Production environment). The folder appears in
+iCloud Drive from the first build with them (NSUbiquitousContainers is in the Info.plist).
 
 ## Paste and drop media (engine: MediaTransfer.swift, EditorModel+Paste.swift)
 
@@ -729,8 +736,8 @@ EditorModel.acceptedMediaTypes: [UTType]          // PasteButton(supportedConten
 - `message`: "Nothing to paste." (empty clipboard), "Nothing to paste: what is copied isn't a picture, video or
   sound.", "Couldn't paste it: it is larger than 1 GB.", "…: the link doesn't lead to a picture, video or sound."
   A file the importer can't read says so itself.
-- Action `media.paste` ⌘V (category Media). There is no copying and pasting of clips yet, so ⌘V is media's; when
-  clips get copy and paste, it stays one key: `media.paste` pastes media when the clipboard has some, else clips.
+- Action `media.paste` ⌘V (title "Paste"): pastes copied clips when the clipboard has some, else media
+  (`model.paste()`; "Copy, paste and group clips").
 
 **The "Allow Paste" prompt.** iOS asks the user the first time the app reads another app's clipboard on its own
 (`itemProviders`, `image`, `string`…). Looking at the kinds (`hasImages`, `hasURLs`, `types`,
@@ -754,6 +761,104 @@ screens paste through those.
   the media panel and the preview call it with `at: nil, track: nil`. Show where it will land while hovering.
 - **Progress:** while `model.pasteProgress.isRunning`, a small bar (`fraction`) and "Pasting 2 of 3"; a web link
   can take a while to download. Show `model.message` as for any import.
+
+## Copy, paste and group clips (Core: Clipboard.swift, Attributes.swift, Groups.swift; engine: EditorModel+Clipboard.swift)
+
+Clips copy, cut and paste as in Premiere, also between projects (the media files come along), and clips can be
+grouped so they select, move, trim and delete together.
+
+### Selection
+`model.selection` is still the inspector's clip; `model.selectedClipIDs` the clips chosen with it (Shift-tap,
+marquee). What actions work on is `model.selectedIDs`: both, with their linked and grouped clips, in timeline order.
+```swift
+model.select(id)                       // a tap: it alone (nil: nothing)
+model.select(id, extending: true)      // Shift/⌘-tap: adds it, or takes it (and its group) out
+model.select([ids])                    // a marquee; model.selectAll()
+model.isSelected(id), model.selectedIDs, model.hasSelection
+```
+Setting `selection` by hand still works: a clip not among the chosen ones becomes the only one.
+`edit.delete`/`edit.rippleDelete` take everything selected (one clip as before; several:
+`Project.remove(clips:ripple:)`, whose ripple closes only gaps that are empty on every track the clips were on).
+`sequence.nest` nests everything selected.
+
+### Copy, cut, paste, duplicate
+```swift
+model.copySelection(to: .general) -> Bool       // ⌘C   model.cutSelection() ⌘X ("Cut", leaves a gap)
+model.canPaste: Bool            // clips or media on the clipboard; looks at the kinds only: no prompt
+model.canPasteClips: Bool
+@MainActor model.paste() async -> Bool          // ⌘V: clips when copied clips are there, else media
+@MainActor model.pasteClips(board?, insert: false, at: time?, videoTrack: id?, audioTrack: id?) async -> Bool
+model.duplicateSelection() -> Bool              // ⇧⌘D: copies right after them, later clips move along
+model.duplicateClips(ids, to: start, videoTracks: 0, audioTracks: 0, mode: .overwrite) -> Bool  // Option-drag
+model.dragItemProvider() -> NSItemProvider?     // the selection, to drag into another window
+model.clipboard(in: providers) async -> ClipClipboard?
+```
+- Paste goes at the playhead (or `at`), onto the targeted tracks (`videoTrack`/`audioTrack`, else the tracks they
+  were copied from, by number): clips keep their gaps and track layout; missing tracks are added; a locked track
+  refuses. ⌘V overwrites what is there ("Paste"); ⇧⌘V inserts: a clip under the paste point is cut there and later
+  clips move along on the tracks pasted onto (and the tracks linked to them) ("Paste insert"). The pasted clips are selected and the playhead goes to their end, so pasting again lays them one
+  after another. Links, groups (as new groups), transitions between copied clips, effects, keyframes, nested
+  sequences and multicam angles come along with new ids.
+- From another project: the media files, imported looks and stabilisation analyses are copied into this project
+  first (off the main thread). A file that can't be found comes in unlinked, with `message`, to relink.
+- Another frame rate: clip ends snap to this project's frames.
+- Clipboard: `UIPasteboard.general` with the type `com.destinova.studio.clips` (a versioned JSON `ClipClipboard`,
+  `localOnly`, declared in Info.plist by project.yml), plus a copy in memory. A newer format is refused with a
+  message. `Project.copy(clips:)`, `paste(_:at:videoTrack:audioTrack:mode:)`, `duplicate(clips:to:…)` in Core do
+  the work.
+- Drops: `importDropped` and `pasteMedia(_ providers)` take clips too (`EditorModel.acceptedMediaTypes` lists the
+  clip type first).
+
+### Paste attributes (⌥⌘V) and Remove attributes
+```swift
+ClipAttributes: .motion .opacity .effects .color .speed .volume .audioEffects .masks .titleStyle .fades
+ClipAttributes.named: [(ClipAttributes, String)]   // rows for the dialog, in order, with titles
+model.clipboardAttributes: ClipAttributes          // what the copied clip has set (tick these by default)
+model.pasteAttributes(_:) -> Bool                  // onto every selected clip ("Paste attributes")
+model.selectionAttributes: ClipAttributes          // what the selected clips have set
+model.removeAttributes(_:) -> Bool                 // back to defaults ("Remove attributes")
+project.attributesApplicable(to: id)               // grey out what a clip can't take (no motion on sound)
+```
+The copied primary clip (the inspector's clip when copying) gives the picture attributes, its linked sound the
+sound ones. Keyframes follow the target clip's length and speed. Speed changes the target's length (later clips make
+room, as for any speed change; a clip that can't take the speed keeps its own). Actions `edit.pasteAttributes` / `edit.removeAttributes` take a text argument
+(`"motion, effects"`, `"all"`); without one they ask the screens (`interfaceRequests`) to show the dialog.
+
+### Groups (⌘G, ⇧⌘G)
+```swift
+model.canGroupSelection, model.selectionIsGrouped
+model.groupSelection() -> Bool, model.ungroupSelection() -> Bool
+model.groupedClips(of: id) -> [Clip]
+model.moveSelection(by: delta, videoTracks: 0, audioTracks: 0, mode: .nearestFree) -> Bool
+project.moveGrouped(id, toTrack:, start:, mode:)   // a dragged clip moves its whole group
+project.trimGroupStart(id, to:), project.trimGroupEnd(id, to:)   // the group's outer edge trims all edge clips
+project.move(clips:by:videoTracks:audioTracks:mode:)
+```
+Grouping several groups merges them; a group needs at least two clips that aren't linked to each other. The group
+is stored on the clips (`Clip.groupID`), saved with the project and undone like any edit. Nesting clips takes them
+out of their groups. Groups and links work together: a linked sound moves with its group. Plain edits on one clip
+(the inspector, a split, a roll) still act on that clip alone.
+
+### Suggested interface (ChatGPT's side)
+- **Selecting:** tap selects (`select(id)`), Shift-tap or a "Select" mode adds (`select(id, extending: true)`), a
+  marquee drag on empty timeline `select(ids)`. Draw every clip with `model.isSelected(id)` highlighted; grouped clips
+  get a small group badge (`project.isGrouped`).
+- **Dragging:** a clip drag uses `project.moveGrouped` (or `moveSelection(by:)` when several are selected) inside
+  `beginDrag`/`endDrag`; dragging a group's outer edge uses `trimGroupStart`/`trimGroupEnd`. Option-drag makes
+  copies: show the ghost while dragging and call `duplicateClips(ids, to:videoTracks:audioTracks:)` once at the drop.
+- **⌘C, ⌘X, ⌘V, ⌘A:** `keyCommands(action:)` gives these the standard `copy(_:)`, `cut(_:)`, `paste(_:)` and
+  `selectAll(_:)` selectors. The editor's responder implements them as `model.perform(actionID: "edit.copy")`,
+  `"edit.cut"`, `Task { await model.paste() }` and `"edit.selectAll"`; `canPerformAction(_:withSender:)` returns
+  `model.hasSelection` for copy and cut and `model.canPaste` for paste (no prompt). Its `pasteConfiguration` uses
+  `EditorModel.pasteableTypeIdentifiers` (clips included). Leave them to the text field while one is typed in.
+- **Context menu on clips:** Cut, Copy, Paste, Paste Insert, Paste Attributes…, Remove Attributes…, Duplicate,
+  Group/Ungroup, Delete, Ripple Delete (each `perform(actionID:)`, greyed when `isEnabled` is false).
+- **Paste Attributes dialog:** one checkbox per `ClipAttributes.named`, ticked from `model.clipboardAttributes`,
+  greyed where `attributesApplicable` has none for the selection; OK runs `model.pasteAttributes(chosen)`. Remove
+  Attributes is the same with `model.selectionAttributes` and `removeAttributes`.
+- **Between windows (Stage Manager):** start a drag with `model.dragItemProvider()`; the other window's timeline
+  drop goes through `importDropped` as for media.
+- Show `model.message` after a paste that couldn't be done or brought in unlinked media.
 
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
@@ -780,7 +885,7 @@ Sizes: the named ones keep the project's shape and fit in their box turned the p
 project is 1080 × 1920; of a square one 1080 × 1080). Always even, 16…8192. A `.custom` size with both sides set
 can change the shape: every clip is laid out again in the new frame by its fit mode. H.264 goes up to 4096 × 2304.
 Auto bitrate = width × height × fps × bits per pixel (H.264 0.1, HEVC 0.06) × quality (0.5, 0.75, 1, 1.5).
-The model has no in and out marks yet: `.range` is ready for them. The picture is SDR (Rec. 709) only.
+The model has no in and out marks yet: `.range` is ready for them. The picture is SDR, or HDR with HEVC or ProRes (`ExportSettings.dynamicRange`, see "HDR").
 
 Model (all on the main thread):
 ```swift
@@ -974,6 +1079,70 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).
 
+## HDR (Core: HDR.swift, ExportSettings.swift; engine: Color/HDRRenderer.swift, Color/HDRKernels.metal, Compositor.swift, EditorModel+HDR.swift)
+iPhones record HDR (HLG, as Dolby Vision 8.4). A project is SDR (Rec. 709) or HDR (BT.2020, HLG or PQ). It starts
+SDR; when the first video on its timeline is HDR the engine suggests HDR (as the first video sets the frame rate).
+In an SDR project (or an SDR export) HDR clips are brought down to SDR; in an HDR project SDR clips, titles and
+graphics sit at reference white (203 nits, BT.2408) and HDR highlights go above it.
+```swift
+// Core
+enum TransferFunction { case sdr, hlg, pq }
+struct MediaColorInfo { transfer, primaries (.rec709/.p3/.rec2020), dolbyVision: Bool, bitDepth: Int?; isHDR; title }
+MediaItem.color: MediaColorInfo?    // read at import (videos); nil for older projects (taken as SDR); MediaItem.isHDR
+enum ProjectDynamicRange { case sdr, hlg, pq; title; isHDR }
+ProjectSettings.dynamicRange (default .sdr), .dynamicRangeChosen   // written to the file only when set
+Project.suggestedDynamicRange: ProjectDynamicRange?   // HDR to offer; nil once picked, or when the first video is SDR
+Project.setDynamicRange(_:)                            // also marks it picked
+enum HDRToneMapping { case automatic, natural, highlights, clip; title; curve(_:); map(_:) }
+Clip.toneMapping: HDRToneMapping?   // nil = .automatic; Project.setToneMapping(_:for:) (refused on locked tracks)
+enum ColorPipeline { case sdr, sdrToneMapped, hdr(TransferFunction) }; Project.colorPipeline(output:)
+enum ExportDynamicRange { case project, sdr, hlg, pq }; ExportSettings.dynamicRange (default .project)
+ExportCodec.supportsHDR   // HEVC and ProRes; H.264 is always SDR
+ResolvedExport.dynamicRange; ExportSettingsError.hdrNeedsCodec(codec)
+HDRMath   // PQ / HLG reference maths the kernels follow (1.0 = 203 nits, HLG on a 1000-nit display)
+
+// EditorModel
+model.dynamicRange                       // the project's
+model.suggestedDynamicRange              // non-nil: show the suggestion
+model.setDynamicRange(.hlg)              // one undo step; the preview redraws in it
+model.declineHDRSuggestion()             // keeps SDR, stops suggesting
+model.mediaColor(mediaID)                // MediaColorInfo? for a badge ("HDR", "Dolby Vision")
+model.selectedClipIsHDR                  // show the tone mapping choice
+model.selectedToneMapping / model.setToneMapping(.natural) / setToneMapping(_:for:)
+model.screenShowsHDR                     // the device's screen shows HDR (EDR headroom > 1)
+```
+How it is drawn:
+- **SDR project, HDR clips on Automatic** (`ColorPipeline.sdr`): exactly as before, 8-bit Rec. 709; the system
+  (AVFoundation) brings HDR clips down. Fast.
+- **SDR project, an HDR clip on Natural / Keep highlights / Clip highlights** (`.sdrToneMapped`): HDR clips come to
+  the compositor as recorded and each is brought down by its method (`HDRToneMapping.curve`, on the brightest
+  component so hues stay); Automatic clips use Natural then. Natural keeps everything under 75% of white as it is
+  and rolls off above (reference white lands at about 91%); Keep highlights rolls off from 50%; Clip highlights cuts
+  at white.
+- **HDR project** (`.hdr(.hlg / .pq)`): Core Image works in linear BT.2020, 16-bit floating point; frames are
+  64RGBAHalf holding HLG or PQ values, tagged BT.2020. HLG and PQ are decoded and encoded by the app's kernels.
+  Looks, LUTs, curves, wheels and HSL (made for SDR) grade the picture up to reference white; what is above white is
+  added back unchanged (`HDRMath.gradeKeepingHighlights`), so SDR clips grade as in an SDR project and highlights
+  keep their light. Effects see values above 1 in HDR highlights. Render-cache units are HEVC Main10 tagged as the
+  project.
+- **Export**: `.project` writes what the project is; HDR is HEVC Main10 (or ProRes) tagged BT.2020 with HLG or PQ,
+  with about a quarter more bits on an automatic bitrate. `.project` with H.264 writes SDR (presets keep working);
+  `.hlg`/`.pq` with H.264 is refused (`hdrNeedsCodec`). `.sdr` writes an SDR file of an HDR project, tone mapped as
+  in an SDR project.
+- **Preview**: the player shows an HDR project's frames as HDR on screens that show HDR (iPad Pro, recent iPhones),
+  through the same preview surface; elsewhere the system shows them as it shows any HDR video.
+
+Suggested interface (ChatGPT's side):
+- Project settings: "Colour" picker with SDR / HDR (HLG) / HDR (PQ), a line under it: "HDR looks best on HDR
+  screens and needs HEVC or ProRes to export."
+- When `model.suggestedDynamicRange` is non-nil after adding media: a small banner "This video is HDR. Make the
+  project HDR?" with "Make HDR" (`setDynamicRange(suggested)`) and "Keep SDR" (`declineHDRSuggestion()`).
+- An "HDR" badge on HDR media in the media browser and on the clip in the inspector (`mediaColor(_:)?.title`).
+- Inspector, for an HDR clip (`selectedClipIsHDR`) in an SDR project: "HDR to SDR" picker with
+  `HDRToneMapping.allCases` (`title`).
+- Export sheet: "Dynamic range" picker (`ExportDynamicRange.allCases`); when HDR is picked and the codec is H.264,
+  switch to HEVC or show `ExportSettingsError.hdrNeedsCodec`'s message.
+
 ## Adjustment layers, nesting and multicam (Core: Adjustment.swift, Nesting.swift, NestedRender.swift, Multicam.swift; engine: EditorModel+Nesting.swift, Compositor+Nesting.swift, CompositionBuilder.swift)
 
 Every `EditorModel` call below is one undo step.
@@ -1022,7 +1191,7 @@ Every `EditorModel` call below is one undo step.
 - Core: `createMulticam(media:sync:name:) -> UUID` (a nested sequence with `multicam: MulticamInfo`: each video on a
   track "Angle n" with its sound linked on an audio track; a sound file is an angle with sound only),
   `MulticamSync` (`.start`, `.timecode([Time])`, `.syncPoints([Time])` (a clap or marker in each file),
-  `.audio([Waveform])`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
+  `.audio([Waveform])`, `.offsets([Time])` from `AudioSync`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
   `offset(of:against:maxLag:)` (loudness cross-correlation, coarse then 1/100 s), `switchAngle(_:to:at:) -> UUID`,
   `setMulticamAudio(_:angle:followsVideo:)`. `Clip.multicamAngle` (nil: the first angle); `MulticamInfo.angles`
   (`name`, `videoTrackID`, `audioTrackID`), `audioAngle`, `audioFollowsVideo`.
@@ -1245,6 +1414,123 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Beats, sync by sound and silence removal (Core: BeatDetection.swift, AudioSync.swift, SilenceRemoval.swift; engine: Audio/AnalysisAudioReader.swift, EditorModel+AudioAnalysis.swift)
+
+Plain-Swift DSP in the core, tested on Linux with made-up click tracks, shifted noise and silences. The engine reads a
+file's sound for analysis with `AVAssetReader` at 11 025 Hz, the channels averaged into one (`AnalysisAudioCache`,
+off the main thread, cancellable, kept in memory while the project is open). Silence uses the waveforms that are
+already made for the timeline. Every change is one undo step through `History`.
+
+```swift
+// Core – the sound read for analysis
+struct AnalysisSignal { sampleRate; samples: [Float]; duration; static standardRate = 11_025; static downmix(_:channels:sampleRate:) }
+
+// Core – beats (saved on the media item, in the file's own time; older files have none)
+MediaItem.beats: BeatGrid?
+struct BeatGrid: Codable { bpm; beats: [Time]; beatsPerBar; firstDownbeat; confidence (0…1)
+                           isDownbeat(_ index) -> Bool; downbeats: [Time]; cleaned(length:) }
+struct BeatSettings { minBPM 60, maxBPM 200, preferredBPM 120, beatsPerBar 4, tightness 100; clamped }
+BeatDetector.analyze(_ signal, settings:) -> BeatGrid?     // nil: too short or silent
+BeatDetector.onsetEnvelope(_:) -> OnsetEnvelope; tempo(_:settings:); track(_:period:tightness:); downbeatPhase(…)
+struct TimelineBeat { time; isDownbeat; clipID; index }
+Project.setBeatGrid(_ grid: BeatGrid?, for mediaID) throws              // noSuchMedia
+Project.timelineBeats(clipIDs: Set<UUID>? = nil, excluding: Set<UUID> = []) -> [TimelineBeat]
+Project.beatSnapPoints(ignoring: UUID?) -> [Time]
+Project.snapPoints(ignoring:extra:beats: Bool) -> [Time]                // the old snapPoints plus the beats
+Project.addBeatMarkers(clipID:every: = 1, downbeatsOnly: = false, color: = .purple) throws -> Int
+Project.cutToBeats(_ clipIDs, every: = 1, beatSource: UUID? = nil) throws -> [UUID]   // outOfRange: no beats
+Project.splitAtBeats(_ clipIDs, every: = 1, beatSource: UUID? = nil) throws -> [UUID] // the new pieces
+
+// Core – sync by sound
+struct AudioSyncResult { offset: Time /* the other file's start in the reference file's time */; confidence (0…1);
+                         correlation; static trustworthy = 0.3 }
+AudioSync.offset(of: other, against: reference, maxLag: Time? = nil) -> AudioSyncResult?
+AudioSync.offsets(_ signals, maxLag:) -> [AudioSyncResult?]               // against the first
+Project.syncedStart(of: clipID, to: referenceID, offset:) throws -> Time
+Project.syncClips(to referenceID, offsets: [UUID: Time]) throws -> [UUID]   // noRoom, outOfRange
+MulticamSync.offsets([Time])                                                // createMulticam from AudioSync's offsets
+
+// Core – silence
+struct SilenceSettings { threshold −40 dB, minLength 0.5 s, padding 0.1 s, ignoreSoundsShorterThan 0.05 s,
+                         step 10 ms; clamped; static thresholdRange −70…−10 }
+SilenceDetector.silences(levels:start:step:settings:frameRate:) -> [TimeRange]
+Project.timelineLevels(waveforms:tracks:step:) -> [Double]                  // dB, the loudest track heard
+Project.findSilences(waveforms:settings:tracks:within:) -> [TimeRange]      // on frames
+Project.removeSilences(_ ranges, tracks:) throws -> [TimeRange]             // = extract(ranges:tracks:)
+
+// Engine (EditorModel)
+let audioAnalysis: AudioAnalysisProgress    // observe: job (.beats/.sync/.silence, `title`), fraction, isRunning,
+                                            // lastSync [clip id: AudioSyncResult]; cancel()
+lazy var analysisAudio: AnalysisAudioCache  // signal(for:cancel:progress:) async, forget(_:)
+@Published var snapToBeats: Bool
+func snapPoints(ignoring: UUID?, extra: [Time] = []) -> [Time]   // use instead of project.snapPoints in drags
+func beatSnapPoints(ignoring: UUID? = nil) -> [Time]             // empty while snapToBeats is off
+func beatGrid(of mediaID) -> BeatGrid?;  var timelineBeats: [TimelineBeat];  var beatSourceClip: Clip?
+@MainActor func detectBeats(mediaID:settings:) async -> BeatGrid?           // "Detect beats"
+@MainActor func detectBeats(clipID: UUID? = nil, settings:) async -> Bool   // the selected clip's media
+func clearBeats(mediaID:) -> Bool                                            // "Clear beats"
+func addBeatMarkers(clipID: UUID? = nil, every: = 1, downbeatsOnly: = false) -> Bool   // "Add beat markers"
+func defaultBeatTargets() -> [UUID]       // the selected clip and the ones after it on its track
+func cutToBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool              // "Cut to the beat"
+func splitAtBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool            // "Split at beats"
+func defaultSyncReference(for clipID) -> Clip?
+@MainActor func findSync(reference:clips:maxLag:) async -> [UUID: AudioSyncResult]   // nothing changes
+@MainActor func syncBySound(reference: UUID? = nil, clips: [UUID] = [], minimumConfidence: = 0.3, maxLag:) async -> Bool  // "Sync by sound"
+@MainActor func createMulticamSyncedBySound(_:name:) async -> UUID?          // now by the sound itself
+@MainActor func silencePreview(settings:tracks:within:) async -> [TimeRange] // within: the marks when set
+func removeSilences(_ ranges: [TimeRange], tracks: [UUID]? = nil) -> Bool    // "Remove silences"
+@MainActor func removeSilences(settings:tracks:) async -> Bool               // preview and apply in one go
+func cancelAudioAnalysis()
+```
+
+- **Beats**: spectral flux (frames of ~46 ms every 10 ms, log magnitudes, rises summed; the slow drift taken out),
+  the tempo from its autocorrelation weighted by a log-normal around `preferredBPM` (so 128 BPM isn't taken for 64),
+  the beats by dynamic programming (Ellis 2007), each moved onto the strongest onset within 10 ms; the downbeats are
+  the beat of the bar with the strongest low (< 150 Hz) onsets. A click track comes out within a beat per minute and
+  20 ms of each click. Beats in silence at the ends are dropped. `confidence` under ~0.1: no steady beat (the
+  model refuses under 0.05 and says so). Beats follow every edit: they are mapped through each clip's timing
+  (speed, ramps, reverse; none in a freeze frame); a linked picture and sound give each beat once.
+- **Cut to the beat**: each clip (one per link group, in time order) is trimmed at its end, rippling, to `every`
+  beats after the first beat at or after its start; clips that touched then all start and end on beats. A clip
+  whose media runs out ends on the last beat it reaches. The beats come from every clip with beats except those
+  being cut (or `beatSource`), worked out again after each trim. **Split at beats** cuts on every `every`th beat
+  inside each clip, linked clips along.
+- **Sync by sound**: the loudness every 10 ms in dB, minus its one-second average, cross-correlated over every lag with
+  FFTs and scored per lag by Pearson correlation times √overlap (Fisher z), so a lucky short overlap doesn't win;
+  then the samples themselves ±15 ms around it, between samples, ignoring the sign (a microphone wired backwards
+  still lines up). Recordings 7.3456 s apart, one quieter, hissy and inverted, come out within half a millisecond.
+  `confidence` = the correlation × how far the best lag's significance stands above the next best lag's (≥ 0.25 s
+  away): unrelated sounds and steady beats (which match at every beat) score low. The clip moves with its linked
+  clips on its own track; a head that would start before 0 is trimmed off; `noRoom` when something is in the way
+  (nothing changes). Clips at different speeds, ramped, reversed or frozen can't be synced (`outOfRange`).
+- **Silence**: the level is the loudest track heard (waveform peaks × clip volume, every 10 ms). 8-bit peaks mean
+  −42 dBFS is the quietest level told apart from digital silence. Stretches below the threshold at least `minLength`
+  long (sounds shorter than `ignoreSoundsShorterThan` inside them ignored) lose `padding` on each side (not at the
+  timeline's start and end) and are rounded inwards to frames. Removing is `extract(ranges:)`: every unlocked track
+  (or `tracks`) and the tracks linked to what is cut, so picture and sound stay together, and the playhead stays on
+  the same moment. Gaps and stretches where nothing with sound plays count as silence.
+
+Actions (category Audio): `audio.detectBeats` (clip), `audio.snapToBeats` (flag; switches), `audio.beatMarkers`,
+`audio.cutToBeats`, `audio.splitAtBeats` (beats: 1…64, 1), `audio.syncBySound` (clip: the reference),
+`audio.removeSilences` (threshold dB, −40). No default shortcuts.
+
+### Suggested interface (ChatGPT's side)
+- **Beats**: "Detect beats" in a music clip's menu and the audio inspector (`audioAnalysis` bar with Cancel);
+  then the BPM and confidence there, beats drawn as ticks along the clip from `timelineBeats` (downbeats taller,
+  in the marker purple), a magnet-with-note toggle next to the snapping toggle (`snapToBeats`). In the timeline's
+  drag code, take the points from `model.snapPoints(ignoring:extra:)` (it adds the beats when on).
+- **Cut to the beat** sheet (from the clip menu with several clips, or the selected clip): "Every 1 / 2 / 4 / 8
+  beats" segmented control, a "Split instead of trim" switch, then Apply (`cutToBeats` / `splitAtBeats`). "Add beat
+  markers" with "Bars only".
+- **Sync by sound**: "Sync by sound" in the clip menu when another clip with sound plays beside it (enabled per
+  `canPerform`); a sheet listing the clips with each one's confidence from `findSync` (green ≥ 0.6, amber 0.3…0.6,
+  red below, which isn't applied unless the user lowers `minimumConfidence`), then Apply. In "Create multicam",
+  the sound choice uses `createMulticamSyncedBySound` and shows `lastSync`.
+- **Remove silences** sheet: threshold slider (`SilenceSettings.thresholdRange`, dB), minimum length (0.2…3 s),
+  padding (0…0.5 s), which tracks count (dialogue only is common), "Between marks only"; a live preview from
+  `silencePreview` drawn as red bands on the timeline and a list with ticks and times ("12 silences, 1:23 in all"),
+  then "Remove n" (`removeSilences(_:)` with the ticked ones).
+
 ## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
 
 For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
@@ -1529,6 +1815,159 @@ sliders for position, size, rotation, opacity and reveal, each with a keyframe d
 a countdown the mode, format and start. Draw a graphic clip on the timeline with a small shape icon and its media
 name; a moving picture with a "GIF" badge.
 
+## Scene edit detection, replace with clip and layouts (Core: SceneDetection.swift, ReplaceClip.swift, Layouts.swift; engine: Analysis/SceneAnalysis.swift, EditorModel+Scenes.swift, EditorModel+Layouts.swift)
+
+### Scene edit detection (like Premiere's)
+
+Finds the cuts between shots inside one video (a stream recording, a download, a finished edit) and splits the clip
+there, marks them, or lists the shots of a media item for the source viewer.
+
+```swift
+// Core
+public struct SceneDetectionSettings { sensitivity: Double /* 0…1, 0.5 */, minimumShot: Time /* 0.5 s */, suppressFlashes: Bool /* true */
+                                       static let standard; static let minimumShotRange: ClosedRange<Double> /* seconds 0…10 */ }
+public struct SceneCut { time: Time /* media time of the new shot's first frame */; strength: Double /* 0…1 */ }
+public struct SceneSignal: Codable     // per frame of a stretch of one media file: change from the frame before, flash measure
+    func cuts(_ settings, in: TimeRange?) -> [SceneCut];  func shots(_ settings, in: TimeRange?) -> [TimeRange]
+public struct SceneSignalBuilder       // add(time:histogram:) per frame in order, finish() -> SceneSignal
+extension Project {
+    func sceneCutTimes(in clipID: UUID, cuts: [Time] /* media times */) -> [Time]   // timeline times inside the clip
+    mutating func splitAtSceneCuts(_ clipID: UUID, cuts: [Time]) throws -> [UUID]   // pieces in order; linked sound too
+    mutating func addSceneMarkers(for clipID: UUID, cuts: [Time], color: MarkerColor = .orange) throws -> [Marker]  // "Scene 2"…
+}
+
+// EditorModel
+model.detectScenes(in: clipID, settings: .standard, split: true, markers: false) async -> Bool   // one undo step
+model.analyseScenes(in: clipID) async -> Bool          // read only, for a dialog that previews the cuts first
+model.sceneCuts(in: clipID, settings:) -> [Time]?      // timeline times, instantly, once read (nil: not read yet)
+model.detectScenes(inMedia: mediaID, settings:) async -> [TimeRange]?   // the shots of a whole media item
+model.sceneShots(inMedia: mediaID, settings:) -> [TimeRange]?           // instantly, once read
+model.markShot(_ shot: TimeRange, of: mediaID) -> Bool // source in/out = the shot, then edit.insert / edit.overwrite
+model.analysis  // kind == .scenes while reading (clipID: the clip's id, or the media item's); model.cancelAnalysis()
+```
+
+- How it decides: the engine reads every frame of the file at 64 pixels (in the background, cancellable) and counts
+  each frame's colours per quarter of the picture. A frame is a cut where its change from the frame before is above
+  a floor, bigger than its neighbours', and far above the changes in the second around it (so a moving camera or
+  busy action raises the bar there). A camera flash or one-frame glitch (the picture from before comes back within
+  0.3 s) is not a cut, and cuts closer than `minimumShot` keep only the strongest. Fades and dissolves between
+  shots are not found (only hard cuts).
+- What was read is kept per media file (`Analysis/scenes-<media id>.json` in the project), so moving the sensitivity
+  slider afterwards is instant (`sceneCuts`, `sceneShots`), and so is detecting again on another clip of the same
+  file.
+- Splitting is one undo step and cuts the linked sound clip too; effects, keyframes and everything else stay on
+  each piece. Premiere's "subclips in a bin": there are no bins or subclips in the project yet; `markShot` sets the
+  media item's in and out marks to one shot instead, so it can be inserted on its own.
+
+Suggested interface (ChatGPT's side): "Scene Edit Detection…" in the clip's menu opens a sheet with a sensitivity
+slider (0…1), "Shortest shot" (seconds), "Ignore flashes", and checkboxes "Cut at each scene change" and "Add
+markers". Pressing Analyse calls `analyseScenes`, shows the bar from `model.analysis` with Cancel, then draws the
+cuts from `sceneCuts(in:settings:)` on the clip as the slider moves; Apply calls `detectScenes(in:settings:split:markers:)`
+(no new reading). In the source viewer, a "Scenes" button lists `detectScenes(inMedia:)` as thumbnails; tapping
+one calls `markShot` and seeks there.
+
+### Replace with clip (like Premiere's)
+
+A timeline clip shows another media item instead, keeping its place, length, effects, transform, keyframes, masks,
+colour, speed, fades and transitions.
+
+```swift
+// Core
+public enum ReplaceAlignment { case sourceIn /* the new media's in mark, else its start */, sameSourceTime,
+                               match(sourceTime: Time, timelineTime: Time) /* Premiere's Match Frame */ }
+public struct ReplaceReport { replaced: [UUID]; skipped: [UUID] }
+extension Project {
+    func canReplace(_ clipID: UUID, with mediaID: UUID) -> Bool
+    mutating func replaceClipMedia(_ clipID: UUID, with mediaID: UUID, alignment: ReplaceAlignment = .sourceIn,
+                                   linkedSound: Bool = true) throws -> [UUID]
+    mutating func replaceMediaEverywhere(_ oldID: UUID, with newID: UUID) throws -> ReplaceReport
+}
+
+// EditorModel (one undo step each; false / nil with model.message when not possible)
+model.canReplaceClip(_ clipID: UUID, with mediaID: UUID) -> Bool
+model.replaceClip(_ clipID: UUID? = nil /* selection */, with: mediaID, alignment: .sourceIn, linkedSound: true) -> Bool
+model.replaceClipMatchingFrame(_ clipID: UUID? = nil, with: mediaID, sourceTime: Time /* source viewer's playhead */) -> Bool
+model.replaceMediaEverywhere(_ oldMediaID: UUID, with newMediaID: UUID) -> ReplaceReport?   // every timeline, nested too
+```
+
+- The clip keeps its length and speed, so the new media must have enough of itself (`noRoom`: "… is too short for
+  the clip"); a start that would run past its end moves earlier to fit. Keyframes stay at the same place in the clip.
+- A picture in place of a video plays at normal speed (no ramp or reverse). Stabilisation is taken off (it was
+  worked out for the old picture); tracked masks keep their keyframes.
+- Linked sound: the video's sound clip plays the new media's sound; a new media without sound takes the old sound
+  clip away; music in place of a sound clip leaves the picture silent and unlinked. With `linkedSound: false` only
+  the clip changes: it leaves its link group (the picture is silenced, the old sound plays on).
+- Titles and adjustment layers can't be replaced or put in a clip's place. Replace everywhere skips clips on locked
+  tracks or longer than the new media and says so in `message`.
+
+Suggested interface: in the timeline, drag a media item from the browser onto a clip with a modifier (⌥ on iPad
+with a keyboard, or a long press then "Replace") → `replaceClip(id, with:)`; the clip's menu "Replace with Clip ▸
+From Source In / Same Media Time / Match Frame" (match: `replaceClipMatchingFrame` with the source viewer's
+playhead). Disable entries where `canReplaceClip` is false. The media browser's item menu: "Replace Everywhere
+with…" → `replaceMediaEverywhere`.
+
+### Layouts: picture in picture, split screens, facecams
+
+Sets the transform (position, scale, no turn) and a crop of clips on stacked video tracks. Everything is worked out
+in the project's frame, so a vertical 9:16 project gets layouts that fit it.
+
+```swift
+// Core
+public enum SplitLayout: CaseIterable { case sideBySide, stacked, threeColumns, threeRows, oneAndTwo, grid
+    title, symbol, cellCount; static func twoUp(for: ProjectSettings) -> SplitLayout /* stacked when tall */
+    func cells(frameWidth:frameHeight:options:) -> [LayoutCell] }
+public struct LayoutCell { x, y, width, height /* shares of the frame from its top-left */ }
+public enum LayoutCorner: CaseIterable { case topLeft, topRight, bottomLeft, bottomRight }
+public enum LayoutShape: CaseIterable { case rectangle, rounded, circle }
+public struct LayoutOptions { gap /* share of the shorter side, 0.01 */, margin /* 0 */, roundness /* 0…1 */,
+                              fill: Bool /* crop to fill the cell, else whole picture inside */, slideIn: Time? }
+    static let splitScreen, pictureInPicture /* margin 0.04, roundness 0.12 */
+extension Project {
+    func layoutCandidates(at: Time) -> [UUID]   // visible clips under a time, top track first
+    func layoutPlacement(of: Clip, in: LayoutCell, region: PictureBox?, fill:, shape:, roundness:) -> LayoutPlacement  // preview
+    func pictureInPictureCell(for: Clip, corner:, size:, region:, shape:, margin:) -> LayoutCell
+    mutating func applySplitLayout(_: SplitLayout, to: [UUID], options:) throws
+    mutating func applyPictureInPicture(_: UUID, corner:, size: Double = 0.33 /* of the frame's width */, options:) throws
+    mutating func applyFacecam(_: UUID, face: PictureBox?, corner:, size: 0.28, shape: .rounded, options:) throws
+    mutating func applyFacecamSplit(_: UUID, face: PictureBox, game: PictureBox?, faceShare: 0.4, options:) throws -> UUID
+    mutating func resetLayout(_: UUID) throws
+    static func isLayoutMask(_: Mask, of clipID: UUID) -> Bool
+}
+
+// EditorModel (one undo step each: "Split screen", "Picture in picture", "Facecam", "Facecam split", "Reset layout")
+model.layoutCandidates: [UUID]                         // under the playhead
+model.layoutCells(_ layout: SplitLayout, options:) -> [LayoutCell]   // for drawing the picker's icons and a preview
+model.applySplitLayout(_ layout, clipIDs: [UUID]? = nil /* layoutCandidates */, options: .splitScreen) -> Bool
+model.applyPictureInPicture(_ clipID: UUID? = nil, corner:, size: 0.33, options: .pictureInPicture) -> Bool
+model.applyFacecam(_ clipID: UUID? = nil, face: PictureBox?, corner: .bottomLeft, size: 0.28, shape: .rounded, options:) -> Bool
+model.applyFacecamSplit(_ clipID: UUID? = nil, face: PictureBox, game: PictureBox? = nil, faceShare: 0.4, options:) -> UUID?
+model.resetLayout(_ clipID: UUID? = nil) -> Bool
+model.suggestFaceBox(in: clipID, at: Time? = nil) async -> PictureBox?   // Vision: the largest face around the playhead, grown
+```
+
+- The crop is a plain rectangle (or ellipse for a circle) mask in the clip's own picture, so it moves and scales with
+  the clip and the user can still fine-tune it in Masks. A layout replaces its own mask, and any plain crop like it
+  (a rectangle or ellipse that cuts, isn't inverted, has no feather, turn or animation); other masks stay.
+- Applying a layout clears the clip's position, scale and turn keyframes. `slideIn` adds two position keyframes:
+  from beyond the frame's edge nearest the cell to the cell, easing out.
+- `region` / `face` / `game` are `PictureBox`es in the clip's picture (centre and size in picture widths and heights,
+  as masks and tracking): the part to keep. Nil: the middle.
+- Picture in picture keeps the whole picture, `size` of the frame's width, `margin` from the corner. A facecam is
+  cropped to the face box; a circle is square in pixels.
+- Facecam split (gaming, vertical video): one recording with the webcam in it becomes the face across the top and
+  the game below. The face comes from a silent, unlinked copy of the clip on a video track above it (a new track
+  when none is free), so the sound plays once.
+- Rounded corners and circles come from the mask. Borders and drop shadows aren't possible yet (they need an
+  effect the compositor doesn't have).
+
+Suggested interface: a "Layout" button in the inspector (or the clip's menu) opens a grid of layout icons drawn
+from `layoutCells` (side by side, stacked, three, one + two, grid; picture in picture in each corner), with a gap
+slider, a roundness slider, "Fill cells" and "Slide in". Tapping one applies it to `layoutCandidates` (split) or the
+selected clip (picture in picture). "Facecam…" lets the user draw a box on the preview over the webcam (prefilled
+from `suggestFaceBox`), pick a corner, size and shape, or, in a tall project, "Split: face on top" with a second box
+for the game. "Reset layout" puts a clip back. While a layout is chosen, show a live preview of the cells over the
+viewer.
+
 ## Actions and shortcuts (Core: Actions.swift, ActionList.swift, KeyShortcuts.swift; engine: EditorActions.swift, EditorModel+Actions.swift, ShortcutSettings.swift)
 
 Every editing command is an action with a stable id. Menus, hardware-keyboard shortcuts, Pencil and trackpad
@@ -1580,11 +2019,16 @@ EditorAction.catalog                              // = ActionCatalog.standard
 ### The ids and default shortcuts (Premiere-like)
 
 - File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
-- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media").
+- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media"), `media.replaceEverywhere`
+  (argument: the media item to use instead of the selected clip's media).
+
+- Media: `media.paste` ⌘V (copied clips, else pasted pictures, GIFs, videos and sound; "Paste and drop media").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,
-  `edit.deselect` ⇧⌘A.
+  `edit.deselect` ⇧⌘A, `edit.selectAll` ⌘A, `edit.copy` ⌘C, `edit.cut` ⌘X, `edit.paste` (clips only, no key),
+  `edit.pasteInsert` ⇧⌘V, `edit.pasteAttributes` ⌥⌘V and `edit.removeAttributes` (text: "motion, effects", "all"),
+  `edit.duplicate` ⇧⌘D (⌘D stays the default transition, as Premiere), `edit.group` ⌘G, `edit.ungroup` ⇧⌘G.
 - Trim: `trim.rippleStartToPlayhead` Q, `trim.rippleEndToPlayhead` W, `trim.rollLeft` ⌥←, `trim.rollRight` ⌥→,
   `trim.slipLeft` ⌥, , `trim.slipRight` ⌥. , `trim.slideLeft` ⌥⇧, , `trim.slideRight` ⌥⇧. (argument: frames, 1).
 - Marks: `marks.in` I, `marks.out` O, `marks.clip` X, `marks.clearIn` ⌥I, `marks.clearOut` ⌥O, `marks.clear` ⌥X,
@@ -1594,9 +2038,12 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `playback.stepForward5` ⇧→, `playback.previousEdit` ↑, `playback.nextEdit` ↓, `playback.goToStart` Home,
   `playback.goToEnd` End, `playback.goToTime` (argument: time).
 - Markers: `markers.add` M (argument: name), `markers.next` ⇧M, `markers.previous` ⇧⌘M, `markers.remove` ⌥M (the
-  marker at the playhead, or the one given).
+  marker at the playhead, or the one given), `markers.addSceneMarkers` (background; clip).
 - Clip: `clip.unlink` ⌘L, `clip.freezeFrame` (seconds, 2), `clip.stabilize`, `clip.removeStabilization`,
-  `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`.
+  `clip.blurFaces`, `clip.autoReframe`, `clip.resetColor`, `clip.fit.fit` / `.fill` / `.stretch` / `.original`,
+  `clip.sceneEditDetection` (background; clip), `clip.replaceWithMedia` (media, required), `clip.resetLayout`,
+  `clip.layout.<SplitLayout>` (`sideBySide`, `stacked`, `threeColumns`, `threeRows`, `oneAndTwo`, `grid`: the clips
+  under the playhead), `clip.pip.<LayoutCorner>` (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`).
 - Speed: `speed.set` (speed, required), `speed.normal`, `speed.half`, `speed.double`, `speed.reverse` (flag; switches
   when left out), `speed.clearRamp`, `speed.ramp.<SpeedRampPreset>` (`rampUp`, `rampDown`, `speedUpMiddle`,
   `slowMoHit`).
@@ -1606,7 +2053,9 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
 - Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
 - Colour: `color.auto`, `color.resetGrade`.
-- Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place).
+- Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place),
+  `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),
+  `audio.syncBySound` (clip), `audio.removeSilences` (threshold, −40).
 - Tracks: `tracks.addVideo`, `tracks.addAudio`.
 - Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`.
 - Transcript: `transcript.transcribe`, `transcript.removeFillers`.
@@ -1637,3 +2086,75 @@ them, ask for `tool.*` actions.
   palette, two-finger swipe → `playback.previousEdit` / `nextEdit`.
 - **Interface requests:** `.onReceive(model.interfaceRequests)` opens the export sheet, the importer, the palette or
   the shortcuts editor, and zooms the timeline.
+
+## Project panel: bins, labels, subclips, search (Core: Bins.swift, BinSearch.swift; engine: EditorModel+Bins.swift, MediaDetailsReader.swift)
+
+A Premiere-style Project panel for organising media. Nothing here changes what plays: clips never point at a bin,
+a label or a subclip.
+
+**Model.** `Project.panel` (`ProjectPanel`) holds `bins` (`Bin`: id, name, `parent` bin or nil for the top,
+`label`), `smartBins` (`SmartBin`: a saved `MediaFilter` and `MediaSort`, shown inside `parent`), `subclips`
+(`Subclip`: `mediaID`, `name`, `range` in the media's own time) and `entries` (`PanelEntry` per item: `bin`,
+`label`, `rating` 0…5, `flag` `.none/.favorite/.reject`, `notes`, `details`). An *item* is a media item (file,
+title, adjustment layer, nested or multicam sequence) or a subclip, named by its id. The panel is saved under
+`"panel"` only once something is in it; older projects open with everything at the top. `MediaDetails`: `added`
+(date the file came into the project), `created` (date taken, from the file), `videoCodec`, `audioCodec`.
+
+**Reading** (all on the whole project, every timeline, whichever sequence is open):
+- `model.panel` — bins, smart bins, subclips, entries.
+- `model.binContents(bin, sortedBy:)` → `BinContents { bins, smartBins, items: [PanelItem] }` (nil: the top).
+- `model.searchMedia(filter, sortedBy:)` → `[PanelItem]`; `model.smartBinItems(id)`; `model.panelItem(id)`.
+- `PanelItem`: `id`, `mediaID`, `isSubclip`, `name`, `kind`, `category` (`MediaCategory`: video, audio, picture,
+  gif, graphic, adjustment, sequence; `.title` for the name), `duration`, `sourceRange` (where a source viewer opens),
+  `width`, `height`, `frameRate`, `hasAudio`, `bin`, `label` (`MediaLabel`, Premiere's 16, `.rgb`), `rating`, `flag`,
+  `notes`, `details`, `usageCount`, `order`.
+- `MediaFilter`: `text` (all words, any case and accents, in name, notes, codecs, kind), `categories`,
+  `minDuration`/`maxDuration`, `minShortSide`/`maxShortSide` (720, 1080, 2160…), `shape` (landscape/portrait/square),
+  `minFrameRate`/`maxFrameRate`, `usage` (`.any/.used/.unused`), `labels`, `minRating`, `flags`, `scope`
+  (`.everywhere`, `.inside(bin or nil)`, `.under(bin)`), `includeSubclips`. `MediaFilter.all` matches everything.
+- `MediaSort(key, ascending:)`, keys: name (numbers as numbers), dateAdded, created, duration, kind, usage, rating,
+  label, resolution, frameRate. Ties go by name, then add order.
+- `model.whereUsed(id)` → `[MediaPlacement]` (`sequenceID` nil for the main timeline, `trackID`, `trackName`,
+  `trackKind`, `clipID`, `range`, `sourceRange`); `model.usageCount(id)` (a picture and its linked sound count
+  once); `model.timelineName(of:)`; `model.reveal(use)` opens that timeline, selects the clip and moves the playhead.
+- `model.binPath(bin)` for a path bar.
+
+**Changing** (one undo step each; false and `model.message` when refused):
+- Bins: `addBin(name:in:)` → id ("Bin", "Bin 2"… for an empty name), `renamePanelItem(id, to:)` (bins, smart bins,
+  subclips, media items; a sequence's timeline too), `moveToBin([ids], bin)` (items, bins and smart bins; nil: the
+  top; a bin can't go inside itself), `removeBin(id)` (contents go to its parent).
+- `setLabel(label?, of: [ids])` (items and bins), `setRating(0…5, of:)`, `setFlag(.favorite/.reject/.none, of:)`,
+  `setNotes(text, of:)` (wrap typing in `beginDrag()` / `endDrag("Notes")`).
+- Subclips: `makeSubclip(of: id, range:, name:, in:)` → id (range nil: the source marks, else all; of a subclip: a
+  part inside it; on the project's frames, inside the media); `makeSubclips(of:ranges:names:inNewBin:)` makes many
+  at once, optionally in a new bin (for scene detection or a shot list); `setSubclipRange(id, range)`. Clips placed
+  from a subclip don't follow later changes to it.
+- Smart bins: `addSmartBin(name:filter:sort:in:)`, `updateSmartBin(id, filter:sort:)`; delete with `removeFromProject`.
+- `removeFromProject([ids])`: subclips, smart bins, bins, and media no timeline uses (with its subclips; the files
+  go when the project closes). Used media is refused ("It's used on a timeline").
+- Placing: `placeItem(id, at:track:mode:)` puts a media item or subclip on the timeline being edited (a subclip
+  plays its range, with its sound linked); `sourceEditItem(id, marks:, mode:, videoTrack:, audioTrack:, fitToFill:)`
+  is the three-point edit (`marks` narrow a subclip in the source viewer).
+- File details are read by the engine after opening and importing (`fillMediaDetails()`, no undo step).
+
+**For tools that make bins or subclips themselves** (scene detection): Core `Project.makeSubclips(of:ranges:names:
+inNewBin:addedAt:)` (ranges in the media's time; ranges under a frame are skipped) inside an `edit`/`editProject`,
+or `model.makeSubclips(...)`.
+
+### Suggested interface (ChatGPT's side)
+
+- **Panel:** a list/grid toggle. List columns: label swatch, name, kind icon (`category`), duration, resolution,
+  frame rate, usage count, rating stars, date added, codec. Grid: thumbnails (a subclip: its media's frame at
+  `sourceRange.start`) with a duration badge and usage dot. A path bar (`binPath`) and a back button; bins and smart
+  bins first (smart bin with a gear icon).
+- **Search field** at the top (`MediaFilter.text`, scope `.under(current bin)` or `.everywhere` with a toggle) and a
+  filter menu: kind chips, used/unused, label swatches, minimum stars, favourites only / hide rejects, length,
+  resolution (HD, 4K, portrait), frame rate. "Save as smart bin" from the filter menu.
+- **Sort menu** with the `MediaSortKey.title`s and ascending/descending.
+- **Context menu / swipe actions** on an item: Rename, Label ▸ (16 swatches, None), Rating ▸, Favourite, Reject,
+  Notes…, Make subclip (from the source viewer's marks), Move to bin ▸, Reveal uses ▸ (`whereUsed`, each row
+  "Main · V1 · 00:00:12:03", tapping calls `reveal`), Delete (`removeFromProject`). On a bin: New bin inside,
+  Rename, Label, Delete.
+- **Drag and drop:** items and bins onto a bin row (`moveToBin`), onto the timeline (`placeItem` with the drop's
+  time and track); multi-select with Edit mode or ⌘/⇧-click on iPad.
+- **Source viewer:** opens a subclip at its `sourceRange`, its marks passed as `marks` to `sourceEditItem`.
