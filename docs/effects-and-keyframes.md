@@ -543,6 +543,105 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
   matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
 
+## Project archives, versions and recovery (Core: Archive/Zip.swift, Archive/ProjectArchive.swift, Archive/Versions.swift; engine: Archive/, AppSession+Archive.swift, EditorModel+Archive.swift, EditorModel+Versions.swift)
+### Archives: one `.destinova` file per project
+A `.destinova` file is an ordinary zip (any unzip tool and the Windows app can read it): `manifest.json`
+(`ArchiveManifest`: format, `kind: "destinova.project-archive"`, creator, project id/name/format/duration, media mode,
+handle, and per media item its archived file name, original file name, `sourceOffset`, `duration`, `byteCount`; ISO
+8601 dates, times in flicks), `project.json`, `thumbnail.jpg`, `Media/…`, `LUTs/…`, `Transcripts/…`, `Analysis/…`.
+Never in it: `summary.json`, `Waveforms/`, `Cache/`, `Versions/`, `removed-media.json`, proxies. Media files are
+stored (not deflated: they are compressed already); the small files are deflated. ZIP64 above 4 GB.
+```swift
+struct ArchiveOptions { var media: ArchiveMediaMode = .all; var handle: Time = 1 s }   // .all, .trimmed, .none (title for a picker)
+struct ArchiveExport { let url: URL; let manifest: ArchiveManifest; let notes: [String] }
+struct ArchiveImport { let projectID: UUID; let name: String; let unlinked: [MediaItem]; let notes: [String] }
+
+// AppSession (the projects list)
+func exportArchive(_ id: UUID, options: ArchiveOptions, progress: (Double) -> Void) async throws -> ArchiveExport
+func importArchive(url: URL, progress: (Double) -> Void) async throws -> ArchiveImport   // the document-type hook
+func archiveManifest(url: URL) throws -> ArchiveManifest                              // peek, without unpacking
+// EditorModel (the open project)
+func exportArchive(options: ArchiveOptions, progress: (Double) -> Void) async throws -> ArchiveExport
+var mediaWithoutFiles: [MediaItem]
+ProjectArchiver.contentType: UTType                                                    // for ShareLink, fileImporter, drops
+```
+- Export saves first and writes into the temporary folder (`tmp/Archives/<name>.destinova`, the last one only).
+  Share it with a share sheet (AirDrop, Mail, Files) or `fileExporter`. Show `notes` (files missing, media kept whole).
+  Errors are `ArchiveFailure` (readable text) or `CancellationError` (the task was cancelled).
+- `.trimmed` keeps one stretch of each video and sound file: from the first to the last frame any clip on any timeline
+  (nested and multicam included) uses, plus `handle` either side, cut without re-encoding (passthrough). Where that
+  isn't possible the whole file goes in. Clips, stabilisation ranges, source marks, transcripts and stabilisation
+  analyses move with the cut (`Project.trimmingMedia`), so every clip shows the same frames; media no clip uses is
+  left out. Pictures always go whole. `.none` sends the project only: the other side relinks.
+- Import makes a new project with a new id (the same file opened twice gives two projects), listed first, not
+  opened. Media whose file isn't in the archive is unlinked: `result.unlinked`; relink it in the editor with the
+  existing `relinkMatchingFiles` / `relink`. Wire it in the app's root (ChatGPT's side):
+  `.onOpenURL { url in Task { try await session.importArchive(url: url) } }` for AirDrop and "Open in" from Files,
+  and `fileImporter(allowedContentTypes: [ProjectArchiver.contentType])` for an "Import project" button.
+- App/project.yml declares the exported type `com.destinova.studio.project` (extension `destinova`, conforms to
+  `public.data`) and a document type the app owns, through a generated Info.plist (`App/Generated/`, not in git).
+- Collect files: there is nothing to collect. Every file the app imports is copied into the project's `Media/`
+  folder, so a project never points at files outside it. The only files a project can lack are unlinked ones (from
+  another editor's project or an archive without media) and ones that went missing: `model.mediaWithoutFiles`.
+
+### Versions
+```swift
+model.versions: [ProjectVersion]        // newest first; observe model.versionKeeper
+model.saveVersion(name: String) -> ProjectVersion?          // "Save version"; blank name: "Version N"; taken names get " 2"
+model.restoreVersion(_ version: ProjectVersion, asCopy: Bool) async throws -> UUID
+model.renameVersion(_ id: UUID, to: String) -> Bool; model.deleteVersion(_ id: UUID)
+model.snapshotBefore(_ operation: String)                  // engine use: "Before <operation>"
+struct ProjectVersion { id, name, kind: VersionKind (.automatic, .beforeOperation, .manual), created: Date,
+                        projectName, duration: Time, clipCount, byteCount, isPinned }
+```
+- Kept in the project's folder: `Versions/<id>.json` (a project file as saved) and `Versions/index.json`
+  (`VersionIndex`). Not shared in archives, not copied into a duplicate made from a version.
+- Automatic: on a save, when the last version is 5 minutes old and the project changed (so only while editing).
+  Before risky operations: nest, remove unused media, normalise loudness, relink media, a frame-rate change,
+  restoring a version. The newest 50 automatic and before-operation versions are kept (and none older than 60
+  days); named versions (`.manual`, or any renamed one) are kept until deleted. An unchanged project isn't kept twice.
+- Restore in place is one undo step ("Restore version"), with the project as it was saved as a version first; it
+  goes back to the main timeline and clears the selection. As a copy: a new project "<name> (<version name>)" with
+  this project's media, not opened; the id is returned to open it. Media whose files were removed since (remove
+  unused media deletes files once the project is closed) comes back unlinked, and `message` says so.
+- Suggested screen: a "Versions" list (name, date, clip count, length) with Save version, and per row Restore,
+  Restore as copy, Rename, Delete.
+
+### Crash recovery
+```swift
+session.recoveries: [ProjectRecovery]          // @Published; filled shortly after launch
+struct ProjectRecovery { id, name: String?, health: ProjectFileHealth (.damaged, .missing), version: ProjectVersion?, canRecover }
+session.recover(_:) throws -> UUID             // then openProject(id)
+session.dismissRecovery(_:)
+```
+- Saves are atomic (each file is written beside the old one and swapped in), so a damaged project file should be
+  rare. At launch the session reads every project file in the background; one that doesn't read as a project (or
+  is missing while versions exist) is listed with the newest version that does read. A project written by a newer
+  app is not damaged and never listed. Recovering moves the bad file aside as `project.damaged-<date>.json` in the
+  same folder and writes the version as the project. Show an alert or a banner on the projects list when
+  `recoveries` isn't empty.
+
+### iCloud Drive (needs the owner to turn it on)
+```swift
+session.cloudArchivesAvailable() async -> Bool
+session.saveArchiveToCloud(_ id: UUID, options:, progress:) async throws -> URL
+session.cloudArchives() async -> [CloudArchives.Item]      // name, isDownloaded, byteCount, modified
+session.importCloudArchive(_ item:, progress:) async throws -> ArchiveImport
+```
+A "Destinova Studio" folder in iCloud Drive for archives only (live projects stay on the device). Until the
+capability is on, `cloudArchivesAvailable()` is false and the interface hides these. To turn it on (app id
+`com.destinovacall.editor`):
+1. Apple Developer portal, Certificates, Identifiers & Profiles: Identifiers, `com.destinovacall.editor`, tick
+   **iCloud** (with CloudKit support off is fine: only iCloud Documents is used). Under iCloud Containers create
+   `iCloud.com.destinovacall.editor` and assign it to the app id. Save; regenerate the provisioning profiles
+   (App Store and development) so they include it.
+2. Then in this repository: an entitlements file with `com.apple.developer.icloud-container-identifiers` =
+   [`iCloud.com.destinovacall.editor`], `com.apple.developer.icloud-services` = [`CloudDocuments`],
+   `com.apple.developer.ubiquity-container-identifiers` = [`iCloud.com.destinovacall.editor`], set as
+   `CODE_SIGN_ENTITLEMENTS` in App/project.yml. Not added yet: signing would fail until step 1 is done.
+3. The folder appears in iCloud Drive once the app's build number goes up (NSUbiquitousContainers is already in
+   the Info.plist).
+
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
 ```swift
