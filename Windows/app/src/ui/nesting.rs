@@ -64,8 +64,6 @@ pub fn is_adjustment_layer(editor: &Editor, clip_id: Id) -> bool {
 }
 
 /// For the timeline's double-click on a clip: opens it when it is a compound clip. Gives whether it did.
-// For the timeline (not wired yet).
-#[allow(dead_code)]
 pub fn open_on_double_click(editor: &mut Editor, clip_id: Id) -> bool {
     is_compound_clip(editor, clip_id) && editor.open_sequence_for_editing(clip_id)
 }
