@@ -28,6 +28,7 @@ pub mod remap;
 pub mod render_cache;
 pub mod scenes;
 pub mod session;
+pub mod settings_change;
 pub mod sha256;
 pub mod silence;
 pub mod still_export;

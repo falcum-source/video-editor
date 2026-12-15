@@ -783,12 +783,12 @@ impl Project {
             next.size_chosen = true;
         }
         if next == self.settings { return false; }
-        let rate_changed = next.frame_rate != self.settings.frame_rate;
+        let rate = next.frame_rate;
+        next.frame_rate = self.settings.frame_rate;
         self.settings = next;
-        if rate_changed {
-            let rate = self.settings.frame_rate;
-            for m in self.markers.iter_mut() { m.time = rate.snap(m.time); }
-        }
+        // No clips, but markers, marks and nested sequences may be there already: they go to the new frames.
+        if rate != self.settings.frame_rate { self.adopt_frame_rate(rate); }
+        if !self.nested.is_empty() { self.refresh_nested_media(); }
         true
     }
 

@@ -94,6 +94,10 @@ struct Request {
     lut: Option<LutReference>,
     grade: Option<ColorGrade>,
     color_match: Option<ColorMatch>,
+    // Project settings (settings_change.rs).
+    width: Option<i64>,
+    height: Option<i64>,
+    frame_rate: Option<crate::time::FrameRate>,
 }
 
 pub struct Session {
@@ -521,6 +525,14 @@ impl Session {
                 let name = if r.color_match.is_some() { "Match colour" } else { "Remove colour match" };
                 edit(perform(h, open, name, |p| p.set_color_match(r.color_match.as_ref(), c)))?;
             }
+
+            // Project settings and links (settings_change.rs).
+            "changeSettings" => {
+                let size = r.width.zip(r.height);
+                // On the whole project even while a nested sequence is open: every timeline moves to the new frames.
+                edit(h.perform("Project settings", |p| p.change_settings(size, r.frame_rate)))?;
+            }
+            "link" => { let ids = need(r.clip_ids)?; edit(perform(h, open, "Link", |p| p.link(&ids)))?; }
 
             // The mixer (mixer.rs).
             "setTrackVolume" => {
