@@ -375,20 +375,6 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
 }
 
 /// Two thin bars, left and right, showing how loud the sound is while playing.
-fn level_meter(ui: &mut egui::Ui, (l, r): (f32, f32)) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(METER_WIDTH, 22.0), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, "Sound level"));
-    let painter = ui.painter_at(rect);
-    for (i, level) in [l, r].into_iter().enumerate() {
-        let bar = Rect::from_min_size(rect.min + egui::vec2(i as f32 * 7.0, 0.0), egui::vec2(5.0, rect.height()));
-        painter.rect_filled(bar, 1, theme::RAISED);
-        let h = bar.height() * level.clamp(0.0, 1.0);
-        let fill = Rect::from_min_max(egui::pos2(bar.min.x, bar.max.y - h), bar.max);
-        let colour = if level > 0.9 { theme::DANGER } else if level > 0.7 { Color32::from_rgb(240, 200, 60) } else { Color32::from_rgb(70, 200, 110) };
-        painter.rect_filled(fill, 1, colour);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,7 +35,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 64] = {
+    pub const ALL: [Action; 63] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,

@@ -668,8 +668,11 @@ mod tests {
         // Removed from the project: forgotten.
         again.set_sources(sources[1..].to_vec());
         assert_eq!(again.status(sources[0].id), ProxyStatus::None);
+        // Deleting removes the project's proxies (a forgotten item's proxy stays for the cache's own clean-up).
         again.delete_proxies();
-        assert!(cache_files(&cache).is_empty());
+        let left = cache_files(&cache);
+        assert!(!left.iter().any(|n| sources[1..].iter().any(|s| ProxyCacheKey::belongs(n, s.id))));
+        assert!(left.iter().all(|n| ProxyCacheKey::belongs(n, sources[0].id)));
         let _ = std::fs::remove_dir_all(&media);
         let _ = std::fs::remove_dir_all(&cache);
     }

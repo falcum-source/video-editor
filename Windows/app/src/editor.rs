@@ -86,7 +86,6 @@ impl Editor {
     pub fn redo_name(&self) -> Option<&str> { self.history.redo_name() }
     pub fn can_undo(&self) -> bool { self.history.can_undo() }
     pub fn can_redo(&self) -> bool { self.history.can_redo() }
-    pub fn levels(&self) -> (f32, f32) { if self.playing { self.audio.levels() } else { (0.0, 0.0) } }
     /// The sound meters (dBFS per channel, loudness, each track): silent while stopped.
     pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
     /// Where the project's media files are kept (a voice-over is recorded straight into it).

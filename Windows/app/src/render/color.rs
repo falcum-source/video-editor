@@ -237,7 +237,8 @@ impl MonotoneCubic {
     }
 }
 
-/// A tone curve's value at x (the reference, `ToneCurve.value(at:)`).
+/// A tone curve's value at x (the reference, `ToneCurve.value(at:)`), for the tests of the fast curve.
+#[cfg(test)]
 pub fn tone_value(points: &[(f64, f64)], x: f64) -> f64 {
     if points.is_empty() || points == [(0.0, 0.0), (1.0, 1.0)] { return x; }
     MonotoneCubic::new(points).value(x)

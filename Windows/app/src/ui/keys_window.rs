@@ -80,7 +80,7 @@ impl KeysWindow {
         });
         if let Some(c) = self.clash {
             ui.add_space(4.0);
-            widgets::card(ui, |ui| {
+            widgets::card().show(ui, |ui| {
                 ui.label(RichText::new(format!("{} is already used by “{}”.", c.keys.text(), c.owner.title())).color(theme::AMBER));
                 ui.horizontal(|ui| {
                     if widgets::accent_button(ui, &format!("Use it for “{}”", c.action.title()), "Take the key from the other command", true).clicked() {

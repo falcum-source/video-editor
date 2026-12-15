@@ -218,6 +218,7 @@ impl ClipKeys {
 pub fn opacity_at(clip: &Clip, t: Time) -> f64 { ClipKeys::read(clip).opacity(clip, t) }
 
 /// The clip's place in the frame at a timeline time, its keyframes included.
+#[allow(dead_code)] // for the preview, which isn't hooked up yet
 pub fn transform_at(clip: &Clip, t: Time) -> ClipTransform { ClipKeys::read(clip).transform(clip, t) }
 
 #[cfg(test)]

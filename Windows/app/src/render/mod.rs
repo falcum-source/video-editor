@@ -55,6 +55,7 @@ pub fn pixel_scale(src: (f64, f64), frame: (f64, f64), fit: FitMode, original: f
 }
 
 /// Whether a look leaves a picture as it is (steps 1–3).
+#[allow(dead_code)] // for the preview, which isn't hooked up yet
 pub fn changes_nothing(look: &ClipLook) -> bool {
     !look.effects.iter().any(|e| e.enabled) && look.color.is_identity() && look.masks.is_empty()
 }
@@ -94,6 +95,7 @@ pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, lut
 /// Returns false, leaving the pixels alone, when the clip has nothing to draw. Placing, opacity, transitions and
 /// blend modes are the caller's (`keyframes::transform_at`, `keyframes::opacity_at`, `look.blend`).
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // the preview's hook; the preview isn't hooked up yet
 pub fn process_rgba(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, time: Time, frame: (u32, u32), original: f64,
                     luts: &LutLibrary) -> bool {
     let look = ClipLook::read(clip);
