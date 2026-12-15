@@ -21,6 +21,15 @@ targets:
     sources: [Sources]
     dependencies:
       - package: EditorCore
+    # iCloud Documents (the owner turned it on for com.destinovacall.editor and made the container, Dec 15, 2026):
+    # archives in iCloud Drive (CloudArchives.swift). xcodegen writes this file and sets CODE_SIGN_ENTITLEMENTS.
+    entitlements:
+      path: Generated/Editor.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.ubiquity-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.icloud-services: [CloudDocuments]
+        com.apple.developer.icloud-container-environment: Production
     # Keys the build settings can't hold (lists and dictionaries). xcodegen writes this file when it makes the
     # project; Xcode merges it with the INFOPLIST_KEY_ settings below (GENERATE_INFOPLIST_FILE).
     info:

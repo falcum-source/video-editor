@@ -7,6 +7,8 @@ struct BuiltTimeline {
     let videoComposition: AVMutableVideoComposition
     let audioMix: AVMutableAudioMix
     let duration: Time
+    /// How its compositor draws (HDR.swift): SDR, SDR with the engine's tone mapping, or HDR.
+    var color: ColorPipeline = .sdr
 }
 
 enum CompositionBuilder {
@@ -14,8 +16,10 @@ enum CompositionBuilder {
     /// runs after every edit. `media`: which file to read for each item (`MediaResolver`); nil, the originals, as
     /// export always reads.
     /// `meters`: where the lanes' levels go while it plays (the player's timeline only).
+    /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
-                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil) -> BuiltTimeline? {
+                      media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
+                      color: ColorPipeline? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -165,26 +169,36 @@ enum CompositionBuilder {
                               blend: blendOf[clip.id], previous: previousOf[clip.id])
         }
 
-        let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
+        var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID, finalQuality: finalQuality)
         }
 
+        // The preview plays stretches rendered ahead of time as one plain picture (RenderCache/RenderSubstitution.swift).
+        if let rendered = resolver.rendered {
+            instructions = RenderSubstitution.apply(rendered, project: project, composition: composition, instructions: instructions,
+                                                    frame: project.settings.frameRate.frame, filler: fillerID)
+        }
+
         let videoComposition = AVMutableVideoComposition()
-        videoComposition.customVideoCompositorClass = Compositor.self
+        let pipeline = color ?? project.colorPipeline()
+        videoComposition.customVideoCompositorClass = Compositor.compositorClass(for: pipeline)
         videoComposition.renderSize = CGSize(width: project.settings.width, height: project.settings.height)
         videoComposition.frameDuration = project.settings.frameRate.frameCM
-        // The compositor draws in Rec. 709. Said here too, so AVFoundation hands it every file's frames in that
-        // colour space (iPhone HDR video included) and tags the finished frames with it.
-        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        // What the finished frames are: Rec. 709, or BT.2020 HLG / PQ in an HDR pipeline. For SDR (`.sdr`) this
+        // also makes AVFoundation hand the compositor every file's frames in Rec. 709, iPhone HDR video brought
+        // down by the system; the other pipelines take sources as recorded (`supportsHDRSourceFrames`).
+        let tags = HDRRenderer.compositionColor(pipeline)
+        videoComposition.colorPrimaries = tags.primaries
+        videoComposition.colorTransferFunction = tags.transfer
+        videoComposition.colorYCbCrMatrix = tags.matrix
         videoComposition.instructions = instructions
 
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
-        return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration)
+        return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration,
+                             color: pipeline)
     }
 }
 

@@ -29,12 +29,12 @@ extension EditorModel {
     func deleteProxies() { mediaManager.deleteProxies() }
 
     /// Which file the preview reads for each media item: its proxy where one is ready and proxies are on.
-    var previewMedia: MediaResolver { mediaManager.previewResolver(proxyMode) }
+    var previewMedia: MediaResolver { mediaManager.previewResolver(proxyMode).rendering(renderCache.renderedUnits()) }
 
     // MARK: Media management
 
-    /// Every media item of the project with the clips that use it (track, clip, where on the timeline); unused
-    /// items have an empty list.
+    /// Every media item of the project with the clips of the timeline being edited that use it (track, clip, where
+    /// on the timeline); unused items have an empty list. Every timeline: `whereUsed(_:)` (EditorModel+Bins.swift).
     var mediaUsage: [UUID: [MediaUse]] { project.mediaUsage }
 
     /// Takes every media item no clip uses out of the project, one undo step ("Remove unused media"). Returns how
@@ -42,8 +42,9 @@ extension EditorModel {
     @discardableResult
     func removeUnusedMedia() -> Int {
         var removed: [MediaItem] = []
-        if !project.unusedMedia.isEmpty { snapshotBefore("Remove unused media") }
-        guard edit("Remove unused media", { removed = $0.removeUnusedMedia() }), !removed.isEmpty else { return 0 }
+        // On the whole project: inside a nested sequence, the main timeline's media counts as used too.
+        if !rootProject.unusedMedia.isEmpty { snapshotBefore("Remove unused media") }
+        guard editProject("Remove unused media", { removed = $0.removeUnusedMedia() }), !removed.isEmpty else { return 0 }
         mediaManager.markForRemoval(removed.map { ($0.fileName, $0.id) })
         return removed.count
     }

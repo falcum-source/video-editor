@@ -28,6 +28,13 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     /// For a moving picture (an animated GIF, APNG or WebP): its frames' timing. nil for a still picture and
     /// everything else (StillAnimation.swift). Optional, so older files decode without it.
     public var animation: StillAnimation? = nil
+    /// For music (a sound or a video's sound): the beats found in it, in its own time (BeatDetection.swift). nil
+    /// until detected. Optional, so older files decode without it.
+    public var beats: BeatGrid? = nil
+
+    /// For a video: its transfer function and primaries, read at import (HDR.swift). nil for everything else and
+    /// for videos brought in before HDR was read (taken as SDR). Optional, so older files decode without it.
+    public var color: MediaColorInfo? = nil
 
     public init(id: UUID = UUID(), name: String, kind: MediaKind, fileName: String, duration: Time,
                 width: Int = 0, height: Int = 0, frameRate: FrameRate? = nil, hasAudio: Bool = false) {
@@ -142,6 +149,8 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// For a graphic (a title clip drawn as shapes, Graphics.swift): its shapes, drawn under the title's words.
     /// nil for every other clip.
     public var graphic: GraphicContent? = nil
+    /// For a clip of HDR video: how it is brought down to SDR (HDR.swift). nil: `.automatic`.
+    public var toneMapping: HDRToneMapping? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -169,6 +178,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case multicamAngle
         case stabilization
         case graphic
+        case toneMapping
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,6 +211,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         multicamAngle = try c.decodeIfPresent(Int.self, forKey: .multicamAngle)
         stabilization = try c.decodeIfPresent(Stabilization.self, forKey: .stabilization)
         graphic = try c.decodeIfPresent(GraphicContent.self, forKey: .graphic)
+        toneMapping = try c.decodeIfPresent(HDRToneMapping.self, forKey: .toneMapping)
     }
 
     public var end: Time { start + duration }
@@ -271,6 +282,11 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
     public var sizeChosen: Bool
     /// How new clips are sized to the frame when they are placed.
     public var defaultFit: FitMode
+    /// What the picture is drawn and exported in (HDR.swift). Older files: SDR.
+    public var dynamicRange: ProjectDynamicRange = .sdr
+    /// False until the user picks the dynamic range: until then an HDR first video makes the engine suggest HDR
+    /// (`Project.suggestedDynamicRange`).
+    public var dynamicRangeChosen: Bool = false
 
     /// `sizeChosen` left out: chosen unless the size is the default 1920 × 1080, which the first video may change.
     public init(width: Int = ProjectSettings.defaultWidth, height: Int = ProjectSettings.defaultHeight,
@@ -280,7 +296,9 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
         self.defaultFit = defaultFit
     }
 
-    private enum CodingKeys: String, CodingKey { case width, height, frameRate, sizeChosen, defaultFit }
+    private enum CodingKeys: String, CodingKey {
+        case width, height, frameRate, sizeChosen, defaultFit, dynamicRange, dynamicRangeChosen
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -289,6 +307,20 @@ public struct ProjectSettings: Hashable, Codable, Sendable {
         frameRate = try c.decode(FrameRate.self, forKey: .frameRate)
         sizeChosen = try c.decodeIfPresent(Bool.self, forKey: .sizeChosen) ?? true
         defaultFit = try c.decodeIfPresent(FitMode.self, forKey: .defaultFit) ?? .fit
+        dynamicRange = try c.decodeIfPresent(ProjectDynamicRange.self, forKey: .dynamicRange) ?? .sdr
+        dynamicRangeChosen = try c.decodeIfPresent(Bool.self, forKey: .dynamicRangeChosen) ?? false
+    }
+
+    // The HDR keys are written only when set, so an SDR project's file is as it was (and as the Windows app writes).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(width, forKey: .width)
+        try c.encode(height, forKey: .height)
+        try c.encode(frameRate, forKey: .frameRate)
+        try c.encode(sizeChosen, forKey: .sizeChosen)
+        try c.encode(defaultFit, forKey: .defaultFit)
+        if dynamicRange != .sdr { try c.encode(dynamicRange, forKey: .dynamicRange) }
+        if dynamicRangeChosen { try c.encode(dynamicRangeChosen, forKey: .dynamicRangeChosen) }
     }
 }
 
@@ -316,12 +348,16 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
     public internal(set) var focusedSequence: UUID? = nil
     /// The mix's master fader, after every track (Mixer.swift).
     public var masterVolume: Double = 1
+    /// The Project panel's bins, labels, ratings, notes, subclips and smart bins; read and change it as `panel`
+    /// (Bins.swift). nil, and not saved, while there is none: older files open with all media at the top.
+    var panelStore: ProjectPanel? = nil
 
     private enum CodingKeys: String, CodingKey {
         case format, id, name, settings, media, tracks, markers
         case inPoint, outPoint, sourceMarks
         case nested
         case masterVolume
+        case panelStore = "panel"
     }
 
     public init(from decoder: Decoder) throws {
@@ -338,6 +374,7 @@ public struct Project: Identifiable, Hashable, Codable, Sendable {
         sourceMarks = try c.decodeIfPresent([SourceMarks].self, forKey: .sourceMarks) ?? []
         nested = try c.decodeIfPresent([NestedSequence].self, forKey: .nested) ?? []
         masterVolume = try c.decodeIfPresent(Double.self, forKey: .masterVolume) ?? 1
+        panelStore = try c.decodeIfPresent(ProjectPanel.self, forKey: .panelStore)
     }
 
     public init(id: UUID = UUID(), name: String, settings: ProjectSettings = ProjectSettings()) {

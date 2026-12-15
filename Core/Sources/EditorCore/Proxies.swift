@@ -274,8 +274,9 @@ public struct StorageUse: Hashable, Sendable {
 }
 
 extension Project {
-    /// Every media item with the clips that use it, in timeline order (track by track). Items no clip uses have an
-    /// empty list.
+    /// Every media item with the clips of the timeline in `tracks` that use it, in timeline order (track by track).
+    /// Items no clip uses have an empty list. For every timeline (nested sequences too): `mediaPlacements()` /
+    /// `whereUsed(_:)` (BinSearch.swift).
     public var mediaUsage: [UUID: [MediaUse]] {
         var out = Dictionary(uniqueKeysWithValues: media.map { ($0.id, [MediaUse]()) })
         for track in tracks {
@@ -288,8 +289,11 @@ extension Project {
 
     /// The media items no clip uses, in the project's order.
     public var unusedMedia: [MediaItem] {
-        let used = Set(tracks.flatMap { $0.clips.map(\.mediaID) })
-        return media.filter { !used.contains($0.id) }
+        // Every timeline counts, nested sequences and multicam included, so "Remove unused media" never takes
+        // out what only a compound clip uses.
+        // Call it on the whole project: a view of a nested sequence (`focused(on:)`) lacks the main timeline.
+        let used = mediaUsedAnywhere
+        return media.filter { !used.contains($0.id) && $0.id != focusedSequence }
     }
 
     /// Takes every media item no clip uses out of the project (with its source marks) and returns them. Their
@@ -301,6 +305,10 @@ extension Project {
         let gone = Set(unused.map(\.id))
         media.removeAll { gone.contains($0.id) }
         sourceMarks.removeAll { gone.contains($0.mediaID) }
+        // A nested sequence nothing uses goes with its media item (never the one being edited).
+        nested.removeAll { gone.contains($0.id) }
+        // Their subclips and what the Project panel kept of them go too (Bins.swift).
+        prunePanel()
         return unused
     }
 }

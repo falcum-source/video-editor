@@ -6,12 +6,13 @@ import Foundation
 
 /// Where an action is listed in menus, the command palette and the shortcuts editor.
 public enum ActionCategory: String, Codable, CaseIterable, Sendable {
-    case file, edit, trim, marks, playback, markers, clip, speed, effects, transitions, text, color, audio, tracks,
-         sequence, transcript, view
+    case file, media, edit, trim, marks, playback, markers, clip, speed, effects, transitions, text, color, audio,
+         tracks, sequence, transcript, view
 
     public var title: String {
         switch self {
         case .file: return "File"
+        case .media: return "Media"
         case .edit: return "Edit"
         case .trim: return "Trim"
         case .marks: return "Marks"

@@ -19,6 +19,8 @@ final class EditorModel: ObservableObject {
     let waveforms: WaveformCache
     /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
     let mediaManager: MediaManager
+    /// Heavy stretches rendered ahead of time; see EditorModel+RenderCache.swift. Observe it for the render bar.
+    lazy var renderCache = RenderCacheController(model: self)
 
     @Published private(set) var history: History
     /// The selected clip, if any.
@@ -42,6 +44,8 @@ final class EditorModel: ObservableObject {
     let transcripts: TranscriptStore
     /// How far an import from the photo gallery has got; see EditorModel+Gallery.swift.
     let galleryImport = GalleryImportProgress()
+    /// How far pasting or dropping media from other apps has got; see EditorModel+Paste.swift.
+    let pasteProgress = GalleryImportProgress()
     /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
     @Published var scopes: ScopeImages? = nil
     let scopeMonitor = ScopeMonitor()
@@ -53,6 +57,12 @@ final class EditorModel: ObservableObject {
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
     let audioMeters = AudioMeters()
     let loudnessProgress = LoudnessProgress()
+    /// Beat detection, sync by sound and silence finding going on; see EditorModel+AudioAnalysis.swift.
+    let audioAnalysis = AudioAnalysisProgress()
+    /// The media's sound read for analysis, kept while the project is open.
+    lazy var analysisAudio = AnalysisAudioCache(library: library)
+    /// Dragged clips and edges also snap to the music's beats (`snapPoints(ignoring:extra:)`).
+    @Published var snapToBeats = false
     /// The project's saved versions (automatic, before risky operations, and named); see EditorModel+Versions.swift.
     let versionKeeper: VersionKeeper
 
@@ -117,8 +127,9 @@ final class EditorModel: ObservableObject {
     /// The next showing of a drag's state in the player, and when the last one was (`scheduleLivePreview`).
     private var livePreview: DispatchWorkItem?
     private var lastLivePreview: TimeInterval = 0
-    /// Media whose import finished during a drag: it goes on the timeline when the drag is over.
-    private var waitingMedia: [[MediaItem]] = []
+    /// Media whose import finished during a drag: it goes on the timeline when the drag is over, where it was
+    /// meant to go (nil: the playhead and the first free track).
+    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?)] = []
 
     /// A drag is going on (between `beginDrag` and its end).
     var isDragging: Bool { dragStart != nil }
@@ -202,6 +213,39 @@ final class EditorModel: ObservableObject {
         history = next
         projectChanged()
         return true
+    }
+
+    /// `edit` on the whole project, even inside a nested sequence: for changes that need every timeline (media
+    /// housekeeping, the Project panel). One undo step; false (and nothing changes) if it isn't possible.
+    @discardableResult
+    func editProject(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
+        var next = history
+        do { try next.perform(name, change) } catch { return false }
+        guard next.project != history.project else { return true }
+        history = next
+        projectChanged()
+        return true
+    }
+
+    /// The same as `editProject` (the main timeline as `tracks` even while a nested sequence is open), under the
+    /// name the scene tools use.
+    @discardableResult
+    func editRoot(_ name: String, _ change: (inout Project) throws -> Void) -> Bool { editProject(name, change) }
+
+    /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
+    /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
+    func amendWithoutUndo(_ change: (inout Project) -> Void) {
+        let before = rootProject
+        let wasShown = shown == project
+        history.amendEverywhere(change)
+        if let start = dragStart {
+            var amended = start
+            change(&amended)
+            dragStart = amended
+        }
+        guard rootProject != before else { return }
+        if wasShown, rootProject.media == before.media { shown = project }
+        projectChanged()
     }
 
     /// From here to `endDrag` or `cancelDrag`, edits change the project (the timeline follows the finger) but the
@@ -322,7 +366,9 @@ final class EditorModel: ObservableObject {
         // The media must be open, or the file would come out black and silent.
         await open()
         // The whole project, also while a nested sequence is open.
-        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler) else {
+        // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
+        let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
+        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler, color: color) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -343,6 +389,8 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         isOpen = true
+        // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift).
+        Task { @MainActor in await self.fillMediaDetails() }
     }
 
     @MainActor
@@ -406,9 +454,10 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Opens newly imported media and puts it in the project.
+    /// Opens newly imported media and puts it in the project: on the timeline at `time` (the playhead when nil),
+    /// on `track` when it is unlocked and of the media's kind (else the first unlocked one that is).
     @MainActor
-    func add(_ items: [MediaItem]) async {
+    func add(_ items: [MediaItem], at time: Time? = nil, track: UUID? = nil) async {
         // Opened before the step is made: the player gets its new timeline the moment the project changes.
         await library.open(items)
         guard !isGone else {
@@ -417,11 +466,12 @@ final class EditorModel: ObservableObject {
         }
         guard !items.isEmpty else { return }
         if dragStart == nil {
-            addToTimeline(items)
+            addToTimeline(items, at: time, track: track)
         } else {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
-            waitingMedia.append(items)
+            waitingMedia.append((items, time, track))
         }
+        await fillMediaDetails()
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
@@ -437,8 +487,8 @@ final class EditorModel: ObservableObject {
     }
 
     /// Puts media in the project and on the timeline, as one undo step.
-    private func addToTimeline(_ items: [MediaItem]) {
-        let playhead = player.time
+    private func addToTimeline(_ items: [MediaItem], at time: Time? = nil, track wanted: UUID? = nil) {
+        let playhead = time.map { max(.zero, project.settings.frameRate.snap($0)) } ?? player.time
         var locked: MediaKind?
         edit("Add media") { project in
             project.media.append(contentsOf: items)
@@ -450,7 +500,7 @@ final class EditorModel: ObservableObject {
             // Per track, where the clip that was placed last ends.
             var ends: [UUID: Time] = [:]
             for item in items {
-                guard let trackID = EditorModel.track(for: item.kind, in: project) else {
+                guard let trackID = EditorModel.track(for: item.kind, in: project, preferring: wanted) else {
                     locked = item.kind
                     continue
                 }
@@ -488,7 +538,7 @@ final class EditorModel: ObservableObject {
             // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
             let waiting = waitingMedia
             waitingMedia = []
-            for items in waiting { addToTimeline(items) }
+            for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track) }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
         if let gone = timelinePath.firstIndex(where: { rootProject.nestedSequence($0) == nil }) {
@@ -497,9 +547,21 @@ final class EditorModel: ObservableObject {
         }
         if let id = selection, project.clip(id) == nil { selection = nil }
         if mediaIsOpen, shown != project {
+            let before = shown
             shown = project
-            player.load(CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
-                                                    meters: audioMeters.bus))
+            let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
+                                                 meters: audioMeters.bus)
+            // A change that only draws or mixes differently (an effect turned on, a look picked, an undo of a
+            // colour change…) swaps the player's drawing and mix in place, as a drag does: no new player item, so
+            // the decoders keep their frames and the picture doesn't flash or stall. Anything that moves pieces of
+            // files in time loads the new timeline (`update` checks the layout itself and says no).
+            let swapped: Bool
+            if let built, let before, EditorModel.timing(of: before) == EditorModel.timing(of: project) {
+                swapped = player.update(built)
+            } else {
+                swapped = false
+            }
+            if !swapped { player.load(built) }
             if mediaIsOpen { prepareReversedMedia() }
         }
         if saved != rootProject { scheduleSave() } else { cancelSave() }
@@ -606,8 +668,10 @@ final class EditorModel: ObservableObject {
 
     /// Where new media goes: a video or picture on the lowest video track that isn't locked, a sound on the first
     /// audio track that isn't.
-    private static func track(for kind: MediaKind, in project: Project) -> UUID? {
+    /// The first unlocked track that takes this kind of media; `preferring` instead when it is one of those.
+    private static func track(for kind: MediaKind, in project: Project, preferring wanted: UUID? = nil) -> UUID? {
         let tracks = kind == .audio ? project.audioTracks : project.videoTracks
+        if let wanted, let track = tracks.first(where: { $0.id == wanted }), !track.locked { return track.id }
         return tracks.first(where: { !$0.locked })?.id
     }
 

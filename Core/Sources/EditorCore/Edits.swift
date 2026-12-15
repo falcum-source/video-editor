@@ -686,6 +686,7 @@ extension Project {
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         out += nestedProblems()
         out += graphicProblems()
+        out += panelProblems()
         return out
     }
 }

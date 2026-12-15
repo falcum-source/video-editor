@@ -21,6 +21,7 @@ extension EditorModel {
         case .track: return 640
         case .faces: return 960
         case .reframe: return 512
+        case .scenes: return SceneAnalysis.readingSize
         }
     }
 
@@ -237,7 +238,7 @@ extension EditorModel {
     /// Runs one analysis of a video clip's frames in the background, with progress and cancelling. nil (with
     /// `message`, except when cancelled) when it didn't finish. Waits for a drag to end before giving the result.
     @MainActor
-    private func analyse<T>(_ kind: AnalysisKind, clipID: UUID,
+    func analyse<T>(_ kind: AnalysisKind, clipID: UUID,
                             work: @escaping (FrameReader, @escaping (Double) -> Void) throws -> T) async -> T? {
         let progress = analysis
         guard progress.begin(kind, clipID: clipID) else {

@@ -288,6 +288,20 @@ extension Project {
             p.sourceMarks[m].inPoint = moved(p.sourceMarks[m].inPoint)
             p.sourceMarks[m].outPoint = moved(p.sourceMarks[m].outPoint)
         }
+        // Subclips move with their media and keep only what is left of it; one with nothing left goes.
+        if p.panelStore != nil {
+            var panel = p.panel
+            panel.subclips = panel.subclips.compactMap { sub in
+                guard let trim = trims[sub.mediaID] else { return sub }
+                let start = max(sub.range.start, trim.range.start), end = min(sub.range.end, trim.range.end)
+                guard end > start else { return nil }
+                var s = sub
+                s.range = TimeRange(start: start - trim.range.start, end: end - trim.range.start)
+                return s
+            }
+            p.panel = panel
+            p.prunePanel()
+        }
         return p
     }
 }

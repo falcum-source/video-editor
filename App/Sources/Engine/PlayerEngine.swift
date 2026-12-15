@@ -44,6 +44,13 @@ final class PlayerEngine: ObservableObject {
     // The chased seek: one seek in flight, and the newest target that came in meanwhile.
     private var seekInFlight = false
     private var pendingSeek: CMTime?
+    /// The pending seek came from `scrub`: it may land near its target rather than on it.
+    private var pendingIsScrub = false
+    /// The last seek that landed was a near one: once nothing else waits, the exact frame is asked for.
+    private var landedNear: CMTime?
+    /// How far a scrub's in-between seek may land from its target, either way: room to show a frame the decoder
+    /// can reach quickly (near a key frame) instead of decoding up to the exact one.
+    static let scrubTolerance = CMTime(value: 1, timescale: 4)
     /// Goes up with every new timeline, so a seek that belonged to the one before is ignored when it reports back.
     private var seekGeneration = 0
     /// Playing from the end starts only once the jump back to the start has landed, or the player would stop at
@@ -106,6 +113,8 @@ final class PlayerEngine: ObservableObject {
         seekGeneration += 1
         seekInFlight = false
         pendingSeek = nil
+        pendingIsScrub = false
+        landedNear = nil
         playWhenSeekLands = false
 
         guard let built = built else {
@@ -215,12 +224,25 @@ final class PlayerEngine: ObservableObject {
     /// Moves the playhead to exactly this time (clamped to 0...duration). Calls that come faster than the player
     /// can show frames are skipped, but the last one always lands.
     func seek(to time: Time) {
+        seek(to: time, scrubbing: false)
+    }
+
+    /// As `seek`, for a finger dragging the playhead: a seek asked for while another is still on its way may show
+    /// a frame up to `scrubTolerance` from its target, which the player can find much faster in long-GOP video
+    /// (4K HEVC), so the picture keeps up with the finger. The playhead (`time`) is always the exact time, and
+    /// once the seeks stop coming the exact frame is shown. A slow drag, where each seek lands before the next,
+    /// shows every frame exactly.
+    func scrub(to time: Time) {
+        seek(to: time, scrubbing: true)
+    }
+
+    private func seek(to time: Time, scrubbing: Bool) {
         let target = time.clamped(.zero, duration)
         setTime(target)
         guard player.currentItem != nil else { return }
         // Asked for its very end, the player shows nothing: the last frame starts one frame earlier.
         let lastFrame = max(.zero, duration - frame)
-        chase(min(target, lastFrame).cm)
+        chase(min(target, lastFrame).cm, scrubbing: scrubbing)
     }
 
     /// Frames forward (positive) or back.
@@ -229,20 +251,30 @@ final class PlayerEngine: ObservableObject {
         seek(to: from + Time(flicks: Int64(frames) * frameRate.frame.flicks))
     }
 
-    private func chase(_ target: CMTime) {
+    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false) {
         if seekInFlight {
             pendingSeek = target
+            pendingIsScrub = scrubbing
             return
         }
         seekInFlight = true
         let generation = seekGeneration
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        let tolerance = near ? PlayerEngine.scrubTolerance : .zero
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self = self, generation == self.seekGeneration else { return }
                 self.seekInFlight = false
+                self.landedNear = near ? target : nil
                 if let next = self.pendingSeek {
+                    // A scrub that had to wait: the finger is moving faster than exact frames come.
+                    let scrubbing = self.pendingIsScrub
                     self.pendingSeek = nil
-                    self.chase(next)
+                    self.pendingIsScrub = false
+                    self.chase(next, scrubbing: scrubbing, near: scrubbing)
+                } else if let exact = self.landedNear, !self.isPlaying {
+                    // The scrub stopped on a near frame: now the exact one (playing on from there needs none).
+                    self.landedNear = nil
+                    self.chase(exact)
                 } else if self.playWhenSeekLands {
                     self.playWhenSeekLands = false
                     if self.isPlaying { self.resumeAtShuttleRate() }
@@ -378,7 +410,9 @@ final class PlayerEngine: ObservableObject {
         counter.setPlaying(true, now: now)
         guard now - lastStats >= 1 else { return }
         lastStats = now
-        let new = counter.take(now: now)
+        var new = counter.take(now: now)
+        let frameSeconds = Double(frame.flicks) / Double(Time.perSecond)
+        if frameSeconds > 0 { new.targetFramesPerSecond = abs(shuttleRate) / frameSeconds }
         if new != stats { stats = new }
     }
 
