@@ -213,7 +213,7 @@ impl ClipVoice {
         scratch.clear();
         scratch.resize((b - a) * 2, 0.0);
         let mut lowest = i64::MAX;
-        for (k, pair) in scratch.chunks_exact_mut(2).enumerate() {
+        for (k, pair) in scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let t = Time((first + (a + k) as i64) * FLICKS_PER_SAMPLE);
             let gain = (self.shape.at(t) * self.mix.gain) as f32;
             if gain <= 0.0 { continue; }
@@ -233,7 +233,7 @@ impl ClipVoice {
         let start = Time((first + a as i64) * FLICKS_PER_SAMPLE);
         self.effects.run_clip(&mut scratch, &self.clip, start, FLICKS_PER_SAMPLE as f64);
         let (pl, pr) = pan_gains(self.mix.pan);
-        for (o, s) in out[a * 2..b * 2].chunks_exact_mut(2).zip(scratch.chunks_exact(2)) {
+        for (o, s) in out[a * 2..b * 2].as_chunks_mut::<2>().0.iter_mut().zip(scratch.as_chunks::<2>().0) {
             o[0] += s[0] * pl as f32;
             o[1] += s[1] * pr as f32;
         }

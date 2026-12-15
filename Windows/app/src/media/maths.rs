@@ -811,7 +811,7 @@ impl MeterAccumulator {
     /// The levels gathered, `track_count` tracks long, and starts again. Nothing gathered: silent.
     pub fn take(&mut self, track_count: usize) -> AudioLevels {
         let db = |linear: f64| if linear > 0.0 { (20.0 * linear.log10()).max(AudioLevels::FLOOR) } else { AudioLevels::FLOOR };
-        let taken = std::mem::replace(self, MeterAccumulator::new());
+        let taken = std::mem::take(self);
         if taken.frames == 0 { return AudioLevels::silent(); }
         let level = |side: usize| ChannelLevel {
             peak: db(taken.peak[side] as f64),
@@ -929,7 +929,7 @@ mod tests {
 
     fn picture(values: &[u8]) -> Vec<u8> { values.iter().flat_map(|&v| px(v)).collect() }
 
-    fn values(rgba: &[u8]) -> Vec<u8> { rgba.chunks_exact(4).map(|p| p[0]).collect() }
+    fn values(rgba: &[u8]) -> Vec<u8> { rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect() }
 
     #[test]
     fn rotations() {

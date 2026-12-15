@@ -210,7 +210,7 @@ mod tests {
         let mut p = start.clone();
         move_point(&mut p, 1, 1.4, 0.2, 1.0);
         assert!(p[1].x < 1.0 && p[1].x > 0.99 && p[1].y == 0.2);
-        move_point(&mut p, 0, 0.3, 0.1, 1.0);
+        move_point(&mut p, 0, -0.3, 0.1, 1.0);
         assert_eq!(p[0].x, 0.0);
         // The hue curve's last point stays short of a full turn.
         let mut h = pts(&[(0.0, 1.0), (0.5, 1.0)]);

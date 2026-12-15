@@ -281,7 +281,7 @@ pub struct VoiceRecorder {
 
 impl VoiceRecorder {
     /// Records from the default microphone (WASAPI). Elsewhere than Windows `start` gives an error.
-    pub fn new() -> VoiceRecorder { Self::with_capture(Arc::new(|sink| super::imp::start_capture(sink))) }
+    pub fn new() -> VoiceRecorder { Self::with_capture(Arc::new(super::imp::start_capture)) }
 
     pub fn with_capture(start_capture: Arc<StartCapture>) -> VoiceRecorder { VoiceRecorder { start_capture, running: None } }
 

@@ -27,6 +27,11 @@ parking_lot = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Drawing a clip's colour, effects and masks on all the processor's cores (src/render).
 rayon = "1"
+# Updating itself (src/update): asking GitHub for the newest build over HTTPS (Windows' own TLS, Schannel, with
+# Windows' certificate store), checking the download's SHA-256 and unpacking the zip.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]
@@ -56,3 +61,5 @@ windows = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
+# The exe's file version, product name and icon (build.rs; only when building for Windows on Windows).
+winresource = "0.1"

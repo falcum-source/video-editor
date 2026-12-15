@@ -60,8 +60,8 @@ impl Easing {
 
     /// The share of the way from the earlier value to the next at a share `x` (0…1) of the time between them.
     pub fn progress(self, x: f64) -> f64 {
-        if !(x > 0.0) { return 0.0; }
-        if !(x < 1.0) { return 1.0; }
+        if x.is_nan() || x <= 0.0 { return 0.0; }
+        if x >= 1.0 { return 1.0; }
         match self {
             Easing::Linear => x,
             Easing::Hold => 0.0,
