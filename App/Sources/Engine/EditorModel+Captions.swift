@@ -168,12 +168,16 @@ extension EditorModel {
         return project.captionTracks.first?.id
     }
 
-    /// The speakers' names from the transcripts (by index; the first name given wins), for subtitle voices and a
+    /// The speakers' names from the transcripts (by index; the first explicit name wins), for subtitle voices and a
     /// speaker picker.
     var captionSpeakerNames: [Int: String] {
         var names: [Int: String] = [:]
         for transcript in transcripts.all.values.sorted(by: { $0.mediaID.uuidString < $1.mediaID.uuidString }) {
-            for (i, name) in transcript.speakers.enumerated() where names[i] == nil && !name.isEmpty { names[i] = name }
+            for (i, name) in transcript.speakers.enumerated() {
+                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                if names[i] == nil || names[i] == "Speaker \(i + 1)" { names[i] = clean }
+            }
         }
         return names
     }

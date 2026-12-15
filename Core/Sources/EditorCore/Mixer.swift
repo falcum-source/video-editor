@@ -105,6 +105,11 @@ extension Project {
     }
 }
 
+extension AudioEffectKind {
+    /// Whether the kind takes a learned `NoiseProfile`: noise reduction and "Enhance voice".
+    public var learnsNoise: Bool { self == .denoise || self == .enhanceVoice }
+}
+
 extension Mixer {
     static func clamp(_ v: Double) -> Double { v.isFinite ? min(max(v, volumeRange.lowerBound), volumeRange.upperBound) : 1 }
 }
@@ -112,10 +117,11 @@ extension Mixer {
 // MARK: Noise profiles on effects
 
 extension Project {
-    /// Stores a learned noise profile on a noise reduction effect (nil: back to following the noise as it plays).
+    /// Stores a learned noise profile on a noise reduction or "Enhance voice" effect (nil: back to following the
+    /// noise as it plays).
     public mutating func setNoiseProfile(_ profile: NoiseProfile?, of effectID: UUID, in clipID: UUID) throws {
         let at = try locatedAudioEffect(effectID, in: clipID)
-        guard tracks[at.track].clips[at.clip].audioEffects[at.effect].kind == .denoise else { throw EditError.outOfRange }
+        guard tracks[at.track].clips[at.clip].audioEffects[at.effect].kind.learnsNoise else { throw EditError.outOfRange }
         if let profile, !profile.isSound { throw EditError.outOfRange }
         tracks[at.track].clips[at.clip].audioEffects[at.effect].noiseProfile = profile
     }

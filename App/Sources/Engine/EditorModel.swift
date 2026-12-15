@@ -40,6 +40,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isRecordingVoiceOver = false
     /// How loud the microphone is while recording a voice-over, 0…1, about 20 times a second.
     @Published private(set) var voiceOverLevel: Float = 0
+    // A stopped take still belongs to this project until its audio has loaded.
+    @Published var pendingVoiceOvers = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
     /// How far making captions has got; see EditorModel+Captions.swift.

@@ -18,10 +18,12 @@ struct ProjectSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var canvas: Canvas
     @State private var rate: FrameRate
+    @State private var audioLayout: AudioStreamLayout
     @State private var failed = false
 
     init(model: EditorModel) {
         self.model = model
+        _audioLayout = State(initialValue: model.audioStreamLayout)
         _canvas = State(initialValue: Canvas(model.project.settings))
         _rate = State(initialValue: model.project.settings.frameRate)
     }
@@ -62,6 +64,18 @@ struct ProjectSettingsSheet: View {
                 } footer: {
                     Text("Changing the frame rate moves clips and markers to the nearest frame. You can undo both settings together.")
                 }
+                Section {
+                    Picker("Add audio as", selection: $audioLayout) {
+                        Text("Separate tracks").tag(AudioStreamLayout.separate)
+                        Text("One merged clip").tag(AudioStreamLayout.merged)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("project.streamLayout")
+                } header: {
+                    Text("Files with multiple audio tracks")
+                } footer: {
+                    Text("Applies to new clips. Existing clips stay as they are.")
+                }
                 if failed { Text("Couldn’t change project settings.").foregroundStyle(.red) }
             }
             .navigationTitle("Project settings")
@@ -72,14 +86,17 @@ struct ProjectSettingsSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        if model.setProjectSettings(width: canvas.width, height: canvas.height, frameRate: rate) {
+                        let canvasChanged = canvas != Canvas(settings) || rate != settings.frameRate
+                        let applied = !canvasChanged || model.setProjectSettings(
+                            width: canvas.width, height: canvas.height, frameRate: rate)
+                        if applied && (audioLayout == model.audioStreamLayout || model.setAudioStreamLayout(audioLayout)) {
                             dismiss()
                         } else {
                             failed = true
                         }
                     }
                     .frame(minHeight: 44)
-                    .disabled(canvas == Canvas(settings) && rate == settings.frameRate)
+                    .disabled(canvas == Canvas(settings) && rate == settings.frameRate && audioLayout == model.audioStreamLayout)
                 }
             }
         }

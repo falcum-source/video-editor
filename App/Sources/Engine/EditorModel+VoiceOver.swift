@@ -20,6 +20,7 @@ extension EditorModel {
             message = "Destinova Studio can't use the microphone. Turn it on in Settings, Privacy & Security, Microphone."
             return false
         }
+        guard !isGone, !Task.isCancelled else { return false }
         // Asked meanwhile (a second tap while the permission question was up).
         guard !voiceOver.isRecording else { return true }
         player.pause()
@@ -45,7 +46,11 @@ extension EditorModel {
         player.pause()
         guard let url = voiceOver.stop() else { return }
         player.seek(to: start)
-        Task { @MainActor in await self.placeVoiceOver(url, at: start) }
+        pendingVoiceOvers += 1
+        Task { @MainActor in
+            defer { self.pendingVoiceOvers -= 1 }
+            await self.placeVoiceOver(url, at: start)
+        }
     }
 
     /// Stops recording and throws the recording away.

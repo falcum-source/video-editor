@@ -29,6 +29,13 @@ final class SoundMoodEngineTests: XCTestCase {
         return out
     }
 
+    func testEnhanceVoiceProcessesStereoThroughTheTap() {
+        let off = AudioEffect(voiceMic: .headset, strength: 0)
+        let on = AudioEffect(voiceMic: .headset, strength: 1)
+        XCTAssertEqual(peak(off, frequency: 25), 0.5, accuracy: 1e-3)
+        XCTAssertLessThan(peak(on, frequency: 25), 0.25)
+    }
+
     func testUnderwaterMufflesThroughTheUnit() {
         let effect = AudioEffect(mood: .underwater)
         XCTAssertLessThan(peak(effect, frequency: 5_000), peak(effect, frequency: 150) * 0.02)

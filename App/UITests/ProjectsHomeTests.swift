@@ -64,6 +64,7 @@ final class ProjectsHomeTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.buttons["Project settings"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["project.streamLayout"].firstMatch.exists)
         let originalSize = canvas.value as? String
         let originalRate = rate.value as? String
         XCTAssertNotNil(originalSize)

@@ -220,6 +220,8 @@ struct KeyframeControls: View {
                     case let .property(property): try $0.clearKeyframes(property, of: clip.id)
                     case let .mask(mask, parameter):
                         try $0.clearMaskKeyframes(parameter, of: mask.id, in: clip.id)
+                    case let .audio(effect, parameter):
+                        try $0.setAudioEffectKeyframing(false, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
                     case let .parameter(effect, parameter):
                         try $0.setKeyframing(false, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
                     }
@@ -261,6 +263,14 @@ struct KeyframeControls: View {
                 } else {
                     try $0.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value)
                 }
+            case let .audio(effect, parameter):
+                if filled {
+                    try $0.removeAudioEffectKeyframe(parameter: parameter.key, of: effect.id, in: clip.id, at: time)
+                } else if track.keys(in: clip).isEmpty {
+                    try $0.setAudioEffectKeyframing(true, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
+                } else {
+                    try $0.setAudioEffectParameter(parameter.key, of: effect.id, in: clip.id, to: value, at: time)
+                }
             case let .parameter(effect, parameter):
                 if filled {
                     try $0.removeEffectKeyframe(parameter: parameter.key, of: effect.id, in: clip.id, at: time)
@@ -283,6 +293,8 @@ struct KeyframeControls: View {
                 try $0.setKeyframe(property, of: clip.id, at: time, value: value, easing: easing)
             case let .mask(mask, parameter):
                 try $0.setMaskKeyframe(parameter, of: mask.id, in: clip.id, at: time, value: value, easing: easing)
+            case let .audio(effect, parameter):
+                try $0.setAudioEffectKeyframeEasing(easing, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
             case let .parameter(effect, parameter):
                 try $0.setEffectKeyframeEasing(easing, parameter: parameter.key, of: effect.id, in: clip.id, at: time)
             }

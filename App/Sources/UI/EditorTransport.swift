@@ -12,7 +12,7 @@ struct EditorTransport: View {
         let points = model.project.markers
         let buttons = TransportButtons(model: model, playing: playing, markers: markers)
         HStack(spacing: 0) {
-            TransportTimecode(model: model, player: player.clock)
+            TransportTimecode(rate: model.project.settings.frameRate, clock: player.clock)
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
                 buttons
@@ -30,23 +30,28 @@ struct EditorTransport: View {
     }
 }
 
-// Only the running timecode redraws at the display rate.
+// A 24 fps project needs just 24 labels per second on a 120 Hz screen.
+// Leave the timeline on the display clock for continuous scrolling.
 private struct TransportTimecode: View {
-    let model: EditorModel
-    @ObservedObject var player: PlayheadClock
+    let rate: FrameRate
+    let clock: PlayheadClock
+    @State private var displayedFrame: Int64?
 
     var body: some View {
-        Group {
-            Text(model.project.settings.frameRate.timecode(player.time))
-                .font(.system(.footnote, design: .monospaced).weight(.medium))
-                .foregroundStyle(Studio.sky)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .frame(minWidth: 76)
-                .accessibilityLabel("Playhead time")
-                .accessibilityValue(model.project.settings.frameRate.timecode(player.time))
-                .accessibilityIdentifier("editor.timecode")
-        }
+        let frame = displayedFrame ?? rate.frameIndex(at: clock.time)
+        let label = rate.timecode(rate.time(ofFrame: frame))
+        Text(label)
+            .font(.system(.footnote, design: .monospaced).weight(.medium))
+            .foregroundStyle(Studio.sky)
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .frame(minWidth: 76)
+            .accessibilityLabel("Playhead time")
+            .accessibilityValue(label)
+            .accessibilityIdentifier("editor.timecode")
+            .onReceive(clock.$time.map { rate.frameIndex(at: $0) }.removeDuplicates()) { index in
+                if displayedFrame != index { displayedFrame = index }
+            }
     }
 }
 
@@ -92,6 +97,7 @@ private struct TransportButtons: View {
             control("Redo", "arrow.uturn.forward", action: model.redo)
                 .disabled(!model.canRedo)
         }
+        .disabled(model.isDragging)
     }
 
     private func jump(forward: Bool) -> some View {

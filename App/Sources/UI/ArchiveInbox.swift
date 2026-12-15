@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 import UniformTypeIdentifiers

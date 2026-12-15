@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // A window addresses a live editor, not a saved project. A restored scene must never

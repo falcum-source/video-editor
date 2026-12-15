@@ -16,6 +16,8 @@ struct AudioLaneProgram: Sendable {
         /// Gain past what the mix's volume ramps can give (they stop at 1): the clip's loudest point over 1, times
         /// its track's fader and the master (`CompositionBuilder`). 1 for none.
         var boost: Float = 1
+        var envelope: [LoudnessPoint] = []
+        var censors: [(range: TimeRange, edit: WordCensor)] = []
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
@@ -51,13 +53,19 @@ struct AudioLaneProgram: Sendable {
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
-    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1) {
+    mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
+                      rise: TimeRange? = nil, fall: TimeRange? = nil) {
         let effects = clip.audioEffects.filter(\.enabled)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
-        guard !effects.isEmpty || boost != 1 else { return }
+        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor)? in
+            guard edit.stream == stream, let span = edit.interval(in: clip) else { return nil }
+            return (span, edit)
+        }.sorted { $0.0.start < $1.0.start }
+        guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost))
+        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost,
+                            envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors))
         pieces.sort { $0.range.start < $1.range.start }
     }
 }
@@ -149,6 +157,32 @@ final class AudioLaneRenderer {
             let n = min(frames - i, max(1, samples(from: t, to: pieces[p].range.end, flicksPerSample)))
             for c in 0..<count { stretch[c] = channels[c] + i }
             let sourceTime = pieces[p].sourceTime(at: t)
+            // Replace samples before delay and reverb can echo the original word.
+            let step = flicksPerSample / Double(Time.perSecond)
+            for (range, edit) in pieces[p].censors {
+                if range.end <= t { continue }
+                if (range.start - t).seconds >= Double(n) * step { break }
+                let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
+                let hi = min(n, samples(from: t, to: range.end, flicksPerSample))
+                guard lo < hi else { continue }
+                // The tap receives post-fader samples. Give the replacement tone the same envelope.
+                let envelope = pieces[p].envelope
+                var point = 0
+                for j in lo..<hi {
+                    let elapsed = (t - range.start).seconds + Double(j) * step
+                    let gains = edit.gains(elapsed: elapsed, duration: range.duration.seconds)
+                    var tone = gains.tone
+                    if tone != 0, !envelope.isEmpty {
+                        let time = Double(j) * step
+                        while point + 1 < envelope.count && (envelope[point + 1].time - t).seconds <= time { point += 1 }
+                        let a = envelope[point], b = envelope[min(point + 1, envelope.count - 1)]
+                        let width = (b.time - a.time).seconds
+                        let fraction = width > 0 ? max(0, (time - (a.time - t).seconds) / width) : 0
+                        tone *= Float(a.gain + (b.gain - a.gain) * fraction) / max(1, pieces[p].boost)
+                    }
+                    for c in 0..<count { stretch[c][j] = stretch[c][j] * gains.original + tone }
+                }
+            }
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }

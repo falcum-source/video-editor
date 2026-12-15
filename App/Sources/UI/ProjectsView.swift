@@ -7,6 +7,7 @@ struct ProjectsView: View {
     @ObservedObject private var store: ProjectStore
     @StateObject private var library: EditorModel
     @State private var creating = false
+    @State private var transferring = false
     @State private var importRequest: ProjectImportRequest?
     @State private var archiving: ProjectSummary?
     @State private var renaming: ProjectSummary?
@@ -50,6 +51,10 @@ struct ProjectsView: View {
             }
             .navigationTitle("Projects")
             .toolbar {
+                Button { transferring = true } label: {
+                    Label("Nearby transfer", systemImage: "antenna.radiowaves.left.and.right")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
                 OpenArchiveButton(session: session)
                 Button { importRequest = ProjectImportRequest() } label: {
                     Label("Import Project", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
@@ -61,6 +66,7 @@ struct ProjectsView: View {
                 .accessibilityLabel("New Project")
             }
         }
+        .sheet(isPresented: $transferring) { NearbySheet() }
         .sheet(item: $importRequest) { request in
             ProjectImportView(model: library, resuming: request.project) { project in
                 importRequest = nil

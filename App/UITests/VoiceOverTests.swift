@@ -21,6 +21,8 @@ final class VoiceOverTests: XCTestCase {
         XCTAssertTrue(record.waitForExistence(timeout: 4))
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
+            let home = app.buttons["Back to projects"]
+            XCTAssertTrue(home.isEnabled && home.isHittable)
             XCTAssertTrue(record.isHittable)
             XCTAssertTrue(app.buttons["Cancel"].isHittable)
             XCTAssertTrue(app.progressIndicators["Microphone level"].exists)

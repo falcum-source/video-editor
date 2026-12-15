@@ -55,3 +55,23 @@ final class DeHumProcessor: AudioProcessor {
 
     override func reset() { deHummer.reset() }
 }
+
+/// Uses the same FFT as noise reduction. The original voiceEnhance preset stays separate for older projects.
+final class SpeechCleanupProcessor: AudioProcessor {
+    private let enhancer: VoiceEnhancer
+
+    init(_ format: AudioFormat, effect: AudioEffect) {
+        let size = SpectralFrames.size(sampleRate: format.sampleRate)
+        enhancer = VoiceEnhancer(mic: effect.voiceMic ?? .general, sampleRate: format.sampleRate,
+                                 channels: format.channels, transform: AccelerateFFT(size: size))
+        enhancer.setProfile(effect.noiseProfile)
+    }
+
+    override func configure(_ v: UnsafePointer<Double>) { enhancer.set(strength: v[0]) }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        enhancer.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { enhancer.reset() }
+}
