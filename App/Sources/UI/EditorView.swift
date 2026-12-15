@@ -139,6 +139,7 @@ struct EditorView: View {
             .padding(.top, 44)
             .overlay(alignment: .top) {
                 projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
+                    .disabled(model.isDragging)
             }
         }
         .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
@@ -462,6 +463,7 @@ struct EditorView: View {
                     ClipLinkAction(model: model, clip: clip, compact: true)
                 }
             }
+            .disabled(model.isDragging)
             .modifier(PanelToolbar(scroll: docked && !dockData.isEmpty))
             .padding(.trailing, docked && !dockData.isEmpty && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
             if !docked && (tab == .effects || tab == .controls) {
@@ -475,6 +477,8 @@ struct EditorView: View {
                     .frame(height: compact ? 44 : 56)
                     .padding(.leading, 44)
                     .overlay(alignment: .leading) { multiSelectButton }
+                    // A gesture reapplies its original tracks, overwriting any second-finger edit.
+                    .disabled(model.isDragging)
                     .background(Color(uiColor: .tertiarySystemBackground))
                 EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
@@ -540,13 +544,12 @@ struct EditorView: View {
                 }
             }
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(cannotLeaveProject || model.isDragging)
+                .disabled(cannotLeaveProject)
             Button("Versions", systemImage: "clock.arrow.circlepath") {
                 model.player.pause()
                 showVersions = true
             }
-                .disabled(model.isDragging)
-                .disabled(cannotLeaveProject)
+            .disabled(cannotLeaveProject)
             Button("Project settings", systemImage: "slider.horizontal.3") {
                 model.player.pause()
                 showProjectSettings = true
@@ -739,7 +742,7 @@ struct EditorView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add \(item.name) at playhead")
                     .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
-                    .disabled(!model.isOpen)
+                    .disabled(!model.isOpen || model.isDragging)
                 }
             }
             .padding(10)
