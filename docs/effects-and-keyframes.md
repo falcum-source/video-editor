@@ -186,3 +186,25 @@ Model: `EditorModel.captionPresets`, `restyleCaptions(trackID:style:)` ("Caption
 `setSelectedTitleLook(_:)` ("Title style"), `generateCaptions(locale:style:)`.
 The movement of a frame: `TitleContent.layout(at:clipDuration:wordClockOffset:) -> TitleFrameState`
 (`clip.titleLayout(at:)` for a timeline time), drawn by the engine's `TitleRenderer`.
+
+## Preview (App engine: PreviewQuality.swift, PlayerEngine.swift, Compositor.swift)
+How large the preview draws and how smoothly it plays. Device settings, not saved in the project; export always
+draws at the project's size and full quality.
+```swift
+enum PreviewQuality: String, CaseIterable, Identifiable { case full, half, quarter, auto; var title: String }
+PreviewQuality.renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize   // even sides, ≥16, never above the project
+EditorModel.previewQuality: PreviewQuality       // get/set; saved in UserDefaults ("previewQuality"), default .auto
+EditorModel.playbackStats: PlaybackStats         // refreshed once a second while playing; observe `model.player`
+struct PlaybackStats { var framesPerSecond: Double; var averageRenderMilliseconds: Double
+                       var droppedFrames: Int; var framesDrawn: Int }   // dropped/drawn: since the timeline loaded
+```
+- `.auto` draws about as many pixels as the preview view shows (`model.editorPreview` reports its size itself).
+- Only the player's copy of the video composition gets the smaller `renderSize` (`PlayerEngine.previewQuality`,
+  `setViewPixelSize(_:)`); `BuiltTimeline.videoComposition` keeps the project's size for export.
+- The compositor prepares the next frame while the graphics chip draws the last one (up to
+  `Compositor.framesInFlight` at once), hands a frame of one plain, unmoved clip at the render size straight on as
+  decoded (`Compositor.plainLayer`, `passthroughFrame`; off with `Compositor.passesFramesThrough = false`), and only
+  scales one plain clip that isn't.
+- Frame timing per frame in the device log (category "frame-timing"): launch argument `-debugFrameTiming YES`.
+- The video composition's `frameDuration` is the project's frame rate; `sourceTrackIDForFrameTiming` is left
+  unset on purpose, so preview and export both run at the project's rate (the first video sets it).
