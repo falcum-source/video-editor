@@ -60,17 +60,21 @@ final class RenderCacheController: ObservableObject {
     /// Seconds with no edit and no playing before `whenIdle` starts.
     static let idleDelay: TimeInterval = 3
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r1"
+    static let rendererVersion = "r2"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
     private var onDisk: Set<String> = []
     private var files: [String: RenderedFile] = [:]
-    private var opening: Set<String> = []
+    private var opening: [String: UUID] = [:]
+    private var pendingOpen: [String] = []
+    private var barNeedsRefresh = false
     /// Units that couldn't be rendered this time the project is open: not tried again until it is reopened.
     private var failed: Set<String> = []
     /// Asked for by `renderInToOut` / `renderAll`.
     private var requested: Set<String> = []
+    private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
+    private var preparing: UUID?
     private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
     /// The units last worked out (for the builds and for `followed`).
     private var plan: (project: Project, settings: RenderCacheSettings, units: [RenderUnit])?
@@ -190,6 +194,10 @@ final class RenderCacheController: ObservableObject {
     func deleteFiles() {
         requested = []
         cancelJob()
+        opening.removeAll()
+        pendingOpen.removeAll()
+        playerNeedsFiles = false
+        waiting = 0
         store.deleteAll()
         onDisk = []
         files = [:]
@@ -215,7 +223,7 @@ final class RenderCacheController: ObservableObject {
         let dragging = model.isDragging
         if !dragging { follow(model.project) }
         guard let followed else { return }
-        let units = self.units(followed.project, settings: followed.settings)
+        if barNeedsRefresh, !dragging, !model.player.isPlaying { refreshBar() }
 
         // A file finished or opened while playing or dragging: the player gets it once that's over.
         if playerNeedsFiles, !dragging, !model.player.isPlaying {
@@ -230,13 +238,19 @@ final class RenderCacheController: ObservableObject {
         // Not while playing at all: rendering shares the decoders and the graphics chip with the preview, and a
         // 1440p60 or 4K timeline needs all of both to play smoothly.
         let pause = dragging || exporting || inBackground || hot || model.player.isPlaying
-        let candidates = queue(units)
-        if waiting != candidates.count { waiting = candidates.count }
-        if let job {
-            job.job.setPaused(pause)
+        if pause { preparing = nil }
+        job?.job.setPaused(pause)
+        // Sorting a long timeline on every timer tick steals frames even with Auto Render off.
+        // The current job and paused queues don't need another decision about what to run.
+        guard !pause, job == nil, preparing == nil, !model.reverseProgress.isRunning else {
+            if (pause || auto == .off || waiting < requested.count), waiting != requested.count {
+                waiting = requested.count
+            }
             return
         }
-        guard !pause, let next = candidates.first else { return }
+        let candidates = queue(followedUnits)
+        if waiting != candidates.count { waiting = candidates.count }
+        guard let next = candidates.first else { return }
         start(next, project: followed.project, settings: followed.settings)
     }
 
@@ -245,8 +259,11 @@ final class RenderCacheController: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         let idle = auto == .whenIdle && !ProcessInfo.processInfo.isLowPowerModeEnabled && !model.player.isPlaying
             && now - lastChange >= RenderCacheController.idleDelay
-        return RenderCachePlan.queue(units, playhead: model.player.time, rendered: onDisk.union(failed), all: !requested.isEmpty)
-            .filter { requested.contains($0.hash) || (idle && $0.needsRender) }
+        guard idle || !requested.isEmpty else { return [] }
+        let wanted = units.filter {
+            (requested.contains($0.hash) || (idle && $0.needsRender)) && !onDisk.contains($0.hash) && !failed.contains($0.hash)
+        }
+        return RenderCachePlan.queue(wanted, playhead: model.player.time, rendered: [], all: true)
     }
 
     /// A memory warning: forgets the kept unit plan (worked out again when next needed). The opened files stay:
@@ -262,49 +279,84 @@ final class RenderCacheController: ObservableObject {
         let units = self.units(project, settings: settings)
         let hashes = Set(units.map(\.hash))
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
-        // Files made earlier (another session, or before an undo) that this timeline uses again.
-        for hash in hashes where onDisk.contains(hash) && files[hash] == nil && !opening.contains(hash) {
-            open(hash)
-        }
+        requested.formIntersection(hashes)
+        // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.
+        pendingOpen = Array(hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil })
+        openPending()
         refreshBar()
     }
 
+    private func openPending() {
+        while opening.count < 4, let hash = pendingOpen.popLast() {
+            guard onDisk.contains(hash), files[hash] == nil, opening[hash] == nil else { continue }
+            open(hash)
+        }
+    }
+
     private func open(_ hash: String) {
-        opening.insert(hash)
+        let token = UUID()
+        opening[hash] = token
         let store = self.store
         Task { [weak self] in
             let file = await store.open(hash)
             await MainActor.run {
-                guard let self else { return }
-                self.opening.remove(hash)
+                guard let self, self.opening[hash] == token else { return }
+                self.opening[hash] = nil
+                defer { self.openPending() }
+                guard self.onDisk.contains(hash) else { return }
                 if let file {
                     self.files[hash] = file
-                    store.markUsed([hash])
+                    DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
                     self.playerNeedsFiles = true
                 } else {
                     self.onDisk.remove(hash)
+                    store.delete(hash)
                 }
-                self.refreshBar()
-                self.tick()
+                // Batch completions into the next tick. Rebuilding the entire player for
+                // every file makes reopening a fully rendered timeline quadratic.
+                self.barNeedsRefresh = true
             }
         }
     }
 
     private func start(_ unit: RenderUnit, project: Project, settings: RenderCacheSettings) {
-        guard let model, let built = CompositionBuilder.build(project, library: model.library, filler: model.filler) else {
-            failed.insert(unit.hash)
-            return
-        }
-        let made: RenderUnitJob
-        do {
-            made = try RenderUnitJob(unit: unit, built: built, settings: settings, frameRate: project.settings.frameRate, store: store)
-        } catch {
-            failed.insert(unit.hash)
-            return
-        }
-        made.onProgress = { [weak self] value in
+        guard let model else { return }
+        // File checks and constructing every lane of a long composition can span several
+        // display frames. Only hand the result to the writer if the same edit is still idle.
+        let library = model.library, filler = model.filler, store = self.store
+        let token = UUID()
+        preparing = token
+        buildQueue.async { [weak self] in
+            let made: RenderUnitJob?
+            if Self.sourcesReady(project, range: unit.range, library: library),
+               let built = CompositionBuilder.build(project, library: library, filler: filler) {
+                made = try? RenderUnitJob(unit: unit, built: built, settings: settings,
+                                          frameRate: project.settings.frameRate, store: store)
+            } else {
+                made = nil
+            }
             DispatchQueue.main.async {
-                guard let self, let current = self.current, current.range == unit.range else { return }
+                guard let self, self.preparing == token else { return }
+                self.preparing = nil
+                guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
+                      !model.exporter.isExporting, !self.inBackground, !BackgroundWork.shared.isPaused,
+                      !model.reverseProgress.isRunning, model.project == project, self.settings(for: project) == settings,
+                      self.requested.contains(unit.hash) || self.auto == .whenIdle else { return }
+                guard let made else {
+                    self.failed.insert(unit.hash)
+                    self.requested.remove(unit.hash)
+                    return
+                }
+                self.run(made)
+            }
+        }
+    }
+
+    private func run(_ made: RenderUnitJob) {
+        let unit = made.unit
+        made.onProgress = { [weak self, weak made] value in
+            DispatchQueue.main.async {
+                guard let self, let made, self.job?.job === made, let current = self.current else { return }
                 // Small steps only: every change redraws whatever shows it.
                 if value - current.progress >= 0.02 || value >= 1 { self.current = (unit.range, value) }
             }
@@ -317,15 +369,40 @@ final class RenderCacheController: ObservableObject {
             } catch {
                 outcome = error
             }
-            await MainActor.run { self?.finished(unit, error: outcome) }
+            await MainActor.run { self?.finished(made, error: outcome) }
         }
         job = (unit, made, task)
         current = (unit.range, 0)
         refreshBar()
     }
 
-    private func finished(_ unit: RenderUnit, error: Error?) {
-        guard job?.unit.hash == unit.hash else { return }
+    /// Check the layers actually shown, including transition handles and nested video.
+    /// A reverse proxy in progress uses rough frames that must never become a permanent cache hit.
+    static func sourcesReady(_ project: Project, range: TimeRange, library: MediaLibrary) -> Bool {
+        func ready(_ layer: RenderSegment.Layer) -> Bool {
+            let clip = layer.clip
+            guard let item = project.mediaItem(clip.mediaID) else { return false }
+            switch item.kind {
+            case .video:
+                guard let source = library.entry(item.id), source.video != nil,
+                      source.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return false }
+                if clip.reversed, !clip.freeze, library.reversed.entry(item.id)?.video == nil { return false }
+                fallthrough
+            case .image:
+                return FileManager.default.isReadableFile(atPath: library.url(item).path)
+            case .sequence:
+                return layer.nested?.allSatisfy(ready) == true
+            default:
+                return true
+            }
+        }
+        guard let segment = RenderPlan.videoSegments(project).first(where: { $0.range.overlaps(range) }) else { return false }
+        return !segment.layers.isEmpty && segment.layers.allSatisfy(ready)
+    }
+
+    private func finished(_ made: RenderUnitJob, error: Error?) {
+        guard job?.job === made else { return }
+        let unit = made.unit
         job = nil
         current = nil
         requested.remove(unit.hash)
@@ -336,7 +413,8 @@ final class RenderCacheController: ObservableObject {
             }
         } else {
             onDisk.insert(unit.hash)
-            open(unit.hash)
+            pendingOpen.append(unit.hash)
+            openPending()
             let keep = Set(followedUnits.map(\.hash))
             let gone = store.evict(limit: RenderCacheController.limitBytes, keep: keep)
             for hash in gone { onDisk.remove(hash); files[hash] = nil }
@@ -348,6 +426,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func cancelJob() {
+        preparing = nil
         guard let job else { return }
         self.job = nil
         current = nil
@@ -361,6 +440,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func refreshBar() {
+        barNeedsRefresh = false
         let units = followedUnits
         let rendering: Set<String> = job.map { [$0.unit.hash] } ?? []
         let new = RenderCachePlan.bar(units, rendered: Set(files.keys), rendering: rendering)
