@@ -10,6 +10,7 @@ struct KeyframeGraphSheet: View {
     @State private var speed = false
     @State private var selection: EditorCore.Time?
     @State private var feedback = ""
+    @State private var seekTime: EditorCore.Time?
 
     private let sky = Color(red: 0.53, green: 0.78, blue: 1)
 
@@ -85,10 +86,10 @@ struct KeyframeGraphSheet: View {
         // Trimmed and reversed clips can have hidden keys or keys in reverse timeline order.
         let keys = graph.keyframes.filter { (range.start...range.end).contains($0.time) }.sorted { $0.time < $1.time }
         let key = keys.first { $0.time == selection }
-        let cursor = selection ?? model.player.time
+        let cursor = key?.time ?? seekTime ?? model.player.time
         return VStack(spacing: 4) {
             KeyframeGraphPlot(model: model, clipID: clipID, property: property, range: range,
-                              graph: graph, speed: speed, selection: $selection)
+                              graph: graph, speed: speed, selection: $selection, seekTime: $seekTime)
                 .frame(maxWidth: .infinity, minHeight: 130, maxHeight: .infinity)
                 .background(.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6))
             readout(graph, key: key)

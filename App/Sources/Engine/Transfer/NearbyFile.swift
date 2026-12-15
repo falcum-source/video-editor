@@ -50,7 +50,11 @@ extension NearbyLink {
             results.append(.init(i: i, sha256: hash))
         }
         try await send(.done(.init(transfer: id, files: results)))
-        guard try await message() == .complete(.init(transfer: id)) else { throw TransferPlan.Failure.invalid }
+        do {
+            guard try await message() == .complete(.init(transfer: id)) else { throw TransferPlan.Failure.invalid }
+        } catch {
+            throw NearbyError.unconfirmed
+        }
     }
 
     private func sendFile(_ url: URL, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
@@ -82,7 +86,13 @@ extension NearbyLink {
         return TransferEncoding.hex(digest(hashes))
     }
 
-    func download(accept: (TransferBatch) async throws -> Void, progress: Update) async throws -> [URL] {
+    struct Receipt {
+        let files: [URL]
+        let confirmed: Bool
+    }
+
+    func download(accept: (TransferBatch) async throws -> Void, progress: Update,
+                  folders: (cache: URL, documents: URL)? = nil) async throws -> Receipt {
         guard case .offer(let offer) = try await message() else { throw TransferPlan.Failure.invalid }
         let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
         try await accept(batch)
@@ -92,8 +102,9 @@ extension NearbyLink {
         encoder.outputFormatting = [.sortedKeys]
         // A different manifest must never publish an earlier batch's files.
         let name = "Nearby-" + TransferEncoding.hex(digest(try encoder.encode(offer)))
-        let root = try manager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent(name)
+        let cache = try folders?.cache ?? manager.url(for: .cachesDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+        let root = cache.appendingPathComponent(name)
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
         var outputs = [FileHandle]()
         defer { for output in outputs { try? output.close() } }
@@ -133,12 +144,18 @@ extension NearbyLink {
         }
         let contents = try manager.contentsOfDirectory(atPath: root.path)
         guard Set(contents) == Set(offer.files.map(\.name)) else { throw TransferPlan.Failure.integrity }
-        let documents = try manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let documents = try folders?.documents ?? manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let folder = documents.appendingPathComponent("Received-" + UUID().uuidString)
         try Task.checkCancellation()
         try manager.moveItem(at: root, to: folder)
-        try await send(.complete(.init(transfer: id)))
-        return offer.files.map { folder.appendingPathComponent($0.name) }
+        // The entire verified batch is now visible in Files. A lost reply must not prompt a second copy.
+        let files = offer.files.map { folder.appendingPathComponent($0.name) }
+        do {
+            try await send(.complete(.init(transfer: id)))
+            return Receipt(files: files, confirmed: true)
+        } catch {
+            return Receipt(files: files, confirmed: false)
+        }
     }
 
     private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
@@ -171,4 +188,4 @@ extension NearbyLink {
     }
 }
 
-enum NearbyError: Error { case singleOnly }
+enum NearbyError: Error { case singleOnly, unconfirmed }

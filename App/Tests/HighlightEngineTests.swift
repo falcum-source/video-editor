@@ -71,7 +71,8 @@ final class HighlightEngineTests: XCTestCase {
         let found = await model.findHighlights(inClip: red.id, options: HighlightOptions(region: .topRightFeed))
         await MainActor.run {
             XCTAssertNotNil(found)
-            let scores = model.highlightScores(inMedia: red.mediaID)
+            XCTAssertNil(model.highlightScores(inMedia: red.mediaID)?.parts[.region])
+            let scores = model.highlightScores(inMedia: red.mediaID, options: HighlightOptions(region: .topRightFeed))
             XCTAssertNotNil(scores?.parts[.motion])
             XCTAssertNotNil(scores?.parts[.region])
             model.close()

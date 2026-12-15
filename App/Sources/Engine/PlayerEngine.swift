@@ -201,8 +201,10 @@ final class PlayerEngine: ObservableObject {
     func update(_ built: BuiltTimeline) -> Bool {
         guard let item = player.currentItem, built.duration == duration,
               !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
+        // An inspector edit can refresh the drawing during a deferred size change.
+        let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize
         fullComposition = built.videoComposition
-        item.videoComposition = previewComposition(built.videoComposition)
+        item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         item.audioMix = built.audioMix
@@ -475,8 +477,8 @@ final class PlayerEngine: ObservableObject {
     /// The drawing the player gets: the built one, or a copy of it drawn smaller. The compositor works in the
     /// size it is given (placement, effect sizes, titles and masks are all fractions of the frame), so a smaller
     /// copy draws the same picture with fewer pixels.
-    private func previewComposition(_ full: AVVideoComposition) -> AVVideoComposition {
-        let size = previewRenderSize(for: full.renderSize)
+    private func previewComposition(_ full: AVVideoComposition, keeping current: CGSize? = nil) -> AVVideoComposition {
+        let size = current ?? previewRenderSize(for: full.renderSize)
         guard size != full.renderSize, let copy = full.mutableCopy() as? AVMutableVideoComposition else { return full }
         copy.renderSize = size
         return copy
@@ -496,7 +498,9 @@ final class PlayerEngine: ObservableObject {
             return
         }
         if !force, PlayerEngine.near(size, drawn) { return }
-        if isPlaying, !whilePlaying {
+        // The last requested size may still be deferred, or the window may have grown.
+        // A lower scale can then cost MORE pixels than the composition actually playing.
+        if isPlaying, !whilePlaying || size.width > drawn.width || size.height > drawn.height {
             previewSizeWaits = true
             return
         }

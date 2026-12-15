@@ -165,6 +165,10 @@ final class ExportJob: ObservableObject, Identifiable {
                 state = .exporting
                 started = ProcessInfo.processInfo.systemUptime
                 try await renderer.run()
+                if cancelAsked || Task.isCancelled {
+                    try? FileManager.default.removeItem(at: prepared.request.url)
+                    throw CancellationError()
+                }
                 endBackgroundProtection()
                 outputURL = prepared.request.url
                 progress = 1
@@ -200,7 +204,10 @@ final class ExportJob: ObservableObject, Identifiable {
                 try await prepared.run { [weak self] value in
                     Task { @MainActor in self?.update(value) }
                 }
-                if cancelAsked || Task.isCancelled { throw CancellationError() }
+                if cancelAsked || Task.isCancelled {
+                    try? FileManager.default.removeItem(at: prepared.url)
+                    throw CancellationError()
+                }
                 outputURL = prepared.url
                 progress = 1
                 secondsLeft = 0

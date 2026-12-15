@@ -67,24 +67,31 @@ extension EditorModel {
     func prepareReversedMedia() {
         let needed = Set(project.tracks.flatMap(\.clips).filter { $0.reversed && !$0.freeze }.map(\.mediaID))
         for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
-            guard let item = project.mediaItem(id), item.kind == .video || item.kind == .audio else { continue }
+            guard let item = project.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
             let source = library.url(item)
             let urls = ReversedMedia.urls(for: item, mediaFolder: library.folder)
             let progress = reverseProgress
             progress.begin(id)
             progress.jobs[id] = Task { @MainActor [weak self] in
-                defer { progress.end(id) }
+                defer {
+                    progress.end(id)
+                    // Relinking or Undo can replace the source while its copy is being written.
+                    if let self, self.rootProject.mediaItem(id)?.fileName != item.fileName {
+                        self.prepareReversedMedia()
+                    }
+                }
                 do {
                     let copy = try await Task.detached(priority: .utility) {
                         try await EditorModel.makeReversedCopy(of: item, source: source, urls: urls) { value in
                             Task { @MainActor in progress.report(id, value) }
                         }
                     }.value
-                    guard let self else { return }
+                    guard let self, self.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
                     self.library.reversed.set(copy, for: id)
                     self.rebuildPlayer()
                 } catch is CancellationError {
                 } catch {
+                    guard self?.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
                     importLog.error("A reversed copy of \(item.name, privacy: .private) couldn't be made: \(error.localizedDescription, privacy: .public)")
                     self?.message = "The reversed clip couldn't be prepared, so it plays as a rough preview."
                 }
@@ -96,7 +103,7 @@ extension EditorModel {
     @MainActor
     func waitForReversedMedia() async {
         prepareReversedMedia()
-        for job in Array(reverseProgress.jobs.values) { await job.value }
+        while let job = reverseProgress.jobs.values.first { await job.value }
     }
 
     /// Opens a file's reversed copies, making them first if they aren't in the project's folder yet.

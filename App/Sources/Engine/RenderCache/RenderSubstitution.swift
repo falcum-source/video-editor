@@ -4,6 +4,8 @@ import ImageIO
 
 /// A rendered unit's file, opened: what the preview plays over that unit's stretch (RenderCacheStore).
 struct RenderedFile {
+    // AVAssetTrack's back-reference to its asset is weak. Keep the file open for later builds.
+    let asset: AVURLAsset
     let video: AVAssetTrack
     /// The picture's stretch of the file's own time (from 0 for files the cache wrote).
     let range: CMTimeRange
@@ -76,11 +78,15 @@ enum RenderSubstitution {
         let shown = placed.filter { current.contains($0) }
         guard !shown.isEmpty else { return instructions }
 
+        // The timeline and the placements (also when pinned from an earlier build) are
+        // chronological. Walk both once instead of rescanning every cached file at each cut.
+        var remaining = shown[...]
         var out: [FrameInstruction] = []
         for instruction in instructions {
             let whole = TimeRange(start: Time(instruction.timeRange.start), duration: Time(instruction.timeRange.duration))
-            let inside = shown.filter { $0.range.start >= whole.start && $0.range.end <= whole.end }
-                .sorted { $0.range.start < $1.range.start }
+            while let first = remaining.first, first.range.start < whole.start { remaining.removeFirst() }
+            let inside = remaining.prefix { $0.range.end <= whole.end }
+            remaining = remaining.dropFirst(inside.count)
             guard !inside.isEmpty else { out.append(instruction); continue }
             var at = whole.start
             for placement in inside {

@@ -1,0 +1,157 @@
+import EditorCore
+import Foundation
+import XCTest
+@testable import Editor
+
+/// Run the production handshake, record layer and disk path without local network permission.
+final class NearbyTransferTests: XCTestCase {
+    private final class Pipe: NearbyStream {
+        private let outgoing: AsyncStream<Data>.Continuation
+        private var incoming: AsyncStream<Data>.Iterator
+        var sent = 0
+
+        init(_ output: AsyncStream<Data>.Continuation, _ input: AsyncStream<Data>) {
+            outgoing = output
+            incoming = input.makeAsyncIterator()
+        }
+
+        static func pair() -> (Pipe, Pipe) {
+            let a = AsyncStream<Data>.makeStream()
+            let b = AsyncStream<Data>.makeStream()
+            return (Pipe(a.continuation, b.stream), Pipe(b.continuation, a.stream))
+        }
+
+        func write(_ bytes: Data) async throws {
+            // Fragment every header to exercise TCP reassembly.
+            guard case .enqueued = outgoing.yield(Data(bytes.prefix(2))),
+                  case .enqueued = outgoing.yield(Data(bytes.dropFirst(2))) else { throw CancellationError() }
+            sent += bytes.count
+        }
+
+        func read() async throws -> Data { await incoming.next() ?? Data() }
+        func close() { outgoing.finish() }
+    }
+
+    private actor Comparison {
+        private var code: String?
+        func check(_ digits: String) {
+            XCTAssertEqual(digits.count, 6)
+            if let code { XCTAssertEqual(digits, code) }
+            code = digits
+        }
+    }
+
+    private func send(_ pipe: Pipe, _ codes: Comparison, _ urls: [URL]) async throws {
+        defer { pipe.close() }
+        let link = NearbyLink(pipe)
+        try await link.pair(sending: true) { await codes.check($0) }
+        try await link.upload(urls) { _, _ in }
+    }
+
+    private enum Drop { case afterFirstChunk, confirmation, none }
+
+    private func receive(_ pipe: Pipe, _ codes: Comparison, _ root: URL, drop: Drop) async throws -> NearbyLink.Receipt {
+        defer { pipe.close() }
+        let link = NearbyLink(pipe)
+        try await link.pair(sending: false) { await codes.check($0) }
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        return try await link.download(accept: { batch in
+            XCTAssertEqual(batch.plans.count, 2)
+        }, progress: { file, bytes in
+            if drop == .afterFirstChunk, bytes == Int64(TransferPlan.defaultChunkSize) { pipe.close() }
+            if drop == .confirmation, file.i == 1 { pipe.close() }
+        }, folders: (cache, documents))
+    }
+
+    func testInterruptedBatchResumesBeforePublishingAndReportsLostReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "empty.wav"].map { root.appendingPathComponent($0) }
+        let source = Data(repeating: 42, count: TransferPlan.defaultChunkSize + 65519)
+        try source.write(to: urls[0])
+        try Data().write(to: urls[1])
+
+        for drop in [Drop.afterFirstChunk, .confirmation, .none] {
+            let (sender, receiver) = Pipe.pair()
+            let codes = Comparison()
+            async let upload: Void = send(sender, codes, urls)
+            let receipt = try? await receive(receiver, codes, root, drop: drop)
+            var sent = false
+            do {
+                try await upload
+                sent = true
+            } catch NearbyError.unconfirmed {
+                XCTAssertEqual(drop, .confirmation)
+            } catch {
+                XCTAssertEqual(drop, .afterFirstChunk)
+            }
+            let folders = try FileManager.default.contentsOfDirectory(atPath: documents.path)
+            switch drop {
+            case .afterFirstChunk:
+                XCTAssertNil(receipt)
+                XCTAssertFalse(sent)
+                XCTAssertTrue(folders.isEmpty)
+                // Model a torn final write. Only the complete prefix can be advertised on retry.
+                let cache = root.appendingPathComponent("Cache")
+                let partial = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil).first)
+                let handle = try FileHandle(forWritingTo: partial.appendingPathComponent("clip.mov"))
+                try handle.truncate(atOffset: UInt64(TransferPlan.defaultChunkSize + 1))
+                try handle.close()
+            case .confirmation:
+                XCTAssertFalse(sent)
+                XCTAssertEqual(receipt?.confirmed, false)
+                XCTAssertEqual(folders.count, 1)
+                XCTAssertGreaterThan(sender.sent, 65519)
+                XCTAssertLessThan(sender.sent, 100000, "The complete 4 MiB prefix was sent again")
+            case .none:
+                XCTAssertTrue(sent)
+                XCTAssertEqual(receipt?.confirmed, true)
+                XCTAssertEqual(folders.count, 2)
+            }
+            if let receipt {
+                XCTAssertEqual(try Data(contentsOf: receipt.files[0]), source)
+                XCTAssertTrue(try Data(contentsOf: receipt.files[1]).isEmpty)
+            }
+        }
+    }
+
+    func testModifiedResumePrefixNeverReachesDocuments() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "notes.txt"].map { root.appendingPathComponent($0) }
+        try Data(repeating: 1, count: TransferPlan.defaultChunkSize + 1).write(to: urls[0])
+        try Data([2]).write(to: urls[1])
+        for drop in [Drop.afterFirstChunk, .none] {
+            let (sender, receiver) = Pipe.pair()
+            let codes = Comparison()
+            async let upload: Void = send(sender, codes, urls)
+            do {
+                _ = try await receive(receiver, codes, root, drop: drop)
+                XCTFail("Unverified batch reached Documents")
+            } catch {
+                if drop == .none {
+                    guard case TransferPlan.Failure.integrity = error else {
+                        return XCTFail("Expected a failed digest check, got \(error)")
+                    }
+                }
+            }
+            let sent: Void? = try? await upload
+            XCTAssertNil(sent)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+            let cache = root.appendingPathComponent("Cache")
+            let partial = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil).first)
+            let handle = try FileHandle(forWritingTo: partial.appendingPathComponent("clip.mov"))
+            if drop == .afterFirstChunk {
+                try handle.write(contentsOf: Data([99]))
+            } else {
+                XCTAssertEqual(try handle.seekToEnd(), 0)
+            }
+            try handle.close()
+        }
+    }
+}

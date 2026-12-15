@@ -180,3 +180,20 @@ final class ColorGradeTests: XCTestCase {
         XCTAssertEqual(scopes.parade?.width, 64 * 3)
     }
 }
+
+extension ColorGradeTests {
+    func testMatchStrengthGridPreservesReferenceCube() {
+        var match = ColorMatch(source: LabStats(mean: [49, 18, -12], deviation: [25, 16, 11]),
+                               target: LabStats(mean: [67, -4, 20], deviation: [17, 26, 13]))
+        for lightness in [false, true] {
+            match.matchesLightness = lightness
+            let grid = ColorMatchGrid(match)
+            for strength in [0.0, 0.21, 0.5, 0.83, 1] {
+                match.strength = strength
+                let expected = match.cube(size: 33).colorCubeData(side: 33)
+                let data = expected.withUnsafeBufferPointer { Data(buffer: $0) }
+                XCTAssertEqual(grid.data(strength: strength), data)
+            }
+        }
+    }
+}

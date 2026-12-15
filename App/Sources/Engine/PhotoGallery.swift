@@ -290,10 +290,12 @@ final class PhotoGallery: NSObject, ObservableObject {
     /// A thumbnail of an item, `size` in pixels (points × the screen's scale). `done` is called on the main thread,
     /// often twice: a quick rough picture first, then the sharp one. Returns a number for `cancelThumbnail`.
     @discardableResult
-    func thumbnail(for item: GalleryItem, size: CGSize, done: @escaping (UIImage?) -> Void) -> PHImageRequestID {
-        images.requestImage(for: item.asset, targetSize: size, contentMode: .aspectFill,
-                            options: PhotoGallery.thumbnailOptions) { image, _ in
-            if Thread.isMainThread { done(image) } else { DispatchQueue.main.async { done(image) } }
+    func thumbnail(for item: GalleryItem, size: CGSize, done: @escaping (UIImage?, Bool) -> Void) -> PHImageRequestID {
+        images.requestImage(for: item.asset, targetSize: size, contentMode: .aspectFit,
+                            options: PhotoGallery.thumbnailOptions) { image, info in
+            guard info?[PHImageCancelledKey] as? Bool != true else { return }
+            let inCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
+            if Thread.isMainThread { done(image, inCloud) } else { DispatchQueue.main.async { done(image, inCloud) } }
         }
     }
 
@@ -307,7 +309,7 @@ final class PhotoGallery: NSObject, ObservableObject {
     func startCaching(_ items: GalleryItems, range: Range<Int>, size: CGSize) {
         let assets = items.assets(in: range)
         guard !assets.isEmpty else { return }
-        images.startCachingImages(for: assets, targetSize: size, contentMode: .aspectFill,
+        images.startCachingImages(for: assets, targetSize: size, contentMode: .aspectFit,
                                   options: PhotoGallery.thumbnailOptions)
     }
 
@@ -315,7 +317,7 @@ final class PhotoGallery: NSObject, ObservableObject {
     func stopCaching(_ items: GalleryItems, range: Range<Int>, size: CGSize) {
         let assets = items.assets(in: range)
         guard !assets.isEmpty else { return }
-        images.stopCachingImages(for: assets, targetSize: size, contentMode: .aspectFill,
+        images.stopCachingImages(for: assets, targetSize: size, contentMode: .aspectFit,
                                  options: PhotoGallery.thumbnailOptions)
     }
 
