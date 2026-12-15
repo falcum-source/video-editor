@@ -35,6 +35,7 @@ extension Project {
         clip.transform.fit = .fill
         clip.keyframes.x = []
         clip.keyframes.y = []
+        clip.keyframes.motionPath = nil   // the subject's own path, not a curve through it
         let path = subject.clipped(to: clip.sourceRange.start...clip.sourceRange.end)
             .smoothed(seconds: Project.reframeSmoothing(smoothness))
         if path.isEmpty {

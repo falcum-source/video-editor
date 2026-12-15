@@ -1,0 +1,31 @@
+<fcpxml version="1.10">
+  <resources>
+    <format id="r1" frameDuration="100/2500s" width="3840" height="2160"/>
+    <asset id="a" name="A" start="0s" duration="20s" hasVideo="1" hasAudio="1" format="r1" src="file:///a.mov"/>
+    <asset id="b" name="B" start="0s" duration="20s" hasVideo="1" format="r1" src="file:///b.mov"/>
+    <media id="m1" name="Compound">
+      <sequence format="r1" duration="4s" tcStart="0s">
+        <spine>
+          <asset-clip ref="a" offset="0s" name="InA" start="10s" duration="2s"/>
+          <asset-clip ref="b" offset="2s" name="InB" start="0s" duration="2s"/>
+        </spine>
+      </sequence>
+    </media>
+  </resources>
+  <project name="Lanes">
+    <sequence format="r1" tcStart="3600s">
+      <spine>
+        <transition name="Fade" offset="3600s" duration="1s"/>
+        <asset-clip ref="a" offset="3600s" name="Main" start="0s" duration="10s">
+          <asset-clip ref="b" lane="1" offset="1s" name="Over1" start="0s" duration="3s"/>
+          <asset-clip ref="b" lane="1" offset="2s" name="Over2" start="5s" duration="3s"/>
+          <spine lane="2" offset="5s">
+            <asset-clip ref="a" offset="5s" name="S1" start="1s" duration="1s"/>
+            <asset-clip ref="b" offset="6s" name="S2" start="2s" duration="1s"/>
+          </spine>
+        </asset-clip>
+        <ref-clip ref="m1" offset="3610s" name="Compound" start="1s" duration="2s"/>
+      </spine>
+    </sequence>
+  </project>
+</fcpxml>

@@ -185,6 +185,12 @@ fn video_format(reader: &IMFSourceReader) -> windows::core::Result<VideoFormat> 
     }
 }
 
+/// Frame times come rounded: to 100 ns by Media Foundation (frame 2 of 30 fps video is stamped 666 667, a hair
+/// after 2/30 s) or to the file's own time scale, which can be as coarse as a millisecond. Without this slack a
+/// frame stamped just after the time asked was taken as not showing yet, and every third frame of 30 fps video was
+/// exported as a repeat of the one before.
+const STAMP_SLACK: Time = Time(Time::PER_SECOND / 1000);
+
 struct MfVideo {
     reader: IMFSourceReader,
     format: VideoFormat,
@@ -276,7 +282,7 @@ impl VideoSource for MfVideo {
             if self.next.is_none() { self.next = self.read(); }
             // The next frame is due, or there is nothing to show yet (a seek that landed a little late).
             let due = match &self.next {
-                Some((_, t)) => *t <= source_time || (!self.has_frame && self.pending.is_none()),
+                Some((_, t)) => *t <= source_time + STAMP_SLACK || (!self.has_frame && self.pending.is_none()),
                 None => false,
             };
             if !due { break; }

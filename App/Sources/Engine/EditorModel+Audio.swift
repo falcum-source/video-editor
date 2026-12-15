@@ -10,7 +10,8 @@ import Foundation
 enum LoudnessScope: Hashable {
     /// One clip's own sound (a picture with linked sound: that sound clip), before its track's fader and pan.
     case clip(UUID)
-    /// Every clip of a track together, after the track's fader and pan, before the master.
+    /// Every clip of a track together, after the track's effects, fader and pan, before submixes, sends and the
+    /// master.
     case track(UUID)
     /// The whole mix, as it is exported.
     case mix
@@ -188,6 +189,13 @@ extension EditorModel {
                 p.tracks[i].solo = false
                 if p.tracks[i].id != id { p.tracks[i].muted = true }
             }
+            // With its own effects, straight to the master: no submixes, sends or master effects.
+            var routing = MixRouting(tracks: p.mix.track(id).map { [$0] } ?? [])
+            for i in routing.tracks.indices {
+                routing.tracks[i].output = nil
+                routing.tracks[i].sends = []
+            }
+            p.mix = routing
             p.masterVolume = 1
             return (p, TimeRange(start: first.start, end: last.end))
         case .clip(let id):
@@ -202,6 +210,8 @@ extension EditorModel {
                     p.tracks[i].pan = 0
                 }
             }
+            // No track, submix or master effects either.
+            p.mix = MixRouting()
             p.masterVolume = 1
             return (p, sound.range)
         }
@@ -226,7 +236,7 @@ extension EditorModel {
     func learnNoiseProfile(clipID: UUID, range: TimeRange?) async -> Bool {
         await open()
         guard let sound = project.soundClip(for: clipID), let item = project.mediaItem(sound.mediaID),
-              let media = library.entry(item.id), let track = media.audio else {
+              let media = library.entry(item.id), let track = media.audio(for: sound).first?.track else {
             message = "That clip has no sound to learn the noise from."
             return false
         }

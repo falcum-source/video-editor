@@ -121,6 +121,14 @@ final class ExportJob: ObservableObject, Identifiable {
     /// Paused while the app isn't in front (the graphics chip can't be used in the background).
     @Published private(set) var isPaused = false
     private(set) var error: Error?
+    /// Keep drawing while the app is in the background instead of pausing: only while the system lets the app use
+    /// the graphics chip there (a continued-processing task with GPU access, ExportBackgroundTime.swift). Set by the
+    /// export queue; may change while the job runs.
+    var rendersInBackground = false {
+        didSet { if rendersInBackground, isPaused { setPaused(false) } }
+    }
+    /// The system took the background time back while this job was going on.
+    var wasInterruptedInBackground: Bool { wasSuspended }
 
     /// The finished file for a share sheet (`ShareLink(item:)` or `UIActivityViewController`).
     var shareURL: URL? { state == .finished ? outputURL : nil }
@@ -307,13 +315,16 @@ final class ExportJob: ObservableObject, Identifiable {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setPaused(true) }
+            Task { @MainActor in
+                guard let self, !self.rendersInBackground else { return }
+                self.setPaused(true)
+            }
         })
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
             Task { @MainActor in self?.setPaused(false) }
         })
-        if UIApplication.shared.applicationState != .active { setPaused(true) }
+        if UIApplication.shared.applicationState != .active, !rendersInBackground { setPaused(true) }
     }
 
     private func setPaused(_ paused: Bool) {

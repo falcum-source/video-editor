@@ -1,15 +1,20 @@
 //! The timeline's arithmetic, kept apart from drawing so it can be tested: where a time is on screen and back,
 //! zooming around a point, the ruler's steps and labels, which rows the tracks take.
 
-use editor_core::{Clip, FrameRate, Project, Time, TrackKind};
+use editor_core::{Clip, FrameRate, Id, Project, Time, TrackKind};
 use std::ops::Range;
 
-pub const HEADER_WIDTH: f32 = 156.0;
+pub const HEADER_WIDTH: f32 = 132.0;
 pub const RULER_HEIGHT: f32 = 30.0;
-pub const VIDEO_ROW: f32 = 64.0;
-pub const AUDIO_ROW: f32 = 48.0;
+pub const VIDEO_ROW: f32 = 48.0;
+pub const AUDIO_ROW: f32 = 40.0;
+/// How short and how tall a track can be dragged.
+pub const MIN_ROW: f32 = 24.0;
+pub const MAX_ROW: f32 = 220.0;
+/// How near (in pixels) to a track's bottom edge the pointer resizes the track.
+pub const ROW_EDGE_PIXELS: f32 = 3.0;
 /// Space between the video tracks and the audio tracks.
-pub const SECTION_GAP: f32 = 6.0;
+pub const SECTION_GAP: f32 = 4.0;
 /// Pixels per second, from a whole hour on a wide screen to single frames several pixels wide.
 pub const MIN_ZOOM: f64 = 0.5;
 pub const MAX_ZOOM: f64 = 4000.0;
@@ -82,11 +87,11 @@ pub fn ruler_step(zoom: f64, rate: FrameRate, min_px: f64) -> (Time, u32) {
     (Time(7200 * Time::PER_SECOND), 2)
 }
 
-/// A ruler label: minutes and seconds, with frames when the steps are shorter than a second, hours when needed.
+/// A ruler label: minutes and seconds ("00:02"), with frames when the steps are shorter than a second, hours when needed.
 pub fn ruler_label(t: Time, step: Time, rate: FrameRate) -> String {
     let secs_total = (t.0.max(0) + Time::PER_SECOND / 1000) / Time::PER_SECOND;
     let (h, m, s) = (secs_total / 3600, secs_total / 60 % 60, secs_total % 60);
-    let clock = if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") };
+    let clock = if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") };
     if step.0 < Time::PER_SECOND {
         let fps = rate.per_second().round().max(1.0) as i64;
         let f = rate.frame_index(t + Time(rate.frame().0 / 2)).rem_euclid(fps);
@@ -103,22 +108,38 @@ pub struct Row {
     pub height: f32,
 }
 
+/// The rows at their usual heights: see `sized_rows`.
+#[cfg(test)]
+pub fn rows(project: &Project) -> (Vec<Row>, f32) { sized_rows(project, |_| None) }
+
 /// The rows: video tracks first with the top layer on top (the project lists them lowest first), then the audio
-/// tracks in order. Gives the rows and their total height.
-pub fn rows(project: &Project) -> (Vec<Row>, f32) {
+/// tracks in order, each as tall as `height` says (dragged by hand) or its kind's usual height. Gives the rows and
+/// their total height.
+pub fn sized_rows(project: &Project, height: impl Fn(Id) -> Option<f32>) -> (Vec<Row>, f32) {
     let mut out = vec![];
     let mut y = 0.0;
+    let h = |i: usize, usual: f32| height(project.tracks[i].id).map_or(usual, clamp_row);
     let videos: Vec<usize> = (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Video).collect();
     for &i in videos.iter().rev() {
-        out.push(Row { track: i, top: y, height: VIDEO_ROW });
-        y += VIDEO_ROW;
+        let height = h(i, VIDEO_ROW);
+        out.push(Row { track: i, top: y, height });
+        y += height;
     }
     y += SECTION_GAP;
     for i in (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Audio) {
-        out.push(Row { track: i, top: y, height: AUDIO_ROW });
-        y += AUDIO_ROW;
+        let height = h(i, AUDIO_ROW);
+        out.push(Row { track: i, top: y, height });
+        y += height;
     }
     (out, y)
+}
+
+/// A track height kept between the smallest and the tallest a track may be.
+pub fn clamp_row(h: f32) -> f32 { if h.is_finite() { h.clamp(MIN_ROW, MAX_ROW) } else { VIDEO_ROW } }
+
+/// The row whose bottom edge is at a height in the tracks area (within a few pixels), for resizing it.
+pub fn row_edge_at(rows: &[Row], y: f32) -> Option<Row> {
+    rows.iter().copied().find(|r| (r.top + r.height - y).abs() <= ROW_EDGE_PIXELS)
 }
 
 /// The row at a height in the tracks area, if any.
@@ -126,6 +147,15 @@ pub fn row_at(rows: &[Row], y: f32) -> Option<Row> { rows.iter().copied().find(|
 
 /// The clips (sorted by start, as a track keeps them) that overlap `from..to`: only these are drawn, so a timeline
 /// with hundreds of clips costs no more than what is on screen.
+/// How far apart in media time a clip's thumbnails are when each covers `span`: a whole number of frames, doubled
+/// until it covers the span. Zooming within a factor of two keeps the same times, so the same thumbnails (already
+/// decoded and on the graphics card) are used instead of new ones at every step of a pinch.
+pub fn thumbnail_step(frame: Time, span: Time) -> Time {
+    let mut q = frame.max(Time(1));
+    while q < span && q.0 < i64::MAX / 4 { q = Time(q.0 * 2); }
+    q
+}
+
 pub fn visible_clips(clips: &[Clip], from: Time, to: Time) -> Range<usize> {
     let first = clips.partition_point(|c| c.end() <= from);
     let last = first + clips[first..].partition_point(|c| c.start < to);
@@ -156,7 +186,17 @@ pub fn snap_move(start: Time, length: Time, points: &[Time], tolerance: Time) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::Id;
+
+    #[test]
+    fn thumbnail_steps_double_from_a_frame() {
+        let f = Time(Time::PER_SECOND / 30);
+        assert_eq!(thumbnail_step(f, Time(1)), f);
+        assert_eq!(thumbnail_step(f, f), f);
+        assert_eq!(thumbnail_step(f, Time(f.0 + 1)), Time(f.0 * 2));
+        // Anywhere between 2.1 and 4 frames: the same step.
+        assert_eq!(thumbnail_step(f, Time(f.0 * 21 / 10)), thumbnail_step(f, Time(f.0 * 4)));
+        assert_eq!(thumbnail_step(Time::ZERO, Time(3)), Time(4));
+    }
 
     fn secs(s: f64) -> Time { Time::seconds(s) }
 
@@ -210,10 +250,10 @@ mod tests {
     #[test]
     fn ruler_labels() {
         let rate = FrameRate::FPS30;
-        assert_eq!(ruler_label(secs(75.0), secs(5.0), rate), "1:15");
+        assert_eq!(ruler_label(secs(75.0), secs(5.0), rate), "01:15");
         assert_eq!(ruler_label(secs(3725.0), secs(60.0), rate), "1:02:05");
         assert_eq!(ruler_label(Time(rate.frame().0 * 35), rate.frame(), rate), "5f");
-        assert_eq!(ruler_label(secs(2.0), rate.frame(), rate), "0:02");
+        assert_eq!(ruler_label(secs(2.0), rate.frame(), rate), "00:02");
     }
 
     #[test]
@@ -228,6 +268,23 @@ mod tests {
         assert_eq!(height, 2.0 * VIDEO_ROW + SECTION_GAP + 2.0 * AUDIO_ROW);
         assert_eq!(row_at(&rows, VIDEO_ROW + 1.0).map(|r| r.track), Some(rows[1].track));
         assert_eq!(row_at(&rows, 2.0 * VIDEO_ROW + 1.0), None);
+    }
+
+    #[test]
+    fn tracks_can_be_resized() {
+        let mut p = Project::new("t");
+        p.add_track(TrackKind::Audio);
+        let v1 = p.tracks[0].id;
+        let (rows, total) = sized_rows(&p, |id| (id == v1).then_some(100.0));
+        assert_eq!(rows[0].height, 100.0);
+        assert_eq!(total, 100.0 + SECTION_GAP + 2.0 * AUDIO_ROW);
+        assert_eq!(row_edge_at(&rows, 101.0).map(|r| r.track), Some(rows[0].track));
+        assert_eq!(row_edge_at(&rows, 50.0), None);
+        // Too small or too tall stays within the limits.
+        let (rows, _) = sized_rows(&p, |_| Some(2.0));
+        assert!(rows.iter().all(|r| r.height == MIN_ROW));
+        assert_eq!(clamp_row(1000.0), MAX_ROW);
+        assert_eq!(clamp_row(f32::NAN), VIDEO_ROW);
     }
 
     #[test]

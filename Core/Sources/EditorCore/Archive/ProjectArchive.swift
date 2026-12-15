@@ -218,7 +218,8 @@ extension Project {
         tracks.flatMap(\.clips) + nested.flatMap { $0.tracks.flatMap(\.clips) }
     }
 
-    /// The ids of media items some clip uses, on any timeline (`unusedMedia` looks at the main one only).
+    /// The ids of media items some clip uses, on any timeline (the main one and every nested sequence, multicam
+    /// angles included). `unusedMedia` (Remove unused media) and `trimmingMedia` (archives) both go by it.
     public var mediaUsedAnywhere: Set<UUID> { Set(everyClip.map(\.mediaID)) }
 
     /// For each video and sound file the timelines use, the one stretch of it that covers every use, widened by
@@ -263,6 +264,13 @@ extension Project {
             guard let trim = trims[p.media[i].id] else { continue }
             p.media[i].fileName = trim.fileName
             p.media[i].duration = trim.range.duration
+            if let streams = p.media[i].audioStreams {
+                p.media[i].audioStreams = streams.map { stream in
+                    var cut = stream
+                    cut.duration = min(max(.zero, stream.duration - trim.range.start), trim.range.duration)
+                    return cut
+                }
+            }
         }
         func shift(_ clip: inout Clip) {
             guard let trim = trims[clip.mediaID] else { return }

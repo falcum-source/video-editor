@@ -141,7 +141,7 @@ extension EditorAction {
 
         switch id {
         // File
-        case "file.export":
+        case "file.export", "file.exportFCPXML", "file.exportPremiereXML", "file.exportEDL":
             return now({ m, _ in m.project.duration > .zero }) { m, a in m.requestInterface(id, a) }
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }
@@ -412,6 +412,18 @@ extension EditorAction {
             return later({ m, _ in m.project.duration > .zero && !m.captionProgress.isRunning }) { m, _ in
                 await m.generateCaptions()
             }
+        case "text.captionsFromTranscript":
+            return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
+                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: max(1, m.captionSpeakerNames.count)))
+            }
+        case "text.captionMode":
+            return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in
+                guard let track = m.targetCaptionTrack,
+                      let mode = CaptionMode(rawValue: a?.text ?? CaptionMode.shortPhrases.rawValue) else { return false }
+                return m.resegmentCaptions(trackID: track, style: CaptionStyle().withMode(mode))
+            }
+        case "text.bleepMarkers":
+            return now({ m, _ in !m.project.captionTracks.isEmpty }) { m, _ in m.addBleepMarkers() > 0 }
 
         // Colour
         case "color.auto":
@@ -450,6 +462,10 @@ extension EditorAction {
         case "audio.splitAtBeats":
             return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
                 m.splitAtBeats(every: a?.integer ?? 1)
+            }
+        case "audio.remix":
+            return later({ m, _ in m.remixClip != nil && !m.audioAnalysis.isRunning }) { m, a in
+                await m.remixMusic(to: MusicRemixEnd(rawValue: a?.text ?? "") ?? .videoEnd) != nil
             }
         case "audio.syncBySound":
             return later({ m, a in

@@ -1,8 +1,12 @@
-# The Windows app (all of Windows/). Two jobs:
+# The Windows app (all of Windows/). Three jobs:
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
-# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves three screenshots,
-#   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
+# - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves screenshots,
+#   an installer (Inno Setup), and the app kept as a download (Actions → Windows → a run → Artifacts →
+#   Destinova-Studio-Windows, and Destinova-Studio-Windows-Installer).
+# - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
+#   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
+#   kept.
 name: Windows
 on:
   push:
@@ -11,10 +15,11 @@ on:
   pull_request:
     paths: ['Windows/**', 'Core/**', '.github/workflows/windows.yml']
   workflow_dispatch:
-# A newer push to the same branch or pull request takes the place of a run that is still going.
+# Builds are never cancelled: a newer push waits for the one that is still going, so every started build finishes
+# and can be downloaded.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 env:
@@ -77,6 +82,10 @@ jobs:
     name: Build and start the app on Windows
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # The build number baked into the app (src/update reads it). Only builds that get published have one; the
+      # rest are "dev" builds, which never offer updates.
+      DESTINOVA_BUILD: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && github.run_number || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Rust
@@ -99,8 +108,9 @@ jobs:
       - name: Build the app
         working-directory: Windows
         run: cargo build --locked --release -p destinova-studio
-      # Starts the app twice: the projects screen, then the demo project in the editor. Each run saves a picture of
-      # its window and quits. This machine has no graphics card, so the app draws with Windows' software one (WARP).
+      # Starts the app several times: the projects screen, then the demo project in the editor and some of its
+      # screens (DESTINOVA_DEMO_SCENE). Each run saves a picture of its window and quits. This machine has no graphics
+      # card, so the app draws with Windows' software one (WARP).
       - name: Start the app and take screenshots
         working-directory: Windows
         shell: pwsh
@@ -112,13 +122,18 @@ jobs:
           $runs = @(
             @{ Name = 'projects'; Args = @('--screenshot', "$shots\projects.png") },
             @{ Name = 'editor';   Args = @('--demo', '--screenshot', "$shots\editor.png") },
-            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") }
+            @{ Name = 'export';   Args = @('--demo', '--export-dialog', '--screenshot', "$shots\export.png") },
+            @{ Name = 'mixer';    Scene = 'mixer';    Args = @('--demo', '--screenshot', "$shots\mixer.png") },
+            @{ Name = 'multicam'; Scene = 'multicam'; Args = @('--demo', '--screenshot', "$shots\multicam.png") },
+            @{ Name = 'nested';   Scene = 'nested';   Args = @('--demo', '--screenshot', "$shots\nested.png") }
           )
           foreach ($run in $runs) {
             $name = $run.Name
             $png = Join-Path $shots "$name.png"
             $out = Join-Path $shots "$name-output.log"
             $err = Join-Path $shots "$name-errors.log"
+            # A screen set up for the picture (demo_scene.rs); the app inherits this.
+            if ($run.Scene) { $env:DESTINOVA_DEMO_SCENE = $run.Scene } else { Remove-Item Env:DESTINOVA_DEMO_SCENE -ErrorAction SilentlyContinue }
             Write-Host "== ${name}: DestinovaStudio.exe $($run.Args -join ' ')"
             $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $shots `
               -RedirectStandardOutput $out -RedirectStandardError $err
@@ -165,14 +180,41 @@ jobs:
             'Click "More info", then "Run anyway".',
             '',
             'Your projects are kept in Documents\Destinova Studio\Projects.',
-            "Built from commit $env:GITHUB_SHA."
+            'The app updates itself: when a new build is out, the status bar offers it (or use Help > Check for updates).',
+            'Keep this folder somewhere you can change, such as Documents or the Desktop, so it can.',
+            "Build $(if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { 'dev' }), from commit $env:GITHUB_SHA."
           )
           Set-Content -Path "$dir/How to run.txt" -Value $lines -Encoding utf8
+      # An installer (Windows/installer/DestinovaStudio.iss, Inno Setup) of the same exe, for people who'd rather
+      # install: per user, with a Start menu shortcut and an uninstaller. Kept apart from dist, which is the zip.
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Host }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup couldn't be installed." }
+          # The workspace's version (Windows/Cargo.toml) and the build number, as Windows wants it: 0.1.0.123.
+          $toml = Get-Content Windows/Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $version) { $version = '0.0.0' }
+          $build = if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { '0' }
+          $out = (New-Item -ItemType Directory -Force -Path installer).FullName
+          & $iscc "/DAppVersion=$version.$build" "/DSourceDir=$((Resolve-Path 'dist/Destinova Studio').Path)" "/DOutputDir=$out" `
+            Windows/installer/DestinovaStudio.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer couldn't be made (ISCC exit code $LASTEXITCODE)." }
+          Get-ChildItem $out | Format-Table Name, Length
       - name: Keep the app
         uses: actions/upload-artifact@v4
         with:
           name: Destinova-Studio-Windows
           path: dist
+          if-no-files-found: error
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: installer/DestinovaStudio-Setup.exe
           if-no-files-found: error
       - name: Keep the screenshots
         if: always()
@@ -181,3 +223,97 @@ jobs:
           name: windows-screenshots
           path: Windows/shots
           if-no-files-found: ignore
+
+  publish:
+    name: Publish the app as a release
+    needs: [rules, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only this job may write to the repository (to make releases); the others only read.
+    permissions:
+      contents: write
+    # Two pushes close together publish one after the other, never at the same time.
+    concurrency:
+      group: windows-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ github.run_number }}
+      TAG: windows-build-${{ github.run_number }}
+      ZIP_NAME: DestinovaStudio-windows-x64.zip
+      SETUP: DestinovaStudio-Setup.exe
+      KEEP: '10'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, to list the changes since the previous release.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Destinova-Studio-Windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: .
+      - name: Zip the app and describe it
+        run: |
+          set -euo pipefail
+          test -f "dist/Destinova Studio/DestinovaStudio.exe"
+          (cd dist && zip -r -9 "../$ZIP_NAME" "Destinova Studio")
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Windows/Cargo.toml | head -n1)
+          sha=$(sha256sum "$ZIP_NAME" | cut -d' ' -f1)
+          size=$(stat -c %s "$ZIP_NAME")
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          jq -n --argjson build "$BUILD" --arg version "${version:-0.0.0}" --arg sha256 "$sha" --argjson size "$size" \
+            --arg date "$date" --arg zip "$ZIP_NAME" --arg commit "$GITHUB_SHA" \
+            '{build: $build, version: $version, sha256: $sha256, size: $size, date: $date, zip: $zip, commit: $commit}' \
+            > update.json
+          cat update.json
+      - name: Write what changed
+        run: |
+          set -euo pipefail
+          # The newest earlier Windows release, by build number.
+          prev=$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E '^windows-build-[0-9]+$' | grep -vx "$TAG" | sort -t- -k3,3n | tail -n1 || true)
+          git fetch --tags --force --quiet || true
+          if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev^{commit}" >/dev/null; then
+            range="$prev..$GITHUB_SHA"
+            intro="Changes since build ${prev#windows-build-}:"
+          else
+            range="-n 20 $GITHUB_SHA"
+            intro="Latest changes:"
+          fi
+          # The first line of each commit message, newest first, without duplicates.
+          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++' | head -n 40 | sed 's/^/- /')
+          {
+            echo "Destinova Studio for Windows, build $BUILD."
+            echo
+            if [ -n "$changes" ]; then echo "$intro"; echo; echo "$changes"; else echo "Small fixes and improvements."; fi
+            echo
+            echo "To install: download $SETUP below and run it (no administrator needed), or download $ZIP_NAME,"
+            echo "unzip it and double-click DestinovaStudio.exe."
+            echo "If you already have it, the app offers this update by itself."
+          } > notes.md
+          cat notes.md
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run of the same workflow run: replace the files.
+            gh release upload "$TAG" "$ZIP_NAME" "$SETUP" update.json --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" "$SETUP" update.json --target "$GITHUB_SHA" \
+              --title "Destinova Studio for Windows, build $BUILD" --notes-file notes.md --latest
+          fi
+      - name: Keep only the newest releases
+        run: |
+          set -euo pipefail
+          gh release list --limit 200 --json tagName --jq '.[].tagName' \
+            | grep -E '^windows-build-[0-9]+$' | sort -t- -k3,3nr | tail -n +"$((KEEP + 1))" \
+            | while read -r old; do
+                echo "Deleting $old"
+                gh release delete "$old" --yes --cleanup-tag
+              done

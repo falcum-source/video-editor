@@ -8,8 +8,18 @@ extension EditorModel {
     /// captions"). Asks for speech recognition the first time. False, with `message` saying why, when no captions
     /// were added (also when cancelled, then without a message). The captions are timed to the timeline as it was
     /// when this started.
+    ///
+    /// `listenTo`: which sound (CaptionListening.swift). `.automatic` hears the voice streams of game recordings
+    /// (a microphone or voice chat on a sound track of its own) instead of the game, and the rest as it plays; when
+    /// that finds no words it listens again to everything as it plays. `.tracks` for the tracks a picker chose
+    /// (`captionAudioSources`). A language that isn't offered is heard in the same language of another region.
+    /// The style's clean-up language is the locale's when not set. With `onDeviceOnly`, a language that would
+    /// need Apple's servers is refused instead (privacy).
     @MainActor
-    func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle()) async -> Bool {
+    func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
+                          listenTo choice: CaptionAudioChoice = .automatic, onDeviceOnly: Bool = false) async -> Bool {
+        var style = style
+        if style.cleanup.language.isEmpty { style.cleanup.language = locale.identifier }
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -17,26 +27,45 @@ extension EditorModel {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
             return false
         }
-        // The media must be open, or the timeline would be silent.
+        // The media must be open, or the timeline would be silent; and files from before sound tracks were
+        // noted are read now, so their microphone track can be found.
         await open()
+        await fillAudioStreams()
         guard !progress.isCancelled else { return false }
-        guard let built = CompositionBuilder.build(project, library: library, filler: nil) else {
-            message = TimelineTranscriber.Failure.noSound.errorDescription
-            return false
-        }
-        let rate = project.settings.frameRate
+        let timeline = project
+        var tries: [Project] = [timeline.captionListening(choice)]
+        if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
+        let rate = timeline.settings.frameRate
         let report = progress.reporter()
-        let job = Task { try await TimelineTranscriber.transcribe(built, locale: locale, progress: report) }
-        progress.attach(job)
-
-        let words: [TranscribedWord]
-        do {
-            words = try await job.value
-        } catch is CancellationError {
-            return false
-        } catch {
-            if !progress.isCancelled {
-                message = (error as? LocalizedError)?.errorDescription ?? TimelineTranscriber.Failure.recognitionFailed.errorDescription
+        var words: [TranscribedWord] = []
+        var failure: Error?
+        for (n, listening) in tries.enumerated() {
+            guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
+                failure = TimelineTranscriber.Failure.noSound
+                continue
+            }
+            // A second try (everything) has the bar's second half.
+            let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
+            let job = Task { try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly) { report(from + part * $0) } }
+            progress.attach(job)
+            do {
+                let outcome = try await job.value
+                words = outcome.words
+                failure = TimelineTranscriber.explain(outcome)
+            } catch is CancellationError {
+                return false
+            } catch {
+                failure = error
+            }
+            if progress.isCancelled { return false }
+            if !words.isEmpty { break }
+        }
+        if words.isEmpty {
+            if let failure {
+                message = (failure as? LocalizedError)?.errorDescription
+                    ?? TimelineTranscriber.Failure.recognitionFailedBecause(failure.localizedDescription).errorDescription
+            } else {
+                message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             }
             return false
         }
@@ -44,7 +73,7 @@ extension EditorModel {
         // With the heard words' timing, so word-by-word styles follow the speech.
         let captions = Project.timedCaptionLines(words, style: style, frameRate: rate)
         guard !captions.isEmpty else {
-            message = "No speech was found on the timeline."
+            message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             return false
         }
         // A drag takes every change into its own undo step: this waits for its end.
@@ -78,5 +107,101 @@ extension EditorModel {
     /// Stops making captions; `generateCaptions` then returns false and nothing is added.
     func cancelCaptions() {
         captionProgress.cancel()
+    }
+
+    // MARK: Languages
+
+    /// The languages captions can be made in, for a picker (the user's own first; `onDevice` marks the private,
+    /// offline ones). Asks the recogniser about each language: keep the list rather than reading it every redraw.
+    static func captionLanguages() -> [RecognitionLanguage] { TimelineTranscriber.languages() }
+
+    // MARK: From the transcript, cutting again, speakers
+
+    /// Captions from the timeline's transcript (text-based editing: `transcribeTimeline` first) rather than a new
+    /// listen: the words' speakers are kept, so with `style.speakerStyles` (or `withSpeakerColors`) each speaker
+    /// has a colour and place. One undo step ("Add captions"). False, with `message`, when there are no words.
+    @discardableResult
+    func captionsFromTranscript(style: CaptionStyle = CaptionStyle()) -> Bool {
+        let words = Project.captionWords(timelineTranscript)
+        guard !words.isEmpty else {
+            message = untranscribedMedia.isEmpty ? "No speech was found on the timeline."
+                : "Transcribe the timeline first (Text panel), then make captions from it."
+            return false
+        }
+        var style = style
+        if style.cleanup.language.isEmpty, let first = transcripts.all.values.first?.locale {
+            style.cleanup.language = first
+        }
+        let captions = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
+        guard !captions.isEmpty else {
+            message = "No speech was found on the timeline."
+            return false
+        }
+        let added = edit("Add captions") { try $0.addCaptions(timed: captions, style: style) }
+        if !added { message = "Couldn't put the captions on the timeline." }
+        return added
+    }
+
+    /// Cuts a captions track again with other rules (mode, lines, words, timing, clean-up), one undo step
+    /// ("Caption timing"). Fixes typed into the captions are kept; with `keepLooks` each new caption keeps the look
+    /// and place of the one its first word was in. False, with `message`, when it can't be done.
+    @discardableResult
+    func resegmentCaptions(trackID: UUID, style: CaptionStyle, keepLooks: Bool = true) -> Bool {
+        let done = edit("Caption timing") { try $0.resegmentCaptions(trackID: trackID, style: style, keepLooks: keepLooks) }
+        if !done { message = "Couldn't cut the captions again. Is the track locked?" }
+        return done
+    }
+
+    /// Says who speaks in a caption (nil: nobody in particular); with a style, it takes that speaker's look and
+    /// place. One undo step ("Caption speaker").
+    @discardableResult
+    func setCaptionSpeaker(_ clipID: UUID, speaker: Int?, style: CaptionStyle? = nil) -> Bool {
+        proEdit("Caption speaker") { try $0.setCaptionSpeaker(clipID, speaker: speaker, style: style) }
+    }
+
+    /// The captions track an action works on: the selected caption's track, else the top captions track.
+    var targetCaptionTrack: UUID? {
+        if let id = selection, let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }),
+           track.kind == .video, project.clip(id)?.title != nil {
+            return track.id
+        }
+        return project.captionTracks.first?.id
+    }
+
+    /// The speakers' names from the transcripts (by index; the first name given wins), for subtitle voices and a
+    /// speaker picker.
+    var captionSpeakerNames: [Int: String] {
+        var names: [Int: String] = [:]
+        for transcript in transcripts.all.values.sorted(by: { $0.mediaID.uuidString < $1.mediaID.uuidString }) {
+            for (i, name) in transcript.speakers.enumerated() where names[i] == nil && !name.isEmpty { names[i] = name }
+        }
+        return names
+    }
+
+    // MARK: Swear words
+
+    /// Where the swear words of a captions track (nil: the top one) are said, on whole frames: for bleeps.
+    func captionBleepRanges(trackID: UUID? = nil, cleanup: CaptionCleanup = CaptionCleanup()) -> [TimeRange] {
+        guard let id = trackID ?? project.captionTracks.first?.id else { return [] }
+        return (try? project.bleepRanges(trackID: id, cleanup: cleanup)) ?? []
+    }
+
+    /// A red "Bleep" marker where each swear word of a captions track is said (one undo step, "Mark swear
+    /// words"); markers already there are not doubled. Gives how many were added.
+    @discardableResult
+    func addBleepMarkers(trackID: UUID? = nil, cleanup: CaptionCleanup = CaptionCleanup()) -> Int {
+        let ranges = captionBleepRanges(trackID: trackID, cleanup: cleanup)
+        guard !ranges.isEmpty else {
+            message = "No swear words were found in the captions."
+            return 0
+        }
+        var added = 0
+        edit("Mark swear words") { p in
+            for r in ranges where !p.markers.contains(where: { $0.time == r.start && $0.name == "Bleep" }) {
+                p.addMarker(at: r.start, name: "Bleep", color: .red)
+                added += 1
+            }
+        }
+        return added
     }
 }

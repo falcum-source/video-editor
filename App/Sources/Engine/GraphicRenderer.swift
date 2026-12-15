@@ -35,7 +35,10 @@ final class GraphicRenderer {
     // Safe from several threads (the preview's and the export's compositors).
     private let pictures = NSCache<Key, Picture>()
 
-    init() { pictures.totalCostLimit = 96 << 20 }
+    init() { pictures.totalCostLimit = CacheBudget.device.graphics }
+
+    /// Forgets every drawn graphic (a memory warning).
+    func clear() { pictures.removeAllObjects() }
 
     /// The shapes as drawn at one moment (`sourceTime`: the clip's media time, for keyframes; `clipProgress`: how
     /// far through its clip, for a progress bar), exactly the frame's size.

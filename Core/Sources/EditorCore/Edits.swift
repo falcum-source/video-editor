@@ -282,10 +282,14 @@ extension Project {
     /// Puts a media file on a track as a new clip, using all of it. A video with sound put on a video track gets
     /// its sound as a clip of its own on an audio track, linked to the picture (unless `linkSound` is false): at
     /// the same place, on the first audio track that isn't locked and is free there (with `.ripple` or
-    /// `.overwrite`: the first that isn't locked), else on a new one. Gives the clip put on `trackID`.
+    /// `.overwrite`: the first that isn't locked), else on a new one. A file with several sound tracks gets one
+    /// linked sound clip per stream on as many audio tracks, or one that plays them all mixed, as `streams` says
+    /// (nil: the project's `audioStreamLayout`; AudioStreams.swift); put on an audio track, its streams go on that
+    /// track and the ones below it. Gives the clip put on `trackID`.
     @discardableResult
     public mutating func insert(media mediaID: UUID, inTrack trackID: UUID, at start: Time,
-                                mode: PlaceMode = .nearestFree, linkSound: Bool = true) throws -> Clip {
+                                mode: PlaceMode = .nearestFree, linkSound: Bool = true,
+                                streams: AudioStreamLayout? = nil) throws -> Clip {
         guard let item = mediaItem(mediaID) else { throw EditError.noSuchMedia }
         let t = try trackIndex(trackID)
         guard Project.fits(item, on: tracks[t].kind) else { throw EditError.wrongTrackKind }
@@ -300,7 +304,27 @@ extension Project {
             clip.title = tracks.lazy.flatMap(\.clips).first { $0.mediaID == mediaID }?.title ?? TitleContent(text: item.name)
             clip.graphic = placedGraphic(of: mediaID)
         }
+        let layout = streams ?? settings.audioStreamLayout
+        let manyStreams = item.audioStreamCount > 1
         guard linkSound, tracks[t].kind == .video, item.kind == .video || item.kind == .sequence, item.hasAudio else {
+            // A picture playing its own sound, or sound alone kept in one clip: every stream, mixed.
+            if manyStreams, tracks[t].kind == .video || layout == .merged || !linkSound {
+                clip.audioStream = Clip.allAudioStreams
+            } else if manyStreams {
+                // Sound alone, one clip per stream, linked: on this track and the ones below it.
+                clip.linkID = UUID()
+                return try transact { p in
+                    guard mode == .nearestFree else {
+                        let all = p.streamSoundClips(clip, item: item, layout: .separate, first: t, freeOver: nil)
+                        return try p.placeTogether(all, mode: mode)[0]
+                    }
+                    // The first stream finds its place; the others go where it went, on tracks free there.
+                    let first = try p.placeTogether([(clip, t)], mode: mode)[0]
+                    let rest = p.streamSoundClips(first, item: item, layout: .separate, first: t, freeOver: first.range)
+                    _ = try p.placeTogether(Array(rest.dropFirst()), mode: .nearestFree)
+                    return first
+                }
+            }
             return try transact { try $0.placeTogether([(clip, t)], mode: mode)[0] }
         }
         return try transact { p in
@@ -312,12 +336,12 @@ extension Project {
                 let picture = try p.placeTogether([(clip, t)], mode: mode)[0]
                 var sound = sound
                 sound.start = picture.start
-                let a = p.audioTrack(freeOver: picture.range)
-                _ = try p.placeTogether([(sound, a)], mode: .nearestFree)
+                let sounds = p.streamSoundClips(sound, item: item, layout: layout, first: nil, freeOver: picture.range)
+                _ = try p.placeTogether(sounds, mode: .nearestFree)
                 return picture
             }
-            let a = p.audioTrack(freeOver: nil)
-            return try p.placeTogether([(clip, t), (sound, a)], mode: mode)[0]
+            let sounds = p.streamSoundClips(sound, item: item, layout: layout, first: nil, freeOver: nil)
+            return try p.placeTogether([(clip, t)] + sounds, mode: mode)[0]
         }
     }
 
@@ -332,9 +356,10 @@ extension Project {
 
     /// Puts a media file after the last clip of a track.
     @discardableResult
-    public mutating func append(media mediaID: UUID, toTrack trackID: UUID, linkSound: Bool = true) throws -> Clip {
+    public mutating func append(media mediaID: UUID, toTrack trackID: UUID, linkSound: Bool = true,
+                                streams: AudioStreamLayout? = nil) throws -> Clip {
         let end = try tracks[trackIndex(trackID)].end
-        return try insert(media: mediaID, inTrack: trackID, at: end, linkSound: linkSound)
+        return try insert(media: mediaID, inTrack: trackID, at: end, linkSound: linkSound, streams: streams)
     }
 
     /// Moves a clip to a time, on its own track or another of the same kind.
@@ -684,11 +709,13 @@ extension Project {
                 out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio || item.kind == .sequence
                                      ? item.duration : nil)
                 out += analysisProblems(clip, on: track)
+                out += audioStreamProblems(clip, item: item)
                 cursor = clip.end
             }
         }
         out += linkProblems()
         out += mixerProblems()
+        out += mixRoutingProblems()
         if markers != markers.sorted(by: { $0.time < $1.time }) { out.append("markers out of order") }
         out += nestedProblems()
         out += graphicProblems()

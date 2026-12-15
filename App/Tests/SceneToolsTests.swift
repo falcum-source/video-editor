@@ -70,6 +70,34 @@ final class SceneToolsTests: XCTestCase {
         }
     }
 
+    func testShotsBecomeSubclipsInANewBin() async throws {
+        let model = try await openDemo()
+        await MainActor.run {
+            let red = model.project.videoTracks[0].clips[0]
+            let item = model.project.mediaItem(red.mediaID)!
+            let half = Time(seconds: 1.5)
+            let shots = [TimeRange(start: .zero, end: half), TimeRange(start: half, end: item.duration)]
+            // One shot: nothing to make.
+            XCTAssertNil(model.makeShotSubclips(of: red.mediaID, shots: [shots[0]]))
+            XCTAssertEqual(model.message, "No scene changes were found in the video.")
+            let made = model.makeShotSubclips(of: red.mediaID, shots: shots)
+            let bin = made?.bin
+            XCTAssertNotNil(bin)
+            XCTAssertEqual(made?.subclips.count, 2)
+            let panel = model.rootProject.panel
+            XCTAssertEqual(bin.flatMap { panel.bin($0)?.name }, EditorModel.shotBinName(item.name))
+            let subs = (made?.subclips ?? []).compactMap { panel.subclip($0) }
+            XCTAssertEqual(subs.map(\.range), shots)
+            XCTAssertEqual(subs.map(\.name), ["\(item.name) shot 1", "\(item.name) shot 2"])
+            XCTAssertEqual(subs.map { model.rootProject.binOf($0.id) }, [bin, bin])
+            // One undo step takes the bin and its subclips away.
+            model.undo()
+            XCTAssertTrue(model.rootProject.panel.subclips.isEmpty)
+            XCTAssertNil(bin.flatMap { model.rootProject.panel.bin($0) })
+            model.close()
+        }
+    }
+
     func testReplaceWithClipAndLayouts() async throws {
         let model = try await openDemo()
         await MainActor.run {

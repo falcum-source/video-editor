@@ -39,10 +39,11 @@ enum MediaOptimizer {
 
     /// Writes a constant-rate copy of `asset` to `url` (.mov): every frame of the copy shows the source frame that
     /// was on screen at its time, from the picture's own start to its end, so the copy lasts as long and its sound
-    /// stays in step. The tracks' formats, transform and time range are loaded by the caller. Blocks: call it off
-    /// the main thread.
+    /// stays in step. Every sound track in `audio` is copied as it is, in order (a game recording's microphone and
+    /// voice chat stay tracks of their own). The tracks' formats, transform and time range are loaded by the
+    /// caller. Blocks: call it off the main thread.
     static func makeConstantRate(asset: AVAsset, video: AVAssetTrack, videoFormat: CMFormatDescription?,
-                                 audio: AVAssetTrack?, audioFormat: CMFormatDescription?, traits: VideoTraits,
+                                 audio: [(track: AVAssetTrack, format: CMFormatDescription?)], traits: VideoTraits,
                                  transform: CGAffineTransform, range: CMTimeRange, rate: FrameRate, to url: URL,
                                  flag: JobFlag, progress: @escaping (Double) -> Void) throws {
         guard range.isValid, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
@@ -63,11 +64,11 @@ enum MediaOptimizer {
         videoOut.alwaysCopiesSampleData = false
         guard reader.canAdd(videoOut) else { throw ProxyFailure.cantRead }
         reader.add(videoOut)
-        var audioOut: AVAssetReaderTrackOutput?
-        if let audio {
-            // Compressed as it is: the sound isn't touched.
-            let out = AVAssetReaderTrackOutput(track: audio, outputSettings: nil)
-            if reader.canAdd(out) { reader.add(out); audioOut = out }
+        // Compressed as it is: the sound isn't touched.
+        var audioOuts: [(out: AVAssetReaderTrackOutput, format: CMFormatDescription?)] = []
+        for (track, format) in audio {
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            if reader.canAdd(out) { reader.add(out); audioOuts.append((out, format)) }
         }
 
         let writer: AVAssetWriter
@@ -95,13 +96,13 @@ enum MediaOptimizer {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: nil)
         guard writer.canAdd(videoIn) else { throw ProxyFailure.cantWrite }
         writer.add(videoIn)
-        var audioIn: AVAssetWriterInput?
-        if audioOut != nil {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFormat)
+        var audioPairs: [(input: AVAssetWriterInput, out: AVAssetReaderTrackOutput)] = []
+        for (out, format) in audioOuts {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else { throw ProxyFailure.cantWrite }
             writer.add(input)
-            audioIn = input
+            audioPairs.append((input, out))
         }
 
         guard reader.startReading() else { throw ProxyFailure.cantRead }
@@ -141,10 +142,10 @@ enum MediaOptimizer {
                 if let last = shownAt[index]?.last { progress(Double(last + 1) / Double(total)) }
             }
         }
-        // The sound, copied as it is.
-        if let audioIn, let audioOut {
+        // The sound, copied as it is, each track on a queue of its own.
+        for (n, (audioIn, audioOut)) in audioPairs.enumerated() {
             group.enter()
-            audioIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.audio", qos: .utility)) {
+            audioIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.audio.\(n)", qos: .utility)) {
                 while audioIn.isReadyForMoreMediaData {
                     guard !hasFailed(), let sample = audioOut.copyNextSampleBuffer() else {
                         audioIn.markAsFinished()

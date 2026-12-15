@@ -1,0 +1,128 @@
+//! The menu bar along the top of the window: File, Edit, Clip, Sequence, View and Help. Every item shows its
+//! shortcut (from `shortcuts`), is greyed out when it can't be used now, and gives back the same `Action` the
+//! buttons, keys and right-click menus use, so each command is carried out in one place.
+
+use super::layout::PreviewQuality;
+use super::shortcuts::{self, Action};
+use super::{theme, widgets};
+use std::collections::HashMap;
+
+/// What the menus need to know this frame: which actions can be used, which are on, and better words for some
+/// ("Undo Move").
+#[derive(Default)]
+pub struct MenuState {
+    pub enabled: HashMap<Action, bool>,
+    pub checked: HashMap<Action, bool>,
+    pub labels: HashMap<Action, String>,
+    pub quality: Option<PreviewQuality>,
+}
+
+/// What was chosen in the menus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Chosen {
+    Action(Action),
+    Quality(PreviewQuality),
+}
+
+impl MenuState {
+    fn enabled(&self, a: Action) -> bool { self.enabled.get(&a).copied().unwrap_or(false) }
+}
+
+/// One item: its words, its keys, on or off.
+fn item(ui: &mut egui::Ui, s: &MenuState, a: Action, out: &mut Option<Chosen>) {
+    let label = s.labels.get(&a).cloned().unwrap_or_else(|| a.title().to_string());
+    let keys = shortcuts::text(a);
+    let chosen = match s.checked.get(&a) {
+        Some(&on) => widgets::menu_check(ui, &label, &keys, on),
+        None => widgets::menu_item(ui, &label, &keys, s.enabled(a)),
+    };
+    if chosen { *out = Some(Chosen::Action(a)); }
+}
+
+fn items(ui: &mut egui::Ui, s: &MenuState, list: &[Option<Action>], out: &mut Option<Chosen>) {
+    ui.set_min_width(300.0);
+    for a in list {
+        match a {
+            Some(a) => item(ui, s, *a, out),
+            None => { ui.separator(); }
+        }
+    }
+}
+
+/// The editor's menu bar. Gives what was chosen, if anything.
+pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
+    use Action::*;
+    let mut out = None;
+    let o = &mut out;
+    egui::MenuBar::new().ui(ui, |ui| {
+        ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
+            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(CloseProject), None, Some(Exit)], o));
+        ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
+            Some(Delete), Some(RippleDelete), None, Some(Deselect)], o));
+        ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
+            Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
+            Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
+            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(AutoCaptions), Some(Stabilize),
+            Some(TrackObject), Some(ReverseClip)], o));
+        ui.menu_button("Sequence", |ui| {
+            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut),
+                Some(ClearInOut), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+            ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
+                None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
+                Some(GoToEnd)], o));
+            ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
+                Some(ToolSlip), Some(ToolSlide)], o));
+            ui.separator();
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(CloseCompound)], o);
+        });
+        ui.menu_button("View", |ui| {
+            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleControlsPanel), Some(ShowCaptions), Some(ShowProxies),
+                Some(TogglePlaybackStats)], o);
+            if let Some(current) = s.quality {
+                ui.menu_button("Preview quality", |ui| {
+                    ui.set_min_width(140.0);
+                    for q in PreviewQuality::ALL {
+                        if widgets::menu_check(ui, q.title(), "", q == current) { *o = Some(Chosen::Quality(q)); }
+                    }
+                });
+            }
+            items(ui, s, &[None, Some(ResetLayout), Some(FullScreen)], o);
+        });
+        ui.menu_button("Window", |ui| items(ui, s, &[Some(ToggleMixer), Some(ToggleMulticamView)], o));
+        ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+    });
+    out
+}
+
+/// The start page's menu bar: only what applies without a project open.
+pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
+    use Action::*;
+    let mut s = MenuState::default();
+    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
+    let mut out = None;
+    let o = &mut out;
+    egui::MenuBar::new().ui(ui, |ui| {
+        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
+        ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
+        ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+    });
+    match out { Some(Chosen::Action(a)) => Some(a), _ => None }
+}
+
+/// The frame of the menu bar: the window's darkest colour, a line under it.
+pub fn frame() -> egui::Frame {
+    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 4, right: 8, top: 1, bottom: 1 })
+}
+
+pub fn about_window(ctx: &egui::Context, open: &mut bool) {
+    egui::Window::new("About Destinova Studio").open(open).collapsible(false).resizable(false).default_width(340.0)
+        .show(ctx, |ui| {
+            ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            ui.label(egui::RichText::new(format!("Version {} for Windows", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(crate::update::about_text(&crate::update::updater())).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.label("A multi-track video editor. Projects open on the iPad and iPhone too.");
+            ui.label(egui::RichText::new("Icons: Lucide (ISC licence).").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        });
+}

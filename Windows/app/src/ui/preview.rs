@@ -1,15 +1,18 @@
-//! The picture at the playhead, in the project's shape, and the transport under it.
+//! The picture at the playhead, in the project's shape, and the transport under it. The picture can be drawn at
+//! full, half or quarter size (`PreviewQuality`), and a small readout can show how smoothly it plays.
 
-use super::{theme, widgets};
+use super::layout::PreviewQuality;
+use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::{Frame, FrameServer};
 use editor_core::{Clip, FitMode, MediaKind, Project, Time, TrackKind};
 use egui::{Align2, Color32, FontId, Rect, RichText, TextureHandle, TextureOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const TRANSPORT_HEIGHT: f32 = 56.0;
+const TRANSPORT_HEIGHT: f32 = 30.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
@@ -20,10 +23,72 @@ const POLL: Duration = Duration::from_millis(250);
 pub struct Preview {
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
+    /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
     shown: Option<Arc<Frame>>,
+    /// What the texture holds: `shown`, or `shown` with its clip's look drawn on it.
+    drawn: Option<Arc<Frame>>,
+    /// Draws clips' looks on a thread of its own (made with the window's waker on first use).
+    looks: Option<super::look_worker::LookWorker>,
+    /// Draws full frames (several layers, transitions, blend modes) on a thread of its own.
+    program: Option<super::program::Program>,
+    /// The project the full frames are drawn from, and its change number.
+    project_copy: super::program::ProjectCopy,
+    /// Where the texture was last drawn and how strongly, so it stays on screen while the next frame is drawn.
+    placed: Option<(Rect, f32)>,
+    /// The texture holds a full frame (from `program`), not one clip's picture.
+    texture_is_full: bool,
+    /// The last full frame, kept while it is on screen (a frame on the graphics card is shown from there).
+    full: Option<Arc<super::program::Drawn>>,
     /// The picture asked for and since when, while it hasn't come.
     waiting: Option<(PathBuf, Time, Instant)>,
     files: widgets::FileCheck,
+    pub quality: PreviewQuality,
+    /// The playback readout (frames per second, dropped frames) over the picture.
+    pub show_stats: bool,
+    stats: PlaybackStats,
+    /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
+    pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
+    /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
+    pub cached: Option<crate::render_cache::Cached>,
+}
+
+/// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
+#[derive(Default)]
+pub struct PlaybackStats {
+    /// Where the playhead was when playing began.
+    since: Option<Time>,
+    /// When each new picture of the last second or so was shown.
+    shown: VecDeque<Instant>,
+    /// New pictures shown since playing began.
+    count: u64,
+    /// Frames the playhead passed without a new picture for them, since playing began.
+    pub dropped: u64,
+}
+
+impl PlaybackStats {
+    /// Called every time the preview is drawn: `new_picture` when a picture not shown before is.
+    pub fn update(&mut self, playing: bool, playhead: Time, frame: Time, new_picture: bool, now: Instant) {
+        if !playing { self.since = None; return; }
+        if self.since.is_none() {
+            self.count = 0;
+            self.shown.clear();
+        }
+        let from = *self.since.get_or_insert(playhead);
+        if new_picture { self.count += 1; self.shown.push_back(now); }
+        while self.shown.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1)) { self.shown.pop_front(); }
+        let passed = if frame.0 > 0 { ((playhead - from).0.max(0) / frame.0) as u64 } else { 0 };
+        self.dropped = passed.saturating_sub(self.count);
+    }
+
+    /// New pictures a second, over the last second.
+    pub fn fps(&self) -> f64 {
+        match (self.shown.front(), self.shown.back()) {
+            (Some(a), Some(b)) if self.shown.len() > 1 => (self.shown.len() - 1) as f64 / b.duration_since(*a).as_secs_f64().max(1e-3),
+            _ => 0.0,
+        }
+    }
+
+    pub fn playing(&self) -> bool { self.since.is_some() }
 }
 
 /// What the preview shows at a time: the topmost picture (video or still) and the titles above it, lowest first.
@@ -49,46 +114,48 @@ pub fn layers_at(project: &Project, t: Time) -> Layers<'_> {
     Layers { picture: None, titles }
 }
 
-/// How see-through a clip is at a time: its opacity, faded in at its start and out at its end.
-pub fn clip_alpha(clip: &Clip, t: Time) -> f32 {
-    let mut a = clip.opacity as f32;
-    if clip.fade_in > Time::ZERO && t < clip.start + clip.fade_in {
-        a *= ((t - clip.start).0 as f32 / clip.fade_in.0 as f32).clamp(0.0, 1.0);
-    }
-    if clip.fade_out > Time::ZERO && t > clip.end() - clip.fade_out {
-        a *= ((clip.end() - t).0 as f32 / clip.fade_out.0 as f32).clamp(0.0, 1.0);
-    }
-    a
-}
+/// How see-through a clip is at a time: its (keyframed) opacity, faded in at its start and out at its end, as the
+/// export draws it.
+pub fn clip_alpha(clip: &Clip, t: Time) -> f32 { crate::export::plan::strength(clip, t) as f32 }
 
 /// Where a picture of size `w`×`h` goes in the frame `area`, by the clip's fit and position.
-pub fn place_picture(area: Rect, w: f32, h: f32, clip: &Clip) -> Rect {
+pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTransform) -> Rect {
     let (aw, ah) = (area.width(), area.height());
-    let size = match clip.transform.fit {
+    let size = match transform.fit {
         FitMode::Stretch => egui::vec2(aw, ah),
         FitMode::Fill => { let s = (aw / w).max(ah / h); egui::vec2(w * s, h * s) }
         FitMode::Fit | FitMode::Original => { let s = (aw / w).min(ah / h); egui::vec2(w * s, h * s) }
-    } * clip.transform.scale as f32;
-    let centre = area.center() + egui::vec2(clip.transform.x as f32 * aw, clip.transform.y as f32 * ah);
+    } * transform.scale as f32;
+    let centre = area.center() + egui::vec2(transform.x as f32 * aw, transform.y as f32 * ah);
     Rect::from_center_size(centre, size)
 }
 
 impl Preview {
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
+    /// The picture on screen (for the Color panel's scopes).
+    pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
+
+    /// Gives where the project's frame is drawn (for what is drawn over the picture).
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
         let full = ui.available_rect_before_wrap();
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
         let aspect = settings.width.max(1) as f32 / settings.height.max(1) as f32;
-        let mut size = egui::vec2(screen.width(), screen.width() / aspect);
-        if size.y > screen.height() { size = egui::vec2(screen.height() * aspect, screen.height()); }
-        let area = Rect::from_center_size(screen.center(), size);
+        let room = screen.shrink(4.0);
+        let mut size = egui::vec2(room.width(), room.width() / aspect);
+        if size.y > room.height() { size = egui::vec2(room.height() * aspect, room.height()); }
+        let area = Rect::from_center_size(room.center(), size.max(egui::vec2(1.0, 1.0)));
         let painter = ui.painter_at(screen);
+        painter.rect_filled(screen, 0, theme::MONITOR);
         painter.rect_filled(area, 0, Color32::BLACK);
+        let before = self.shown.as_ref().map(Arc::as_ptr);
         self.picture(ui, &painter, area, editor, frames);
+        let new_picture = self.shown.as_ref().map(Arc::as_ptr) != before;
+        self.stats.update(editor.is_playing(), editor.playhead(), editor.project().frame(), new_picture, Instant::now());
+        if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(transport).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        transport_ui(&mut child, editor);
+        transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
+        area
     }
 
     fn picture(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer) {
@@ -98,20 +165,115 @@ impl Preview {
             painter.text(area.center(), Align2::CENTER_CENTER, "Import media to begin", FontId::proportional(16.0), theme::TEXT_DIM);
             return;
         }
-        let layers = layers_at(project, t);
-        if let Some(clip) = layers.picture {
-            self.draw_clip(ui, painter, area, editor, frames, clip, t);
-        } else {
-            self.waiting = None;
+        let playing = editor.is_playing();
+        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
+        if let Some(cached) = self.cached.clone() {
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
+                self.waiting = None;
+                self.show_whole(ui, painter, area, frame);
+                if !cfg!(windows) {
+                    for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+                }
+                return;
+            }
         }
-        for title in layers.titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+        let (copy, timeline, change) = self.project_copy.of(project);
+        let folder = editor.media_folder();
+        // Titles are drawn into the picture by Windows' text engine; elsewhere the window draws them on top.
+        let titles_inside = cfg!(windows);
+        let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(path, source, playing, width);
+        let layers = super::program::build_layers(&copy, &timeline, t, &folder, titles_inside, &mut fetch);
+        if playing {
+            // Every layer's next clip gets ready before its cut.
+            for l in &layers { prefetch_next(project, editor, frames, &l.clip, t, width); }
+        }
+        if layers.is_empty() {
+            self.waiting = None;
+        } else if super::program::is_simple(&layers) {
+            let clip = layers[0].clip.clone();
+            self.draw_clip(ui, painter, area, editor, frames, &clip, t);
+        } else {
+            self.draw_full(ui, painter, area, editor, layers, (copy, timeline, change), width);
+        }
+        if !titles_inside {
+            for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
+        }
+    }
+
+    /// Several layers, a transition, a blend mode or a turn: the whole frame drawn as the export draws it, on its
+    /// own thread. Until it is ready the picture already on screen stays. While playing it is drawn at half size
+    /// so it keeps up.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_full(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor,
+                 layers: Vec<super::program::LayerInput>,
+                 (project, timeline, change): (Arc<Project>, Arc<crate::export::plan::Timeline>, u64), width: u32) {
+        use super::program::{Canvas, Key, Program, Scene, Shown};
+        let t = editor.playhead();
+        let settings = project.settings;
+        let cw = if editor.is_playing() { (width / 2).max(320).min(width) } else { width };
+        let ch = ((cw as f64 * settings.height.max(1) as f64 / settings.width.max(1) as f64).round() as u32).max(1);
+        let canvas = Canvas { width: cw, height: ch, frame: project.frame() };
+        // A layer still waiting for its exact picture: look again shortly (the decoders also wake the window).
+        let exact = layers.iter().all(|l| l.path.is_none() || l.kind == MediaKind::Image
+            || l.picture.as_ref().is_some_and(|f| (f.time - l.clip.source_time(t)).0.abs() <= project.frame().0));
+        if exact { self.waiting = None; } else { ui.ctx().request_repaint_after(POLL); }
+        let key = Key::new(t, change, canvas, &layers);
+        let ctx = ui.ctx().clone();
+        let program = self.program.get_or_insert_with(|| Program::new(Arc::new(move || ctx.request_repaint())));
+        let folder = editor.media_folder();
+        let read_back = !editor.is_playing();
+        let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        if let Shown::Ready(drawn) = shown {
+            if !self.full.as_ref().is_some_and(|d| Arc::ptr_eq(d, &drawn)) {
+                // Drawn on the window's graphics card: shown from there. Otherwise uploaded.
+                if let (None, Some(frame)) = (&drawn.card, &drawn.frame) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+                    match &mut self.texture {
+                        Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                        None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+                    }
+                    self.drawn = Some(frame.clone());
+                }
+                if let Some(frame) = &drawn.frame { self.shown = Some(frame.clone()); }
+                self.full = Some(drawn);
+                self.texture_is_full = true;
+            }
+            self.placed = Some((area, 1.0));
+        }
+        self.draw_texture(painter, area);
+    }
+
+    /// A picture that is the whole frame (a rendered file's), uploaded and drawn over the frame's area.
+    fn show_whole(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, frame: Arc<Frame>) {
+        if !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &frame)) || self.texture_is_full {
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            match &mut self.texture {
+                Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+            }
+            self.drawn = Some(frame.clone());
+            self.texture_is_full = false;
+        }
+        self.shown = Some(frame);
+        self.placed = Some((area, 1.0));
+        self.draw_texture(painter, area);
+    }
+
+    /// The texture where it was last placed.
+    fn draw_texture(&self, painter: &egui::Painter, area: Rect) {
+        let Some((rect, alpha)) = self.placed else { return };
+        let card = self.full.as_ref().filter(|_| self.texture_is_full).and_then(|d| d.card.as_ref()).map(|c| c.id);
+        let Some(id) = card.or(self.texture.as_ref().map(|t| t.id())) else { return };
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.with_clip_rect(area).image(id, rect, uv, Color32::WHITE.gamma_multiply(alpha));
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time) {
         let project = editor.project();
         let Some(item) = project.media_item(clip.media_id) else { return };
-        let path = editor.media_path(item);
+        let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         if !self.files.exists(&path) {
             self.waiting = None;
             // Low in the frame, so a title over it stays readable.
@@ -121,8 +283,9 @@ impl Preview {
             return;
         }
         let source = clip.source_time(t);
-        let width = (area.width() * ui.ctx().pixels_per_point()).clamp(64.0, 3840.0) as u32;
+        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         let frame = frames.frame(&path, source, editor.is_playing(), width);
+        if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
         match &frame {
@@ -137,20 +300,73 @@ impl Preview {
                 if since.elapsed() < WAIT_LIMIT { ui.ctx().request_repaint_after(POLL); }
             }
         }
-        let Some(frame) = frame else { return };
-        if !self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &frame)) {
-            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+        let Some(frame) = frame else { self.draw_texture(painter, area); return };
+        self.shown = Some(frame.clone());
+        // The clip's effects, colour and masks, drawn as the export draws them; until they are, the picture
+        // already on screen stays (rather than a flash of the picture without its look).
+        let ctx = ui.ctx().clone();
+        let looks = self.looks.get_or_insert_with(|| super::look_worker::LookWorker::new(Arc::new(move || ctx.request_repaint())));
+        let settings = project.settings;
+        let original = if settings.width > 0 && item.width > 0 { item.width as f64 / settings.width as f64 } else { 0.0 };
+        let size = (settings.width.max(1) as u32, settings.height.max(1) as u32);
+        let show = match looks.look_of(clip, &frame, t, size, original, &editor.media_folder()) {
+            super::look_worker::Looked::Plain => Some(frame.clone()),
+            super::look_worker::Looked::Ready(done) => Some(done),
+            super::look_worker::Looked::Drawing => if self.texture.is_none() { Some(frame.clone()) } else { None },
+        };
+        if let Some(show) = show.filter(|f| !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, f))) {
+            let image = egui::ColorImage::from_rgba_unmultiplied([show.width as usize, show.height as usize], &show.rgba);
             match &mut self.texture {
                 Some(tex) => tex.set(image, TextureOptions::LINEAR),
                 None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
             }
-            self.shown = Some(frame.clone());
+            self.drawn = Some(show);
+            self.texture_is_full = false;
         }
-        let Some(tex) = &self.texture else { return };
-        let rect = place_picture(area, frame.width as f32, frame.height as f32, clip);
-        let alpha = clip_alpha(clip, t);
-        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        painter.with_clip_rect(area).image(tex.id(), rect, uv, Color32::WHITE.gamma_multiply(alpha));
+        // A full frame still in the texture (a layer above just ended, and this picture's look is being drawn)
+        // stays where it is until this one is ready.
+        if !self.texture_is_full {
+            let transform = crate::render::keyframes::transform_at(clip, t);
+            let rect = place_picture(area, frame.width as f32, frame.height as f32, &transform);
+            self.placed = Some((rect, crate::export::plan::strength(clip, t) as f32));
+        }
+        self.draw_texture(painter, area);
+    }
+}
+
+/// While playing, about a second before a cut: has the next clip's first picture decoded on its own thread, so
+/// the cut doesn't wait for a file to open and seek.
+fn prefetch_next(project: &Project, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time, width: u32) {
+    let lead = Time(Time::PER_SECOND);
+    if clip.end() - t > lead { return; }
+    let Some(track) = project.tracks.iter().find(|tr| tr.clips.iter().any(|c| c.id == clip.id)) else { return };
+    let Some(next) = track.clips.iter().find(|c| c.start >= clip.end()) else { return };
+    if next.start - clip.end() > lead { return; }
+    let Some(item) = project.media_item(next.media_id) else { return };
+    if item.kind != MediaKind::Video { return; }
+    frames.prefetch(&editor.media_path(item), next.source_time(next.start), width);
+}
+
+impl Preview {
+    /// The readout in the picture's top-left corner: pictures a second, frames dropped since playing began, and the
+    /// size pictures are decoded at.
+    fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
+        let fps = editor.project().settings.frame_rate.per_second();
+        let lines = if self.stats.playing() {
+            let m = crate::media::stats();
+            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+                self.stats.fps(), fps, self.stats.dropped,
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
+                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
+        } else {
+            "Paused\nplay to measure".to_string()
+        };
+        let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {}", f.width, f.height, self.quality.title())).unwrap_or_default();
+        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 220.0);
+        let at = screen.min + egui::vec2(8.0, 8.0);
+        painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 3, Color32::from_black_alpha(170));
+        let colour = if self.stats.dropped > 0 && self.stats.playing() { theme::AMBER } else { theme::TEXT };
+        painter.galley(at, galley, colour);
     }
 }
 
@@ -182,45 +398,125 @@ fn draw_title(painter: &egui::Painter, area: Rect, clip: &Clip, alpha: f32) {
     painter.with_clip_rect(area).galley(origin, galley, fg);
 }
 
-fn transport_ui(ui: &mut egui::Ui, editor: &mut Editor) {
-    let rate = editor.project().settings.frame_rate;
-    let end = editor.project().duration();
-    ui.add_space(4.0);
-    ui.label(RichText::new(rate.timecode(editor.playhead())).monospace().size(18.0).color(Color32::WHITE))
-        .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
-    ui.label(RichText::new(format!("/ {}", rate.timecode(end))).monospace().size(13.0).color(theme::TEXT_DIM));
-    let buttons_width = 7.0 * (theme::TOUCH + 6.0);
-    ui.add_space(((ui.available_width() - buttons_width) / 2.0 - 160.0).max(8.0));
-    let has_markers = !editor.project().markers.is_empty();
-    if widgets::icon_button(ui, "⏮", "Go to the start (Home)", true).clicked() { editor.seek(Time::ZERO); }
-    if widgets::icon_button(ui, "⚑◀", "Previous marker", has_markers).clicked() { editor.go_to_marker(false); }
-    if widgets::icon_button(ui, "⏴", "Previous frame (Left arrow)", true).clicked() { editor.step_frames(-1); }
-    let (icon, label) = if editor.is_playing() { ("⏸", "Pause (Space)") } else { ("⏵", "Play (Space)") };
-    let play = ui.add(egui::Button::new(RichText::new(icon).size(22.0).color(Color32::WHITE))
-        .fill(theme::ACCENT_DIM).min_size(egui::vec2(theme::TOUCH * 1.3, theme::TOUCH)));
-    play.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    if play.on_hover_text(label).clicked() { editor.toggle_play(); }
-    if widgets::icon_button(ui, "⏵", "Next frame (Right arrow)", true).clicked() { editor.step_frames(1); }
-    if widgets::icon_button(ui, "▶⚑", "Next marker", has_markers).clicked() { editor.go_to_marker(true); }
-    if widgets::icon_button(ui, "⏭", "Go to the end (End)", true).clicked() { editor.pause(); editor.seek(end); }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| level_meter(ui, editor.levels()));
+/// How the transport is laid out in the width there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TransportFit {
+    button: f32,
+    gap: f32,
+    timecode_size: f32,
+    total: bool,
+    centred: bool,
+    /// The previous and next frame buttons (Left and Right arrows do the same).
+    frame_steps: bool,
 }
 
-/// Two thin bars, left and right, showing how loud the sound is while playing.
-fn level_meter(ui: &mut egui::Ui, (l, r): (f32, f32)) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 36.0), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, "Sound level"));
-    let painter = ui.painter_at(rect);
-    for (i, level) in [l, r].into_iter().enumerate() {
-        let bar = Rect::from_min_size(rect.min + egui::vec2(i as f32 * 8.0, 0.0), egui::vec2(6.0, rect.height()));
-        painter.rect_filled(bar, 2, theme::RAISED);
-        let h = bar.height() * level.clamp(0.0, 1.0);
-        let fill = Rect::from_min_max(egui::pos2(bar.min.x, bar.max.y - h), bar.max);
-        let colour = if level > 0.9 { theme::DANGER } else if level > 0.7 { Color32::from_rgb(240, 200, 60) } else { Color32::from_rgb(70, 200, 110) };
-        painter.rect_filled(fill, 2, colour);
+const PLAY_SIZE: f32 = 26.0;
+const METER_WIDTH: f32 = 12.0;
+
+impl TransportFit {
+    const ALL: [TransportFit; 5] = [
+        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: true, centred: true, frame_steps: true },
+        TransportFit { button: 24.0, gap: 2.0, timecode_size: 14.0, total: false, centred: true, frame_steps: true },
+        TransportFit { button: 24.0, gap: 2.0, timecode_size: 13.0, total: false, centred: false, frame_steps: true },
+        TransportFit { button: 22.0, gap: 0.0, timecode_size: 12.0, total: false, centred: false, frame_steps: false },
+        TransportFit { button: 20.0, gap: 0.0, timecode_size: 11.0, total: false, centred: false, frame_steps: false },
+    ];
+
+    fn controls_width(&self) -> f32 {
+        let n = if self.frame_steps { 6.0 } else { 4.0 };
+        n * self.button + PLAY_SIZE + n * self.gap
+    }
+
+    fn right_width(&self) -> f32 { 2.0 * self.button + self.gap + 8.0 + METER_WIDTH }
+
+    /// Where the controls start, if this fits in `width` with a timecode `left` wide.
+    fn place(&self, width: f32, left: f32) -> Option<f32> {
+        let margin = 8.0;
+        let controls = self.controls_width();
+        let right = self.right_width();
+        if self.centred {
+            let x = (width - controls) / 2.0;
+            (x >= left + margin && x + controls <= width - right - margin).then_some(x)
+        } else {
+            (left + margin + controls + margin + right <= width).then_some(left + margin)
+        }
     }
 }
 
+/// The timecode at the left, the controls in the middle (or just after the timecode when narrow), Undo and Redo
+/// and the sound level at the right. Narrower windows get smaller buttons, then lose the length of the project and
+/// the frame step buttons, so it always fits.
+fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
+    let rate = editor.project().settings.frame_rate;
+    let end = editor.project().duration();
+    let now = rate.timecode(editor.playhead());
+    let total = format!(" / {}", rate.timecode(end));
+    let measure = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_string(), FontId::monospace(size), Color32::WHITE).size().x;
+    let mut chosen = (TransportFit::ALL[TransportFit::ALL.len() - 1], 0.0);
+    for fit in TransportFit::ALL {
+        let left = measure(&now, fit.timecode_size) + 8.0 + if fit.total { measure(&total, 11.0) } else { 0.0 };
+        if let Some(x) = fit.place(rect.width(), left) { chosen = (fit, x); break; }
+        chosen = (fit, left + 6.0);
+    }
+    let (fit, x) = chosen;
+
+    let row = |r: Rect, ui: &mut egui::Ui| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let mut left = row(rect.shrink2(egui::vec2(8.0, 0.0)), ui);
+    let tc = left.label(RichText::new(now).monospace().size(fit.timecode_size).color(theme::ACCENT))
+        .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
+    tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", rate.timecode(editor.playhead()))));
+    if fit.total {
+        left.add_space(-left.spacing().item_spacing.x);
+        left.label(RichText::new(total).monospace().size(11.0).color(theme::TEXT_DIM)).on_hover_text("The length of the project");
+    }
+
+    let controls = Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2(fit.controls_width(), rect.height()));
+    let mut c = row(controls, ui);
+    c.spacing_mut().item_spacing.x = fit.gap;
+    let has_markers = !editor.project().markers.is_empty();
+    let w = fit.button;
+    if transport_button(&mut c, icons::SKIP_BACK, "Go to the start (Home)", true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
+    if transport_button(&mut c, icons::FIRST, "Previous marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
+    if fit.frame_steps && transport_button(&mut c, icons::LEFT, "Previous frame (Left arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
+    if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
+    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, "Next frame (Right arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(1); }
+    if transport_button(&mut c, icons::LAST, "Next marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
+    if transport_button(&mut c, icons::SKIP_FORWARD, "Go to the end (End)", true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
+
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    right.spacing_mut().item_spacing.x = fit.gap;
+    super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
+    right.add_space(6.0);
+    let redo_tip = editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
+    if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }
+    let undo_tip = editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
+    if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, theme::TEXT).clicked() { editor.undo(); }
+}
+
+fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { theme::TEXT_DIM }))
+        .frame_when_inactive(false).min_size(egui::vec2(width, theme::CONTROL)));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    r.on_hover_text(label)
+}
+
+/// The round play button.
+fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
+    let label = if playing { "Pause (Space)" } else { "Play (Space)" };
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
+    let fill = if r.hovered() { Color32::from_rgb(44, 66, 98) } else { Color32::from_rgb(33, 50, 74) };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), PLAY_SIZE / 2.0, fill);
+    if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
+    // The play triangle looks centred a little right of the middle.
+    let nudge = if playing { 0.0 } else { 1.5 };
+    p.text(rect.center() + egui::vec2(nudge * 0.6, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
+        FontId::proportional(13.0), theme::ACCENT);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    r.on_hover_text(label)
+}
+
+/// Two thin bars, left and right, showing how loud the sound is while playing.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,15 +561,33 @@ mod tests {
     }
 
     #[test]
+    fn playback_stats_count_dropped_frames() {
+        let mut s = PlaybackStats::default();
+        let frame = FrameRate::FPS30.frame();
+        let t0 = Instant::now();
+        s.update(true, Time::ZERO, frame, true, t0);
+        // Ten frames later, only five new pictures came.
+        for i in 1..=4 { s.update(true, Time(frame.0 * i * 2), frame, true, t0 + Duration::from_millis(66 * i as u64)); }
+        s.update(true, Time(frame.0 * 10), frame, false, t0 + Duration::from_millis(333));
+        assert_eq!(s.dropped, 5);
+        assert!(s.fps() > 10.0 && s.fps() < 20.0, "{}", s.fps());
+        // Pausing starts the count afresh next time.
+        s.update(false, Time(frame.0 * 10), frame, false, t0);
+        assert!(!s.playing());
+        s.update(true, Time(frame.0 * 10), frame, true, t0);
+        assert_eq!(s.dropped, 0);
+    }
+
+    #[test]
     fn fit_and_fill() {
         let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 90.0));
         let mut c = Clip::new(Id::new(), Time::ZERO, Time::seconds(1.0));
-        let r = place_picture(area, 100.0, 100.0, &c);
+        let r = place_picture(area, 100.0, 100.0, &c.transform);
         assert_eq!(r.size(), egui::vec2(90.0, 90.0));
         assert_eq!(r.center(), area.center());
         c.transform.fit = FitMode::Fill;
-        assert_eq!(place_picture(area, 100.0, 100.0, &c).size(), egui::vec2(160.0, 160.0));
+        assert_eq!(place_picture(area, 100.0, 100.0, &c.transform).size(), egui::vec2(160.0, 160.0));
         c.transform.fit = FitMode::Stretch;
-        assert_eq!(place_picture(area, 100.0, 100.0, &c), area);
+        assert_eq!(place_picture(area, 100.0, 100.0, &c.transform), area);
     }
 }

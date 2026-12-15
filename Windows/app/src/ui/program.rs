@@ -1,0 +1,674 @@
+//! The Program monitor's full picture: every layer at the playhead (stacked video tracks, titles with their motion,
+//! rotation, blend modes, transitions, adjustment layers, compound clips) drawn the same as the export draws it.
+//!
+//! The window builds the layer list (`build_layers`): what is shown at a time, lowest first, each with its decoded
+//! picture from the frame server. A layer list that is one plain picture (`is_simple`) is drawn by the window
+//! itself, as fast as it can be. Anything else goes to `Program`, which draws it on a thread of its own and keeps
+//! the last few finished frames by (time, project change, size, pictures).
+//!
+//! Drawing is the export's, with the layers' pictures standing in for its decoders, so the two can't differ: on
+//! the graphics card (`export::draw_frame_gpu`, on the window's own device, so the frame is shown straight from
+//! the card), or on the processor (`export::draw_frame`) where there is no card. `render` picks.
+
+use crate::export::plan::{self, LayerTransition, Timeline, TransitionLook};
+use crate::export::{self, Media, Picture, TitleLook, VideoSource};
+use crate::media::mix::SoundSource;
+use crate::media::Frame;
+use crate::render::{look::BlendMode, ClipLook, LutLibrary};
+use crossbeam_channel::{Receiver, Sender};
+use editor_core::{Clip, ContentIds, FitMode, MediaKind, Project, Time};
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Finished frames kept: enough for stepping back and forth over a few frames.
+const KEEP: usize = 8;
+/// Titles drawn and kept (each is the frame's size).
+const KEEP_TITLES: usize = 16;
+
+/// One layer of the frame, as both renderers take it.
+#[derive(Clone, Debug)]
+pub struct LayerInput {
+    /// The project track; the list is lowest layer first.
+    #[allow(dead_code)] // for the graphics-chip renderer (a transition's partner is on the same track)
+    pub track: usize,
+    /// Its look, settings and keyframes, opacity, fades and blend mode.
+    pub clip: Clip,
+    pub kind: MediaKind,
+    /// The timeline time drawn (the picture is at `clip.source_time(time)`).
+    pub time: Time,
+    /// The file, for videos and pictures.
+    pub path: Option<PathBuf>,
+    /// Decoded, upright, straight alpha, Rec. 709's curve. None for titles, adjustment layers and compound clips,
+    /// and while it isn't decoded yet.
+    pub picture: Option<Arc<Frame>>,
+    /// The file's width at one file pixel per project pixel, in frame widths ("Original" fit); 1 for titles.
+    #[allow(dead_code)] // for the graphics-chip renderer; the export's drawer works it out itself
+    pub original: f64,
+    /// Its part in a transition. The partner is the neighbouring layer on the same track (outgoing first).
+    pub transition: Option<LayerTransition>,
+    /// A compound clip's content, lowest first.
+    pub nested: Vec<LayerInput>,
+}
+
+/// The frame being drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    /// One frame of the project (a motion blur's shutter is a share of it).
+    pub frame: Time,
+}
+
+/// Compound clips' content as a project and timeline of their own (as the export's `nested_for`).
+pub fn nested(project: &Project, clip: &Clip) -> (Project, Timeline) {
+    let mut inner = project.clone();
+    inner.tracks = project.content_tracks(clip, true, false, ContentIds::Derived).into_iter()
+        .map(|(mut track, plays)| { if !plays { track.hidden = true; } track })
+        .collect();
+    let timeline = Timeline::new(&inner);
+    (inner, timeline)
+}
+
+/// Asks for a layer's picture: the file, the media time and whether it is a still picture.
+pub type Fetch<'a> = dyn FnMut(&Path, Time, MediaKind) -> Option<Arc<Frame>> + 'a;
+
+/// What is drawn at `t`, lowest first, with each picture asked of `fetch`. Layers the export leaves out (not shown
+/// by their transition, fully faded) are left out. `titles`: false where titles can't be drawn into the picture
+/// (the window draws them itself then).
+pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Path, titles: bool, fetch: &mut Fetch) -> Vec<LayerInput> {
+    let mut out = vec![];
+    for layer in timeline.layers_at(project, t) {
+        let clip = &project.tracks[layer.track].clips[layer.clip];
+        let Some(item) = project.media_item(clip.media_id) else { continue };
+        if item.kind == MediaKind::Audio || (item.kind == MediaKind::Title && !titles) { continue; }
+        let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
+        if !tr.shown || plan::strength(clip, t) * tr.strength <= 0.001 { continue; }
+        let path = matches!(item.kind, MediaKind::Video | MediaKind::Image).then(|| folder.join(&item.file_name));
+        let picture = path.as_ref().and_then(|p| fetch(p, clip.source_time(t), item.kind));
+        let nested = if item.kind == MediaKind::Sequence {
+            let (inner, inner_timeline) = nested(project, clip);
+            build_layers(&inner, &inner_timeline, t, folder, titles, fetch)
+        } else {
+            vec![]
+        };
+        let original = match item.kind {
+            MediaKind::Title => 1.0,
+            MediaKind::Video | MediaKind::Image => item.width as f64 / project.settings.width.max(1) as f64,
+            _ => 0.0,
+        };
+        out.push(LayerInput { track: layer.track, clip: clip.clone(), kind: item.kind, time: t, path, picture, original,
+                              transition: layer.transition, nested });
+    }
+    out
+}
+
+/// True when the frame is one plain picture the window can draw itself (scaled and moved, with its look and
+/// opacity): nothing under or over it, no transition, rotation, blend mode, motion blur or "Original" size.
+pub fn is_simple(layers: &[LayerInput]) -> bool {
+    let [l] = layers else { return false };
+    if !matches!(l.kind, MediaKind::Video | MediaKind::Image) || l.transition.is_some() { return false; }
+    let look = ClipLook::read(&l.clip);
+    let transform = crate::render::keyframes::transform_at(&l.clip, l.time);
+    look.blend == BlendMode::Normal
+        && transform.rotation.rem_euclid(360.0) == 0.0
+        && transform.fit != FitMode::Original
+        && !(look.keys.animates_placement() && look.shutter_angle(l.clip.source_time(l.time)) > 0.0)
+}
+
+/// Every picture of the layer list (nested ones too), by file and media time.
+type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Picture>>>;
+
+fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
+    for l in layers {
+        if let (Some(path), Some(f)) = (&l.path, &l.picture) {
+            let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
+            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(to_picture(f)));
+        }
+        collect_pictures(&l.nested, out);
+    }
+}
+
+/// Straight RGBA into the export's premultiplied BGRA.
+pub fn to_picture(f: &Frame) -> Picture {
+    let mut bgra = vec![0u8; f.rgba.len()];
+    for (d, s) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(f.rgba.as_chunks::<4>().0) {
+        let a = s[3] as u32;
+        let m = |c: u8| if a == 255 { c } else { ((c as u32 * a + 127) / 255) as u8 };
+        *d = [m(s[2]), m(s[1]), m(s[0]), s[3]];
+    }
+    Picture { width: f.width, height: f.height, bgra }
+}
+
+/// The nearest picture there is of a file to a media time.
+fn nearest(pictures: &BTreeMap<i64, Arc<Picture>>, t: i64) -> Option<Arc<Picture>> {
+    let before = pictures.range(..=t).next_back();
+    let after = pictures.range(t..).next();
+    match (before, after) {
+        (Some(b), Some(a)) => Some(if t - b.0 <= a.0 - t { b.1.clone() } else { a.1.clone() }),
+        (Some(x), None) | (None, Some(x)) => Some(x.1.clone()),
+        (None, None) => None,
+    }
+}
+
+struct LayerVideo {
+    pictures: Arc<Pictures>,
+    path: PathBuf,
+    current: Option<Arc<Picture>>,
+}
+
+impl VideoSource for LayerVideo {
+    fn advance(&mut self, source_time: Time) {
+        self.current = self.pictures.get(&self.path).and_then(|p| nearest(p, source_time.0));
+    }
+    fn picture(&self) -> Option<&Picture> { self.current.as_deref() }
+}
+
+/// Titles drawn by Windows' text engine, kept by their look and size.
+#[derive(Default)]
+struct Titles {
+    drawn: HashMap<(u64, u32, u32), Picture>,
+    order: VecDeque<(u64, u32, u32)>,
+    /// Windows' text engine, made on the drawing thread when first needed; Err where there is none.
+    system: Option<Result<Box<dyn Media>, String>>,
+}
+
+/// The export's `Media`, answered from the layer list's pictures.
+struct LayerMedia<'a> {
+    pictures: Arc<Pictures>,
+    titles: &'a mut Titles,
+}
+
+impl Media for LayerMedia<'_> {
+    fn video(&mut self, path: &Path, _: Time) -> Result<Box<dyn VideoSource>, String> {
+        if !self.pictures.contains_key(path) { return Err("not decoded yet".into()); }
+        Ok(Box::new(LayerVideo { pictures: self.pictures.clone(), path: path.to_path_buf(), current: None }))
+    }
+
+    fn still(&mut self, path: &Path, _: u32) -> Result<Picture, String> {
+        self.pictures.get(path).and_then(|p| nearest(p, 0)).map(|p| (*p).clone()).ok_or_else(|| "not decoded yet".into())
+    }
+
+    fn title(&mut self, look: &TitleLook, width: u32, height: u32) -> Result<Picture, String> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{look:?}").hash(&mut h);
+        let key = (h.finish(), width, height);
+        if let Some(p) = self.titles.drawn.get(&key) { return Ok(p.clone()); }
+        let system = self.titles.system.get_or_insert_with(export::system_media);
+        let made = system.as_mut().map_err(|e| e.clone())?.title(look, width, height)?;
+        self.titles.drawn.insert(key, made.clone());
+        self.titles.order.push_back(key);
+        while self.titles.order.len() > KEEP_TITLES {
+            if let Some(old) = self.titles.order.pop_front() { self.titles.drawn.remove(&old); }
+        }
+        Ok(made)
+    }
+
+    fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound in the preview".into()) }
+}
+
+/// Everything a frame is drawn from, for the drawing thread.
+pub struct Scene {
+    pub project: Arc<Project>,
+    pub timeline: Arc<Timeline>,
+    pub folder: PathBuf,
+    pub layers: Vec<LayerInput>,
+    pub canvas: Canvas,
+    pub time: Time,
+    /// A card-drawn frame is also read back as RGBA (for the scopes).
+    pub read_back: bool,
+}
+
+/// The frame on the processor, through the export's drawer: RGBA, `canvas` sized, opaque.
+fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame {
+    let mut pictures = Pictures::new();
+    collect_pictures(&scene.layers, &mut pictures);
+    let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
+    let c = scene.canvas;
+    let img = export::draw_frame(&scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
+                                 scene.time, &mut media);
+    let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
+    img.write_rgba(&mut rgba);
+    Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
+}
+
+/// eframe's graphics device, for drawing frames on the card the window shows them from (set when the window starts).
+static RENDER_STATE: std::sync::OnceLock<eframe::egui_wgpu::RenderState> = std::sync::OnceLock::new();
+
+/// Lets full frames be drawn on the window's own graphics device and shown without copying them back.
+pub fn set_render_state(state: Option<eframe::egui_wgpu::RenderState>) {
+    if let Some(s) = state { let _ = RENDER_STATE.set(s); }
+}
+
+/// The graphics-card renderer the drawing thread uses, if any.
+enum Gpu {
+    /// On the window's device: frames are shown straight from the card.
+    Shared(crate::render::gpu::GpuRenderer, eframe::egui_wgpu::RenderState),
+    /// On a device of its own: frames are read back and uploaded like the processor's.
+    Headless(crate::render::gpu::GpuRenderer),
+    None,
+}
+
+impl Gpu {
+    /// The window's device, else one of its own, else none (also with DESTINOVA_RENDERER=cpu).
+    fn new() -> Gpu {
+        if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return Gpu::None; }
+        if let Some(state) = RENDER_STATE.get() {
+            if let Ok(r) = crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
+                return Gpu::Shared(r, state.clone());
+            }
+        }
+        match crate::render::gpu::headless(false) {
+            Ok(r) => Gpu::Headless(r),
+            Err(_) => Gpu::None,
+        }
+    }
+}
+
+/// A frame on the window's graphics card, registered with egui; freed when the last user lets go.
+pub struct CardFrame {
+    pub id: egui::TextureId,
+    _texture: wgpu::Texture,
+    state: eframe::egui_wgpu::RenderState,
+}
+
+impl Drop for CardFrame {
+    fn drop(&mut self) { self.state.renderer.write().free_texture(&self.id); }
+}
+
+/// A finished frame: on the card (shown as it is) and/or as RGBA (uploaded; also what the scopes read).
+pub struct Drawn {
+    pub card: Option<CardFrame>,
+    pub frame: Option<Arc<Frame>>,
+}
+
+/// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows. It is made
+/// sRGB, so egui reads the Rec. 709 values as they are meant to be shown.
+fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -> CardFrame {
+    let size = frame.size();
+    let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("program monitor frame"),
+        size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("program monitor copy") });
+    encoder.copy_texture_to_texture(frame.as_image_copy(), texture.as_image_copy(), size);
+    state.queue.submit([encoder.finish()]);
+    let view = texture.create_view(&Default::default());
+    let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+    CardFrame { id, _texture: texture, state: state.clone() }
+}
+
+/// Draws a frame. The one place that picks the renderer: the graphics card when there is one, the processor
+/// otherwise (the reference, and what the export does without a card).
+fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut Gpu) -> Drawn {
+    let c = scene.canvas;
+    let card_frame = |g: &mut crate::render::gpu::GpuRenderer, titles: &mut Titles| {
+        let mut pictures = Pictures::new();
+        collect_pictures(&scene.layers, &mut pictures);
+        let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
+        export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
+                               scene.time, &mut media)
+    };
+    let read = |g: &mut crate::render::gpu::GpuRenderer, tex: &wgpu::Texture| {
+        let mut rgba = vec![];
+        g.read_rgba(tex, &mut rgba);
+        (rgba.len() == c.width as usize * c.height as usize * 4)
+            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None }))
+    };
+    match gpu {
+        Gpu::Shared(g, state) => {
+            let tex = card_frame(g, titles);
+            let card = keep_on_card(state, &tex);
+            // Read back only when paused: the scopes look at it, and nothing else needs it.
+            let frame = if scene.read_back { read(g, &tex) } else { None };
+            Drawn { card: Some(card), frame }
+        }
+        Gpu::Headless(g) => {
+            let tex = card_frame(g, titles);
+            match read(g, &tex) {
+                Some(f) => Drawn { card: None, frame: Some(f) },
+                None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+            }
+        }
+        Gpu::None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+    }
+}
+
+/// What a finished frame was drawn from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Key {
+    pub time: Time,
+    /// Changes whenever the project does.
+    pub project: u64,
+    pub canvas: Canvas,
+    /// The pictures used (a better one arriving draws the frame again).
+    pub pictures: u64,
+}
+
+impl Key {
+    pub fn new(time: Time, project: u64, canvas: Canvas, layers: &[LayerInput]) -> Key {
+        fn add(layers: &[LayerInput], h: &mut std::collections::hash_map::DefaultHasher) {
+            for l in layers {
+                l.picture.as_ref().map(|p| Arc::as_ptr(p) as usize).hash(h);
+                add(&l.nested, h);
+            }
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        add(layers, &mut h);
+        Key { time, project, canvas, pictures: h.finish() }
+    }
+}
+
+struct Job {
+    key: Key,
+    scene: Scene,
+}
+
+#[derive(Default)]
+struct Done {
+    frames: HashMap<Key, Arc<Drawn>>,
+    order: VecDeque<Key>,
+}
+
+/// What `Program::show` has for a frame.
+pub enum Shown {
+    Ready(Arc<Drawn>),
+    /// Being drawn; the window is woken when it is ready.
+    Drawing,
+}
+
+/// Draws full frames on a thread of its own; only the newest asked for is drawn.
+pub struct Program {
+    tx: Sender<Job>,
+    done: Arc<Mutex<Done>>,
+    asked: Option<Key>,
+}
+
+impl Program {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Program { Program::with_card(wake, true) }
+
+    /// With `card` false, frames are always drawn on the processor.
+    fn with_card(wake: Arc<dyn Fn() + Send + Sync>, card: bool) -> Program {
+        let (tx, rx) = crossbeam_channel::unbounded::<Job>();
+        let done: Arc<Mutex<Done>> = Default::default();
+        let out = done.clone();
+        std::thread::Builder::new().name("program-monitor".into()).spawn(move || work(rx, out, wake, card)).ok();
+        Program { tx, done, asked: None }
+    }
+
+    /// The frame for `key`, drawn from `scene` (made only when needed: it isn't when the frame is kept).
+    pub fn show(&mut self, key: Key, scene: impl FnOnce() -> Scene) -> Shown {
+        if let Some(found) = self.done.lock().frames.get(&key) { return Shown::Ready(found.clone()); }
+        if self.asked != Some(key) {
+            self.asked = Some(key);
+            let _ = self.tx.send(Job { key, scene: scene() });
+        }
+        Shown::Drawing
+    }
+}
+
+fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + Sync>, card: bool) {
+    let mut luts: Option<(PathBuf, Arc<LutLibrary>)> = None;
+    let mut titles = Titles::default();
+    // Made on the first frame, on this thread.
+    let mut gpu: Option<Gpu> = None;
+    while let Ok(mut job) = rx.recv() {
+        // Only the newest frame matters: the ones asked for meanwhile have been played or scrubbed past.
+        while let Ok(newer) = rx.try_recv() { job = newer; }
+        if done.lock().frames.contains_key(&job.key) { continue; }
+        if luts.as_ref().is_none_or(|(f, _)| *f != job.scene.folder) {
+            luts = Some((job.scene.folder.clone(), Arc::new(LutLibrary::for_media_folder(&job.scene.folder))));
+        }
+        let Some((_, library)) = &luts else { continue };
+        let gpu = gpu.get_or_insert_with(|| if card { Gpu::new() } else { Gpu::None });
+        let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
+        {
+            let mut d = done.lock();
+            d.frames.insert(job.key, frame);
+            d.order.push_back(job.key);
+            while d.order.len() > KEEP {
+                if let Some(old) = d.order.pop_front() { d.frames.remove(&old); }
+            }
+        }
+        wake();
+    }
+}
+
+/// Keeps the project the frames are drawn from, and a number that changes whenever it does.
+#[derive(Default)]
+pub struct ProjectCopy {
+    copy: Option<(Arc<Project>, Arc<Timeline>, u64)>,
+    next: u64,
+}
+
+impl ProjectCopy {
+    /// The kept copy of `project` (made again when it changed), its timeline and its change number.
+    pub fn of(&mut self, project: &Project) -> (Arc<Project>, Arc<Timeline>, u64) {
+        if let Some((p, t, n)) = &self.copy {
+            if **p == *project { return (p.clone(), t.clone(), *n); }
+        }
+        self.next += 1;
+        let p = Arc::new(project.clone());
+        let t = Arc::new(Timeline::new(&p));
+        self.copy = Some((p.clone(), t.clone(), self.next));
+        (p, t, self.next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor_core::{MediaItem, TrackKind, Transition, TransitionKind};
+    use std::time::Duration;
+
+    fn s(x: f64) -> Time { Time::seconds(x) }
+
+    fn item(kind: MediaKind, file: &str) -> MediaItem {
+        MediaItem { id: Default::default(), name: file.into(), kind, file_name: file.into(), duration: s(100.0),
+            width: 16, height: 8, frame_rate: None, has_audio: false, extra: Default::default() }
+    }
+
+    /// Two video tracks: a.mp4 for 0–4 s then b.mp4 for 4–8 s with a dissolve, and c.mp4 above for 1–2 s.
+    fn project() -> Project {
+        let mut p = Project::new("Test");
+        p.settings.width = 16;
+        p.settings.height = 8;
+        let (a, b, c) = (item(MediaKind::Video, "a.mp4"), item(MediaKind::Video, "b.mp4"), item(MediaKind::Video, "c.mp4"));
+        p.tracks[0].clips.push(Clip::new(a.id, s(0.0), s(4.0)));
+        let mut second = Clip::new(b.id, s(4.0), s(4.0));
+        second.transition_in = Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)));
+        p.tracks[0].clips.push(second);
+        let v2 = p.add_track(TrackKind::Video);
+        let v2 = p.tracks.iter().position(|t| t.id == v2).unwrap();
+        p.tracks[v2].clips.push(Clip::new(c.id, s(1.0), s(1.0)));
+        p.media.extend([a, b, c]);
+        p
+    }
+
+    fn solid(rgba: [u8; 4]) -> Arc<Frame> {
+        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), card: None, time: Time::ZERO })
+    }
+
+    /// Red for a.mp4, blue for b.mp4, green for c.mp4.
+    fn fetch(path: &Path, _: Time, _: MediaKind) -> Option<Arc<Frame>> {
+        let name = path.file_name()?.to_str()?;
+        Some(solid(match name { "a.mp4" => [255, 0, 0, 255], "b.mp4" => [0, 0, 255, 255], _ => [0, 255, 0, 255] }))
+    }
+
+    fn layers(p: &Project, t: f64) -> Vec<LayerInput> {
+        build_layers(p, &Timeline::new(p), s(t), Path::new("media"), true, &mut fetch)
+    }
+
+    fn drawn(p: &Project, t: f64) -> Frame {
+        let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(p)), folder: "media".into(),
+            layers: layers(p, t), canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(t), read_back: true };
+        draw_cpu(&scene, &Arc::new(LutLibrary::new(None)), &mut Titles::default())
+    }
+
+    fn px(f: &Frame, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * f.width as usize + x) * 4;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+    }
+
+    #[test]
+    fn layers_are_listed_lowest_first_with_their_pictures() {
+        let p = project();
+        let one = layers(&p, 0.5);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].path.as_deref(), Some(Path::new("media/a.mp4")));
+        assert!(one[0].picture.is_some());
+        assert!(is_simple(&one));
+        let two = layers(&p, 1.5);
+        assert_eq!(two.iter().map(|l| l.track).collect::<Vec<_>>(), vec![0, 1]);
+        assert!(!is_simple(&two));
+        // In the dissolve both clips are drawn, the outgoing first.
+        let mixing = layers(&p, 3.9);
+        assert_eq!(mixing.len(), 2);
+        assert!(mixing[0].transition.is_some() && mixing[1].transition.is_some());
+        assert!(!is_simple(&mixing));
+        assert!(layers(&p, 9.0).is_empty());
+    }
+
+    #[test]
+    fn a_turned_or_blended_picture_is_not_simple() {
+        let mut p = project();
+        p.tracks[0].clips[0].transform.rotation = 90.0;
+        assert!(!is_simple(&layers(&p, 0.5)));
+        p.tracks[0].clips[0].transform.rotation = 360.0;
+        assert!(is_simple(&layers(&p, 0.5)));
+        p.tracks[0].clips[0].blend_mode = serde_json::json!("multiply");
+        assert!(!is_simple(&layers(&p, 0.5)));
+    }
+
+    #[test]
+    fn the_frame_is_drawn_as_the_export_draws_it() {
+        let p = project();
+        assert_eq!(px(&drawn(&p, 0.5), 8, 4), [255, 0, 0, 255]);
+        // The upper track covers the lower.
+        assert_eq!(px(&drawn(&p, 1.5), 8, 4), [0, 255, 0, 255]);
+        // Halfway through the dissolve: some of each.
+        let mid = px(&drawn(&p, 4.0), 8, 4);
+        assert!(mid[0] > 60 && mid[2] > 60 && mid[1] == 0, "{mid:?}");
+        // At half opacity over nothing: darker, not see-through (the frame is opaque).
+        let mut q = project();
+        q.tracks[0].clips[0].opacity = 0.5;
+        let half = px(&drawn(&q, 0.5), 8, 4);
+        assert!(half[0] > 100 && half[0] < 255 && half[3] == 255, "{half:?}");
+        // Multiplied green over red: black.
+        let mut q = project();
+        q.tracks[1].clips[0].blend_mode = serde_json::json!("multiply");
+        assert_eq!(px(&drawn(&q, 1.5), 8, 4), [0, 0, 0, 255]);
+        // Screened: yellow.
+        q.tracks[1].clips[0].blend_mode = serde_json::json!("screen");
+        assert_eq!(px(&drawn(&q, 1.5), 8, 4), [255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn adjustment_layers_and_turned_pictures() {
+        let mut p = project();
+        // An adjustment layer above that inverts what is under it.
+        let adj = item(MediaKind::Adjustment, "");
+        let v3 = p.add_track(TrackKind::Video);
+        let v3 = p.tracks.iter().position(|t| t.id == v3).unwrap();
+        let mut clip = Clip::new(adj.id, s(0.0), s(1.0));
+        clip.effects.push(serde_json::json!({"kind": "invert", "parameters": {"amount": {"value": 1, "keyframes": []}}}));
+        p.tracks[v3].clips.push(clip);
+        p.media.push(adj);
+        let l = layers(&p, 0.5);
+        assert_eq!(l.len(), 2);
+        assert!(l[1].picture.is_none());
+        assert_eq!(px(&drawn(&p, 0.5), 8, 4), [0, 255, 255, 255]);
+        // A quarter turn of a 2:1 picture in a 2:1 frame leaves black at the sides.
+        let mut q = project();
+        q.tracks[0].clips[0].transform.rotation = 90.0;
+        let f = drawn(&q, 0.5);
+        assert_eq!(px(&f, 0, 4), [0, 0, 0, 255]);
+        assert_eq!(px(&f, 8, 4), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_layer_not_decoded_yet_is_left_out_and_a_nearby_picture_stands_in() {
+        let p = project();
+        let mut none = |_: &Path, _: Time, _: MediaKind| None;
+        let l = build_layers(&p, &Timeline::new(&p), s(1.5), Path::new("media"), true, &mut none);
+        assert!(l.iter().all(|l| l.picture.is_none()));
+        let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: l, canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: s(1.5), read_back: true };
+        let f = draw_cpu(&scene, &Arc::new(LutLibrary::new(None)), &mut Titles::default());
+        assert_eq!(px(&f, 8, 4), [0, 0, 0, 255]);
+        let mut map = BTreeMap::new();
+        map.insert(10, Arc::new(Picture::new(1, 1)));
+        map.insert(20, Arc::new(Picture::new(2, 2)));
+        assert_eq!(nearest(&map, 14).unwrap().width, 1);
+        assert_eq!(nearest(&map, 16).unwrap().width, 2);
+        assert_eq!(nearest(&map, 99).unwrap().width, 2);
+    }
+
+    #[test]
+    fn the_graphics_card_draws_what_the_processor_draws() {
+        // Any card will do here, a software one included; without one there is nothing to compare.
+        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let mut gpu = Gpu::Headless(g);
+        let mut q = project();
+        q.tracks[1].clips[0].blend_mode = serde_json::json!("screen");
+        q.tracks[0].clips[0].transform.rotation = 90.0;
+        for t in [0.5, 1.5, 4.0] {
+            let scene = Scene { project: Arc::new(q.clone()), timeline: Arc::new(Timeline::new(&q)), folder: "media".into(),
+                layers: layers(&q, t), canvas: Canvas { width: 16, height: 8, frame: q.settings.frame_rate.frame() },
+                time: s(t), read_back: true };
+            let luts = Arc::new(LutLibrary::new(None));
+            let card = render(&scene, &luts, &mut Titles::default(), &mut gpu);
+            let cpu = draw_cpu(&scene, &luts, &mut Titles::default());
+            let card = card.frame.expect("read back");
+            for (x, y) in [(8, 4), (1, 4), (8, 1)] {
+                let (a, b) = (px(&card, x, y), px(&cpu, x, y));
+                assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 3), "at {t} s ({x}, {y}): {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn premultiplied_bgra() {
+        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, time: Time::ZERO };
+        assert_eq!(to_picture(&f).bgra, vec![0, 128, 255, 255, 25, 50, 100, 128]);
+    }
+
+    #[test]
+    fn the_project_copy_changes_number_only_when_the_project_does() {
+        let mut copy = ProjectCopy::default();
+        let mut p = project();
+        let (_, _, a) = copy.of(&p);
+        let (_, _, b) = copy.of(&p);
+        assert_eq!(a, b);
+        p.tracks[0].clips[0].opacity = 0.5;
+        let (kept, _, c) = copy.of(&p);
+        assert_ne!(a, c);
+        assert_eq!(kept.tracks[0].clips[0].opacity, 0.5);
+    }
+
+    #[test]
+    fn frames_are_drawn_on_the_thread_and_kept() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut program = Program::with_card(Arc::new(move || { let _ = tx.send(()); }), false);
+        let p = project();
+        let canvas = Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() };
+        let l = layers(&p, 1.5);
+        let key = Key::new(s(1.5), 1, canvas, &l);
+        let scene = || Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: l.clone(), canvas, time: s(1.5), read_back: true };
+        assert!(matches!(program.show(key, scene), Shown::Drawing));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Shown::Ready(f) = program.show(key, || panic!("kept: no scene needed")) else { panic!("not kept") };
+        assert!(f.card.is_none());
+        assert_eq!(px(f.frame.as_ref().unwrap(), 8, 4), [0, 255, 0, 255]);
+        // Another picture for a layer is another frame.
+        let mut other = l.clone();
+        other[0].picture = Some(solid([1, 2, 3, 255]));
+        assert_ne!(Key::new(s(1.5), 1, canvas, &other), key);
+    }
+}

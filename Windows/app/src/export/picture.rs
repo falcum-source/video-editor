@@ -1,9 +1,12 @@
-//! Drawing the export's frames on the processor: pictures placed, turned, faded and dissolved over each other, then
-//! turned into the NV12 the video encoder takes. Every frame is split into bands of rows drawn on all the
-//! processor's cores at once; nothing is allocated per pixel.
+//! The export's 8-bit pictures: what the decoders give (turned the right way up) and the finished frame turned
+//! into the NV12 the video encoder takes, split into bands of rows on all the processor's cores; for a 10-bit
+//! export, the renderer's float picture straight into P010 (`to_p010`), never through 8 bits. Placing, looks and
+//! mixing are the renderer's (src/render), on linear-light pictures.
 
-use super::plan::Affine;
-use std::borrow::Cow;
+use crate::render::color::encode_255;
+use crate::render::Image;
+use rayon::prelude::*;
+
 
 /// Blue, green, red, alpha, 8 bits each, colours already multiplied by alpha; rows top to bottom, no padding.
 /// That is the order Windows decodes into, and premultiplied colours blend and resample without dark fringes.
@@ -19,161 +22,14 @@ impl Picture {
         Picture { width, height, bgra: vec![0; width as usize * height as usize * 4] }
     }
 
+    #[cfg(test)]
     pub fn fill(&mut self, bgra: [u8; 4]) {
         for px in self.bgra.as_chunks_mut::<4>().0 { *px = bgra; }
     }
 }
 
-/// What a frame's transition and fades do to one layer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
-    /// Opacity, fades and dissolves together, 0…1.
-    pub strength: f32,
-    /// A colour washed over the picture (0 black … 1 white) and how much of it.
-    pub dip: Option<(f32, f32)>,
-    /// Only the part between these two fractions of the frame's width is drawn.
-    pub wipe: Option<(f64, f64)>,
-}
-
 /// How many bands a frame is split into: one per core.
 pub fn threads() -> usize { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32) }
-
-/// Draws `picture` over `canvas`, placed by `m` (picture pixels to canvas pixels). A picture shrunk to less than
-/// half its size is halved first, so it is averaged rather than sampled sparsely (which would shimmer).
-pub fn draw(canvas: &mut Picture, picture: &Picture, m: &Affine, look: &Look, threads: usize) {
-    let mut picture: Cow<Picture> = Cow::Borrowed(picture);
-    let mut m = *m;
-    loop {
-        let (kx, ky) = m.scales();
-        if kx.min(ky) >= 0.5 || picture.width < 2 || picture.height < 2 { break; }
-        picture = Cow::Owned(halve(&picture));
-        m = m.for_smaller(2.0);
-    }
-    draw_sampled(canvas, &picture, &m, look, threads);
-}
-
-fn draw_sampled(canvas: &mut Picture, pic: &Picture, m: &Affine, look: &Look, threads: usize) {
-    if look.strength <= 0.001 || pic.width == 0 || pic.height == 0 || canvas.width == 0 { return; }
-    let Some(inv) = m.inverse() else { return };
-    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
-    let (pw, ph) = (pic.width as f64, pic.height as f64);
-    // The canvas rectangle the picture covers (plus a pixel for its soft edge), within the canvas and the wipe.
-    let corners = [m.apply(0.0, 0.0), m.apply(pw, 0.0), m.apply(0.0, ph), m.apply(pw, ph)];
-    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for (x, y) in corners {
-        x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y);
-    }
-    let (mut x0, mut x1) = ((x0 - 1.0).floor().max(0.0), (x1 + 1.0).ceil().min(cw));
-    let (y0, y1) = ((y0 - 1.0).floor().max(0.0) as usize, (y1 + 1.0).ceil().min(ch) as usize);
-    if let Some((from, to)) = look.wipe {
-        x0 = x0.max((from * cw - 0.5).ceil());
-        x1 = x1.min((to * cw - 0.5).ceil());
-    }
-    if x1.is_nan() || x1 <= x0 || y1 <= y0 { return; }
-    let (x0, x1) = (x0 as usize, x1 as usize);
-    let (kx, ky) = m.scales();
-    let job = Job { pic, inv, kx, ky, look: *look, x0, x1 };
-
-    let row_bytes = canvas.width as usize * 4;
-    let rows = &mut canvas.bgra[y0 * row_bytes..y1 * row_bytes];
-    let n = y1 - y0;
-    let bands = if n * (x1 - x0) < 65_536 { 1 } else { threads.clamp(1, n) };
-    if bands == 1 {
-        job.rows(rows, y0, row_bytes);
-        return;
-    }
-    let per = n.div_ceil(bands);
-    std::thread::scope(|scope| {
-        for (i, band) in rows.chunks_mut(per * row_bytes).enumerate() {
-            let job = &job;
-            scope.spawn(move || job.rows(band, y0 + i * per, row_bytes));
-        }
-    });
-}
-
-struct Job<'a> {
-    pic: &'a Picture,
-    /// Canvas pixels to picture pixels.
-    inv: Affine,
-    /// Canvas pixels per picture pixel along the picture's width and height (for the soft edge).
-    kx: f64,
-    ky: f64,
-    look: Look,
-    x0: usize,
-    x1: usize,
-}
-
-impl Job<'_> {
-    fn rows(&self, band: &mut [u8], first_row: usize, row_bytes: usize) {
-        let (pw, ph) = (self.pic.width as f64, self.pic.height as f64);
-        let (wmax, hmax) = (pw - 1.0, ph - 1.0);
-        let stride = self.pic.width as usize * 4;
-        let src = &self.pic.bgra;
-        let inv = &self.inv;
-        let strength = self.look.strength.clamp(0.0, 1.0);
-        let (dip_level, dip) = self.look.dip.map(|(c, a)| (c * 255.0, a.clamp(0.0, 1.0))).unwrap_or((0.0, 0.0));
-        for (r, row) in band.chunks_exact_mut(row_bytes).enumerate() {
-            let oy = (first_row + r) as f64 + 0.5;
-            let ox = self.x0 as f64 + 0.5;
-            let mut u = inv.a * ox + inv.b * oy + inv.tx;
-            let mut v = inv.c * ox + inv.d * oy + inv.ty;
-            for px in row[self.x0 * 4..self.x1 * 4].as_chunks_mut::<4>().0 {
-                let (cu, cv) = (u, v);
-                u += inv.a;
-                v += inv.c;
-                // How much of this canvas pixel the picture covers: whole inside, a soft one-pixel edge where it is
-                // turned, none outside. An edge on a pixel boundary stays sharp.
-                let cover_x = ((cu.min(pw - cu)) * self.kx + 0.5).clamp(0.0, 1.0);
-                let cover_y = ((cv.min(ph - cv)) * self.ky + 0.5).clamp(0.0, 1.0);
-                let cover = (cover_x * cover_y) as f32;
-                if cover <= 0.0 { continue; }
-                // Bilinear, between the four nearest picture pixels' centres.
-                let fx = (cu - 0.5).clamp(0.0, wmax);
-                let fy = (cv - 0.5).clamp(0.0, hmax);
-                let (ix, iy) = (fx as usize, fy as usize);
-                let (tx, ty) = ((fx - ix as f64) as f32, (fy - iy as f64) as f32);
-                let ix1 = if tx > 0.0 { ix + 1 } else { ix };
-                let iy1 = if ty > 0.0 { iy + 1 } else { iy };
-                let (p00, p10) = (iy * stride + ix * 4, iy * stride + ix1 * 4);
-                let (p01, p11) = (iy1 * stride + ix * 4, iy1 * stride + ix1 * 4);
-                let mut s = [0f32; 4];
-                for (k, out) in s.iter_mut().enumerate() {
-                    let top = src[p00 + k] as f32 + (src[p10 + k] as f32 - src[p00 + k] as f32) * tx;
-                    let bottom = src[p01 + k] as f32 + (src[p11 + k] as f32 - src[p01 + k] as f32) * tx;
-                    *out = top + (bottom - top) * ty;
-                }
-                if dip > 0.0 {
-                    for c in &mut s[..3] { *c = dip_level * dip + *c * (1.0 - dip); }
-                    s[3] = 255.0 * dip + s[3] * (1.0 - dip);
-                }
-                let a = cover * strength;
-                let keep = 1.0 - s[3] * a / 255.0;
-                for k in 0..4 {
-                    px[k] = (s[k] * a + px[k] as f32 * keep + 0.5).min(255.0) as u8;
-                }
-            }
-        }
-    }
-}
-
-/// The picture at half the size, each pixel the average of four.
-pub fn halve(p: &Picture) -> Picture {
-    let (w, h) = (p.width as usize, p.height as usize);
-    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
-    let mut out = Picture::new(nw as u32, nh as u32);
-    for y in 0..nh {
-        let (ya, yb) = (2 * y, (2 * y + 1).min(h - 1));
-        for x in 0..nw {
-            let (xa, xb) = (2 * x, (2 * x + 1).min(w - 1));
-            for k in 0..4 {
-                let sum = p.bgra[(ya * w + xa) * 4 + k] as u32 + p.bgra[(ya * w + xb) * 4 + k] as u32
-                    + p.bgra[(yb * w + xa) * 4 + k] as u32 + p.bgra[(yb * w + xb) * 4 + k] as u32;
-                out.bgra[(y * nw + x) * 4 + k] = ((sum + 2) / 4) as u8;
-            }
-        }
-    }
-    out
-}
 
 /// Copies a picture into `out` the right way up, by its EXIF orientation (1 as it is, 3 half a turn, 6 a quarter
 /// turn clockwise, 8 a quarter turn anticlockwise; 2, 4, 5 and 7 mirrored). `row(y)` gives each source row of
@@ -256,11 +112,54 @@ fn nv12_pair(src: &[u8], y_rows: &mut [u8], uv_row: &mut [u8], w: usize) {
     }
 }
 
+/// The finished frame as P010: NV12's layout with each value in the top 10 bits of 16, BT.709 video range
+/// (brightness 64…940, colour 64…960), from the renderer's float picture, so gradients keep their 10 bits. The
+/// colour pairs come from the average of 2×2 pixels, as `to_nv12`. The width and height must be even.
+pub fn to_p010(canvas: &Image, out: &mut Vec<u16>) {
+    let (w, h) = (canvas.width, canvas.height);
+    out.resize(w * h * 3 / 2, 0);
+    if w == 0 || h < 2 { return; }
+    let (luma, chroma) = out.split_at_mut(w * h);
+    luma.par_chunks_mut(2 * w).zip(chroma.par_chunks_mut(w)).enumerate().for_each(|(pair, (y_rows, uv_row))| {
+        let top = pair * 2;
+        let rows = &canvas.px[top * w..(top + 2) * w];
+        for x in (0..w).step_by(2) {
+            let mut sum = [0.0f32; 3];
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let c = encoded(rows[dy * w + x + dx]);
+                y_rows[dy * w + x + dx] = ten_bit(64.0 + 876.0 * luma_709(c));
+                for k in 0..3 { sum[k] += c[k] / 4.0; }
+            }
+            let y = luma_709(sum);
+            uv_row[x] = ten_bit(512.0 + 896.0 * (sum[2] - y) / 1.8556);
+            uv_row[x + 1] = ten_bit(512.0 + 896.0 * (sum[0] - y) / 1.5748);
+        }
+    });
+}
+
+/// A linear premultiplied pixel as stored red, green, blue (Rec. 709's curve, 0…1) over black, as
+/// `Image::write_bgra_premultiplied` makes them but without rounding to 8 bits.
+fn encoded(p: [f32; 4]) -> [f32; 3] {
+    let a = if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 0.0 };
+    if a <= 0.0 { return [0.0; 3]; }
+    if a >= 1.0 { return [encode_255(p[0]) / 255.0, encode_255(p[1]) / 255.0, encode_255(p[2]) / 255.0]; }
+    std::array::from_fn(|k| encode_255((p[k] / a).clamp(0.0, 1.0)) * a / 255.0)
+}
+
+fn luma_709(c: [f32; 3]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+
+/// A 10-bit level, rounded and kept in 0…1023, in P010's top bits.
+fn ten_bit(v: f32) -> u16 { ((v.round().clamp(0.0, 1023.0)) as u16) << 6 }
+
+/// P010 back to NV12 (each value's top 8 bits, rounded), for an encoder that only takes 8 bits.
+pub fn p010_to_nv12(p010: &[u16], out: &mut Vec<u8>) {
+    out.clear();
+    out.extend(p010.iter().map(|&v| ((v as u32 + 0x80) >> 8).min(255) as u8));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::plan::placement;
-    use editor_core::ClipTransform;
 
     fn solid(w: u32, h: u32, bgra: [u8; 4]) -> Picture {
         let mut p = Picture::new(w, h);
@@ -271,81 +170,6 @@ mod tests {
         let i = (y * p.width as usize + x) * 4;
         [p.bgra[i], p.bgra[i + 1], p.bgra[i + 2], p.bgra[i + 3]]
     }
-    const PLAIN: Look = Look { strength: 1.0, dip: None, wipe: None };
-
-    #[test]
-    fn a_fitted_picture_is_letterboxed_with_sharp_edges() {
-        let mut canvas = solid(160, 90, [0, 0, 0, 255]);
-        let pic = solid(40, 40, [10, 200, 30, 255]);
-        let m = placement((40.0, 40.0), (160.0, 90.0), &ClipTransform::default(), 0.0);
-        draw(&mut canvas, &pic, &m, &PLAIN, 4);
-        // 90 high, centred: from x = 35 to 125.
-        assert_eq!(at(&canvas, 34, 45), [0, 0, 0, 255]);
-        assert_eq!(at(&canvas, 35, 45), [10, 200, 30, 255]);
-        assert_eq!(at(&canvas, 124, 0), [10, 200, 30, 255]);
-        assert_eq!(at(&canvas, 125, 89), [0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn strength_and_dips_blend() {
-        let mut canvas = solid(4, 4, [0, 0, 0, 255]);
-        let pic = solid(4, 4, [200, 100, 50, 255]);
-        let m = placement((4.0, 4.0), (4.0, 4.0), &ClipTransform::default(), 0.0);
-        draw(&mut canvas, &pic, &m, &Look { strength: 0.5, ..PLAIN }, 1);
-        assert_eq!(at(&canvas, 1, 1), [100, 50, 25, 255]);
-        let mut canvas = solid(4, 4, [0, 0, 0, 255]);
-        draw(&mut canvas, &pic, &m, &Look { dip: Some((1.0, 1.0)), ..PLAIN }, 1);
-        assert_eq!(at(&canvas, 2, 2), [255, 255, 255, 255]);
-        // A half-transparent picture (premultiplied) lets half the canvas through.
-        let mut canvas = solid(4, 4, [0, 0, 200, 255]);
-        draw(&mut canvas, &solid(4, 4, [100, 0, 0, 128]), &m, &PLAIN, 1);
-        assert_eq!(at(&canvas, 0, 0), [100, 0, 100, 255]);
-    }
-
-    #[test]
-    fn wipes_cut_the_picture() {
-        let mut canvas = solid(10, 2, [0, 0, 0, 255]);
-        let pic = solid(10, 2, [255, 255, 255, 255]);
-        let m = placement((10.0, 2.0), (10.0, 2.0), &ClipTransform::default(), 0.0);
-        draw(&mut canvas, &pic, &m, &Look { wipe: Some((0.7, 1.0)), ..PLAIN }, 1);
-        assert_eq!(at(&canvas, 6, 0), [0, 0, 0, 255]);
-        assert_eq!(at(&canvas, 7, 0), [255, 255, 255, 255]);
-        assert_eq!(at(&canvas, 9, 1), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bands_draw_the_same_as_one() {
-        let mut pic = Picture::new(300, 200);
-        for (i, b) in pic.bgra.iter_mut().enumerate() { *b = (i * 7 % 251) as u8; }
-        let t = ClipTransform { rotation: 17.0, scale: 0.8, x: 0.05, ..ClipTransform::default() };
-        let m = placement((300.0, 200.0), (640.0, 360.0), &t, 0.0);
-        let mut one = solid(640, 360, [0, 0, 0, 255]);
-        let mut many = one.clone();
-        draw(&mut one, &pic, &m, &PLAIN, 1);
-        draw(&mut many, &pic, &m, &PLAIN, 7);
-        assert!(one == many);
-    }
-
-    #[test]
-    fn halving_and_shrinking() {
-        let mut p = Picture::new(3, 2);
-        for (i, b) in p.bgra.iter_mut().enumerate() { *b = if (i / 4) % 2 == 0 { 0 } else { 200 }; }
-        let h = halve(&p);
-        assert_eq!((h.width, h.height), (2, 1));
-        assert_eq!(at(&h, 0, 0), [100, 100, 100, 100]);
-        // A big picture drawn small is averaged: a fine checkerboard becomes grey.
-        let mut checker = Picture::new(64, 64);
-        for y in 0..64 { for x in 0..64 {
-            let v = if (x + y) % 2 == 0 { 255 } else { 0 };
-            checker.bgra[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[v, v, v, 255]);
-        } }
-        let mut canvas = solid(8, 8, [0, 0, 0, 255]);
-        let m = placement((64.0, 64.0), (8.0, 8.0), &ClipTransform::default(), 0.0);
-        draw(&mut canvas, &checker, &m, &PLAIN, 1);
-        let g = at(&canvas, 3, 3)[0];
-        assert!((120..=136).contains(&g), "{g}");
-    }
-
     #[test]
     fn orientations() {
         // 2×1: a red pixel, then a blue one.
@@ -379,5 +203,33 @@ mod tests {
         to_nv12(&solid(2, 2, [0, 0, 255, 255]), &mut out, 1);
         assert_eq!(out[0], 63);
         assert_eq!((out[4], out[5]), (102, 240));
+    }
+
+    #[test]
+    fn p010_levels_match_nv12_and_keep_the_fine_steps() {
+        let level = |v: u16| v >> 6;
+        let mut out = vec![];
+        to_p010(&Image::filled(4, 4, [1.0, 1.0, 1.0, 1.0]), &mut out);
+        assert_eq!(out.len(), 24);
+        assert!(out[..16].iter().all(|&y| level(y) == 940));
+        assert!(out[16..].iter().all(|&c| level(c) == 512));
+        to_p010(&Image::filled(2, 2, [0.0, 0.0, 0.0, 1.0]), &mut out);
+        assert_eq!(level(out[0]), 64);
+        // Pure red: the same place as NV12's 63, 102, 240, four times finer.
+        to_p010(&Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]), &mut out);
+        assert_eq!(level(out[0]), 250);
+        assert_eq!((level(out[4]), level(out[5])), (409, 960));
+        let mut eight = vec![];
+        p010_to_nv12(&out, &mut eight);
+        assert_eq!((eight[0], eight[4], eight[5]), (63, 102, 240));
+        // Two greys closer than an 8-bit step still differ.
+        let grey = |l: f32| { let mut o = vec![]; to_p010(&Image::filled(2, 2, [l, l, l, 1.0]), &mut o); level(o[0]) };
+        let (a, b) = (grey(0.2), grey(0.2006));
+        assert!(b > a, "{a} {b}");
+        // Clear is black; half-covered is darker.
+        to_p010(&Image::filled(2, 2, [0.0; 4]), &mut out);
+        assert_eq!(level(out[0]), 64);
+        to_p010(&Image::filled(2, 2, [0.5, 0.5, 0.5, 0.5]), &mut out);
+        assert!(level(out[0]) > 64 && level(out[0]) < 940);
     }
 }

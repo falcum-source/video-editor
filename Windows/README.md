@@ -6,13 +6,17 @@ same project files.
 
 ## Getting the latest version
 
-There is no installer yet. Every time the Windows code changes, GitHub builds the app and keeps a copy:
+**The easy way: the installer.** On the repository's **Releases** page (or in a Windows run's Artifacts, as
+**Destinova-Studio-Windows-Installer**), download **DestinovaStudio-Setup.exe** and double-click it. It needs no
+administrator password: it installs just for you, puts **Destinova Studio** in the Start menu (and on the desktop if
+you tick that), and can be removed in **Settings → Apps**. The app keeps updating itself after that. Removing it
+never touches your projects.
 
-1. On GitHub, open the repository and click **Actions** at the top.
-2. In the list on the left, click **Windows**.
-3. Click the newest run that has a green tick.
-4. Scroll down to **Artifacts** and click **Destinova-Studio-Windows**. A zip file downloads.
-5. Unzip it (right-click → **Extract All**) and double-click **DestinovaStudio.exe**. Nothing needs installing.
+**Without installing:** download **DestinovaStudio-windows-x64.zip** instead (or, from a run's Artifacts,
+**Destinova-Studio-Windows**), unzip it (right-click → **Extract All**) and double-click **DestinovaStudio.exe**.
+
+Every time the Windows code changes, GitHub builds both. To find a build that isn't released yet: on GitHub,
+**Actions** → **Windows** → the newest run with a green tick → **Artifacts**.
 
 The first time, Windows may show **"Windows protected your PC"**. That is because the app isn't signed with a
 certificate yet, not because something is wrong. Click **More info**, then **Run anyway**.

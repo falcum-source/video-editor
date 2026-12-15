@@ -68,6 +68,15 @@ final class ProxyTests: XCTestCase {
         XCTAssertNotEqual(name, ProxyCacheKey.fileName(mediaID: id, fileName: "A.mov", byteCount: 1001))
         XCTAssertNotEqual(name, ProxyCacheKey.fileName(mediaID: id, fileName: "A.mov", byteCount: 1000, longSide: 960))
         XCTAssertNotEqual(name, ProxyCacheKey.fileName(mediaID: UUID(), fileName: "A.mov", byteCount: 1000))
+        // An HDR proxy is named apart (the SDR ones made of HDR files before are made anew) and still belongs.
+        let hdr = ProxyCacheKey.fileName(mediaID: id, fileName: "A.mov", byteCount: 1000, hdr: true)
+        XCTAssertNotEqual(name, hdr)
+        XCTAssertTrue(hdr.hasSuffix("-v\(ProxyPolicy.version)-hdr-1280.mov"))
+        XCTAssertTrue(ProxyCacheKey.belongs(hdr, to: id))
+        XCTAssertEqual(ProxyCacheKey.mediaID(of: hdr), id)
+        XCTAssertTrue(VideoTraits(width: 3840, height: 2160, bitsPerComponent: 10, transfer: .hlg).isHDR)
+        XCTAssertFalse(VideoTraits(width: 3840, height: 2160).isHDR)
+        XCTAssertFalse(VideoTraits(width: 3840, height: 2160, transfer: .sdr).isHDR)
 
         let partial = ProxyCacheKey.partialName(name)
         XCTAssertTrue(ProxyCacheKey.isPartial(partial))
