@@ -96,7 +96,7 @@ extension Project {
     /// Whether a clip has sound that audio effects can work on: a sound file, or a video file with sound (on
     /// either kind of track). Pictures, titles and silent videos have none.
     public func hasSound(_ clip: Clip) -> Bool {
-        guard let item = mediaItem(clip.mediaID) else { return false }
+        guard let item = mediaItem(clip.mediaID), !clip.freeze else { return false }   // a still is silent
         return item.kind == .audio || (item.kind == .video && item.hasAudio)
     }
 
@@ -158,7 +158,7 @@ extension Project {
         } else {
             guard let time else { throw EditError.outOfRange }
             animatable.keyframes.set(at: try keyframeTime(clip, time), value: v, easing: nil,
-                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+                                     tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         }
         tracks[at.track].clips[at.clip].audioEffects[at.effect].parameters[key] = animatable
     }
@@ -191,9 +191,9 @@ extension Project {
         let clip = tracks[at.track].clips[at.clip]
         guard var animatable = clip.audioEffects[at.effect].parameters[key] else { throw EditError.outOfRange }
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
-        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.speed)
+        let tolerance = Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed)
         guard let i = animatable.keyframes.firstIndex(where: { abs(($0.time - t).flicks) < tolerance.flicks }) else { return }
-        animatable.keyframes[i].easing = easing
+        animatable.keyframes[i].easing = easing.normalized
         tracks[at.track].clips[at.clip].audioEffects[at.effect].parameters[key] = animatable
     }
 
@@ -206,7 +206,7 @@ extension Project {
         guard var animatable = clip.audioEffects[at.effect].parameters[key] else { throw EditError.outOfRange }
         let t = clip.sourceTime(at: settings.frameRate.snap(time))
         let last = animatable.keyframes.count == 1 ? animatable.keyframes[0].value : nil
-        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.speed))
+        animatable.keyframes.remove(at: t, tolerance: Clip.keyframeTolerance(frame: frame, speed: clip.keyframeSpeed))
         if animatable.keyframes.isEmpty, let last { animatable.value = last }
         tracks[at.track].clips[at.clip].audioEffects[at.effect].parameters[key] = animatable
     }

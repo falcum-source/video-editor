@@ -19,11 +19,16 @@ enum CompositionBuilder {
         var mixes: [AVMutableAudioMixInputParameters] = []
         /// The composition track each video clip was put on.
         var laneOf: [UUID: CMPersistentTrackID] = [:]
+        /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
+        var blendOf: [UUID: SlowMotionBlend] = [:]
+        let frame = project.settings.frameRate.frame
 
         for (trackIndex, track) in project.tracks.enumerated() {
             // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
             // it, so both can play during the transition.
             var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
+            /// Each lane's clips one media frame ahead, for smooth slow motion; made when first needed.
+            var blendLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
             /// The clips with audio effects on each audio lane, for its effects tap.
@@ -40,14 +45,18 @@ enum CompositionBuilder {
                 // How far the clip plays past its edges for its transitions.
                 let before = into.map { clip.start - $0.window.start } ?? .zero
                 let after = outOf.map { $0.window.end - clip.end } ?? .zero
-                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length)
+                let reversedCopy = clip.reversed ? library.reversed.entry(item.id) : nil
+                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame)
 
                 if track.kind == .video, !track.hidden, let from = media.video {
                     if videoLanes[lane] == nil {
                         videoLanes[lane] = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
                     }
-                    if let to = videoLanes[lane], piece.insert(from, into: to, freezeEdges: true) {
+                    if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
                         laneOf[clip.id] = to.trackID
+                        blendOf[clip.id] = TimeRemapRenderer.blendTrack(
+                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
+                            reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
                     }
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
@@ -60,7 +69,8 @@ enum CompositionBuilder {
                         mix?.audioTimePitchAlgorithm = .spectral
                         mixes2[lane] = mix
                     }
-                    if let to = audioLanes[lane], piece.insert(from, into: to, freezeEdges: false), let mix = mixes2[lane] {
+                    if let to = audioLanes[lane], piece.insert(from, reversed: reversedCopy?.audio, into: to, freezeEdges: false),
+                       let mix = mixes2[lane] {
                         Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window)
                         programs[lane].add(clip, before: before, after: after)
                     }
@@ -70,6 +80,7 @@ enum CompositionBuilder {
             // from playing or exporting.
             for l in 0..<2 {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
+                if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = audioLanes[l] {
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
@@ -119,7 +130,8 @@ enum CompositionBuilder {
                 // A title is drawn the frame's size; a file's own size against the project's, for `FitMode.original`.
                 let original = item.kind == .title ? 1
                     : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
-                return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original)
+                return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
+                                  blend: blendOf[clip.id])
             }
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID)
@@ -149,9 +161,17 @@ private struct Handles {
     let before: Time
     let after: Time
     let mediaLength: Time
+    /// The project's frame (how finely a speed ramp is cut).
+    let frame: Time
 
-    /// Puts it on a composition track. False if nothing could be put there.
-    func insert(_ from: AVAssetTrack, into to: AVMutableCompositionTrack, freezeEdges: Bool) -> Bool {
+    /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
+    /// False if nothing could be put there.
+    func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack, freezeEdges: Bool) -> Bool {
+        // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
+        if clip.isRemapped {
+            return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
+                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame)
+        }
         let speed = clip.speed
         let sourceStart = clip.sourceStart, sourceEnd = clip.sourceStart + clip.sourceDuration
         // The part of each handle the file has, in the file's time and on the timeline.

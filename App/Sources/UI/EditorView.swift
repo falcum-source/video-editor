@@ -6,6 +6,8 @@ struct EditorView: View {
     let showProjects: () -> Void
     @Environment(\.scenePhase) private var phase
 
+    @State private var showVoiceOver = false
+
     private enum Tab: String {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
     }
@@ -14,11 +16,21 @@ struct EditorView: View {
         case browser, monitor, sequence
     }
 
+    @State private var activeMask: UUID?
     @State private var tab = Tab.project
+    @State private var cut: TransitionCut?
+    @AppStorage("workspace.splitEffects") private var splitEffects = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
+
+    @State private var browsePhotos = true
+    @State private var compactBrowser: Bool?
+
+    private var showBrowser: Bool {
+        (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -29,6 +41,9 @@ struct EditorView: View {
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
             let width = min(max(280, size.width * CGFloat(monitorPercent) / 100), max(280, size.width - 289))
             let height = size.height * CGFloat(monitorPercent) / 100
+            let separate = docked && showingBoth
+            let browserWidth = size.width * CGFloat(browserPercent) / 100
+            let sideWidth = min(max(208, browserWidth * 0.63), (size.width - 286) / 2)
 
             layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
@@ -38,43 +53,80 @@ struct EditorView: View {
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
                     } else {
                         HStack(spacing: 3) {
+                            if separate && browserRight { inspector(width: sideWidth) }
                             ForEach(docked ? [!browserRight, browserRight] : [false], id: \.self) { browser in
                                 if browser {
                                     VStack(spacing: 0) {
-                                        tabs(first: .project)
+                                        tabs(first: .project, separate: separate)
                                         if tab == .effects || tab == .controls {
-                                            effects
+                                            effectsPanel(controls: !separate && tab == .controls)
                                         } else {
                                             mediaList
                                         }
                                     }
-                                    .frame(width: size.width * CGFloat(browserPercent) / 100)
+                                    .frame(width: separate ? sideWidth : browserWidth)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
                                     VStack(spacing: 0) {
-                                        if !sideBySide {
-                                            panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                        if !docked && showBrowser {
+                                            mediaList
+                                        } else {
+                                            if !sideBySide {
+                                                panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                                            }
+                                            preview
                                         }
-                                        preview
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
                                     }
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
                                 }
                             }
+                            if separate && !browserRight { inspector(width: sideWidth) }
                         }
                         .frame(width: sideBySide ? width : nil, height: sideBySide ? nil : height)
                     }
                 }
             }
             .background(Color(uiColor: .secondarySystemBackground))
+            .allowsHitTesting(!showVoiceOver)
+            .accessibilityHidden(showVoiceOver)
+            .overlay {
+                // Leave the preview playing and keep the timeline's scroll and zoom underneath.
+                if showVoiceOver {
+                    let edge: Alignment = sideBySide ? (timelineFirst ? .leading : .trailing) : (timelineFirst ? .top : .bottom)
+                    VoiceOverPanel(model: model) { showVoiceOver = false }
+                        .frame(width: sideBySide ? max(0, size.width - width - 3) : nil,
+                               height: sideBySide ? nil : max(0, size.height - height - 3))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
+                }
+            }
         }
         .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            if model.isImporting {
+                MediaImportProgress(progress: model.galleryImport)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onReceive(model.player.$isPlaying) { playing in
+            if playing { compactBrowser = false }
+        }
         .preferredColorScheme(.dark)
+        .sheet(item: $cut) { cut in
+            CutPicker(model: model, clipID: cut.id)
+        }
+        .environment(\.editingMask, $activeMask)
+        .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: phase) { _, value in
-            if value == .background { model.close() }
+            if value == .background {
+                showVoiceOver = false
+                model.close()
+            }
         }
         .alert("Destinova Studio", isPresented: Binding(
             get: { model.message != nil },
@@ -114,6 +166,13 @@ struct EditorView: View {
                 .draggable(panel.rawValue)
                 .accessibilityLabel("Move \(title)")
                 .accessibilityHint("Drag onto another panel or use the Layout menu.")
+            if panel == .monitor {
+                Button(action: showProjects) {
+                    Image(systemName: "house").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Back to projects")
+                .disabled(cannotLeaveProject)
+            }
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 36)
@@ -128,15 +187,63 @@ struct EditorView: View {
         .padding(.trailing, 10)
     }
 
-    private var effects: some View {
-        EditorEffects(model: model, controls: tab == .controls) { tab = .controls }
+    private var showingBoth: Bool {
+        splitEffects && (tab == .effects || tab == .controls)
     }
 
-    private func tabs(first: Tab) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func effectsPanel(controls: Bool) -> some View {
+        EditorEffects(model: model, controls: controls, paired: showingBoth) {
+            if !showingBoth { tab = .controls }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private func inspector(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Effect Controls").font(.footnote.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button {
+                    splitEffects = false
+                    tab = .effects
+                } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Combine effects tabs")
+            }
+            .padding(.leading, 12)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
+            effectsPanel(controls: true)
+        }
+        .frame(width: width)
+    }
+
+    private var mobileEffects: some View {
+        GeometryReader { area in
+            let stacked = area.size.width < 356 && area.size.height > area.size.width
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                ForEach([false, true], id: \.self) { controls in
+                    if controls { Divider() }
+                    VStack(spacing: 0) {
+                        Text(controls ? "Effect Controls" : "Effects")
+                            .font(.caption.bold()).foregroundStyle(Color.accentColor)
+                            .accessibilityAddTraits(.isHeader)
+                        effectsPanel(controls: controls)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    private func tabs(first: Tab, separate: Bool = false) -> some View {
+        let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
-                ForEach([first, .effects, .controls], id: \.self) { item in
-                    let active = tab == item || (item == first && (tab == .project || tab == .timeline))
+                ForEach(items, id: \.self) { item in
+                    let active = item == first ? (tab == .project || tab == .timeline) : (tab == item || showingBoth)
                     Button {
                         tab = item
                     } label: {
@@ -165,35 +272,71 @@ struct EditorView: View {
                 } else {
                     tabs(first: .timeline)
                 }
+                if !docked {
+                    Button {
+                        compactBrowser = !showBrowser
+                        tab = .timeline
+                    } label: {
+                        Image(systemName: showBrowser ? "play.rectangle" : "photo.on.rectangle")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
+                }
+                AutoCaptionButton(model: model, showsLabel: docked)
+                if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+                   !model.project.tracks[location.track].locked {
+                    ClipLinkAction(model: model, clip: clip, compact: true)
+                }
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {
-                effects
+                if showingBoth {
+                    mobileEffects
+                } else {
+                    effectsPanel(controls: tab == .controls)
+                }
             } else {
-                EditorTools(model: model, showsTitles: !compact)
+                EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .background(Color(uiColor: .tertiarySystemBackground))
-                EditorTimeline(model: model)
+                EditorTimeline(model: model) { cut = TransitionCut(id: $0) }
             }
         }
+    }
+
+    private var cannotLeaveProject: Bool {
+        model.isImporting || !model.isOpen || model.exporter.isExporting || model.isRecordingVoiceOver
     }
 
     private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
         Menu {
             Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(model.isImporting || !model.isOpen || model.exporter.isExporting)
+                .disabled(cannotLeaveProject)
             Divider()
+            Toggle("Show both effects panels", isOn: Binding(
+                get: { splitEffects },
+                set: { enabled in
+                    splitEffects = enabled
+                    if enabled { tab = .effects }
+                }
+            ))
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
+            PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
+                           select: model.setDefaultFit)
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                Picker("Browser width", selection: $browserPercent) {
-                    ForEach([36, 42, 48], id: \.self) { Text("\($0)%").tag($0) }
+                Picker(showingBoth ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                    ForEach([36, 42, 48], id: \.self) { value in
+                        let label = value == 36 ? "Small" : (value == 42 ? "Medium" : "Large")
+                        Text(showingBoth ? label : "\(value)%").tag(value)
+                    }
                 }
             }
             Button("Restore layout") {
+                splitEffects = false
                 timelineFirst = false
                 browserRight = false
                 monitorPercent = 50
@@ -218,37 +361,64 @@ struct EditorView: View {
                     .aspectRatio(CGFloat(model.project.settings.width) /
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .accessibilityLabel("Video preview")
+                    .overlay {
+                        if let activeMask {
+                            MaskOverlay(model: model, player: model.player, maskID: activeMask)
+                        } else {
+                            MotionOverlay(model: model, player: model.player)
+                        }
+                    }
             }
         }
         .clipped()
-        .overlay(alignment: .topTrailing) {
-            if model.isImporting {
-                ProgressView("Importing…")
-                    .padding(10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .padding(8)
-            }
-        }
     }
 
     private var mediaList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            panelHeader("Project media", note: String(model.project.media.count), panel: .browser)
-            Divider()
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
-                    ForEach(model.project.media) { item in
-                        Button { model.place(item.id) } label: {
-                            MediaTile(model: model, item: item)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add \(item.name) at playhead")
-                        .disabled(!model.isOpen)
+            HStack(spacing: 0) {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .draggable(Panel.browser.rawValue)
+                    .accessibilityLabel("Move media browser")
+                ForEach([true, false], id: \.self) { photos in
+                    Button { browsePhotos = photos } label: {
+                        Text(photos ? "Gallery" : "Project media")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                            .background(browsePhotos == photos ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
                 }
-                .padding(10)
+            }
+            Divider()
+            if browsePhotos {
+                PhotoBrowser(model: model)
+            } else {
+                projectGrid
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private var projectGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
+                ForEach(model.project.media) { item in
+                    Button { model.place(item.id) } label: {
+                        MediaTile(model: model, item: item)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add \(item.name) at playhead")
+                    .disabled(!model.isOpen)
+                }
+            }
+            .padding(10)
+        }
     }
 }

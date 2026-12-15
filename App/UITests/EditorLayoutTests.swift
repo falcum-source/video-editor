@@ -18,6 +18,10 @@ final class EditorLayoutTests: XCTestCase {
             return
         }
 
+        // Layout preferences survive relaunches. Capture the same starting layout on both devices.
+        app.buttons["Layout"].tap()
+        app.buttons["Restore layout"].tap()
+
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             let landscape = orientation == .landscapeLeft
@@ -38,7 +42,7 @@ final class EditorLayoutTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.height, 44, name)
             }
             let docked = landscape && UIDevice.current.userInterfaceIdiom == .pad
-            XCTAssertEqual(app.staticTexts["Project media"].exists, docked)
+            XCTAssertEqual(app.buttons["Project media"].exists, docked)
             XCTAssertTrue(app.buttons["Layout"].exists)
             XCTAssertTrue(app.buttons["Effects"].exists)
             XCTAssertTrue(app.buttons["Effect Controls"].exists)
@@ -59,8 +63,18 @@ final class EditorLayoutTests: XCTestCase {
                 return
             }
             if !first.isSelected { first.tap() }
+            XCTAssertTrue(first.isSelected)
+            let selected = XCTAttachment(screenshot: app.screenshot())
+            selected.name = landscape ? "Selected clip landscape" : "Selected clip portrait"
+            selected.lifetime = .keepAlways
+            add(selected)
             for name in ["Effects", "Effect Controls"] {
                 app.buttons[name].tap()
+                let motion = app.buttons.matching(NSPredicate(
+                    format: "label == 'Open motion controls' OR label == 'Zoom in'"
+                )).firstMatch
+                let expected = name == "Effects" ? motion : app.sliders["Scale"]
+                XCTAssertTrue(expected.waitForExistence(timeout: 4))
                 let panel = XCTAttachment(screenshot: app.screenshot())
                 panel.name = name + (landscape ? " landscape" : " portrait")
                 panel.lifetime = .keepAlways

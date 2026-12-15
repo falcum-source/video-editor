@@ -8,14 +8,13 @@ struct AudioLaneProgram: Sendable {
     struct Piece: Sendable {
         /// Where the clip sounds on the lane: the clip plus what it plays past its edges during transitions.
         let range: TimeRange
-        let clipStart: Time
-        let sourceStart: Time
-        let speed: Double
+        /// The clip, for its timing (speed, ramp, reverse: `Clip.sourceTime(at:)`).
+        let clip: Clip
         /// The clip's switched-on audio effects, in order.
         let effects: [AudioEffect]
 
         /// The clip's source time at a timeline time (keyframes are in source time).
-        func sourceTime(at time: Time) -> Time { sourceStart + (time - clipStart).scaled(by: speed) }
+        func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
     }
 
     /// In time order, never overlapping.
@@ -30,8 +29,7 @@ struct AudioLaneProgram: Sendable {
         guard !effects.isEmpty else { return }
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        pieces.append(Piece(range: range, clipStart: clip.start, sourceStart: clip.sourceStart, speed: clip.speed,
-                            effects: effects))
+        pieces.append(Piece(range: range, clip: clip, effects: effects))
         pieces.sort { $0.range.start < $1.range.start }
     }
 }

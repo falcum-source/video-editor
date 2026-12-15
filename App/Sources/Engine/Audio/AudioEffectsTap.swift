@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaToolbox
+import EditorCore
 
 /// Puts a lane's audio effects into an audio mix: an MTAudioProcessingTap on the lane's mix parameters
 /// (`audioTapProcessor`) that runs `AudioLaneRenderer` on the sound as it plays or exports. It sits after the mix's

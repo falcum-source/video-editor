@@ -1,0 +1,249 @@
+import AVFoundation
+import EditorCore
+
+/// What one render needs: the built timeline (with the export's size and frame rate already in its video
+/// composition), the stretch to render and the writer's settings.
+struct ExportRequest {
+    /// A composition: its tracks are known without loading, so they can be asked for at once.
+    let asset: AVComposition
+    /// nil: sound only.
+    let videoComposition: AVVideoComposition?
+    let audioMix: AVAudioMix?
+    let timeRange: CMTimeRange
+    let url: URL
+    let fileType: AVFileType
+    /// The writer's picture settings; nil for sound only.
+    let videoSettings: [String: Any]?
+    /// The writer's sound settings and the PCM the reader hands it; nil for no sound.
+    let audioSettings: [String: Any]?
+    let readerAudioSettings: [String: Any]?
+}
+
+/// Renders a request with AVAssetReader (the compositor draws each frame through the video composition, the audio
+/// mix and its effect taps make the sound) into AVAssetWriter (the encoders). Not reusable: one `run` each.
+final class ExportRenderer: @unchecked Sendable {
+    enum Failure: Error {
+        case noVideo, noSound
+        case cannotAdd(AVMediaType)
+        case reading(Error?), writing(Error?)
+    }
+
+    private let request: ExportRequest
+    /// Called on a background queue with 0…1, at most about 20 times a second.
+    var onProgress: ((Double) -> Void)?
+
+    private let lock = NSLock()
+    private var cancelled = false
+    private var paused = false
+    private var reader: AVAssetReader?
+    private var writer: AVAssetWriter?
+    private var lastReport: CFAbsoluteTime = 0
+    /// One for each input: ends it once (whichever of the input's queue, a cancel or a failure gets there first).
+    private var ends: [PairEnd] = []
+
+    init(_ request: ExportRequest) { self.request = request }
+
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    private var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return paused }
+
+    func cancel() {
+        lock.lock(); cancelled = true; let reader = reader; lock.unlock()
+        reader?.cancelReading()
+        // A side waiting for the writer may never be asked again: both are ended here. The writer itself is
+        // cancelled once neither appends any more.
+        endAll()
+    }
+
+    private func endAll() {
+        lock.lock(); let ends = ends; lock.unlock()
+        ends.forEach { $0.run(markFinished: false) }
+    }
+
+    /// While paused, no more frames are asked for (the app is going to the background, where the graphics chip may
+    /// not be used). What is already being drawn finishes.
+    func setPaused(_ value: Bool) {
+        lock.lock(); paused = value; lock.unlock()
+    }
+
+    /// Renders the whole request. Throws `CancellationError` when cancelled (the file is removed then, and on
+    /// failure).
+    func run() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                do {
+                    try start { result in done.resume(with: result) }
+                } catch {
+                    done.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func start(_ finished: @escaping (Result<Void, Error>) -> Void) throws {
+        let files = FileManager.default
+        // The writer refuses to write over a file.
+        try? files.removeItem(at: request.url)
+
+        let reader = try AVAssetReader(asset: request.asset)
+        reader.timeRange = request.timeRange
+        let writer = try AVAssetWriter(outputURL: request.url, fileType: request.fileType)
+        // .mp4: the index at the front, so the video starts playing before it is fully downloaded.
+        writer.shouldOptimizeForNetworkUse = request.fileType == .mp4
+
+        var pairs: [(output: AVAssetReaderOutput, input: AVAssetWriterInput, isVideo: Bool)] = []
+
+        if let composition = request.videoComposition, let settings = request.videoSettings {
+            let tracks = request.asset.tracks(withMediaType: .video)
+            guard !tracks.isEmpty else { throw Failure.noVideo }
+            let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ])
+            output.videoComposition = composition
+            output.alwaysCopiesSampleData = false
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            input.expectsMediaDataInRealTime = false
+            guard reader.canAdd(output) else { throw Failure.cannotAdd(.video) }
+            guard writer.canAdd(input) else { throw Failure.cannotAdd(.video) }
+            reader.add(output); writer.add(input)
+            pairs.append((output, input, true))
+        }
+
+        if let settings = request.audioSettings {
+            let tracks = request.asset.tracks(withMediaType: .audio)
+            if tracks.isEmpty {
+                // A video with no sound on the timeline is fine; a soundtrack export isn't.
+                if request.videoComposition == nil { throw Failure.noSound }
+            } else {
+                let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: request.readerAudioSettings)
+                output.audioMix = request.audioMix
+                // Speed changes and ramps keep the sound's pitch, as in the preview.
+                output.audioTimePitchAlgorithm = .spectral
+                output.alwaysCopiesSampleData = false
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+                input.expectsMediaDataInRealTime = false
+                guard reader.canAdd(output) else { throw Failure.cannotAdd(.audio) }
+                guard writer.canAdd(input) else { throw Failure.cannotAdd(.audio) }
+                reader.add(output); writer.add(input)
+                pairs.append((output, input, false))
+            }
+        }
+        guard !pairs.isEmpty else { throw request.videoComposition == nil ? Failure.noSound : Failure.noVideo }
+
+        lock.lock()
+        if cancelled { lock.unlock(); throw CancellationError() }
+        self.reader = reader; self.writer = writer
+        lock.unlock()
+
+        guard reader.startReading() else { throw Failure.reading(reader.error) }
+        guard writer.startWriting() else {
+            reader.cancelReading()
+            throw Failure.writing(writer.error)
+        }
+        // The file starts at 0 whatever part of the timeline it holds.
+        writer.startSession(atSourceTime: request.timeRange.start)
+
+        let group = DispatchGroup()
+        // Progress follows the picture when there is one (sound runs ahead of it).
+        let progressFromVideo = pairs.contains { $0.isVideo }
+        let queues = pairs.map {
+            DispatchQueue(label: $0.isVideo ? "editor.export.video" : "editor.export.audio", qos: .userInitiated)
+        }
+        let ends: [PairEnd] = pairs.map { pair in
+            group.enter()
+            return PairEnd(pair.input) { group.leave() }
+        }
+        lock.lock(); self.ends = ends; lock.unlock()
+        for (index, pair) in pairs.enumerated() {
+            let end = ends[index], queue = queues[index]
+            pair.input.requestMediaDataWhenReady(on: queue) { [self] in
+                while pair.input.isReadyForMoreMediaData {
+                    while isPaused && !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
+                    guard !isCancelled, reader.status == .reading,
+                          let sample = pair.output.copyNextSampleBuffer() else {
+                        // Marked finished only here, on its own queue: never while an append may be going on.
+                        end.run(markFinished: writer.status == .writing && !isCancelled); return
+                    }
+                    if pair.isVideo == progressFromVideo { report(sample) }
+                    if !pair.input.append(sample) {
+                        // The writer failed (its error is read below): the other side stops too, as it may never
+                        // be asked for more.
+                        reader.cancelReading()
+                        endAll(); return
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .global(qos: .userInitiated)) { [self] in
+            let url = request.url
+            // A side ended by a cancel or failure may still be in its last append: let it get out first.
+            queues.forEach { $0.sync {} }
+            if isCancelled {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(CancellationError()))
+                return
+            }
+            if writer.status == .failed {
+                let error = writer.error
+                reader.cancelReading()
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(Failure.writing(error)))
+                return
+            }
+            if reader.status == .failed {
+                let error = reader.error
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(Failure.reading(error)))
+                return
+            }
+            writer.finishWriting { [self] in
+                if writer.status == .completed, !isCancelled {
+                    onProgress?(1)
+                    finished(.success(()))
+                } else {
+                    try? FileManager.default.removeItem(at: url)
+                    finished(.failure(isCancelled ? CancellationError() : Failure.writing(writer.error)))
+                }
+            }
+        }
+    }
+
+    private func report(_ sample: CMSampleBuffer) {
+        let range = request.timeRange
+        guard range.duration.seconds > 0 else { return }
+        var time = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard time.isNumeric else { return }
+        let length = CMSampleBufferGetDuration(sample)
+        if length.isNumeric { time = time + length }
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let due = now - lastReport >= 0.05
+        if due { lastReport = now }
+        lock.unlock()
+        guard due else { return }
+        let fraction = (time - range.start).seconds / range.duration.seconds
+        onProgress?(min(max(fraction, 0), 0.999))
+    }
+}
+
+/// Ends one input once, from whichever thread gets there first (its own queue, a cancel or a failure).
+private final class PairEnd: @unchecked Sendable {
+    private let lock = NSLock()
+    private let input: AVAssetWriterInput
+    private var leave: (() -> Void)?
+
+    init(_ input: AVAssetWriterInput, leave: @escaping () -> Void) { self.input = input; self.leave = leave }
+
+    func run(markFinished: Bool) {
+        lock.lock(); let leave = self.leave; self.leave = nil; lock.unlock()
+        guard let leave else { return }
+        if markFinished { input.markAsFinished() }
+        leave()
+    }
+}

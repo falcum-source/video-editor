@@ -1,0 +1,150 @@
+import CoreGraphics
+import EditorCore
+import Foundation
+import os
+
+/// How large the preview draws its frames. Only the player's copy of the timeline is drawn smaller: export always
+/// draws at the project's size. Saved on the device (UserDefaults), not in the project.
+enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    /// The project's own size.
+    case full
+    /// Half as wide and high (a quarter of the pixels).
+    case half
+    /// A quarter as wide and high.
+    case quarter
+    /// About as many pixels as the preview shows on the screen, never more than the project's.
+    case auto
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .full: return "Full"
+        case .half: return "Half"
+        case .quarter: return "Quarter"
+        case .auto: return "Automatic"
+        }
+    }
+
+    /// The size frames are drawn at for a project of `project` pixels, when the preview picture takes up
+    /// `viewPixels` on the screen (nil: not known yet, then `.auto` draws the project's size). Never larger than
+    /// the project, always even (video frames are made of 2×2 colour blocks) and at least 16 pixels a side.
+    func renderSize(project: CGSize, viewPixels: CGSize?) -> CGSize {
+        guard project.width >= 1, project.height >= 1 else { return project }
+        let scale: CGFloat
+        switch self {
+        case .full: return project
+        case .half: scale = 0.5
+        case .quarter: scale = 0.25
+        case .auto:
+            guard let view = viewPixels, view.width >= 1, view.height >= 1 else { return project }
+            // The picture is fitted inside the view (`resizeAspect`), so the side that touches decides.
+            let fitted = min(view.width / project.width, view.height / project.height)
+            // Nearly the project's size: drawing it whole costs little more and saves scaling it twice.
+            scale = fitted >= 0.9 ? 1 : fitted
+        }
+        return PreviewQuality.scaled(project, by: scale)
+    }
+
+    static func scaled(_ size: CGSize, by scale: CGFloat) -> CGSize {
+        guard scale < 1, scale > 0 else { return size }
+        func side(_ v: CGFloat) -> CGFloat { min(v, max(16, (v * scale / 2).rounded() * 2)) }
+        return CGSize(width: side(size.width), height: side(size.height))
+    }
+
+    private static let key = "previewQuality"
+
+    /// The quality chosen last on this device; `.auto` until one is chosen.
+    static var saved: PreviewQuality {
+        get { UserDefaults.standard.string(forKey: key).flatMap(PreviewQuality.init(rawValue:)) ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+}
+
+/// How smoothly the preview has been playing, for a small overlay. Measured on the frames the compositor draws.
+struct PlaybackStats: Equatable, Sendable {
+    /// Frames drawn per second over the last measurement (about one second while playing).
+    var framesPerSecond: Double = 0
+    /// How long a frame took from the moment it was asked for until it was ready (graphics chip included), in
+    /// milliseconds, averaged over the same stretch.
+    var averageRenderMilliseconds: Double = 0
+    /// Frames of the timeline the player skipped while playing forward, since the timeline was loaded.
+    var droppedFrames: Int = 0
+    /// Frames drawn since the timeline was loaded.
+    var framesDrawn: Int = 0
+}
+
+let frameTimingLog = Logger(subsystem: "com.destinovacall.editor", category: "frame-timing")
+
+/// Counts what the compositor draws, from several threads. Cheap: a lock and a few additions per frame.
+final class RenderStats: @unchecked Sendable {
+    /// Logs every frame's time (Console app, category "frame-timing"). On with the launch argument
+    /// `-debugFrameTiming YES` or the same UserDefaults key.
+    static let logsEachFrame = UserDefaults.standard.bool(forKey: "debugFrameTiming")
+
+    private let lock = NSLock()
+    private var windowStart: TimeInterval
+    private var windowFrames = 0
+    private var windowSeconds = 0.0
+    private var dropped = 0
+    private var drawn = 0
+    /// The last composition time asked for while playing, to see frames skipped in between.
+    private var last: Time?
+    /// Only frames skipped while playing count as dropped: scrubbing skips frames on purpose.
+    private var playing = false
+
+    init(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        windowStart = now
+    }
+
+    /// Playing started or stopped. Starting begins a new measurement.
+    func setPlaying(_ on: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.lock(); defer { lock.unlock() }
+        guard on != playing else { return }
+        playing = on
+        last = nil
+        if on {
+            windowStart = now
+            windowFrames = 0
+            windowSeconds = 0
+        }
+    }
+
+    /// A frame was asked for. While playing, frames skipped since the one before (time running forward by less
+    /// than a second; more is a jump) count as dropped.
+    func asked(_ time: Time, frame: Time) {
+        lock.lock(); defer { lock.unlock() }
+        guard playing else { return }
+        if let last, frame > .zero, time > last, time - last < Time(seconds: 1) {
+            let steps = Int((Double((time - last).flicks) / Double(frame.flicks)).rounded())
+            if steps > 1 { dropped += steps - 1 }
+        }
+        last = time
+    }
+
+    /// A frame is ready, `seconds` after it was asked for.
+    func drew(_ time: Time, seconds: Double) {
+        lock.lock()
+        windowFrames += 1
+        windowSeconds += seconds
+        drawn += 1
+        let dropped = self.dropped
+        lock.unlock()
+        if RenderStats.logsEachFrame {
+            frameTimingLog.debug("frame \(time.seconds, format: .fixed(precision: 3)) s: \(seconds * 1000, format: .fixed(precision: 2)) ms, \(dropped) dropped")
+        }
+    }
+
+    /// The numbers since the last call (frames per second, average time) and in all (dropped, drawn).
+    func take(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PlaybackStats {
+        lock.lock(); defer { lock.unlock() }
+        let span = now - windowStart
+        var out = PlaybackStats(droppedFrames: dropped, framesDrawn: drawn)
+        if span > 0 { out.framesPerSecond = Double(windowFrames) / span }
+        if windowFrames > 0 { out.averageRenderMilliseconds = windowSeconds / Double(windowFrames) * 1000 }
+        windowStart = now
+        windowFrames = 0
+        windowSeconds = 0
+        return out
+    }
+}

@@ -39,19 +39,19 @@ extension Clip {
         for r in [rise, fall].compactMap({ $0 }) { times.insert(r.start); times.insert(r.end) }
         let keys = keyframes.volume
         for (i, k) in keys.enumerated() {
-            let at = start + (speed == 1 ? k.time - sourceStart : (k.time - sourceStart).scaled(by: 1 / speed))
+            let at = timelineTime(atSource: k.time)
             times.insert(at)
             // Between an eased keyframe and the next one, the curve isn't straight: follow it closely. A hold
             // jumps at the next keyframe: a point just before it keeps the jump short.
             guard i + 1 < keys.count else { continue }
-            let next = start + (speed == 1 ? keys[i + 1].time - sourceStart : (keys[i + 1].time - sourceStart).scaled(by: 1 / speed))
+            let next = timelineTime(atSource: keys[i + 1].time)
             switch k.easing {
             case .linear: break
-            case .easeInOut:
-                var t = at + step
-                while t < next { times.insert(t); t += step }
             case .hold:
                 times.insert(next - Time(flicks: max(1, step.flicks / 10)))
+            case .easeIn, .easeOut, .easeInOut, .cubicBezier:
+                var t = at + step
+                while t < next { times.insert(t); t += step }
             }
         }
         return times.filter { $0 >= first && $0 <= last }.sorted().map {

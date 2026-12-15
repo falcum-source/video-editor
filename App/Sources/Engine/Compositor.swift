@@ -20,6 +20,8 @@ struct FrameLayer {
     /// The picture's width at one file pixel per frame pixel, in frame widths, for `FitMode.original` (0: unknown,
     /// drawn as `.fit`).
     var original: CGFloat = 0
+    /// For a slowed clip mixed with its next frame (`Clip.slowMotionQuality`): where that frame comes from.
+    var blend: SlowMotionBlend? = nil
 
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
@@ -52,6 +54,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.layers = layers
         self.frame = frame
         var ids: [CMPersistentTrackID] = layers.compactMap { if case .track(let id, _) = $0.source { return id } else { return nil } }
+        ids += layers.compactMap { $0.blend?.track }
         ids = Array(Set(ids)).sorted()
         // A frame with no video in it (a gap, or only pictures) still needs a track to be drawn at all.
         if ids.isEmpty, filler != kCMPersistentTrackID_Invalid { ids = [filler] }
@@ -64,14 +67,28 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
 /// graphics chip (Core Image on Metal).
 final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     // `any Sendable` values: that is how the iOS 18 and later SDKs declare these two.
+    // Sources come as the decoders make them (4:2:0 in two planes, video or full range), so AVFoundation doesn't
+    // convert every frame before Core Image reads it; Core Image reads both directly on the graphics chip.
     let sourcePixelBufferAttributes: [String: any Sendable]? = [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                                     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange],
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
     let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
+    /// False: AVFoundation hands over every source in Rec. 709 (the video composition says so), the colour space
+    /// the compositor draws in, so nothing is converted twice.
+    let supportsWideColorSourceFrames = false
+
+    /// Hands a frame that needs no drawing (`passthroughFrame`) on as it is. A switch in case a device ever shows
+    /// such frames wrongly. Off until checked on a device: the source buffer is 420v/420f while the render context
+    /// asks for BGRA, and a wrong guess there would break every plain frame.
+    static var passesFramesThrough = false
+    /// Frames drawn at once (encoded and waiting for the graphics chip), so the next frame is prepared while the
+    /// chip draws the last one.
+    static let framesInFlight = 3
 
     private static let onQueue = DispatchSpecificKey<Bool>()
     private let queue: DispatchQueue = {
@@ -92,6 +109,17 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private let lock = NSLock()
     /// Optical flow for motion blur. Only touched on `queue`.
     private let motion = MotionTracker()
+    /// Waits for frames the graphics chip is drawing and hands them back, so `queue` can prepare the next one.
+    private let finisher = DispatchQueue(label: "editor.compositor.finish", qos: .userInteractive)
+    private let inFlight = DispatchSemaphore(value: Compositor.framesInFlight)
+    /// Frame times for the playback overlay (`PlayerEngine.stats`).
+    let stats = RenderStats()
+    /// Takes drawn frames for the colour scopes while a scope panel is open (`EditorModel.showScopes`).
+    var scopeTap: ScopeTap? {
+        get { lock.withLock { tap } }
+        set { lock.withLock { tap = newValue } }
+    }
+    private var tap: ScopeTap?
 
     private var cancelCount: Int {
         lock.lock(); defer { lock.unlock() }
@@ -102,85 +130,177 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         let asked = cancelCount
+        let began = ProcessInfo.processInfo.systemUptime
         queue.async {
             if self.cancelCount != asked { request.finishCancelledRequest(); return }
-            guard let instruction = request.videoCompositionInstruction as? FrameInstruction,
-                  let output = request.renderContext.newPixelBuffer() else {
+            guard let instruction = request.videoCompositionInstruction as? FrameInstruction else {
                 request.finish(with: NSError(domain: "Editor.Compositor", code: 1))
                 return
             }
             let size = request.renderContext.size
-            let frame = CGRect(origin: .zero, size: size)
             let time = Time(request.compositionTime)
-            var image = CIImage(color: .black).cropped(to: frame)
-            defer { self.motion.endFrame() }
-            for layer in instruction.layers {
-                // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
-                if self.cancelCount != asked { request.finishCancelledRequest(); return }
-                let clip = layer.clip
-                var strength = layer.strength(at: time)
-                // A dip shows the outgoing clip in its first half and the incoming one in its second.
-                var dip: (CIColor, Double)?
-                var wipe: CGRect?
-                if let t = layer.transition {
-                    let p = t.progress(at: time)
-                    switch t.kind {
-                    case .crossDissolve:
-                        if t.role == .incoming { strength *= p }
-                    case .dipToBlack, .dipToWhite:
-                        if (t.role == .outgoing) != (p < 0.5) { continue }
-                        dip = (t.kind == .dipToBlack ? .black : .white, 1 - abs(2 * p - 1))
-                    case .wipeLeft:
-                        if t.role == .incoming { wipe = CGRect(x: size.width * (1 - p), y: 0, width: size.width * p, height: size.height) }
-                    case .wipeRight:
-                        if t.role == .incoming { wipe = CGRect(x: 0, y: 0, width: size.width * p, height: size.height) }
-                    }
+            self.stats.asked(time, frame: instruction.frame)
+            if Compositor.passesFramesThrough, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
+                self.motion.endFrame()
+                // Through the finisher, so frames are handed back in the order they were asked for.
+                self.finisher.async {
+                    request.finish(withComposedVideoFrame: source)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.scopeTap?.offer(source, context: self.context)
                 }
-                guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size, at: time) else { continue }
-                // Effects and their keyframes run on the media's own time.
-                let sourceTime = clip.sourceTime(at: time)
-                if clip.effects.contains(where: \.enabled) {
-                    var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
-                                                                                           original: layer.original),
-                                                         sourceTime: sourceTime)
-                    if case .track(let id, _) = layer.source,
-                       let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
-                        context.motion = self.motion.field(for: picture, track: id, clip: clip, time: time,
-                                                           frame: instruction.frame, quality: quality, context: self.context)
-                    }
-                    picture = EffectRenderer.apply(clip.effects, to: picture, context)
-                }
-                picture = Compositor.adjust(picture, clip.color)
-                // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
-                if !clip.masks.isEmpty {
-                    picture = MaskRenderer.apply(clip.masks, to: picture,
-                                                 pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
-                                                                                   original: layer.original),
-                                                 sourceTime: sourceTime)
-                }
-                picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
-                                           shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime),
-                                           original: layer.original)
-                if let dip, dip.1 > 0 {
-                    let color = dip.0
-                    let wash = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
-                        .cropped(to: picture.extent)
-                    // A masked clip dips only where it shows, so what its masks cut away stays cut away.
-                    picture = clip.masks.isEmpty ? wash.composited(over: picture)
-                        : wash.applyingFilter("CISourceAtopCompositing", parameters: [kCIInputBackgroundImageKey: picture])
-                }
-                if let wipe { picture = picture.cropped(to: wipe) }
-                if strength < 1 {
-                    picture = picture.applyingFilter("CIColorMatrix", parameters: [
-                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(strength)),
-                    ])
-                }
-                // Opacity, fades and dissolves are already in the picture's alpha, so they weaken the blend too.
-                image = MaskRenderer.blend(picture, over: image, clip.blendMode)
+                return
             }
-            self.context.render(image.cropped(to: frame), to: output, bounds: frame, colorSpace: self.colorSpace)
-            request.finish(withComposedVideoFrame: output)
+            // At most a few frames wait for the graphics chip; beyond that, preparing more only uses memory.
+            self.inFlight.wait()
+            guard let output = request.renderContext.newPixelBuffer() else {
+                self.inFlight.signal()
+                request.finish(with: NSError(domain: "Editor.Compositor", code: 1))
+                return
+            }
+            let frame = CGRect(origin: .zero, size: size)
+            let composed: CIImage?
+            do {
+                defer { self.motion.endFrame() }
+                composed = self.compose(instruction, request: request, size: size, at: time, asked: asked)
+            }
+            guard let image = composed else {
+                self.inFlight.signal()
+                request.finishCancelledRequest()
+                return
+            }
+            let destination = CIRenderDestination(pixelBuffer: output)
+            destination.colorSpace = self.colorSpace
+            let task: CIRenderTask
+            do {
+                // Only encodes the drawing for the graphics chip; it runs while this queue goes on to the next frame.
+                task = try self.context.startTask(toRender: image.cropped(to: frame), from: frame, to: destination, at: .zero)
+            } catch {
+                self.inFlight.signal()
+                request.finish(with: error)
+                return
+            }
+            self.finisher.async {
+                defer { self.inFlight.signal() }
+                do {
+                    _ = try task.waitUntilCompleted()
+                    request.finish(withComposedVideoFrame: output)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.scopeTap?.offer(output, context: self.context)
+                } catch {
+                    request.finish(with: error)
+                }
+            }
         }
+    }
+
+    /// The frame's layers drawn over black. nil when a cancel came in meanwhile.
+    private func compose(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest, size: CGSize,
+                         at time: Time, asked: Int) -> CIImage? {
+        let frame = CGRect(origin: .zero, size: size)
+        var image = CIImage(color: .black).cropped(to: frame)
+        // One plain clip: only sized to the frame, and over black only where it doesn't cover it.
+        if let layer = Compositor.plainLayer(instruction, at: time) {
+            guard let picture = self.picture(for: layer, request: request, fitting: size, at: time) else { return image }
+            let placed = Compositor.place(picture, in: size, layer.clip.transform(at: time), original: layer.original)
+            return placed.extent.contains(frame) ? placed : placed.composited(over: image)
+        }
+        for layer in instruction.layers {
+            // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
+            if self.cancelCount != asked { return nil }
+            let clip = layer.clip
+            var strength = layer.strength(at: time)
+            // A dip shows the outgoing clip in its first half and the incoming one in its second.
+            var dip: (CIColor, Double)?
+            var wipe: CGRect?
+            if let t = layer.transition {
+                let p = t.progress(at: time)
+                switch t.kind {
+                case .crossDissolve:
+                    if t.role == .incoming { strength *= p }
+                case .dipToBlack, .dipToWhite:
+                    if (t.role == .outgoing) != (p < 0.5) { continue }
+                    dip = (t.kind == .dipToBlack ? .black : .white, 1 - abs(2 * p - 1))
+                case .wipeLeft:
+                    if t.role == .incoming { wipe = CGRect(x: size.width * (1 - p), y: 0, width: size.width * p, height: size.height) }
+                case .wipeRight:
+                    if t.role == .incoming { wipe = CGRect(x: 0, y: 0, width: size.width * p, height: size.height) }
+                }
+            }
+            guard strength > 0.001, var picture = self.picture(for: layer, request: request, fitting: size, at: time) else { continue }
+            // Effects and their keyframes run on the media's own time.
+            let sourceTime = clip.sourceTime(at: time)
+            if clip.effects.contains(where: \.enabled) {
+                var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
+                                                                                       original: layer.original),
+                                                     sourceTime: sourceTime)
+                if case .track(let id, _) = layer.source,
+                   let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
+                    context.motion = self.motion.field(for: picture, track: id, clip: clip, time: time,
+                                                       frame: instruction.frame, quality: quality, context: self.context)
+                }
+                picture = EffectRenderer.apply(clip.effects, to: picture, context)
+            }
+            picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime)
+            // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
+            if !clip.masks.isEmpty {
+                picture = MaskRenderer.apply(clip.masks, to: picture,
+                                             pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
+                                                                               original: layer.original),
+                                             sourceTime: sourceTime)
+            }
+            picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
+                                       shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime),
+                                       original: layer.original)
+            if let dip, dip.1 > 0 {
+                let color = dip.0
+                let wash = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue, alpha: CGFloat(dip.1)))
+                    .cropped(to: picture.extent)
+                // A masked clip dips only where it shows, so what its masks cut away stays cut away.
+                picture = clip.masks.isEmpty ? wash.composited(over: picture)
+                    : wash.applyingFilter("CISourceAtopCompositing", parameters: [kCIInputBackgroundImageKey: picture])
+            }
+            if let wipe { picture = picture.cropped(to: wipe) }
+            if strength < 1 {
+                picture = picture.applyingFilter("CIColorMatrix", parameters: [
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(strength)),
+                ])
+            }
+            // Opacity, fades and dissolves are already in the picture's alpha, so they weaken the blend too.
+            image = MaskRenderer.blend(picture, over: image, clip.blendMode)
+        }
+        return image
+    }
+
+    /// The source frame itself, when the frame is one plain video clip (`plainLayer`) whose frames are already the
+    /// render size and the right way up: nothing to draw, the decoded frame is shown as it is.
+    static func passthroughFrame(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest,
+                                 at time: Time) -> CVPixelBuffer? {
+        guard let layer = plainLayer(instruction, at: time), case .track(let id, let orientation) = layer.source,
+              orientation == .up, layer.blend == nil, let buffer = request.sourceFrame(byTrackID: id) else { return nil }
+        let extent = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        guard isIdentity(placement(extent, in: request.renderContext.size, layer.clip.transform(at: time),
+                                   original: layer.original)) else { return nil }
+        return buffer
+    }
+
+    /// The frame's only layer, when it is a video clip drawn as it is at this time: no effects, colour, masks,
+    /// blend mode, transition, fade or opacity, and not moved, scaled or turned (keyframes included). Its fit
+    /// mode may still size it (`passthroughFrame` checks that the frame needs no scaling).
+    static func plainLayer(_ instruction: FrameInstruction, at time: Time) -> FrameLayer? {
+        guard instruction.layers.count == 1, let layer = instruction.layers.first,
+              case .track = layer.source, layer.transition == nil else { return nil }
+        let clip = layer.clip
+        guard !clip.effects.contains(where: \.enabled), clip.color.isIdentity, clip.masks.isEmpty,
+              clip.blendMode == .normal, layer.strength(at: time) >= 0.999 else { return nil }
+        let t = clip.transform(at: time)
+        guard t.x == 0, t.y == 0, t.scale == 1, t.rotation == 0 else { return nil }
+        return layer
+    }
+
+    /// Whether a placement leaves every pixel where it is (to well under a pixel).
+    static func isIdentity(_ m: CGAffineTransform) -> Bool {
+        abs(m.a - 1) < 1e-6 && abs(m.d - 1) < 1e-6 && abs(m.b) < 1e-6 && abs(m.c) < 1e-6
+            && abs(m.tx) < 1e-3 && abs(m.ty) < 1e-3
     }
 
     func cancelAllPendingVideoCompositionRequests() {
@@ -188,7 +308,11 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         // AVFoundation asks for this to return only once every pending request is answered. They all are once
         // the queue has run what is on it: each one sees the new count and cancels. Not from the queue itself,
         // which would wait for itself.
-        if DispatchQueue.getSpecific(key: Compositor.onQueue) == nil { queue.sync {} }
+        // Then the frames that queue sent to the finisher, which are drawn already or nearly.
+        if DispatchQueue.getSpecific(key: Compositor.onQueue) == nil {
+            queue.sync {}
+            finisher.sync {}
+        }
     }
 
     private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
@@ -196,7 +320,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         switch layer.source {
         case .track(let id, let orientation):
             guard let buffer = request.sourceFrame(byTrackID: id) else { return nil }
-            return CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            guard let blend = layer.blend else { return image }
+            return SlowMotion.picture(image, layer: layer, blend: blend, orientation: orientation, request: request,
+                                      at: time, context: context)
         case .still(let url):
             return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):
@@ -207,8 +334,9 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         }
     }
 
-    /// A clip's colour correction. Nothing is done for the identity.
-    static func adjust(_ picture: CIImage, _ c: ColorAdjustment) -> CIImage {
+    /// A clip's colour: the basic correction, then its look and grade (`ColorGradeRenderer`, keyframes read at
+    /// `sourceTime`). Nothing is done for the identity.
+    static func adjust(_ picture: CIImage, _ c: ColorAdjustment, sourceTime: Time = .zero) -> CIImage {
         var out = picture
         if c.exposure != 0 {
             out = out.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: c.exposure])
@@ -225,7 +353,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 "inputTargetNeutral": CIVector(x: 6500, y: 0),
             ])
         }
-        return out.cropped(to: picture.extent)
+        return ColorGradeRenderer.apply(out.cropped(to: picture.extent), c, sourceTime: sourceTime)
     }
 
     /// Sizes a picture to the frame by the clip's fit mode, then applies the clip's own scale, turn and position.

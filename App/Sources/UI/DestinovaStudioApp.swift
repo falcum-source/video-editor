@@ -1,3 +1,4 @@
+import EditorCore
 import SwiftUI
 
 @main
@@ -12,7 +13,7 @@ struct DestinovaStudioApp: App {
 
 private struct EditorRoot: View {
     @State private var model: EditorModel?
-    @State private var browsing = false
+    @State private var browsing = true
 
     var body: some View {
         Group {
@@ -31,12 +32,19 @@ private struct EditorRoot: View {
                     }
                 }
             } else {
-                ProgressView("Opening editor…")
+                ProgressView("Loading projects…")
             }
         }
         .task {
             guard model == nil else { return }
-            model = await EditorModel.initialEditor(demo: ProcessInfo.processInfo.arguments.contains("-demo"))
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-demo") {
+                browsing = arguments.contains("-projects")
+                model = await EditorModel.initialEditor(demo: true)
+            } else {
+                // A library with no projects should stay empty until the user creates one.
+                model = EditorModel(project: Project(name: "Untitled"))
+            }
         }
     }
 }
