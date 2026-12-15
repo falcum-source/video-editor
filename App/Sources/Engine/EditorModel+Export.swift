@@ -13,15 +13,15 @@ extension EditorModel {
     var exportJob: ExportJob? { exporter.job }
 
     /// The settings worked out for this project (size, frame rate, bitrate, range). Throws `ExportSettingsError`.
-    func resolvedExport(_ settings: ExportSettings) throws -> ResolvedExport { try settings.resolved(for: project) }
+    func resolvedExport(_ settings: ExportSettings) throws -> ResolvedExport { try settings.resolved(for: rootProject) }
 
     /// About how many bytes the file will take; nil when the settings can't be exported (empty range…).
     func exportEstimate(_ settings: ExportSettings) -> Int64? {
-        (try? settings.resolved(for: project))?.estimatedFileSize
+        (try? settings.resolved(for: rootProject))?.estimatedFileSize
     }
 
     func audioExportEstimate(_ settings: AudioExportSettings) -> Int64? {
-        (try? settings.resolvedRange(for: project)).map { settings.estimatedFileSize(duration: $0.duration) }
+        (try? settings.resolvedRange(for: rootProject)).map { settings.estimatedFileSize(duration: $0.duration) }
     }
 
     /// Starts rendering the timeline (or the chosen part) to a video file. The job reports progress, time left
@@ -45,6 +45,7 @@ extension EditorModel {
             let resolved = try settings.resolved(for: project)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
+            try self.validateExportSources(drawn, range: resolved.range, video: true, audio: resolved.audio != .none)
             // SDR or HDR as the settings say (an SDR file of an HDR project is tone mapped).
             guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler,
                                                        color: resolved.colorPipeline(for: project)) else {
@@ -57,7 +58,7 @@ extension EditorModel {
             // Soft subtitles and chapters, when asked for and the writer takes them (ExportTextTracks.swift).
             request.textTracks = ExportTextTracks.make(settings, project: project, export: resolved)
             // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
-            if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, range: resolved.range) }
+            if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, range: resolved.range) }
             return ExportJob.Prepared(request: request, estimatedBytes: resolved.estimatedFileSize)
         }
         return job
@@ -77,16 +78,46 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject   // the whole project, also while a nested sequence is open
             let range = try settings.resolvedRange(for: project)
+            try self.validateExportSources(project, range: range, video: false, audio: true)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
                 throw Failure.nothingToExport
             }
             self.player.pause()
             let url = try EditorModel.exportFileURL(for: project.name, fileExtension: settings.format.fileExtension)
             var request = ExportFormats.audioRequest(built, settings.format, range: range, to: url)
-            request.audioFinish = try await self.exportFinish(settings.loudnessTarget, range: range)
+            request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, range: range)
             return ExportJob.Prepared(request: request, estimatedBytes: settings.estimatedFileSize(duration: range.duration))
         }
         return job
+    }
+
+    /// A snapshot keeps the edit decisions, but its source files can go offline before the queue reaches it.
+    /// The preview can still play a gap. Do not silently publish that gap as the finished movie.
+    func validateExportSources(_ project: Project, range: TimeRange, video: Bool, audio: Bool) throws {
+        let flat = project.flattenedForPlayback()
+        var checked = Set<UUID>()
+        for track in flat.tracks {
+            let picture = video && track.kind == .video && !track.hidden
+            let audible = audio && flat.isAudible(track)
+            guard picture || audible else { continue }
+            for clip in track.clips where clip.range.overlaps(range) {
+                guard let item = project.mediaItem(clip.mediaID), item.hasFile else { continue }
+                let needsPicture = picture && (item.kind == .video || item.kind == .image)
+                let needsSound = audible && !clip.muted && flat.playsOwnSound(clip)
+                    && (clip.volume > 0 || clip.keyframes.volume.contains { $0.value > 0 })
+                guard needsPicture || needsSound else { continue }
+                let source = library.entry(item.id)
+                let streams = source?.streams.count ?? 0
+                let hasSound = clip.playsAllAudioStreams ? streams >= max(1, item.audioStreamCount) : clip.audioStreamIndex < streams
+                let readable = checked.contains(item.id) || FileManager.default.isReadableFile(atPath: library.url(item).path)
+                guard !item.fileName.isEmpty, readable,
+                      !needsPicture || item.kind == .image || source?.video != nil,
+                      !needsSound || hasSound else {
+                    throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
+                }
+                checked.insert(item.id)
+            }
+        }
     }
 
     /// Where an export goes: the temporary folder's Export folder, which holds the last export only (videos are
