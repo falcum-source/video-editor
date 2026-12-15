@@ -102,6 +102,25 @@ pub fn apply(editor: &mut Editor) -> Scene {
             scene.key_lines = true;
         }
         "detect-beats" | "detect-scenes" => { if let Some((clip, _)) = first_video { editor.selection = Some(clip); } }
+        "bins" => {
+            editor.apply_change("Demo", |p| {
+                use editor_core::bins::{MediaCategory, MediaFilter, MediaLabel, MediaSort};
+                let a = p.add_bin("Interviews", None).map_err(|e| e.to_string())?;
+                p.add_bin("B-roll", None).map_err(|e| e.to_string())?;
+                let sounds = MediaFilter { categories: [MediaCategory::Audio].into_iter().collect(), ..Default::default() };
+                p.add_smart_bin("All sound", sounds, MediaSort::default(), None).map_err(|e| e.to_string())?;
+                let _ = a;
+                let ids: Vec<Id> = p.media.iter().filter(|m| m.kind != MediaKind::Title).map(|m| m.id).collect();
+                if let Some(&first) = ids.first() {
+                    p.set_label(Some(MediaLabel::Mango), &[first]).map_err(|e| e.to_string())?;
+                    p.set_rating(4, &[first]).map_err(|e| e.to_string())?;
+                    p.make_subclip(first, Some(editor_core::TimeRange::new(Time::seconds(2.0), Time::seconds(3.0))), "Beach, the wave", None, None)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(&second) = ids.get(1) { p.set_label(Some(MediaLabel::Cerulean), &[second]).map_err(|e| e.to_string())?; }
+                Ok(())
+            });
+        }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.
             let ids: Vec<Id> = editor.project().tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
