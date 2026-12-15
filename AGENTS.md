@@ -41,6 +41,9 @@ how they stay out of each other's way. Read all of it before changing anything.
 - Every edit rule gets tests in `Core/Tests/EditorCoreTests`, edge cases included (zero length, the ends of the
   media, NTSC frame rates such as 30000/1001). `swift test` must pass before a pull request is opened.
 - No third-party packages without the owner's OK.
+- Two checks run on GitHub for every push and pull request: `Core` (the core's tests, on Linux) and `App` (builds
+  the app on a Mac, runs its tests in the simulator and keeps screenshots as an artifact). A pull request isn't
+  ready until both pass.
 - Comments say why, in plain words, where it isn't obvious. No comments that repeat the code.
 - Nothing in commits, code or pull requests about which AI model wrote it.
 
@@ -72,10 +75,14 @@ replace them.
    (add media, split at playhead, delete, ripple delete, add track, export), timeline below. On an iPad in
    landscape, the media list sits beside the preview.
 2. The timeline view (UIKit): ruler with timecode, track rows with headers (name, mute, hide, lock), clips with
-   their name and thumbnails, fixed playhead, scroll to scrub, pinch to zoom, tap to select.
+   their name, thumbnails (`model.thumbnails`) and, for anything with sound, its waveform (`model.waveforms`, drawn
+   from `Waveform.peaks(in:count:)` with one column per point), fixed playhead, scroll to scrub, pinch to zoom, tap
+   to select.
 3. Timeline gestures: long-press and drag a clip (along its track and to other tracks of its kind, snapping to
    `project.snapPoints`), trim handles on the selected clip, all as one undo step each.
-4. The clip inspector: speed, volume, mute, opacity, scale, position, rotation.
+4. The clip inspector: speed, volume, mute, opacity, scale, position, rotation, and the clip actions duplicate
+   and detach audio (`Project.duplicate`, `Project.detachAudio` through `model.edit`). Track headers: move a track
+   up or down (`Project.moveTrack`).
 5. Projects screen: grid with name and length, new project (name, shape 16:9 / 9:16 / 1:1 / 4:5, frame rate,
    1080p or 4K), rename, delete.
 6. Export sheet: quality, progress with cancel, then share or save.
