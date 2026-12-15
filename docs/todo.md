@@ -1,16 +1,33 @@
-# To do (engine)
+# Engine work and verification
 
-Features the owner asked for that are queued for the next free helper. Unlike docs/later-ideas.md, these may be
-started any time.
+## Auto censor (owner request, Dec 15, 2026)
 
-## Auto censor (owner, Dec 15, 2026)
+**Implemented for iPhone and iPad. Device verification is still open.**
 
-Automatically censor swearing (and optionally other words) in a clip or the whole sequence:
-- Find the words from the transcript's word timings (reuse Transcript.swift and the profanity lists in
-  CaptionRules.swift / CaptionTracks.swift, several languages, with a user word list to add or allow words).
-- Per word, choose: bleep (tone, pitch and level adjustable), mute, reverse, or a sound of the user's choice, with
-  short fades so there are no clicks. Applied to the voice stream only when a file has several sound tracks.
-- Captions show the word starred out (f***) or hidden, in step with the audio.
-- Optional mouth blur: blur the speaker's mouth (Vision face landmarks) for the length of the word.
-- Review list before applying (play each hit, skip it), one undo step, and it updates when the transcript changes.
-- Engine API plus actions (for example `audio.autoCensor`), docs section, Core tests.
+Transcribe first, then open **Transcript → Auto censor** or run `audio.autoCensor`.
+See [Auto censor in the engine reference](effects-and-keyframes.md#auto-censor).
+
+- [x] Review the sequence or selected sound clip using transcript word timings, seven languages’ word lists,
+  extra words and exceptions. Play a match on the current timeline or skip it.
+- [x] Choose Bleep, Mute, Reverse or Project sound per word. Adjust bleep pitch and level.
+  The audio tap fades each edge over 3 ms. Multi-stream files use likely voice tracks and skip unknown layouts.
+- [x] Mask matching timed captions with stars, keeping the first letter or hiding every letter.
+  Optional mouth blur uses Vision lip landmarks on linked video. Multiple faces or no usable path stop the edit.
+- [x] Apply reviewed changes in one undo step. Transcript changes refresh the review.
+  Existing audio edits stay until explicitly replaced or removed.
+
+`Project.censorHits` and `Project.previousCensors` populate the review. `EditorModel.autoCensor` prepares
+replacement samples and blur masks, then calls `Project.autoCensor`. `Clip.censors` stores source times and
+stream numbers. `AutoCensorTests` covers the Core rules. `StreamCensorTests` covers iOS stream changes,
+and `TranscriptPanelTests` checks that the review opens.
+
+### Remaining checks
+
+- [ ] On iPhone and iPad, compare playback and exported audio for all four treatments. Listen for clicks,
+  missed syllables and uncensored speech after trimming, reversing, swapping, merging or separating tracks.
+  Check that game audio stays unchanged. Reverse is recoverable, so use Mute or Bleep for privacy.
+- [ ] Check caption timing and mouth coverage frame by frame on moving faces. Try a second face and
+  missing landmarks. Verify that a failed or cancelled review leaves the timeline unchanged.
+- [ ] Correct a transcript and review the new timing. Remove the old treatment only if intended, apply the
+  new one and check Undo and Redo. Removing an audio edit leaves caption stars and blur masks in place.
+  Adjust those manually if the word moved. Check skipped tracks and untranscribed speech before sharing.
