@@ -17,6 +17,9 @@ struct EditorTools: View {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
                 Button("Files", systemImage: "folder") { showFiles = true }
+                Divider()
+                PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
+                               select: model.setDefaultFit)
             } label: {
                 tool("Media", "plus.rectangle.on.rectangle")
             }

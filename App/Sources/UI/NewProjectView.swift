@@ -23,31 +23,49 @@ struct NewProjectView: View {
     @State private var name = ""
     @State private var shape = CanvasShape.landscape
     @State private var rate = FrameRate.fps30
+    @State private var matchSize = true
+    @State private var defaultFit = FitMode.fit
     @State private var highResolution = false
     @State private var problem: String?
 
-    private let rates: [FrameRate] = [.ntsc24, .fps24, .fps25, .ntsc30, .fps30, .fps50, .ntsc60, .fps60]
+    private var settings: ProjectSettings {
+        var result = matchSize ? ProjectSettings(frameRate: rate)
+            : shape.settings(highResolution: highResolution, rate: rate)
+        result.sizeChosen = !matchSize
+        result.defaultFit = defaultFit
+        return result
+    }
 
     var body: some View {
-        let settings = shape.settings(highResolution: highResolution, rate: rate)
         NavigationStack {
             Form {
                 TextField("Project name", text: $name).frame(minHeight: 44)
-                Section("Picture") {
-                    Picker("Shape", selection: $shape) {
-                        ForEach(CanvasShape.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Section {
+                    Toggle("Match first video size", isOn: $matchSize)
+                        .frame(minHeight: 44)
+                    if !matchSize {
+                        Picker("Shape", selection: $shape) {
+                            ForEach(CanvasShape.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Picker("Resolution", selection: $highResolution) {
+                            Text("1080p").tag(false)
+                            Text("4K").tag(true)
+                        }
+                        LabeledContent("Canvas", value: "\(settings.width) × \(settings.height)")
                     }
-                    Picker("Resolution", selection: $highResolution) {
-                        Text("1080p").tag(false)
-                        Text("4K").tag(true)
+                    Picker("Fit for new clips", selection: $defaultFit) {
+                        ForEach(FitMode.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    LabeledContent("Canvas", value: "\(settings.width) × \(settings.height)")
-                    Picker("Frame rate", selection: $rate) {
-                        ForEach(rates, id: \.self) { value in
+                    Picker("Starting frame rate", selection: $rate) {
+                        ForEach(FrameRate.standard, id: \.self) { value in
                             Text("\(value.framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))) fps")
                                 .tag(value)
                         }
                     }
+                } header: {
+                    Text("Picture")
+                } footer: {
+                    Text("If you start with a video, the project uses its frame rate. Fit controls how new clips cover the canvas.")
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
             }

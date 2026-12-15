@@ -184,6 +184,8 @@ struct EditorView: View {
                 .disabled(model.isImporting || !model.isOpen || model.exporter.isExporting)
             Divider()
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
+            PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
+                           select: model.setDefaultFit)
             Picker("Preview size", selection: $monitorPercent) {
                 ForEach([40, 50, 60], id: \.self) { Text("\($0)%").tag($0) }
             }
