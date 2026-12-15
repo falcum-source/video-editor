@@ -67,6 +67,8 @@ impl FrameServer {
 
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) { self.previews.prefetch(path, t, max_width) }
 
+    pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> { self.previews.cached(path, t, max_width) }
+
     pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool {
         com::ensure();
         let share = device.and_then(CardShare::new).map(Arc::new);

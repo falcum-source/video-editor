@@ -32,7 +32,8 @@ impl Store {
         Store { root: documents.join("Destinova Studio").join("Projects") }
     }
 
-    #[cfg(test)]
+    /// A store in any folder (the tests and the self-test).
+    #[allow(dead_code)]
     pub fn at(root: PathBuf) -> Store { Store { root } }
 
     /// Every project, the most recently changed first. Folders without a project file are left out.

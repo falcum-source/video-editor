@@ -63,6 +63,18 @@ pub struct ProjectsScreen {
     show_about: bool,
     /// Pinned and removed projects, remembered between runs (recent.rs).
     prefs: RecentPrefs,
+    /// The project that was open when the app last stopped without closing properly (crate::autosave).
+    recovery: Option<Recovery>,
+    /// The thumbnails read so far, by project folder (None: it has none, so the card shows initials).
+    thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
+}
+
+/// What the start page offers after a crash.
+struct Recovery {
+    folder: PathBuf,
+    name: String,
+    /// The newest backup copy, if there is one.
+    backup: Option<crate::autosave::Backup>,
 }
 
 /// A project's row, and the card at its left.
@@ -91,14 +103,57 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, thumbs: Default::default() }
+    }
+
+    /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
+    pub fn offer_recovery(&mut self, folder: PathBuf) {
+        let name = crate::store::open(&folder).map(|p| p.name)
+            .unwrap_or_else(|_| folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let backup = crate::autosave::backups(&folder).into_iter().next();
+        self.recovery = Some(Recovery { folder, name, backup });
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
 
+    /// The strip under the menu bar after a crash. Gives what to open.
+    fn recovery_bar(&mut self, ctx: &egui::Context) -> Option<Go> {
+        let r = self.recovery.as_ref()?;
+        let mut go = None;
+        let mut close = false;
+        let mut failed = None;
+        egui::TopBottomPanel::top("projects-recovery").show_separator_line(true)
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(58, 46, 24)).inner_margin(egui::Margin::symmetric(12, 6)))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(icons::ALERT).color(theme::AMBER));
+                    ui.label(RichText::new(format!("Destinova Studio closed unexpectedly while “{}” was open.", r.name)).color(theme::TEXT));
+                    let open = widgets::accent_button(ui, "Reopen", "Open the project as it was last saved", true);
+                    if open.on_hover_text("The project is saved moments after every change, so little or nothing is lost").clicked() {
+                        go = Some(Go::Open(r.folder.clone()));
+                    }
+                    if let Some(b) = &r.backup {
+                        let label = format!("Go back to the backup from {}", crate::autosave::ago(b.made));
+                        let tip = "Opens the newest backup copy instead; the project as it is now is kept as a copy too";
+                        if widgets::plain_button(ui, &label, tip, true).on_hover_text(tip).clicked() {
+                            match crate::autosave::restore(&r.folder, &b.file) {
+                                Ok(()) => go = Some(Go::Open(r.folder.clone())),
+                                Err(e) => failed = Some(e),
+                            }
+                        }
+                    }
+                    if widgets::icon_button(ui, icons::CLOSE, "Dismiss", true).clicked() { close = true; }
+                });
+            });
+        if let Some(e) = failed { self.error = Some(e); }
+        if close || go.is_some() { self.recovery = None; }
+        go
+    }
+
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
     fn reload(&mut self, store: &Store) {
         self.prefs = RecentPrefs::load(store);
+        self.thumbs.clear();
         let prefs = &self.prefs;
         let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
         all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
@@ -129,6 +184,7 @@ impl ProjectsScreen {
         let mut actions: Vec<Action> = used.iter().map(|s| s.action).collect();
         egui::TopBottomPanel::top("projects-menu").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
             .show(ctx, |ui| { ui.horizontal_centered(|ui| { if let Some(a) = menu::start_bar(ui) { actions.push(a); } }); });
+        if let Some(g) = self.recovery_bar(ctx) { go = g; }
         for a in actions {
             match a {
                 Action::NewProject => go = Go::NewProject,
@@ -279,7 +335,16 @@ impl ProjectsScreen {
         let text = |at: egui::Pos2, s: String, colour, align| { painter.text(at, align, s, egui::FontId::proportional(theme::TEXT_SIZE), colour); };
         let cy = rect.center().y;
         let card = egui::Rect::from_center_size(egui::pos2(x + CARD_SIZE.x / 2.0, cy), CARD_SIZE);
-        recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some());
+        let ctx = ui.ctx().clone();
+        let thumb = self.thumbs.entry(p.folder.clone()).or_insert_with(|| {
+            recent::load_thumbnail(&p.folder).map(|image| ctx.load_texture(format!("thumb-{}", p.folder.display()), image, egui::TextureOptions::LINEAR))
+        });
+        match thumb {
+            Some(texture) if p.problem.is_none() => {
+                painter.image(texture.id(), card, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            _ => recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some()),
+        }
         let pinned = self.prefs.is_pinned(&p.folder);
         let name_x = x + CARD_SIZE.x + 10.0;
         if renaming_this {
