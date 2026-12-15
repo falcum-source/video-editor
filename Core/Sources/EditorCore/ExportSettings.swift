@@ -349,6 +349,15 @@ public struct ResolvedExport: Hashable, Sendable {
     public var range: TimeRange
     public var fileType: ExportFileType
 
+    public init(codec: ExportCodec, width: Int, height: Int, frameRate: FrameRate, videoBitsPerSecond: Int,
+                keyframeIntervalFrames: Int?, keyframeIntervalSeconds: Double?, audio: ExportAudio, range: TimeRange,
+                fileType: ExportFileType) {
+        self.codec = codec; self.width = width; self.height = height; self.frameRate = frameRate
+        self.videoBitsPerSecond = videoBitsPerSecond; self.keyframeIntervalFrames = keyframeIntervalFrames
+        self.keyframeIntervalSeconds = keyframeIntervalSeconds; self.audio = audio; self.range = range
+        self.fileType = fileType
+    }
+
     public var fileExtension: String { fileType.fileExtension }
     public var estimatedFileSize: Int64 { estimatedFileSize(duration: range.duration) }
 

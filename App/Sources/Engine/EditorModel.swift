@@ -57,7 +57,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The black video the timeline builder puts under everything; made in `open()`.
-    private var filler: MediaLibrary.Loaded?
+    private(set) var filler: MediaLibrary.Loaded?
     /// True once the media is open: from then on the player follows the project. `isOpen` says so to the screens
     /// right after, when the player has its first timeline.
     private var mediaIsOpen = false
@@ -568,7 +568,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The project's name without what a file name can't hold.
-    private static func fileName(for name: String) -> String {
+    static func fileName(for name: String) -> String {
         // "/" and ":" can't be in a file name here; the others can't on Windows, where the video may well end up.
         let unwanted = "/\\:*?\"<>|".unicodeScalars
         var cleaned = String.UnicodeScalarView()
