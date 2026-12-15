@@ -118,6 +118,11 @@ extension EditorAction {
                 return m.applyEffectPreset(preset, to: clip.id)
             }
         }
+        if let mood = id.dropPrefix("audio.mood.").flatMap(SoundMood.init(rawValue:)) {
+            return now({ m, a in m.targetClip(a).flatMap { m.soundClip(of: $0.id) } != nil }) { m, a in
+                m.addSoundMood(mood, to: m.targetClip(a)?.id)
+            }
+        }
         if let ramp = id.dropPrefix("speed.ramp.").flatMap(SpeedRampPreset.init(rawValue:)) {
             return now(selectedTimed) { m, _ in m.applySpeedRampPreset(ramp) }
         }

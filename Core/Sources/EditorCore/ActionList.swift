@@ -368,7 +368,11 @@ extension ActionSpec {
                                               minimum: SilenceSettings.thresholdRange.lowerBound,
                                               maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
                    summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
-    ]
+    ] + SoundMood.allCases.map { mood in
+        ActionSpec("audio.mood.\(mood.rawValue)", "Sound Mood: \(mood.title)", .audio, symbol: mood.symbol,
+                   parameter: clipParameter,
+                   summary: "Adds the \(mood.title.lowercased()) sound mood to the selected clip's sound: \(mood.summary)")
+    }
 
     private static let beats = ActionParameter("beats", .integer, "How many beats apart.", minimum: 1, maximum: 64,
                                                defaultValue: .integer(1))
