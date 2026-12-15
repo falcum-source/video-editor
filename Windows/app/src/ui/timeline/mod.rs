@@ -1017,6 +1017,56 @@ mod tests {
 
     use super::*;
 
+    /// A thousand clips on twelve tracks, drawn the way the app draws them with the view scrolled and zoomed: the
+    /// time of a whole frame (layout, painting and egui's tessellation) is printed, and must stay far under what
+    /// would make dragging feel slow. The target is 8 ms a frame on the build machine; the bound here is looser
+    /// because test machines differ (`cargo test -- --nocapture` shows the numbers).
+    #[test]
+    fn a_thousand_clips_draw_within_the_frame_budget() {
+        let project = crate::store::sized_demo_project(2);
+        assert!(project.tracks.iter().map(|t| t.clips.len()).sum::<usize>() >= 1000);
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let (frames, waveforms) = (FrameServer::new(), crate::media::waveform::Waveforms::new());
+        let mut timeline = Timeline::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 520.0));
+        let mut times = vec![];
+        for n in 0..120 {
+            // Scrolls on and zooms in and out, as profile.rs does.
+            timeline.view.scroll(37.0);
+            if n % 30 == 29 { timeline.view.zoom_around(if (n / 30) % 2 == 0 { 1.6 } else { 1.0 / 1.6 }, timeline.view.x0 + timeline.view.width / 2.0); }
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let started = std::time::Instant::now();
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| timeline.ui(ui, &mut editor, &frames, &waveforms));
+            });
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            times.push(started.elapsed());
+        }
+        let summary = profile::summary("1000 clips, scrolling and zooming", &times);
+        eprintln!("{summary}");
+        let median = |t: &[std::time::Duration]| { let mut s = t.to_vec(); s.sort(); s[s.len() / 2] };
+        assert!(median(&times[10..]) < std::time::Duration::from_millis(40), "{summary}");
+
+        // The worst case: the whole timeline in view, every clip on screen at once.
+        timeline.zoom_to_fit(editor.project().duration());
+        let mut times = vec![];
+        for _ in 0..60 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let started = std::time::Instant::now();
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| timeline.ui(ui, &mut editor, &frames, &waveforms));
+            });
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            times.push(started.elapsed());
+        }
+        let summary = profile::summary("1000 clips, all in view", &times);
+        eprintln!("{summary}");
+        // 4–5 ms here (8–9 before narrow clips were drawn plainly); the bound leaves room for slow machines.
+        assert!(median(&times[10..]) < std::time::Duration::from_millis(20), "{summary}");
+    }
+
     #[test]
     fn every_tool_has_its_own_key() {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();

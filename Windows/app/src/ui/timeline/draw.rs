@@ -184,10 +184,25 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     // Lighter under the pointer.
     let hovered = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q) && s.areas.lanes.contains(q));
     if hovered { base = base.lerp_to_gamma(Color32::WHITE, 0.08); }
+    // Zoomed far out, a clip is a few pixels wide: a plain block says all there is to see (and costs a thousandth of
+    // a full clip, which matters with hundreds of them on screen).
+    if rect.width() < 6.0 {
+        p.rect_filled(rect, 0, base);
+        match pick {
+            Pick::Selected => { p.rect_stroke(rect, 0, Stroke::new(1.5_f32, theme::AMBER), StrokeKind::Outside); }
+            Pick::Linked => { p.rect_stroke(rect, 0, Stroke::new(1.0_f32, theme::ACCENT), StrokeKind::Outside); }
+            Pick::None => {}
+        }
+        return;
+    }
     let r = 5.0;
     let radius = CornerRadius::same(5);
     // A soft gradient, lighter at the top, and a faint highlight along the top edge.
-    widgets::gradient_rect(p, rect, r, base.lerp_to_gamma(Color32::WHITE, 0.10), base.lerp_to_gamma(Color32::BLACK, 0.22));
+    // Narrow clips (a thousand fit on screen when zoomed out) skip the finishing touches that cost most to draw: the
+    // gradient, the highlight and the name, which would be cut to a letter anyway.
+    let narrow = rect.width() < 44.0;
+    if narrow { p.rect_filled(rect, radius, base); }
+    else { widgets::gradient_rect(p, rect, r, base.lerp_to_gamma(Color32::WHITE, 0.10), base.lerp_to_gamma(Color32::BLACK, 0.22)); }
     let inner = p.with_clip_rect(rect.intersect(p.clip_rect()));
 
     // Pictures: a film strip of thumbnails under a bar for the name.
@@ -217,7 +232,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             // Missing media: faint diagonal lines where the pictures would be.
             let lines = inner.with_clip_rect(area.intersect(p.clip_rect()));
             let mut x = area.min.x - area.height();
-            while x < area.max.x {
+            while x < area.max.x && !narrow {
                 lines.line_segment([egui::pos2(x, area.max.y), egui::pos2(x + area.height(), area.min.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(14)));
                 x += 8.0;
             }
@@ -229,7 +244,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     if kind != MediaKind::Title || track.kind == TrackKind::Audio {
         inner.rect_filled(bar, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, Color32::from_black_alpha(if pictures { 110 } else { 60 }));
     }
-    inner.hline(egui::Rangef::new(rect.min.x + r, rect.max.x - r), rect.min.y + 0.5, Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+    if !narrow { inner.hline(egui::Rangef::new(rect.min.x + r, rect.max.x - r), rect.min.y + 0.5, Stroke::new(1.0_f32, Color32::from_white_alpha(40))); }
     if kind == MediaKind::Title && track.kind == TrackKind::Video {
         // A title: its words, spaced out, across the middle.
         let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("").to_uppercase();
@@ -261,7 +276,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
 
     // The name, and the speed when it isn't normal.
-    if rect.width() > 24.0 && kind != MediaKind::Title {
+    if !narrow && kind != MediaKind::Title {
         let name = item.map(|i| i.name.clone()).unwrap_or_else(|| "Missing media".into());
         // The name stays in sight when the clip starts left of the view.
         let mut x = rect.min.x.max(s.areas.lanes.min.x) + 6.0;
@@ -354,6 +369,12 @@ fn waveform(p: &Painter, s: &Scene, clip: &Clip, item: Option<&MediaItem>, rect:
 
 /// A transition: an amber box across the cut, as long as the transition, with a round ⇄ badge on top.
 fn transition_mark(p: &Painter, s: &Scene, rect: Rect, duration: Time) {
+    // Zoomed far out the box is a sliver: one amber bar says it, without the diagonals and the badge.
+    if s.view.pixels(duration) < 10.0 {
+        let bar = Rect::from_center_size(egui::pos2(rect.min.x, rect.center().y), egui::vec2(3.0, rect.height()));
+        p.rect_filled(bar, 0, Color32::from_rgba_unmultiplied(245, 181, 68, 150));
+        return;
+    }
     let w = s.view.pixels(duration).max(12.0);
     let mark = Rect::from_center_size(egui::pos2(rect.min.x, rect.center().y), egui::vec2(w, rect.height()));
     // Two diagonals across the box: the picture going out and the next coming in.
