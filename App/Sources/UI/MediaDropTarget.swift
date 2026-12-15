@@ -31,7 +31,9 @@ struct MediaDropTarget: ViewModifier {
             .onDrop(of: available ? EditorModel.acceptedMediaTypes : [], isTargeted: $hovering) { providers in
                 guard model.isOpen, !model.isImporting, !providers.isEmpty else { return false }
                 model.player.pause()
-                Task { @MainActor in await model.importDropped(providers, at: nil, track: nil) }
+                // Keep the drop position even if the user scrubs while a link downloads.
+                let playhead = model.player.time
+                Task { @MainActor in await model.importDropped(providers, at: playhead, track: nil) }
                 return true
             }
             .overlay {
