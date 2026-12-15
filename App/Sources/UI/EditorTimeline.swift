@@ -982,6 +982,7 @@ extension TimelineSurface: UIDropInteractionDelegate {
     // Check advertised types only when entering or adding items to a drag. A link,
     // a mixed selection or a Photos selection may use more than one track.
     private func preferredKind(_ session: UIDropSession) -> TrackKind? {
+        if localPhotos(session) { return .video }
         var kind: TrackKind?
         for item in session.items {
             let provider = item.itemProvider
@@ -1029,10 +1030,11 @@ extension TimelineSurface: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         dropGuide.removeFromSuperview()
         guard let model, let target = destination(session) else { return }
+        // The user can scroll or reorder tracks while Photos loads the selection.
+        let track = target.row.map { rows[$0].id }
         guard localPhotos(session) else {
             let providers = session.items.map(\.itemProvider)
             guard !providers.isEmpty else { return }
-            let track = target.row.map { rows[$0].id }
             model.player.pause()
             Task { @MainActor in
                 await model.importDropped(providers, at: target.time, track: track)
@@ -1048,10 +1050,7 @@ extension TimelineSurface: UIDropInteractionDelegate {
                     return
                 }
                 model.player.pause()
-                // NEEDS ENGINE: importFromGallery(_:at:track:) should keep the dropped frame
-                // even if the user scrubs while Photos downloads the selection.
-                model.editorSeek(target.time)
-                await model.importFromGallery(ids)
+                await model.importFromGallery(ids, at: target.time, track: track)
             }
         }
     }
