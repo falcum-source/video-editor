@@ -748,9 +748,10 @@ mod win {
         pattern_at(r, 0.5 + 1.0 / 30.0, 16);
         pattern_at(r, 0.5 + 2.0 / 30.0, 17);
         pattern_at(r, 0.6, 18);
-        // The second clip at 2×: 1.25 s shows source 1.5 s, 1.75 s shows source 2.5 s.
-        pattern_at(r, 1.25, 45);
-        pattern_at(r, 1.75, 75);
+        // The second clip at 2×: 1.25 s is in timeline frame 37 (1.233 s), which shows source 1 + 2 × 0.233 s, frame
+        // 44; 1.75 s is in frame 52, showing source frame 74.
+        pattern_at(r, 1.25, 44);
+        pattern_at(r, 1.75, 74);
 
         let get = |t: f64| exact_frame(server, path, t, 640, SRC_FPS);
         match (get(0.1), get(0.6)) {
