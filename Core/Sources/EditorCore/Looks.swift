@@ -266,7 +266,8 @@ public struct TitleContent: Hashable, Codable, Sendable {
         t.emphasisColor = emphasisColor?.clamped()
         t.animation = animation.clamped()
         t.words = words.map { w in
-            TitleWord(text: w.text, start: max(.zero, w.start), duration: max(.zero, w.duration), emphasis: w.emphasis)
+            TitleWord(text: w.text, start: max(.zero, w.start), duration: max(.zero, w.duration), emphasis: w.emphasis,
+                      speaker: w.speaker)
         }
         return t
     }

@@ -93,12 +93,15 @@ public struct TitleWord: Hashable, Codable, Sendable {
     public var duration: Time
     /// Said with emphasis: drawn in `TitleContent.emphasisColor`, a little bigger (and shaken by `.punch`).
     public var emphasis: Bool
+    /// Who says it (an index into the transcript's speakers), for per-speaker caption looks; nil when not known.
+    public var speaker: Int?
 
-    public init(text: String, start: Time, duration: Time, emphasis: Bool = false) {
+    public init(text: String, start: Time, duration: Time, emphasis: Bool = false, speaker: Int? = nil) {
         self.text = text; self.start = start; self.duration = duration; self.emphasis = emphasis
+        self.speaker = speaker
     }
 
-    private enum CodingKeys: String, CodingKey { case text, start, duration, emphasis }
+    private enum CodingKeys: String, CodingKey { case text, start, duration, emphasis, speaker }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -106,6 +109,7 @@ public struct TitleWord: Hashable, Codable, Sendable {
         start = try c.decode(Time.self, forKey: .start)
         duration = try c.decode(Time.self, forKey: .duration)
         emphasis = try c.decodeIfPresent(Bool.self, forKey: .emphasis) ?? false
+        speaker = try c.decodeIfPresent(Int.self, forKey: .speaker)
     }
 
     public var end: Time { start + duration }

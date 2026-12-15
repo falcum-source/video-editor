@@ -996,6 +996,86 @@ with readable text), `savedToPhotos`. Only one export runs at a time; a second o
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
 
+### Pro captions: cutting rules, languages, speakers, clean-up (Core: CaptionRules.swift, CaptionTracks.swift; engine: Captions.swift, CaptionTranslation.swift, EditorModel+Captions.swift)
+```swift
+// CaptionStyle gains (all decode from older saved styles with these defaults)
+var mode: CaptionMode = .lines                  // .lines, .shortPhrases (3 words, 1 line), .singleWord; .title
+var maxWordsPerCaption: Int = 0                 // 0: no limit (.shortPhrases then 3)
+var closeGapsUnder: Time = 0.25 s               // a shorter gap between captions is closed (no flicker)
+var keepNamesAndNumbersTogether: Bool = true    // never "New | York", "20 | kills", "$ | 5"; avoid ending on "the"
+var cleanup: CaptionCleanup                     // captions only; the video is never cut here
+var speakerStyles: [CaptionSpeakerStyle]        // speaker, color?, highlight?, verticalPosition?, horizontalPosition?
+func withMode(_:) -> CaptionStyle               // short phrases / one word also set one line
+func withSpeakerColors(count:) -> CaptionStyle  // CaptionSpeakerStyle.palette (white first)
+func look(for speaker: Int?) -> (title, x, y)
+CaptionCleanup(language: "", removeFillers: false, fillers: [String]? = nil, profanity: .off / .mask / .hide,
+               extraProfanity: [], allowedWords: [])   // "word*" = starts with, "*word*" = inside
+    .isProfane(_:), .masked(_:), defaultFillers (sounds only: um, uh, euh, äh…), defaultProfanity (en nl fr de es it pt)
+TranscribedWord.speaker: Int?; TitleWord.speaker: Int?          // only written when set
+
+// Core
+Project.timedCaptionLines(words, style:, frameRate:)            // the one segmenter: burn-in, SRT, VTT, soft track
+Project.cleanedCaptionWords(words, cleanup:) / profanityRanges(words, cleanup:)
+Project.captionWords(_ timelineWords: [TimelineWord]) -> [TranscribedWord]   // with speakers
+Project.wordsByLength(text, over: TimeRange, speaker:) -> [TranscribedWord]
+project.captionTrackWords(trackID:) throws -> [(word, clipID)]
+project.resegmentCaptions(trackID:style:keepLooks: true) throws
+project.setCaptionSpeaker(_ clipID, speaker: Int?, style: CaptionStyle?) throws
+project.addTranslatedCaptions(from: trackID, translations: [clipID: String], language: "fr", style:) throws -> UUID
+project.bleepRanges(trackID:cleanup:) throws -> [TimeRange]     // frames, merged; masked words count
+Project.subtitleCues(words:style:frameRate:speakerNames:)       // cues without a track, same rules
+SubtitleOptions.speakerNames: [Int: String]; SubtitleCue.speaker: String?   // WebVTT `<v Name>`
+
+// Engine (EditorModel)
+static func captionLanguages() -> [RecognitionLanguage]          // id, name, onDevice; the user's own first
+func generateCaptions(locale:style:onDeviceOnly: false) async -> Bool   // a close region is used if needed
+func captionsFromTranscript(style:) -> Bool                      // "Add captions", keeps speakers
+func resegmentCaptions(trackID:style:keepLooks:) -> Bool         // "Caption timing"
+func setCaptionSpeaker(_ clipID, speaker:, style:) -> Bool       // "Caption speaker"
+func assignTranscriptSpeaker(mediaID:words:speaker:) / assignTimelineSpeaker(_ run, speaker:)  // not undo steps
+var captionSpeakerNames: [Int: String]; var targetCaptionTrack: UUID?
+func captionBleepRanges(trackID:cleanup:) -> [TimeRange]; func addBleepMarkers(trackID:cleanup:) -> Int  // red "Bleep"
+func subtitleText(format:track:keepStyling:range:speakerVoices: false) / exportSubtitles(…speakerVoices:)
+static var canTranslateCaptions: Bool                            // iOS 18+
+func captionTranslationLanguages() async -> [(language: Locale.Language, name: String)]
+func captionTranslationStatus(from:to:) async -> CaptionTranslationStatus   // .ready, .needsDownload, .unsupported, .unavailable (+ message)
+@available(iOS 18) func translateCaptions(trackID: UUID? = nil, to: Locale.Language, using: TranslationSession,
+                                          style:) async -> UUID?   // "Translate captions": new track "Captions (fr)"
+```
+Cutting: a new caption after a pause of `gapToSplit`, a sentence's end, a speaker change, or a comma once a line is
+full. When the next word doesn't fit (lines, words, `maxDuration`) the caption ends at the best place in it: a full
+caption, punctuation and pauses score up, a break inside a number or a name scores far down, after "the" a little;
+a short head (under half full) is only taken when the carried words still make a caption. Two lines are balanced
+the same way. At most two lines. Timing as before (on frames, `minDuration`, never overlapping), plus gap closing.
+
+Re-cutting (`resegmentCaptions`) reads the track's words back: a caption whose text still has as many words as its
+timing keeps each word's time with the text as it is now (typed fixes, masks); an edited caption with more or fewer
+words is spread over its clip by length. Line breaks typed by hand are not kept. With `keepLooks`, each new caption
+keeps the look and place (whole transform) of the caption its first word came from. Turning the profanity filter
+off doesn't unmask words already masked (the original words aren't in the captions any more).
+
+Speakers: words from text-based editing's transcripts carry `speaker` (Apple's recogniser gives none: label runs
+with `assignTimelineSpeaker`, or a caption with `setCaptionSpeaker`). A caption takes the speaker of most of its
+words; `restyleCaptions` keeps speaker colours.
+
+Translation: Apple hands out a `TranslationSession` only through SwiftUI. The screen sets
+`TranslationSession.Configuration(source:target:)` and attaches
+`.translationTask(config) { session in await model.translateCaptions(trackID: id, to: target, using: session) }`;
+the system asks to download languages. Each caption is translated whole and keeps its time, look and place; its
+words are spread by length (translated words have no heard timing); lines are re-wrapped, longer if needed rather
+than losing words. On iOS 17 show `CaptionTranslationStatus.unavailable.message`.
+
+Subtitles and soft tracks read the same title clips as the burned-in captions, so they always match;
+`Project.subtitleCues(words:…)` gives the same cues straight from words. Actions: `text.captionsFromTranscript`,
+`text.captionMode` (choice: lines, shortPhrases, singleWord; the selected or top captions track),
+`text.bleepMarkers`.
+
+**Not checked on a device yet**: `SFSpeechRecognizer.supportedLocales()` / `supportsOnDeviceRecognition` per
+language (making a recogniser for each may take a moment), `LanguageAvailability.status(from:to:)` and
+`supportedLanguages`, `TranslationSession.prepareTranslation()` and `translations(from:)` keeping each request's
+`clientIdentifier`, and how the download prompt shows when the session comes from `.translationTask`.
+App/Tests/CaptionEngineTests.swift checks the rest on the simulator.
+
 ## Stills, GIFs, subtitles and chapters (Core: StillExport.swift, SubtitleExport.swift, SoftSubtitles.swift, Chapters.swift; engine: Export/StillRenderer.swift, Export/ExportTextTracks.swift, EditorModel+ExportExtras.swift)
 Every picture is drawn by the same compositor as export (all effects, titles, captions), at exactly the asked
 frame (AVAssetImageGenerator with the video composition and zero tolerance).
@@ -2266,7 +2346,8 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `cinematicBars`, `vhsTape`, `fisheyeCam`, `neonCutout`).
 - Transitions: `transitions.default` ⌘D (a one-second cross dissolve), `transitions.remove`,
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
-- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
+- Titles and captions: `text.addTitle` ⌘T (text), `text.captions`, `text.captionsFromTranscript`,
+  `text.captionMode` (choice), `text.bleepMarkers`.
 - Colour: `color.auto`, `color.resetGrade`.
 - Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place),
   `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),
