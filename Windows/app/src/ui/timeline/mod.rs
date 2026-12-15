@@ -55,7 +55,7 @@ impl Tool {
     /// What the tool does, for its tooltip.
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Select => "Move clips; drag an edge to trim (Alt: ripple)",
+            Tool::Select => "Move clips (Alt: copy); drag an edge to trim (Alt: ripple)",
             Tool::Razor => "Click a clip to cut it there",
             Tool::Ripple => "Drag an edge: trim and move everything after",
             Tool::Roll => "Drag a cut: one clip longer, its neighbour shorter",
@@ -320,6 +320,7 @@ impl Timeline {
         if response.double_clicked_by(egui::PointerButton::Primary) {
             let pos = response.interact_pointer_pos().unwrap_or_default();
             if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                if super::nesting::open_on_double_click(editor, id) { return; }
                 editor.selection = Some(id);
                 self.wants_controls = true;
             }

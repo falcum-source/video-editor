@@ -38,12 +38,16 @@ enum Stage {
 
 enum Msg {
     Picked(Option<PathBuf>),
-    Imported(Result<(PathBuf, ImportedProject), String>),
+    Imported(Result<(PathBuf, Box<ImportedProject>), String>),
     Folder(Option<PathBuf>),
     /// The files found for media items: the item to point at, and the file's start timecode when its clips' places
     /// are timecodes; with notes for the person.
-    Found(Result<(Vec<(Id, MediaItem, Option<Time>)>, Vec<String>, usize), String>),
+    Found(Result<Found, String>),
 }
+
+/// Each file found (the media item, what to point it at, its start timecode for an EDL), notes, and how many were
+/// looked for.
+type Found = (Vec<(Id, MediaItem, Option<Time>)>, Vec<String>, usize);
 
 /// Whether a dropped or picked path is another editor's timeline rather than media.
 pub fn is_timeline(path: &Path) -> bool {
@@ -97,7 +101,7 @@ impl ProjectImport {
                 let folder = Store::in_documents().root.join(imported.project.id.to_string());
                 std::fs::create_dir_all(store::media_folder(&folder)).map_err(|e| store::friendly("Couldn't make the project's folder", &e))?;
                 store::save(&folder, &imported.project)?;
-                Ok((folder, imported))
+                Ok((folder, Box::new(imported)))
             });
             let _ = tx.send(Msg::Imported(result));
         });
@@ -120,7 +124,7 @@ impl ProjectImport {
                             if missing == 1 { "" } else { "s" }));
                     }
                     self.stage = Stage::Report { title: format!("Imported “{}”", imported.project.name), notes };
-                    self.last = Some((folder.clone(), imported));
+                    self.last = Some((folder.clone(), *imported));
                     open = Some(folder);
                 }
                 Msg::Imported(Err(e)) => self.stage = Stage::Report { title: "The project couldn't be imported".into(), notes: vec![e] },

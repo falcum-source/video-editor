@@ -4,6 +4,9 @@ import Foundation
 /// What a clip analysis is doing (`model.analysis.kind`).
 enum AnalysisKind: String {
     case stabilize, track, faces, reframe
+    /// Scene edit detection (EditorModel+Scenes.swift); `clipID` is the clip's, or the media item's id when a
+    /// media item is analysed on its own.
+    case scenes
 
     var title: String {
         switch self {
@@ -11,6 +14,7 @@ enum AnalysisKind: String {
         case .track: return "Tracking"
         case .faces: return "Finding faces"
         case .reframe: return "Finding the subject"
+        case .scenes: return "Finding scene changes"
         }
     }
 }

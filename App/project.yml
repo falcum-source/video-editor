@@ -21,9 +21,66 @@ targets:
     sources: [Sources]
     dependencies:
       - package: EditorCore
+    # iCloud Documents (the owner turned it on for com.destinovacall.editor and made the container, Dec 15, 2026):
+    # archives in iCloud Drive (CloudArchives.swift). xcodegen writes this file and sets CODE_SIGN_ENTITLEMENTS.
+    entitlements:
+      path: Generated/Editor.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.ubiquity-container-identifiers: [iCloud.com.destinovacall.editor]
+        com.apple.developer.icloud-services: [CloudDocuments]
+        com.apple.developer.icloud-container-environment: Production
+    # Keys the build settings can't hold (lists and dictionaries). xcodegen writes this file when it makes the
+    # project; Xcode merges it with the INFOPLIST_KEY_ settings below (GENERATE_INFOPLIST_FILE).
+    info:
+      path: Generated/Info.plist
+      properties:
+        # xcodegen would put "1.0" and "1" in the file: kept to the build settings (the release builds set
+        # CURRENT_PROJECT_VERSION).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # ProMotion on iPhone: without this key iPhone apps' animations are held to 60 Hz (iPads with ProMotion
+        # don't need it, and it does nothing on 60 Hz screens).
+        CADisableMinimumFrameDurationOnPhone: true
+        # A project archive: one `.destinova` file (a zip; EditorCore's Archive/ProjectArchive.swift). Declared
+        # here so AirDrop, Files and Mail open it in the app (AppSession.importArchive).
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.destinova.studio.project
+            UTTypeDescription: Destinova Studio Project
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [destinova]
+              public.mime-type: [application/vnd.destinova.project+zip]
+          # Clips copied in the editor (EditorCore's Clipboard.swift), on the system clipboard and in drags
+          # between the app's windows (EditorModel+Clipboard.swift).
+          - UTTypeIdentifier: com.destinova.studio.clips
+            UTTypeDescription: Destinova Studio Clips
+            UTTypeConformsTo: [public.data]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Destinova Studio Project
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.destinova.studio.project]
+        # The iCloud Drive folder for archives (CloudArchives.swift). It only shows once the iCloud Documents
+        # capability is on for this app id and the entitlement is added (docs/effects-and-keyframes.md, "Project
+        # archives, versions and recovery"); without them this key does nothing.
+        NSUbiquitousContainers:
+          iCloud.com.destinovacall.editor:
+            NSUbiquitousContainerIsDocumentScopePublic: true
+            NSUbiquitousContainerName: Destinova Studio
+            NSUbiquitousContainerSupportedFolderLevels: One
+        # The export queue's continued-processing tasks (iOS 26 and later, Export/ExportBackgroundTime.swift): one
+        # identifier per run, under this prefix. Drawing in the background also needs the
+        # com.apple.developer.background-tasks.continued-processing.gpu entitlement, left out until the owner turns
+        # that capability on for the app id (signing would fail without it).
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.destinovacall.editor.export.*
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.destinovacall.editor
+        # iOS 26 continued-processing export (ExportBackgroundTime.swift) stays off until its API names are checked
+        # on a Mac build; remove this line to try it.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISABLE_CONTINUED_PROCESSING"
         # Core Image kernels (App/Sources/Engine/Effects/*.metal) are compiled into default.metallib.
         MTL_COMPILER_FLAGS: "-fcikernel"
         MTLLINKER_FLAGS: "-cikernel"
@@ -34,6 +91,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

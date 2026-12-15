@@ -154,7 +154,7 @@ mod tests {
         let dir = temp("edl");
         let edl = dir.join("cut.edl");
         std::fs::write(&edl, "TITLE: Cut\n\
-            001  AX       V     C        00:00:00:00 00:00:01:00 01:00:00:00 01:00:01:00\n\
+            001  AX       V     C        01:00:00:00 01:00:01:00 01:00:00:00 01:00:01:00\n\
             * FROM CLIP NAME: A001.MXF\n").unwrap();
         let (project, warnings) = import_project(&edl).unwrap();
         assert_eq!(project.name, "Cut");

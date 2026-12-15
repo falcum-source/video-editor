@@ -149,6 +149,18 @@ pub fn save_text(folder: &Path, text: &str) -> Result<(), String> {
 /// title above and a marker. The app's look can be checked on any machine with it, and the build's screenshots
 /// show it.
 pub fn create_demo() -> Result<(PathBuf, Project), String> {
+    let p = demo_project()?;
+    let root = std::env::temp_dir().join("Destinova Studio Demo");
+    // Only the newest demo is kept: earlier runs' are thrown away.
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join(p.id.to_string());
+    std::fs::create_dir_all(media_folder(&folder)).map_err(|e| friendly("Couldn't make the demo's folder", &e))?;
+    save(&folder, &p)?;
+    Ok((folder, p))
+}
+
+/// The demo project itself, without saving it anywhere (tests use this, so they don't share a folder on disk).
+pub fn demo_project() -> Result<Project, String> {
     use editor_core::{FrameRate, Id, MarkerColor, MediaItem, MediaKind, PlaceMode, Time, TrackKind, Transition, TransitionKind};
     let secs = |s: f64| Time::seconds(s);
     let item = |name: &str, kind: MediaKind, file: &str, length: f64, w: i64, h: i64, audio: bool| MediaItem {
@@ -176,13 +188,7 @@ pub fn create_demo() -> Result<(PathBuf, Project), String> {
         .for_each(|c| if let Some(t) = c.title.as_mut() { t["text"] = "Summer by the sea".into() });
     p.add_marker(secs(8.0), "Music starts", MarkerColor::Yellow);
     p.add_marker(secs(14.0), "Ending", MarkerColor::Green);
-    let root = std::env::temp_dir().join("Destinova Studio Demo");
-    // Only the newest demo is kept: earlier runs' are thrown away.
-    let _ = std::fs::remove_dir_all(&root);
-    let folder = root.join(p.id.to_string());
-    std::fs::create_dir_all(media_folder(&folder)).map_err(|e| friendly("Couldn't make the demo's folder", &e))?;
-    save(&folder, &p)?;
-    Ok((folder, p))
+    Ok(p)
 }
 
 /// A name for a copied file that no file in `folder` has yet: "clip.mp4", then "clip 2.mp4", "clip 3.mp4"…

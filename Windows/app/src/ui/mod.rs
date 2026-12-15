@@ -13,7 +13,9 @@ mod keyframes;
 mod keys_window;
 mod markers;
 mod layout;
+mod look_worker;
 mod media_bin;
+mod mixer; mod multicam; mod nesting;
 mod menu;
 mod preview;
 mod project_import;
@@ -24,6 +26,7 @@ mod timeline;
 mod titles;
 mod voice_over;
 mod widgets;
+mod analysis_jobs; mod analysis_panels; mod captions; mod proxies; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -37,7 +40,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 enum Screen {
-    Projects(ProjectsScreen),
+    Projects(Box<ProjectsScreen>),
     Editor(Box<EditorScreen>),
 }
 
@@ -94,7 +97,7 @@ impl StudioApp {
         // The build's screenshots show the default keys, whatever this machine has.
         if args.screenshot.is_none() { shortcuts::load_saved(); }
         let mut app = StudioApp {
-            screen: Screen::Projects(ProjectsScreen::new(&store)),
+            screen: Screen::Projects(Box::new(ProjectsScreen::new(&store))),
             store,
             frames: FrameServer::new(),
             waveforms: Waveforms::new(),
@@ -153,9 +156,9 @@ impl StudioApp {
     }
 
     fn close_project(&mut self) {
-        let old = std::mem::replace(&mut self.screen, Screen::Projects(ProjectsScreen::empty()));
+        let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
         if let Screen::Editor(e) = old { self.audio = Some(e.close()); }
-        self.screen = Screen::Projects(ProjectsScreen::new(&self.store));
+        self.screen = Screen::Projects(Box::new(ProjectsScreen::new(&self.store)));
     }
 
     /// Another editor's timeline dropped on the window is imported as a project, not as media.
@@ -240,7 +243,7 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
-        let old = std::mem::replace(&mut self.screen, Screen::Projects(ProjectsScreen::empty()));
+        let old = std::mem::replace(&mut self.screen, Screen::Projects(Box::new(ProjectsScreen::empty())));
         if let Screen::Editor(e) = old { let _ = e.close(); }
     }
 

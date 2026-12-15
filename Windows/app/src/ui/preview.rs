@@ -23,7 +23,12 @@ const POLL: Duration = Duration::from_millis(250);
 pub struct Preview {
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
+    /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
     shown: Option<Arc<Frame>>,
+    /// What the texture holds: `shown`, or `shown` with its clip's look drawn on it.
+    drawn: Option<Arc<Frame>>,
+    /// Draws clips' looks on a thread of its own (made with the window's waker on first use).
+    looks: Option<super::look_worker::LookWorker>,
     /// The picture asked for and since when, while it hasn't come.
     waiting: Option<(PathBuf, Time, Instant)>,
     files: widgets::FileCheck,
@@ -31,6 +36,8 @@ pub struct Preview {
     /// The playback readout (frames per second, dropped frames) over the picture.
     pub show_stats: bool,
     stats: PlaybackStats,
+    /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
+    pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
 }
 
 /// How smoothly the preview plays: new pictures shown against the frames the playhead passed.
@@ -95,27 +102,19 @@ pub fn layers_at(project: &Project, t: Time) -> Layers<'_> {
     Layers { picture: None, titles }
 }
 
-/// How see-through a clip is at a time: its opacity, faded in at its start and out at its end.
-pub fn clip_alpha(clip: &Clip, t: Time) -> f32 {
-    let mut a = clip.opacity as f32;
-    if clip.fade_in > Time::ZERO && t < clip.start + clip.fade_in {
-        a *= ((t - clip.start).0 as f32 / clip.fade_in.0 as f32).clamp(0.0, 1.0);
-    }
-    if clip.fade_out > Time::ZERO && t > clip.end() - clip.fade_out {
-        a *= ((clip.end() - t).0 as f32 / clip.fade_out.0 as f32).clamp(0.0, 1.0);
-    }
-    a
-}
+/// How see-through a clip is at a time: its (keyframed) opacity, faded in at its start and out at its end, as the
+/// export draws it.
+pub fn clip_alpha(clip: &Clip, t: Time) -> f32 { crate::export::plan::strength(clip, t) as f32 }
 
 /// Where a picture of size `w`×`h` goes in the frame `area`, by the clip's fit and position.
-pub fn place_picture(area: Rect, w: f32, h: f32, clip: &Clip) -> Rect {
+pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTransform) -> Rect {
     let (aw, ah) = (area.width(), area.height());
-    let size = match clip.transform.fit {
+    let size = match transform.fit {
         FitMode::Stretch => egui::vec2(aw, ah),
         FitMode::Fill => { let s = (aw / w).max(ah / h); egui::vec2(w * s, h * s) }
         FitMode::Fit | FitMode::Original => { let s = (aw / w).min(ah / h); egui::vec2(w * s, h * s) }
-    } * clip.transform.scale as f32;
-    let centre = area.center() + egui::vec2(clip.transform.x as f32 * aw, clip.transform.y as f32 * ah);
+    } * transform.scale as f32;
+    let centre = area.center() + egui::vec2(transform.x as f32 * aw, transform.y as f32 * ah);
     Rect::from_center_size(centre, size)
 }
 
@@ -123,7 +122,8 @@ impl Preview {
     /// The picture on screen (for the Color panel's scopes).
     pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone() }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) {
+    /// Gives where the project's frame is drawn (for what is drawn over the picture).
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> Rect {
         let full = ui.available_rect_before_wrap();
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
@@ -143,6 +143,7 @@ impl Preview {
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         transport_ui(ui, transport, editor);
         ui.advance_cursor_after_rect(full);
+        area
     }
 
     fn picture(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer) {
@@ -165,7 +166,7 @@ impl Preview {
     fn draw_clip(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time) {
         let project = editor.project();
         let Some(item) = project.media_item(clip.media_id) else { return };
-        let path = editor.media_path(item);
+        let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         if !self.files.exists(&path) {
             self.waiting = None;
             // Low in the frame, so a title over it stays readable.
@@ -177,6 +178,7 @@ impl Preview {
         let source = clip.source_time(t);
         let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         let frame = frames.frame(&path, source, editor.is_playing(), width);
+        if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
         let still = item.kind == MediaKind::Image;
         let good_enough = |f: &Frame| still || (f.time - source).0.abs() <= project.frame().0;
         match &frame {
@@ -192,20 +194,47 @@ impl Preview {
             }
         }
         let Some(frame) = frame else { return };
-        if !self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &frame)) {
-            let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+        self.shown = Some(frame.clone());
+        // The clip's effects, colour and masks, drawn as the export draws them; until they are, the picture
+        // already on screen stays (rather than a flash of the picture without its look).
+        let ctx = ui.ctx().clone();
+        let looks = self.looks.get_or_insert_with(|| super::look_worker::LookWorker::new(Arc::new(move || ctx.request_repaint())));
+        let settings = project.settings;
+        let original = if settings.width > 0 && item.width > 0 { item.width as f64 / settings.width as f64 } else { 0.0 };
+        let size = (settings.width.max(1) as u32, settings.height.max(1) as u32);
+        let show = match looks.look_of(clip, &frame, t, size, original, &editor.media_folder()) {
+            super::look_worker::Looked::Plain => Some(frame.clone()),
+            super::look_worker::Looked::Ready(done) => Some(done),
+            super::look_worker::Looked::Drawing => if self.texture.is_none() { Some(frame.clone()) } else { None },
+        };
+        if let Some(show) = show.filter(|f| !self.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, f))) {
+            let image = egui::ColorImage::from_rgba_unmultiplied([show.width as usize, show.height as usize], &show.rgba);
             match &mut self.texture {
                 Some(tex) => tex.set(image, TextureOptions::LINEAR),
                 None => self.texture = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
             }
-            self.shown = Some(frame.clone());
+            self.drawn = Some(show);
         }
         let Some(tex) = &self.texture else { return };
-        let rect = place_picture(area, frame.width as f32, frame.height as f32, clip);
-        let alpha = clip_alpha(clip, t);
+        let transform = crate::render::keyframes::transform_at(clip, t);
+        let rect = place_picture(area, frame.width as f32, frame.height as f32, &transform);
+        let alpha = crate::export::plan::strength(clip, t) as f32;
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.with_clip_rect(area).image(tex.id(), rect, uv, Color32::WHITE.gamma_multiply(alpha));
     }
+}
+
+/// While playing, about a second before a cut: has the next clip's first picture decoded on its own thread, so
+/// the cut doesn't wait for a file to open and seek.
+fn prefetch_next(project: &Project, editor: &Editor, frames: &FrameServer, clip: &Clip, t: Time, width: u32) {
+    let lead = Time(Time::PER_SECOND);
+    if clip.end() - t > lead { return; }
+    let Some(track) = project.tracks.iter().find(|tr| tr.clips.iter().any(|c| c.id == clip.id)) else { return };
+    let Some(next) = track.clips.iter().find(|c| c.start >= clip.end()) else { return };
+    if next.start - clip.end() > lead { return; }
+    let Some(item) = project.media_item(next.media_id) else { return };
+    if item.kind != MediaKind::Video { return; }
+    frames.prefetch(&editor.media_path(item), next.source_time(next.start), width);
 }
 
 impl Preview {
@@ -214,8 +243,11 @@ impl Preview {
     fn stats_overlay(&self, painter: &egui::Painter, screen: Rect, editor: &Editor) {
         let fps = editor.project().settings.frame_rate.per_second();
         let lines = if self.stats.playing() {
-            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame", self.stats.fps(), fps, self.stats.dropped,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 })
+            let m = crate::media::stats();
+            format!("{:.1} / {:.2} fps\n{} dropped\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor",
+                self.stats.fps(), fps, self.stats.dropped,
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
+                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
         } else {
             "Paused\nplay to measure".to_string()
         };
@@ -440,12 +472,12 @@ mod tests {
     fn fit_and_fill() {
         let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 90.0));
         let mut c = Clip::new(Id::new(), Time::ZERO, Time::seconds(1.0));
-        let r = place_picture(area, 100.0, 100.0, &c);
+        let r = place_picture(area, 100.0, 100.0, &c.transform);
         assert_eq!(r.size(), egui::vec2(90.0, 90.0));
         assert_eq!(r.center(), area.center());
         c.transform.fit = FitMode::Fill;
-        assert_eq!(place_picture(area, 100.0, 100.0, &c).size(), egui::vec2(160.0, 160.0));
+        assert_eq!(place_picture(area, 100.0, 100.0, &c.transform).size(), egui::vec2(160.0, 160.0));
         c.transform.fit = FitMode::Stretch;
-        assert_eq!(place_picture(area, 100.0, 100.0, &c), area);
+        assert_eq!(place_picture(area, 100.0, 100.0, &c.transform), area);
     }
 }

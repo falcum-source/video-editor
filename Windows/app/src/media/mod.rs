@@ -17,6 +17,13 @@ pub mod audio_fx;
 mod maths;
 #[allow(dead_code)]
 pub mod mix;
+// The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "windows/pixels.rs"]
+mod pixels;
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "windows/scheduler.rs"]
+mod scheduler;
 #[allow(dead_code)]
 pub mod recording;
 #[allow(dead_code)]
@@ -80,7 +87,43 @@ impl FrameServer {
     /// Called from the decoding threads whenever an asked-for picture or thumbnail arrives, so the app can sleep
     /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
+
+    /// Gets the picture of `path` at media time `t` decoded before it is needed: call it while playing for the
+    /// next clip (from about a second before the cut), so the cut doesn't stutter. Runs on a thread of its own, so
+    /// it never slows the clip playing now, even when both are parts of the same file. Does nothing when playback
+    /// will reach that picture anyway, or elsewhere than Windows.
+    #[allow(dead_code)]
+    pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {
+        #[cfg(windows)]
+        self.inner.prefetch(path, t, max_width);
+        #[cfg(not(windows))]
+        let _ = (path, t, max_width);
+    }
 }
+
+/// How the picture decoding is keeping up, for the preview-quality readout. Counters run from the app's start;
+/// the rates cover about the last half second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MediaStats {
+    /// Pictures the decoders turned out per second (including ones passed over on the way to an asked time).
+    pub decode_fps: f64,
+    /// Pictures made ready for the screen per second.
+    pub ready_fps: f64,
+    pub frames_decoded: u64,
+    /// Pictures asked for while playing that weren't decoded in time (each counted once).
+    pub frames_dropped: u64,
+    /// Jumps to a key frame (scrubbing, or the playhead moving).
+    pub seeks: u64,
+    /// Pictures decoded ahead of the playhead, ready to show (the file playing last).
+    pub buffered: usize,
+    /// Decoders open now on the graphics chip, and on the processor (no hardware decoder for that file's format).
+    pub gpu_decoders: usize,
+    pub cpu_decoders: usize,
+}
+
+/// How the picture decoding is keeping up (see `MediaStats`). Cheap: call it every frame if needed.
+#[allow(dead_code)]
+pub fn stats() -> MediaStats { scheduler::Stats::global().snapshot() }
 
 /// One clip's sound in the mix.
 #[derive(Clone, Debug, PartialEq)]

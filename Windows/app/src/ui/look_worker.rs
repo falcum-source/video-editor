@@ -85,8 +85,14 @@ impl LookWorker {
 /// What in a clip changes how its picture looks (not where it is on the timeline).
 fn look_hash(clip: &Clip) -> u64 {
     let mut c = clip.clone();
+    // Where it is, how strongly it shows and how loud it is are drawn elsewhere: changing them redraws nothing.
     c.start = Time::ZERO;
     c.transition_in = None;
+    c.opacity = 1.0;
+    c.fade_in = Time::ZERO;
+    c.fade_out = Time::ZERO;
+    c.transform = Default::default();
+    c.volume = 1.0;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(&c).unwrap_or_default().hash(&mut h);
     h.finish()
@@ -141,6 +147,8 @@ mod tests {
         moved.start = Time::seconds(5.0);
         assert!(matches!(worker.look_of(&moved, &frame, Time::seconds(5.0), (1920, 1080), 0.0, &folder), Looked::Ready(_)));
         clip.opacity = 0.5;
+        assert!(matches!(worker.look_of(&clip, &frame, Time::ZERO, (1920, 1080), 0.0, &folder), Looked::Ready(_)));
+        clip.effects.push(json!({"kind": "invert", "parameters": {"amount": {"value": 1, "keyframes": []}}}));
         assert!(matches!(worker.look_of(&clip, &frame, Time::ZERO, (1920, 1080), 0.0, &folder), Looked::Drawing));
     }
 }

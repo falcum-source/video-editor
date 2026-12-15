@@ -53,6 +53,13 @@ pub struct Editor {
     /// The project as it was when the drag going on began.
     drag_origin: Option<Project>,
     waker: Waker,
+    /// The nested sequences opened for editing (compound clips), outermost first; empty on the main timeline, and
+    /// where the playhead was on each timeline left. As the iPad's `timelinePath`.
+    sequence_path: Vec<Id>,
+    sequence_times: Vec<Time>,
+    /// Inside a nested sequence, the timeline being edited: a view of the project whose `tracks` are that
+    /// sequence's (`Project::focused`), made again after every change.
+    view: Option<Project>,
 }
 
 impl Editor {
@@ -62,7 +69,7 @@ impl Editor {
         Editor {
             history: History::new(project), folder, selection: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
-            waiting_media: vec![], drag_origin: None, waker,
+            waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
         }
     }
 
@@ -77,7 +84,11 @@ impl Editor {
 
     // MARK: Reading
 
-    pub fn project(&self) -> &Project { self.history.project() }
+    /// The timeline being edited: the whole project, or inside a nested sequence a view of it whose `tracks` are
+    /// that sequence's. Every edit goes through it (`edit`).
+    pub fn project(&self) -> &Project { self.view.as_ref().unwrap_or_else(|| self.history.project()) }
+    /// The whole project, as it is saved and exported.
+    pub fn root_project(&self) -> &Project { self.history.project() }
     pub fn playhead(&self) -> Time { self.playhead }
     pub fn is_playing(&self) -> bool { self.playing }
     pub fn is_dragging(&self) -> bool { self.history.is_dragging() }
@@ -113,7 +124,8 @@ impl Editor {
 
     /// One edit as one undo step, named for the Undo button. False, with the reason shown, if it isn't possible.
     pub fn edit<T>(&mut self, name: &str, change: impl FnOnce(&mut Project) -> Result<T, EditError>) -> bool {
-        match self.history.perform(name, change) {
+        let open = self.open_sequence();
+        match perform(&mut self.history, open, name, change) {
             Ok(_) => { self.changed(); true }
             Err(e) => { self.show_message(e.to_string()); false }
         }
@@ -132,7 +144,15 @@ impl Editor {
     pub fn drag_update<T>(&mut self, change: impl FnOnce(&mut Project) -> Result<T, EditError>) -> Result<T, EditError> {
         self.begin_drag();
         let mut next = self.drag_origin.clone().unwrap_or_else(|| self.history.project().clone());
-        let result = change(&mut next)?;
+        let result = match self.open_sequence() {
+            None => change(&mut next)?,
+            Some(open) => {
+                let mut inside = next.focused(open).ok_or(EditError::NoSuchSequence)?;
+                let result = change(&mut inside)?;
+                next.absorb(inside);
+                result
+            }
+        };
         if &next != self.history.project() {
             self.history.perform("", |p| { *p = next; Ok::<_, EditError>(()) })?;
             self.changed();
@@ -263,7 +283,8 @@ impl Editor {
     /// "Voice-over N", on the first unlocked audio track that is free there (a new one when none is), one undo
     /// step. If it can't be placed its file is deleted. Gives whether it was placed.
     pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
-        let placed = self.history.perform("Record voice-over", |p| place_voice_over(p, recording, start));
+        let open = self.open_sequence();
+        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start));
         match placed {
             Ok(_) => { self.changed(); true }
             Err(_) => {
@@ -425,8 +446,71 @@ impl Editor {
         wake
     }
 
+    // MARK: Nested sequences
+
+    /// The nested sequence being edited, if any.
+    pub fn open_sequence(&self) -> Option<Id> { self.sequence_path.last().copied() }
+
+    /// The names of the timelines from the main one to the open one, for a path bar.
+    pub fn timeline_names(&self) -> Vec<String> {
+        let root = self.history.project();
+        std::iter::once("Main sequence".to_string())
+            .chain(self.sequence_path.iter().map(|&id| root.nested_sequence(id).map_or("Sequence".into(), |s| s.name.clone())))
+            .collect()
+    }
+
+    /// Edits a nested sequence on its own timeline (as double-clicking a nested sequence in Premiere): from now on
+    /// `project` is that sequence, it plays, and every edit changes it. Give a nested sequence's id, or a compound
+    /// clip's on the timeline being edited; one already open further out is gone back to. False when there is no
+    /// such sequence or a drag is going on.
+    pub fn open_sequence_for_editing(&mut self, id: Id) -> bool {
+        if self.history.is_dragging() { return false; }
+        let sequence = self.project().clip(id).map(|c| c.media_id).unwrap_or(id);
+        if self.history.project().nested_sequence(sequence).is_none() { return false; }
+        if let Some(at) = self.sequence_path.iter().position(|&s| s == sequence) { return self.close_sequence_to(at + 1); }
+        self.pause();
+        self.sequence_times.push(self.playhead);
+        self.sequence_path.push(sequence);
+        self.selection = None;
+        self.refresh_view();
+        self.playhead = Time::ZERO;
+        true
+    }
+
+    /// Back to the timeline at `depth` (0: the main one), the playhead where it was there.
+    pub fn close_sequence_to(&mut self, depth: usize) -> bool {
+        if depth >= self.sequence_path.len() || self.history.is_dragging() { return false; }
+        self.pause();
+        let time = self.sequence_times.get(depth).copied().unwrap_or(Time::ZERO);
+        self.sequence_path.truncate(depth);
+        self.sequence_times.truncate(depth);
+        self.selection = None;
+        self.refresh_view();
+        self.seek(time);
+        true
+    }
+
+    /// Back to the timeline the open sequence was opened from.
+    pub fn close_sequence(&mut self) -> bool {
+        match self.sequence_path.len() { 0 => false, n => self.close_sequence_to(n - 1) }
+    }
+
+    /// Makes the view of the open sequence again; an undo can take a sequence away, and then the timeline goes
+    /// back out to the last one still there.
+    fn refresh_view(&mut self) {
+        let root = self.history.project();
+        if let Some(gone) = self.sequence_path.iter().position(|&s| root.nested_sequence(s).is_none()) {
+            self.sequence_path.truncate(gone);
+            self.sequence_times.truncate(gone);
+            self.selection = None;
+        }
+        self.view = self.open_sequence().and_then(|id| self.history.project().focused(id));
+        if self.view.is_none() { self.sequence_path.clear(); self.sequence_times.clear(); }
+    }
+
     /// After every change: the selection, the sound and the saving follow the project.
     fn changed(&mut self) {
+        if !self.sequence_path.is_empty() { self.refresh_view(); }
         if let Some(id) = self.selection { if self.project().clip(id).is_none() { self.selection = None; } }
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
         if self.playing {
@@ -1153,6 +1237,19 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see
 /// `media::sound_clips`).
+/// One undo step, made inside the open nested sequence when there is one: on a view whose tracks are that
+/// sequence's, written back with `absorb` (as the session's `perform` in core/src/session.rs).
+fn perform<T>(history: &mut History, open: Option<Id>, name: &str, change: impl FnOnce(&mut Project) -> Result<T, EditError>)
+    -> Result<T, EditError> {
+    let Some(open) = open else { return history.perform(name, change) };
+    history.perform(name, |root| {
+        let mut inside = root.focused(open).ok_or(EditError::NoSuchSequence)?;
+        let result = change(&mut inside)?;
+        root.absorb(inside);
+        Ok(result)
+    })
+}
+
 pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { media::sound_clips(project, media_folder) }
 
 // MARK: Saving in the background
@@ -1210,6 +1307,57 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn edits_inside_an_open_compound_clip_change_its_sequence() {
+        let mut p = Project::new("t");
+        let video = item(MediaKind::Video, 10, false);
+        p.media.push(video.clone());
+        let v1 = p.tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap().id;
+        let clip = p.insert(video.id, v1, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
+        let compound = p.nest(&[clip], Some("Inner")).unwrap();
+        let seq = p.clip(compound).unwrap().media_id;
+        let mut e = temp_editor(p);
+        e.seek(Time::seconds(3.0));
+        let inner_clips = |e: &Editor| e.root_project().nested_sequence(seq).unwrap().tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+        let main_clips = |e: &Editor| e.root_project().tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+        let (inner_before, main_before) = (inner_clips(&e), main_clips(&e));
+
+        assert!(e.open_sequence_for_editing(compound));
+        assert_eq!(e.open_sequence(), Some(seq));
+        assert_eq!(e.timeline_names(), vec!["Main sequence".to_string(), "Inner".to_string()]);
+        assert_eq!(e.playhead(), Time::ZERO);
+        let inside = e.project().tracks.iter().flat_map(|t| &t.clips).next().unwrap().id;
+        assert!(e.project().clip(inside).is_some() && e.root_project().clip(inside).is_none());
+
+        // A split inside changes the sequence, not the main timeline; one undo step takes it back.
+        assert!(e.edit("Split", |p| p.split(inside, Time::seconds(2.0))));
+        assert_eq!(inner_clips(&e), inner_before + 1);
+        assert_eq!(main_clips(&e), main_before);
+        e.undo();
+        assert_eq!(inner_clips(&e), inner_before);
+
+        // A drag inside is one step too.
+        e.begin_drag();
+        assert!(e.drag_update(|p| p.adjust(inside, |c| c.volume = 0.5)).is_ok());
+        e.end_drag("Volume");
+        assert_eq!(e.root_project().nested_sequence(seq).unwrap().tracks.iter().flat_map(|t| &t.clips).next().unwrap().volume, 0.5);
+        assert!(e.root_project().problems().is_empty());
+
+        // Back out: the playhead where it was, the main timeline shown again.
+        assert!(e.close_sequence());
+        assert_eq!(e.open_sequence(), None);
+        assert_eq!(e.playhead(), Time::seconds(3.0));
+        assert!(e.project().clip(compound).is_some());
+
+        // An undo that takes the sequence away goes back out to the main timeline.
+        let mut made = None;
+        assert!(e.edit("Nest", |p| p.nest(&[compound], Some("Outer")).map(|id| made = Some(id))));
+        assert!(e.open_sequence_for_editing(made.unwrap()));
+        e.undo();
+        assert_eq!(e.open_sequence(), None);
+        assert!(e.project().clip(compound).is_some());
     }
 
     #[test]
