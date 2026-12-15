@@ -130,20 +130,20 @@ struct TitleStyleSheet: View {
 
     private var animationSettings: some View {
         Section("Animation") {
-            Picker("Entrance", selection: $look.animation.inStyle) {
+            Picker("Entrance", selection: $look[dynamicMember: \TitleContent.animation.inStyle]) {
                 ForEach(TextAnimationStyle.allCases, id: \.self) { style in Text(style.title).tag(style) }
             }
             if look.animation.inStyle == .typewriter, !look.words.isEmpty {
                 Text("Typing follows the recorded speech.").font(.footnote)
             } else if look.animation.inStyle != .none {
                 let perWord = look.animation.inStyle.isPerWord && look.animation.inStyle != .typewriter
-                duration(perWord ? "Each word" : "Entrance", $look.animation.inDuration, perWord: perWord)
+                duration(perWord ? "Each word" : "Entrance", $look[dynamicMember: \TitleContent.animation.inDuration], perWord: perWord)
             }
-            Picker("Exit", selection: $look.animation.outStyle) {
+            Picker("Exit", selection: $look[dynamicMember: \TitleContent.animation.outStyle]) {
                 ForEach(TextOutStyle.allCases, id: \.self) { style in Text(style.title).tag(style) }
             }
             if look.animation.outStyle != .none {
-                duration("Exit", $look.animation.outDuration)
+                duration("Exit", $look[dynamicMember: \TitleContent.animation.outDuration])
             }
         }
     }
