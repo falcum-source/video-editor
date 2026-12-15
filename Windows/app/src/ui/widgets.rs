@@ -166,6 +166,29 @@ pub fn gradient_rect_corners(p: &egui::Painter, rect: egui::Rect, corners: egui:
     p.add(egui::Shape::mesh(mesh));
 }
 
+/// A slider across the room there is, drawn the desktop way: a thin rail filled in the accent up to the value and a
+/// light round handle with an accent ring (bigger while hovered or dragged). Linear only.
+pub fn slider(ui: &mut Ui, enabled: bool, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> Response {
+    let (lo, hi) = (*range.start(), *range.end());
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().slider_width = ui.available_width();
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.add_enabled(enabled, egui::Slider::new(value, range).show_value(false))
+    }).inner;
+    if hi > lo && ui.is_rect_visible(r.rect) {
+        let radius = r.rect.height() / 2.5;
+        let x = egui::remap_clamp(*value, lo..=hi, (r.rect.min.x + radius) as f64..=(r.rect.max.x - radius) as f64) as f32;
+        let c = egui::pos2(x, r.rect.center().y);
+        let big = enabled && (r.hovered() || r.dragged());
+        let size = if big { 7.0 } else { 6.0 };
+        let p = ui.painter();
+        p.circle_filled(c + egui::vec2(0.0, 1.0), size + 1.0, Color32::from_black_alpha(110));
+        p.circle(c, size, if enabled { Color32::from_rgb(236, 242, 250) } else { theme::TEXT_FAINT },
+            egui::Stroke::new(2.0_f32, if enabled { theme::ACCENT_MID } else { theme::LINE_STRONG }));
+    }
+    r
+}
+
 /// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
 pub fn card() -> egui::Frame {
     egui::Frame::new().fill(theme::SURFACE).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS - 2)
