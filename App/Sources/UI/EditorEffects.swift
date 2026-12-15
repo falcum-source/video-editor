@@ -83,6 +83,7 @@ struct EditorEffects: View {
                 set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
             ))
             .frame(minHeight: 44)
+            // NEEDS ENGINE: the audio mix must sample clip.volume(at:) for preview and export.
             adjustment("Volume", .volume, \.volume, 0...4, percent: true)
                 .disabled(clip.muted)
             if track.kind == .video {
