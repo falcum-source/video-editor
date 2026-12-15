@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class TimelineClip: UIControl {
+    private var linked = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
@@ -73,10 +74,12 @@ final class TimelineClip: UIControl {
         peaks = nil
         title = item.name
         audioOnly = track.kind == .audio
-        hasSound = item.hasAudio
+        hasSound = item.hasAudio && (audioOnly || model.project.playsOwnSound(clip))
         accessibilityIdentifier = "editor.clip.\(clip.id)"
         accessibilityLabel = "\(title), \(track.name)"
         isAccessibilityElement = true
+        linked = clip.linkID != nil
+        accessibilityValue = linked ? "Linked" : nil
         isEnabled = !track.locked
         backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
         alpha = track.hidden || track.locked ? 0.55 : 1
@@ -132,7 +135,12 @@ final class TimelineClip: UIControl {
                 context.fill(CGRect(x: CGFloat(column), y: top, width: 1, height: max(1, bottom - top)))
             }
         }
-        (title as NSString).draw(in: CGRect(x: 5, y: 1, width: max(0, bounds.width - 10), height: 17),
+        let textStart: CGFloat = linked ? 23 : 5
+        if linked {
+            UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+        }
+        (title as NSString).draw(in: CGRect(x: textStart, y: 1, width: max(0, bounds.width - textStart - 5), height: 17),
                                  withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
                                                   .foregroundColor: UIColor.white])
     }

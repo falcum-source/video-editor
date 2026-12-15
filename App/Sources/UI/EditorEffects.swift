@@ -90,36 +90,49 @@ struct EditorEffects: View {
         fadeSlider(clip, incoming: true)
         fadeSlider(clip, incoming: false)
 
-        if item.hasAudio {
+        if let sound = model.soundClip(of: clip.id), let location = model.project.locate(sound.id) {
+            let soundTrack = model.project.tracks[location.track]
             Divider()
+            if sound.id != clip.id {
+                Label("Audio · \(soundTrack.name)", systemImage: "link").font(.headline)
+                fadeSlider(sound, incoming: true).disabled(soundTrack.locked)
+                fadeSlider(sound, incoming: false).disabled(soundTrack.locked)
+            }
             Toggle("Mute clip", isOn: Binding(
-                get: { clip.muted },
-                set: { muted in model.adjustSelection("Mute clip") { $0.muted = muted } }
+                get: { sound.muted },
+                set: { muted in
+                    model.edit("Mute clip") { try $0.adjust(sound.id) { $0.muted = muted } }
+                }
             ))
             .frame(minHeight: 44)
+            .disabled(soundTrack.locked)
             adjustment("Volume", .volume, 0...4, percent: true)
-                .disabled(clip.muted)
+                .disabled(sound.muted || soundTrack.locked)
             if track.kind == .video {
                 action("Detach audio", id: clip.id, detach: true)
-                    .disabled(clip.muted)
+                    .disabled(soundTrack.locked || (clip.muted && sound.id == clip.id))
             }
         }
+        ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
         action("Duplicate clip", id: clip.id, detach: false)
     }
 
     private func fadeSlider(_ clip: Clip, incoming: Bool) -> some View {
         let rate = model.project.settings.frameRate
-        let name = incoming ? "Fade in" : "Fade out"
+        let name = model.selection == clip.id ? (incoming ? "Fade in" : "Fade out")
+                                              : (incoming ? "Audio fade in" : "Audio fade out")
         let duration = incoming ? clip.fadeIn : clip.fadeOut
         let available = clip.duration - (incoming ? clip.fadeOut : clip.fadeIn)
         let frames = rate.frameIndex(at: available)
         let value = Binding<Double>(
             get: { Double(rate.frameIndex(at: duration)) },
             set: { frame in
-                guard model.selection == clip.id else { return }
+                guard let id = model.selection, id == clip.id || model.soundClip(of: id)?.id == clip.id else { return }
                 let length = rate.time(ofFrame: Int64(frame))
-                model.adjustSelection("Fade") {
-                    if incoming { $0.fadeIn = length } else { $0.fadeOut = length }
+                model.edit("Fade") { project in
+                    try project.adjust(clip.id) {
+                        if incoming { $0.fadeIn = length } else { $0.fadeOut = length }
+                    }
                 }
             }
         )
@@ -177,7 +190,8 @@ struct EditorEffects: View {
     @ViewBuilder
     private func adjustment(_ name: String, _ property: ClipProperty,
                             _ limits: ClosedRange<Double>, percent: Bool = false) -> some View {
-        if let clip = model.selectedClip {
+        if let selection = model.selectedClip,
+           let clip = property == .volume ? model.soundClip(of: selection.id) : selection {
             ClipAdjustment(model: model, player: model.player, clip: clip, property: property,
                            name: name, limits: limits, percent: percent) { editing in
                 if editing {

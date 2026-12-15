@@ -165,6 +165,10 @@ struct EditorView: View {
                 } else {
                     tabs(first: .timeline)
                 }
+                if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+                   !model.project.tracks[location.track].locked {
+                    ClipLinkAction(model: model, clip: clip, compact: true)
+                }
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
             if !docked && (tab == .effects || tab == .controls) {

@@ -20,6 +20,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
     private var visible: [UUID: TimelineClip] = [:]
+    private var selection: UUID?
+    private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
     private weak var model: EditorModel?
@@ -55,7 +57,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scroll.panGestureRecognizer.require(toFail: move)
         ghost.isUserInteractionEnabled = false
         ghost.isHidden = true
-        ghost.layer.cornerRadius = 4
+        ghost.clipsToBounds = true
         scroll.addSubview(ghost)
         headers.clipsToBounds = true
         ruler.backgroundColor = .tertiarySystemBackground
@@ -77,7 +79,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self?.followPlayer()
             }
         }
-        if changed || project != model.project || opened != model.isOpen {
+        let refreshed = changed || project != model.project || opened != model.isOpen
+        if refreshed || selection != model.selection {
+            selection = model.selection
+            selectedIDs = Set(selection.map { model.linkedClips(of: $0).map(\.id) } ?? [])
+        }
+        if refreshed {
             project = model.project
             opened = model.isOpen
             rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
@@ -90,7 +97,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             for track in rows { headers.addSubview(header(track)) }
             setNeedsLayout()
         }
-        for (id, clip) in visible { clip.isSelected = model.selection == id }
+        for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
         positionHandles()
     }
 
@@ -247,7 +254,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
                 view.frame = frame
                 view.showFades(clip, scale: scale, left: start)
-                view.isSelected = model.selection == clip.id
+                view.isSelected = selectedIDs.contains(clip.id)
                 view.showKeyframes(clip, scale: scale, left: start)
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
@@ -399,6 +406,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             gesture = drag
             activeRecognizer = sender
             model.selection = id
+            selectedIDs = Set(model.linkedClips(of: id).map(\.id))
+            for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             model.beginDrag()
             if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
             fallthrough
@@ -412,22 +421,44 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
             if sender.state == .ended {
                 finishEdit(cancel: !applied)
-            } else if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
-                let trackID = model.project.tracks[location.track].id
-                guard let current = rows.firstIndex(where: { $0.id == trackID }) else { return }
-                let x = scroll.bounds.width / 2 + scale.x(clip.start)
-                let span = CGRect(x: x, y: CGFloat(current) * rowHeight + 2,
-                                  width: max(1, scale.x(clip.duration)), height: rowHeight - 4)
-                let preview = span.intersection(scroll.bounds)
-                guard !preview.isNull else { ghost.isHidden = true; return }
-                ghost.frame = preview
-                ghost.backgroundColor = (applied ? UIColor.systemYellow : UIColor.systemRed).withAlphaComponent(0.55)
-                ghost.isHidden = false
-                visible[clip.id]?.alpha = 0.25
+            } else {
+                previewSelection(in: model.project, valid: applied)
             }
         case .cancelled, .failed:
             if activeRecognizer === sender { finishEdit(cancel: true) }
         default: break
+        }
+    }
+
+    // Read every member back after the edit, including partners on different tracks.
+    private func previewSelection(in project: Project, valid: Bool) {
+        ghost.frame = scroll.bounds
+        ghost.bounds = scroll.bounds
+        ghost.isHidden = false
+        scroll.bringSubviewToFront(ghost)
+        for bar in ghost.subviews { bar.isHidden = true }
+        var index = 0
+        for id in selectedIDs {
+            guard let location = project.locate(id) else { continue }
+            let track = project.tracks[location.track]
+            guard let row = rows.firstIndex(where: { $0.id == track.id }) else { continue }
+            let clip = track.clips[location.clip]
+            visible[id]?.alpha = 0.25
+            let span = CGRect(x: scroll.bounds.width / 2 + scale.x(clip.start),
+                              y: CGFloat(row) * rowHeight + 2,
+                              width: max(1, scale.x(clip.duration)), height: rowHeight - 4)
+            let preview = span.intersection(scroll.bounds)
+            guard !preview.isNull else { continue }
+            if index == ghost.subviews.count {
+                let bar = UIView()
+                bar.layer.cornerRadius = 4
+                ghost.addSubview(bar)
+            }
+            let bar = ghost.subviews[index]
+            bar.frame = preview
+            bar.backgroundColor = (valid ? UIColor.systemYellow : UIColor.systemRed).withAlphaComponent(0.55)
+            bar.isHidden = false
+            index += 1
         }
     }
 
