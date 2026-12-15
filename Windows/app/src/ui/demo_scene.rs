@@ -7,6 +7,12 @@ use crate::editor::looks::{self, ClipProperty};
 use crate::editor::Editor;
 use editor_core::{Easing, Id, MediaKind, Time, TrackKind};
 
+/// Effect Controls cards that start folded in this screenshot, so what it is about shows.
+static FOLDED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+/// Whether a card of Effect Controls starts folded for the screenshot.
+pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
+
 #[derive(Default)]
 pub struct Scene {
     pub effects_tab: bool,
@@ -46,6 +52,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 Ok(())
             });
             editor.seek(b);
+            if name == "effect-stack" { let _ = FOLDED.set(vec!["Motion", "Opacity"]); }
         }
         "title" => {
             editor.selection = title;

@@ -182,7 +182,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
 /// A card with a title that folds it open and shut ("▼ Motion"); remembered while the app runs.
 fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
     let id = ui.make_persistent_id(("fold", title));
-    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first);
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first && !super::demo_scene::folded(title));
     widgets::card().inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: if open { 4 } else { 1 } }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let caption = format!("{}  {title}", if open { icons::DOWN } else { icons::RIGHT });
