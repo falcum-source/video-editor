@@ -447,3 +447,60 @@ set when finished), `cancel()`, `saveToPhotos() async throws` (add-only permissi
 with readable text), `savedToPhotos`. Only one export runs at a time; a second one comes back `.failed`. The file
 is in the temporary folder and the next export replaces it. Free space is checked before it starts.
 The first export screen's `model.export(quality:)` and `exporter.progress` / `isExporting` / `cancel()` still work.
+
+## Proxies and media management (Core: Proxies.swift; engine: Proxies/, MediaResolver.swift, EditorModel+Media.swift)
+Proxies are small copies of heavy videos that only the preview plays; export always reads the original files.
+The setting is per device (UserDefaults "proxyMode"), not saved in the project.
+```swift
+// Core
+enum ProxyMode: String, CaseIterable, Identifiable { case off, auto, always; var title: String; var usesProxies: Bool }
+enum ProxyStatus: Hashable { case none, queued, making(progress: Double), ready, failed; var isReady: Bool; var isBusy: Bool }
+struct VideoTraits { width, height, framesPerSecond, codec: VideoCodecFamily (.h264/.hevc/.prores/.other), bitsPerComponent, bitsPerSecond }
+ProxyPolicy.isHeavy(_:) / wantsProxy(_:mode:) / proxySize(width:height:longSide:) / longSide (1280), smallLongSide (960)
+ProxyCacheKey.fileName(mediaID:fileName:byteCount:longSide:) / partialName(_:) / belongs(_:to:) / mediaID(of:)
+FrameTiming.analyze([Time]) -> FrameTimingReport? { isVariable, suggestedRate, typicalFrame, irregularShare }
+FrameTiming.constantRateMap(sourceTimes:start:duration:rate:) -> [Int]
+Project.mediaUsage: [UUID: [MediaUse]]   // MediaUse { trackID, clipID, range }; unused items: []
+Project.unusedMedia: [MediaItem]; Project.removeUnusedMedia() -> [MediaItem]   // drops their sourceMarks too
+struct StorageUse { media, proxies, caches, other: Int64; var total: Int64 }
+
+// EditorModel
+model.proxyMode: ProxyMode                       // get/set; default .auto
+model.proxyStatus(for: mediaID) -> ProxyStatus
+model.makeProxies(for: [UUID])                   // videos only, whatever the mode
+model.deleteProxies()
+model.mediaUsage: [UUID: [MediaUse]]
+model.removeUnusedMedia() -> Int                 // one undo step "Remove unused media"; returns how many went
+model.storageUsed: StorageUse                    // reads the disk: ask when a screen shows it
+model.clearCaches()                              // this project's proxies and waveforms
+model.needsOptimizing(mediaID) -> Bool           // uneven frame times (phone/screen recording)
+model.optimizeMedia(mediaID) async -> Bool       // one undo step "Optimise media"
+model.mediaManager                               // ObservableObject: observe for progress
+model.mediaManager.proxyStatuses: [UUID: ProxyStatus]; .optimizing: [UUID: Double]; .variableFrameRate: [UUID: FrameRate]
+```
+- Which media get one: `.auto` makes proxies for heavy videos (`ProxyPolicy.isHeavy`: above 1080p, 1080p above
+  60 fps, ProRes, 10-bit/HDR, HEVC above 60 Mbit/s or anything above 100 Mbit/s); `.always` also for every video
+  larger than a proxy; `.off` makes none by itself and plays none (`makeProxies` still makes them for later).
+- A proxy is H.264, long side 1280 (same shape, even sides), a key frame every half second, no frame reordering,
+  Rec. 709, every frame at its original time (same frame rate, variable or not, same start), ending where the
+  original's picture ends. It holds no sound: the preview plays the original's sound track with it, so the sound
+  is the very same.
+- One proxy is made at a time, in the background; progress per item in `proxyStatuses`. Removing a media item
+  from the project (or changing its file) cancels its proxy.
+- Cache: `Library/Caches/Proxies/` for the whole app, never in the project's folder, so `ProjectStore.duplicate`
+  copies none (the copy keeps its media ids and finds the same proxies) and they aren't backed up. Names come from
+  `ProxyCacheKey` (media id + fingerprint of the file's name and size + version + size). A proxy is written as
+  `….partial.mov` and renamed when done; a partial one found when the project opens is made again.
+- The hook: `CompositionBuilder.build(_:library:filler:media:)` takes a `MediaResolver` (media id → the opened
+  file to read). The player's builds pass `model.previewMedia`; export, captions and thumbnails pass nothing and so
+  read the originals. A proxy's `MediaLibrary.Loaded` has the original's length, turn (`preferredTransform`) and
+  sound; placement uses the media item's own size (`FrameLayer.original`, fit modes work on fractions of the
+  picture), so nothing moves when the preview switches between proxy and original.
+- Removed media files (`removeUnusedMedia`, the file an optimised copy replaced) stay until the model is released
+  or the project is next opened, so undo still works; then the ones the project no longer uses are deleted
+  (`removed-media.json` in the project folder remembers them across restarts).
+- Optimised media: the frame times of each video are sampled in the background (up to 900 frames, nothing
+  decoded); `needsOptimizing` is true when more than 5% of the steps are over a quarter frame off. The copy is
+  HEVC at full size (Main 10 for 10-bit files, the source's colour tags), constant rate
+  (`FrameTimingReport.suggestedRate`, repeating or skipping frames by `FrameTiming.constantRateMap`), the same
+  length, the sound copied unchanged; it becomes the item's file (and `frameRate`).

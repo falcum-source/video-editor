@@ -151,7 +151,9 @@ public enum ProxyCacheKey {
     }
 
     /// The name a proxy has while it is being made; one left behind was cut short (the app was closed).
-    public static func partialName(_ finished: String) -> String { finished + ".partial" }
+    public static func partialName(_ finished: String) -> String {
+        finished.hasSuffix(".mov") ? String(finished.dropLast(4)) + ".partial.mov" : finished + ".partial.mov"
+    }
 
     /// Whether a cache file belongs to a media item (any fingerprint or version, finished or not).
     public static func belongs(_ cacheFileName: String, to mediaID: UUID) -> Bool {
@@ -164,7 +166,7 @@ public enum ProxyCacheKey {
         return UUID(uuidString: String(cacheFileName.prefix(36)))
     }
 
-    public static func isPartial(_ cacheFileName: String) -> Bool { cacheFileName.hasSuffix(".partial") }
+    public static func isPartial(_ cacheFileName: String) -> Bool { cacheFileName.hasSuffix(".partial.mov") }
 
     /// FNV-1a, 64 bits, as 16 hex digits: the same on every run and device (Swift's `hashValue` is not).
     public static func fingerprint(_ text: String) -> String {
