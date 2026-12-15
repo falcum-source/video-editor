@@ -92,6 +92,10 @@ enum Target {
     /// Compound clips, multicam clips and nested sequences' media items only, so that the edits made for them
     /// meet them often enough.
     Compound(usize), Multicam(usize), SequenceMedia(usize), MulticamMedia(usize),
+    /// The Project panel: bins, smart bins, subclips, and items (media items, then subclips); several items by bit.
+    Bin(usize), SmartBin(usize), Subclip(usize), Item(usize), Items(u32),
+    /// Graphic clips, and the first shape of one.
+    Graphic(usize), ShapeOf(usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -122,6 +126,24 @@ fn resolve(project: &Project, target: Target) -> Value {
             items.get(i % items.len().max(1)).map(|m| m.id)
         }
         Target::Sequence(i) => project.nested.get(i % project.nested.len().max(1)).map(|s| s.id),
+        Target::Bin(i) => { let p = project.panel(); p.bins.get(i % p.bins.len().max(1)).map(|b| b.id) }
+        Target::SmartBin(i) => { let p = project.panel(); p.smart_bins.get(i % p.smart_bins.len().max(1)).map(|b| b.id) }
+        Target::Subclip(i) => { let p = project.panel(); p.subclips.get(i % p.subclips.len().max(1)).map(|b| b.id) }
+        Target::Item(i) => {
+            let items: Vec<Id> = project.media.iter().map(|m| m.id).chain(project.panel().subclips.iter().map(|s| s.id)).collect();
+            items.get(i % items.len().max(1)).copied()
+        }
+        Target::Items(bits) => {
+            let items: Vec<Id> = project.media.iter().map(|m| m.id).chain(project.panel().subclips.iter().map(|s| s.id))
+                .chain(project.panel().bins.iter().map(|b| b.id)).collect();
+            return json!(items.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, id)| id).collect::<Vec<_>>());
+        }
+        Target::Graphic(i) | Target::ShapeOf(i) => {
+            let graphics: Vec<&&Clip> = clips.iter().filter(|c| c.graphic.is_some()).collect();
+            let clip = graphics.get(i % graphics.len().max(1));
+            if matches!(target, Target::Graphic(_)) { clip.map(|c| c.id) }
+            else { clip.and_then(|c| c.graphic.as_ref()?.shapes.first().map(|s| s.id)) }
+        }
         Target::Clips(bits) => {
             return json!(clips.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, c)| c.id).collect::<Vec<_>>());
         }
@@ -200,7 +222,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
         };
     }
-    match rng.below(50) {
+    match rng.below(80) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -371,11 +393,211 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             }
         }
         47 => (json!({"op": "changeClipGain", "decibels": rng.unit() * 40.0 - 20.0}), vec![("clipID", clip)]),
+        50..=79 => random_newer_request(rng),
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             (json!({"op": "setClip", "name": "Adjust", "volume": rng.unit() * 5.0, "opacity": rng.unit() * 1.2,
                     "fadeIn": rng.time(4), "fadeOut": (rng.unit() * 4.0 * s as f64) as i64, "x": rng.unit() - 0.5}),
              vec![("clip", clip)])
+        }
+    }
+}
+
+/// A random time range on the timeline (or in a media file), some empty or before zero.
+fn range(rng: &mut Rng, max_seconds: i64) -> Value {
+    let start = if rng.chance(10) { -rng.time(1) } else { rng.time(max_seconds) };
+    json!({"start": start, "duration": if rng.chance(5) { 0 } else { rng.time(4) }})
+}
+
+/// A random colour, sometimes out of range.
+fn colour(rng: &mut Rng) -> Value {
+    json!({"red": rng.unit() * 1.4 - 0.2, "green": rng.unit(), "blue": rng.unit(), "alpha": rng.unit() * 1.2})
+}
+
+/// Random graphic content: a few shapes with values in and out of range, some animated, maybe a counter.
+fn graphic(rng: &mut Rng) -> Value {
+    let kinds = ["rectangle", "roundedRectangle", "ellipse", "line", "arrow", "polygon", "star"];
+    let keys = ["x", "y", "width", "height", "rotation", "cornerRadius", "strokeWidth", "reveal", "opacity", "bogus"];
+    let shapes: Vec<Value> = (0..1 + rng.below(3)).map(|_| {
+        let mut parameters = serde_json::Map::new();
+        for _ in 0..rng.below(4) {
+            let keyframes: Vec<Value> = (0..rng.below(3)).map(|_| {
+                json!({"time": rng.time(8), "value": rng.unit() * 6.0 - 3.0, "easing": easing(rng)})
+            }).collect();
+            parameters.insert(rng.pick(&keys).to_string(), json!({"value": rng.unit() * 6.0 - 3.0, "keyframes": keyframes}));
+        }
+        let mut shape = json!({"id": Id::new(), "kind": rng.pick(&kinds), "parameters": parameters,
+                               "sides": rng.below(30) as i64 - 2, "innerRatio": rng.unit() * 1.2,
+                               "arrowHead": rng.unit() * 0.7, "revealFollowsClip": rng.chance(20)});
+        if rng.chance(60) { shape["fill"] = colour(rng); }
+        if rng.chance(25) { shape["stroke"] = colour(rng); }
+        if rng.chance(20) {
+            shape["gradient"] = json!({"colors": (0..rng.below(4)).map(|_| colour(rng)).collect::<Vec<_>>(),
+                                       "angle": rng.unit() * 360.0, "radial": rng.chance(50)});
+        }
+        if rng.chance(20) {
+            shape["shadow"] = json!({"color": colour(rng), "radius": rng.unit() * 0.4, "offsetX": rng.unit() - 0.5, "offsetY": rng.unit() - 0.5});
+        }
+        shape
+    }).collect();
+    let mut g = json!({"shapes": shapes});
+    if rng.chance(20) { g["counter"] = json!({"mode": rng.pick(&["countdown", "countUp"]), "format": "seconds", "prefix": "", "suffix": "s"}); }
+    g
+}
+
+/// A random search of the Project panel (at most one entry in each set, as Swift writes sets in any order).
+fn media_filter(rng: &mut Rng) -> Value {
+    let mut f = json!({"text": rng.pick(&["", "", "a", "mp4", "subclip", "vid", "shot 2"])});
+    if rng.chance(30) { f["categories"] = json!([rng.pick(&["video", "audio", "picture", "graphic", "sequence"])]); }
+    if rng.chance(20) { f["usage"] = json!(rng.pick(&["any", "used", "unused"])); }
+    if rng.chance(20) { f["minRating"] = json!(rng.below(6)); }
+    if rng.chance(15) { f["labels"] = json!([rng.pick(&["violet", "rose", "teal"])]); }
+    if rng.chance(15) { f["flags"] = json!([rng.pick(&["none", "favorite", "reject"])]); }
+    if rng.chance(15) { f["minDuration"] = json!(rng.time(8)); }
+    if rng.chance(10) { f["shape"] = json!(rng.pick(&["landscape", "portrait", "square"])); }
+    if rng.chance(20) { f["scope"] = json!({"inside": {}}); }
+    if rng.chance(10) { f["includeSubclips"] = json!(false); }
+    f
+}
+
+/// Requests for groups, the clipboard, bins, transcript edits, scene cuts and graphics.
+fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
+    let clip = Target::Clip(rng.below(50));
+    let modes = ["nearestFree", "ripple", "overwrite"];
+    let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
+    let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
+    match rng.below(30) {
+        // Groups and several clips at once.
+        0 | 1 => (json!({"op": "group"}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        2 => (json!({"op": "ungroup"}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        3 => (json!({"op": "moveClips", "offset": rng.offset(5), "videoTracks": tracks(rng), "audioTracks": tracks(rng),
+                     "mode": rng.pick(&modes)}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        4 => (json!({"op": "removeClips", "ripple": rng.chance(50)}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        5 => (json!({"op": "moveGrouped", "start": rng.time(30), "mode": rng.pick(&modes)}),
+              vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
+        6 => (json!({"op": rng.pick(&["trimGroupStart", "trimGroupEnd"]), "time": rng.time(30)}), vec![("clipID", clip)]),
+        // The clipboard.
+        7 => (json!({"op": "copy"}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        8 => (json!({"op": "cut", "ripple": rng.chance(40)}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        9 | 10 => {
+            let mut request = json!({"op": "paste", "time": rng.time(30)});
+            if rng.chance(70) { request["mode"] = json!(rng.pick(&modes)); }
+            let mut targets = vec![];
+            if rng.chance(30) { targets.push(("videoTrackID", Target::VideoTrack(rng.below(3)))); }
+            if rng.chance(30) { targets.push(("audioTrackID", Target::AudioTrack(rng.below(3)))); }
+            if rng.chance(5) { targets.push(("videoTrackID", Target::AudioTrack(0))); }
+            (request, targets)
+        }
+        11 => (json!({"op": "duplicateClips", "start": rng.time(30), "videoTracks": tracks(rng), "audioTracks": tracks(rng),
+                      "mode": rng.pick(&modes)}), vec![("clipIDs", Target::Clips(bits(rng)))]),
+        // The Project panel.
+        12 => {
+            let mut request = json!({"op": "addBin"});
+            if rng.chance(50) { request["name"] = json!(rng.pick(&["", "  ", "Shots", "bin"])); }
+            (request, if rng.chance(40) { vec![("parentID", Target::Bin(rng.below(4)))] } else { vec![] })
+        }
+        13 => if rng.chance(40) {
+            let mut targets = vec![("binID", Target::Bin(rng.below(4)))];
+            if rng.chance(70) { targets.push(("parentID", Target::Bin(rng.below(4)))); }
+            (json!({"op": "moveBin"}), targets)
+        } else {
+            let mut targets = vec![("itemIDs", Target::Items(bits(rng)))];
+            if rng.chance(70) { targets.push(("binID", Target::Bin(rng.below(4)))); }
+            (json!({"op": "moveToBin"}), targets)
+        },
+        14 => if rng.chance(50) {
+            (json!({"op": "removeBin"}), vec![("binID", Target::Bin(rng.below(4)))])
+        } else {
+            let target = if rng.chance(30) { Target::Bin(rng.below(4)) } else { Target::Item(rng.below(8)) };
+            (json!({"op": "renamePanelItem", "name": rng.pick(&["", " New name ", "b"])}), vec![("itemID", target)])
+        },
+        15 => {
+            let items = vec![("itemIDs", Target::Items(bits(rng)))];
+            match rng.below(4) {
+                0 => {
+                    let mut request = json!({"op": "setLabel"});
+                    if rng.chance(70) { request["label"] = json!(rng.pick(&["violet", "rose", "teal"])); }
+                    (request, items)
+                }
+                1 => (json!({"op": "setRating", "rating": rng.below(8) as i64 - 1}), items),
+                2 => (json!({"op": "setFlag", "flag": rng.pick(&["none", "favorite", "reject"])}), items),
+                _ => (json!({"op": "setNotes", "notes": rng.pick(&["", "good take"])}), vec![("itemID", Target::Item(rng.below(8)))]),
+            }
+        }
+        16 => {
+            let mut request = json!({"op": "makeSubclip"});
+            if rng.chance(70) { request["range"] = range(rng, 10); }
+            if rng.chance(30) { request["name"] = json!("Bit"); }
+            let mut targets = vec![("itemID", if rng.chance(30) { Target::Subclip(rng.below(4)) } else { Target::Item(rng.below(8)) })];
+            if rng.chance(20) { targets.push(("binID", Target::Bin(rng.below(4)))); }
+            (request, targets)
+        }
+        17 => {
+            let ranges: Vec<Value> = (0..rng.below(4)).map(|_| range(rng, 10)).collect();
+            let mut request = json!({"op": "makeSubclips", "ranges": ranges});
+            if rng.chance(30) { request["names"] = json!(["One", ""]); }
+            if rng.chance(50) { request["binName"] = json!("Scenes"); }
+            (request, vec![("mediaID", Target::Media(rng.below(6)))])
+        }
+        18 => if rng.chance(60) {
+            (json!({"op": "setSubclipRange", "range": range(rng, 10)}), vec![("itemID", Target::Subclip(rng.below(4)))])
+        } else {
+            (json!({"op": "removePanelItems"}), vec![("itemIDs", Target::Items(bits(rng) & 0xffff_0000 | (bits(rng) & 0x3)))])
+        },
+        19 => if rng.chance(60) {
+            let mut request = json!({"op": "addSmartBin", "name": "Smart", "filter": media_filter(rng)});
+            if rng.chance(40) { request["sort"] = json!({"key": rng.pick(&["name", "duration", "rating"]), "ascending": rng.chance(50)}); }
+            (request, if rng.chance(30) { vec![("parentID", Target::Bin(rng.below(4)))] } else { vec![] })
+        } else {
+            (json!({"op": "updateSmartBin", "filter": media_filter(rng)}), vec![("binID", Target::SmartBin(rng.below(3)))])
+        },
+        20 => (json!({"op": "insertItem", "time": rng.time(30), "mode": rng.pick(&modes)}),
+               vec![("itemID", if rng.chance(60) { Target::Subclip(rng.below(4)) } else { Target::Item(rng.below(8)) }),
+                    ("trackID", Target::Track(rng.below(8)))]),
+        21 => {
+            let mut request = json!({"op": "sourceEditItem", "mode": rng.pick(&["insert", "overwrite"]), "time": rng.time(30),
+                                     "fitToFill": rng.chance(20)});
+            if rng.chance(40) { request["range"] = range(rng, 10); }
+            (request, vec![("itemID", if rng.chance(70) { Target::Subclip(rng.below(4)) } else { Target::Item(rng.below(8)) }),
+                           ("videoTrackID", Target::VideoTrack(rng.below(3))), ("audioTrackID", Target::AudioTrack(rng.below(3)))])
+        }
+        // Text-based editing, silences and scene cuts.
+        22 | 23 => {
+            let ranges: Vec<Value> = (0..rng.below(4)).map(|_| range(rng, 25)).collect();
+            let op = rng.pick(&["extractRanges", "extractRanges", "liftRanges", "removeSilences"]);
+            (json!({"op": op, "ranges": ranges}), if rng.chance(30) { vec![("trackIDs", Target::Track(rng.below(8)))] } else { vec![] })
+        }
+        24 => (json!({"op": "insertSourceRange", "range": range(rng, 10), "mode": rng.pick(&["insert", "overwrite"]), "time": rng.time(30)}),
+               vec![("mediaID", Target::Media(rng.below(6))), ("videoTrackID", Target::VideoTrack(rng.below(3))),
+                    ("audioTrackID", Target::AudioTrack(rng.below(3)))]),
+        25 => {
+            let times: Vec<i64> = (0..rng.below(5)).map(|_| rng.time(11)).collect();
+            (json!({"op": rng.pick(&["splitAtSceneCuts", "splitAtSceneCuts", "addSceneMarkers"]), "times": times}), vec![("clipID", clip)])
+        }
+        // Graphics.
+        26 => {
+            let mut request = json!({"op": "insertGraphic", "time": rng.time(30), "mode": rng.pick(&modes),
+                                     "shape": rng.pick(&["rectangle", "roundedRectangle", "ellipse", "line", "arrow", "polygon", "star"])});
+            if rng.chance(50) { request["duration"] = json!(rng.time(8)); }
+            if rng.chance(30) { request["graphic"] = graphic(rng); }
+            (request, vec![("trackID", Target::Track(rng.below(8)))])
+        }
+        27 => {
+            let content = if rng.chance(85) { graphic(rng) } else { Value::Null };
+            (json!({"op": "setGraphic", "graphic": content}), vec![("clipID", if rng.chance(80) { Target::Graphic(rng.below(4)) } else { clip })])
+        }
+        _ => {
+            let parameter = rng.pick(&["x", "y", "width", "height", "rotation", "cornerRadius", "strokeWidth", "reveal", "opacity"]);
+            let g = rng.below(4);
+            let targets = vec![("clipID", Target::Graphic(g)), ("shapeID", Target::ShapeOf(g))];
+            let mut request = match rng.below(4) {
+                0 | 1 => json!({"op": "setShapeParameter", "value": rng.unit() * 8.0 - 4.0}),
+                2 => json!({"op": "setShapeKeyframing", "on": rng.chance(60)}),
+                _ => json!({"op": rng.pick(&["setShapeKeyframeEasing", "removeShapeKeyframe"]), "easing": easing(rng)}),
+            };
+            request["parameter"] = json!(parameter);
+            if rng.chance(90) { request["time"] = json!(rng.time(30)); }
+            (request, targets)
         }
     }
 }
@@ -393,6 +615,8 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             for k in ["volume", "opacity", "fadeIn", "fadeOut"] { c[k] = template[k].clone(); }
             c["transform"]["x"] = template["x"].clone();
             request = json!({"op": "setClip", "name": "Adjust", "clip": c});
+        } else if key == "itemIDs" && !matches!(target, Target::Items(_)) {
+            request[key] = json!([resolve(project, target)]);
         } else if key == "trackIDs" && !matches!(target, Target::Clips(_) | Target::Medias(_)) {
             request[key] = json!([resolve(project, target)]);
         } else {

@@ -12,5 +12,9 @@ pub fn default_title(text: &str) -> Value {
         "color": {"red": 1, "green": 1, "blue": 1, "alpha": 1},
         "alignment": "center",
         "background": {"red": 0, "green": 0, "blue": 0, "alpha": 0},
+        // The rest of what the iPad writes for a new title (TitleContent(text:)).
+        "animation": {"inDuration": 211_680_000, "inStyle": "none", "outDuration": 141_120_000, "outStyle": "none"},
+        "backgroundStyle": "box", "outlineWidth": 0.08, "shadowOffsetX": 0, "shadowOffsetY": 0.06, "shadowRadius": 0.15,
+        "uppercase": false, "words": [],
     })
 }

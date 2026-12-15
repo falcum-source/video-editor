@@ -487,6 +487,7 @@ impl fmt::Display for GraphicError {
 
 pub type GraphicResult<T> = Result<T, GraphicError>;
 
+
 impl Project {
     /// Whether a clip is a graphic (a title clip with shapes).
     pub fn is_graphic(&self, clip: &Clip) -> bool {

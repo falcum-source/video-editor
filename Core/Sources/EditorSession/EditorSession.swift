@@ -13,6 +13,8 @@ public final class EditorSession {
     private var dragging = false
     /// The nested sequence being edited (`openSequence`): edits work on its tracks, as in the iPad app.
     private var open: UUID?
+    /// What `copy` and `cut` put aside, for `paste`.
+    private var clipboard: ClipClipboard?
 
     public init() {}
 
@@ -47,6 +49,10 @@ public final class EditorSession {
         } catch let error as EditError {
             response = Response(ok: false, error: EditorSession.message(error))
         } catch let error as NestError {
+            response = Response(ok: false, error: EditorSession.message(error))
+        } catch let error as BinError {
+            response = Response(ok: false, error: EditorSession.message(error))
+        } catch let error as GraphicError {
             response = Response(ok: false, error: EditorSession.message(error))
         } catch let error as ProjectFile.Failure {
             switch error {
@@ -125,6 +131,34 @@ public final class EditorSession {
         var decibels: Double?
         /// A built-in effect preset's id, for `applyEffectPreset`.
         var effectPreset: String?
+
+        // Groups, the clipboard, bins, transcript edits, scene cuts and graphics.
+        /// For `moveClips` and `duplicateClips`: how many tracks of their kind video clips go up and sound clips down.
+        var videoTracks: Int?
+        var audioTracks: Int?
+        /// Project panel items (media items, subclips), bins and smart bins.
+        var itemIDs: [UUID]?
+        var itemID: UUID?
+        var binID: UUID?
+        var parentID: UUID?
+        var binName: String?
+        var label: MediaLabel?
+        var rating: Int?
+        var flag: MediaFlag?
+        var notes: String?
+        var filter: MediaFilter?
+        var sort: MediaSort?
+        var range: TimeRange?
+        var ranges: [TimeRange]?
+        var names: [String]?
+        /// A graphic: one shape of a kind (`insertGraphic`), or the whole content (`setGraphic`; none: a plain title).
+        var shape: ShapeKind?
+        var graphic: GraphicContent?
+        var shapeID: UUID?
+        var parameter: GraphicParameter?
+        var value: Double?
+        var on: Bool?
+        var easing: Easing?
     }
 
     struct State: Encodable {
@@ -152,6 +186,11 @@ public final class EditorSession {
         /// For `importProject`: what was changed or left out, and the files the project still needs.
         var warnings: [String]?
         var imported: [ImportedFile]?
+        /// Clips an edit made or moved, in timeline order; a group, bin or subclip made.
+        var clipIDs: [UUID]?
+        var itemID: UUID?
+        var itemIDs: [UUID]?
+        var ranges: [TimeRange]?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -166,6 +205,7 @@ public final class EditorSession {
             history = History(Project(name: r.name ?? "Untitled", settings: r.settings ?? ProjectSettings()))
             dragging = false
             open = nil
+            clipboard = nil
         case "open":
             history = History(try ProjectFile.decode(Data(try need(r.file).utf8)))
             dragging = false
@@ -421,6 +461,164 @@ public final class EditorSession {
             out.warnings = result.warnings
             out.imported = result.media.map(ImportedFile.init)
 
+        // MARK: Groups and several clips at once (Groups.swift)
+        case "group":
+            let ids = try need(r.clipIDs)
+            out.itemID = try perform("Group") { try $0.group(ids) }
+        case "ungroup":
+            let ids = try need(r.clipIDs)
+            try perform("Ungroup") { try $0.ungroup(ids) }
+        case "moveClips":
+            let ids = try need(r.clipIDs), by = try need(r.offset), mode = try placeMode(r.mode)
+            out.clipIDs = try perform("Move") {
+                try $0.move(clips: ids, by: by, videoTracks: r.videoTracks ?? 0, audioTracks: r.audioTracks ?? 0, mode: mode)
+            }
+        case "removeClips":
+            let ids = try need(r.clipIDs), ripple = r.ripple ?? false
+            try perform(ripple ? "Ripple delete" : "Delete") { try $0.remove(clips: ids, ripple: ripple) }
+        case "moveGrouped":
+            let id = try need(r.clipID), track = try need(r.trackID), start = try need(r.start), mode = try placeMode(r.mode)
+            out.clipID = try perform("Move") { try $0.moveGrouped(id, toTrack: track, start: start, mode: mode).id }
+        case "trimGroupStart":
+            let id = try need(r.clipID), time = try need(r.time)
+            try perform("Trim") { _ = try $0.trimGroupStart(id, to: time) }
+        case "trimGroupEnd":
+            let id = try need(r.clipID), time = try need(r.time)
+            try perform("Trim") { _ = try $0.trimGroupEnd(id, to: time) }
+
+        // MARK: The clipboard (Clipboard.swift): `copy` and `cut` keep the clips for `paste`.
+        case "copy":
+            clipboard = try view.copy(clips: try need(r.clipIDs))
+            changes = false
+        case "cut":
+            let ids = try need(r.clipIDs), ripple = r.ripple ?? false
+            let board = try view.copy(clips: ids)
+            try perform("Cut") { try $0.remove(clips: ids, ripple: ripple) }
+            clipboard = board
+        case "paste":
+            guard let board = clipboard else { throw EditError.nothingToPaste }
+            let mode = try placeMode(r.mode ?? "overwrite"), time = try need(r.time)
+            out.clipIDs = try perform(mode == .ripple ? "Paste insert" : "Paste") {
+                try $0.paste(board, at: time, videoTrack: r.videoTrackID, audioTrack: r.audioTrackID, mode: mode)
+            }
+        case "duplicateClips":
+            let ids = try need(r.clipIDs), start = try need(r.start), mode = try placeMode(r.mode ?? "overwrite")
+            out.clipIDs = try perform("Duplicate") {
+                try $0.duplicate(clips: ids, to: start, videoTracks: r.videoTracks ?? 0, audioTracks: r.audioTracks ?? 0, mode: mode)
+            }
+
+        // MARK: The Project panel (Bins.swift)
+        case "addBin":
+            out.itemID = try perform("New bin") { try $0.addBin(name: r.name ?? "", in: r.parentID) }
+        case "moveBin":
+            let id = try need(r.binID)
+            try perform("Move bin") { try $0.moveBin(id, into: r.parentID) }
+        case "removeBin":
+            let id = try need(r.binID)
+            try perform("Delete bin") { try $0.removeBin(id) }
+        case "moveToBin":
+            let ids = try need(r.itemIDs)
+            try perform("Move to bin") { try $0.moveToBin(ids, r.binID) }
+        case "renamePanelItem":
+            let id = try need(r.itemID), name = try need(r.name)
+            try perform("Rename") { try $0.renamePanelItem(id, to: name) }
+        case "setLabel":
+            let ids = try need(r.itemIDs)
+            try perform("Label") { try $0.setLabel(r.label, of: ids) }
+        case "setRating":
+            let ids = try need(r.itemIDs), stars = try need(r.rating)
+            try perform("Rating") { try $0.setRating(stars, of: ids) }
+        case "setFlag":
+            let ids = try need(r.itemIDs), flag = try need(r.flag)
+            try perform("Flag") { try $0.setFlag(flag, of: ids) }
+        case "setNotes":
+            let id = try need(r.itemID), notes = try need(r.notes)
+            try perform("Notes") { try $0.setNotes(notes, of: id) }
+        case "makeSubclip":
+            let id = try need(r.itemID)
+            out.itemID = try perform("Make subclip") { try $0.makeSubclip(of: id, range: r.range, name: r.name ?? "", in: r.binID) }
+        case "makeSubclips":
+            let id = try need(r.mediaID), ranges = try need(r.ranges)
+            let made = try perform("Make subclips") {
+                try $0.makeSubclips(of: id, ranges: ranges, names: r.names ?? [], inNewBin: r.binName)
+            }
+            out.itemID = made.bin
+            out.itemIDs = made.subclips
+        case "setSubclipRange":
+            let id = try need(r.itemID), range = try need(r.range)
+            try perform("Subclip range") { try $0.setSubclipRange(id, range) }
+        case "removePanelItems":
+            let ids = try need(r.itemIDs)
+            out.itemIDs = try perform("Remove from project") { try $0.removePanelItems(ids).map(\.id) }
+        case "addSmartBin":
+            let filter = try need(r.filter)
+            out.itemID = try perform("New smart bin") {
+                try $0.addSmartBin(name: r.name ?? "", filter: filter, sort: r.sort ?? MediaSort(), in: r.parentID)
+            }
+        case "updateSmartBin":
+            let id = try need(r.binID), filter = try need(r.filter)
+            try perform("Smart bin") { try $0.updateSmartBin(id, filter: filter, sort: r.sort) }
+        case "insertItem":
+            let id = try need(r.itemID), track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
+            out.clipID = try perform("Add clip") { try $0.insert(item: id, inTrack: track, at: time, mode: mode).id }
+        case "sourceEditItem":
+            let id = try need(r.itemID), mode = try sourceEditMode(r.mode), fit = r.fitToFill ?? false
+            let placed = try perform(fit ? "Fit to fill" : mode.title) {
+                try $0.sourceEdit(item: id, marks: r.range, mode: mode, at: r.time ?? .zero, videoTrack: r.videoTrackID,
+                                  audioTrack: r.audioTrackID, fitToFill: fit)
+            }
+            out.clipID = placed.first?.id
+
+        // MARK: Text-based editing, silence removal and scene cuts (TranscriptEdits.swift, SceneDetection.swift)
+        case "extractRanges":
+            let ranges = try need(r.ranges)
+            out.ranges = try perform("Delete words") { try $0.extract(ranges: ranges, tracks: r.trackIDs) }
+        case "liftRanges":
+            let ranges = try need(r.ranges)
+            out.ranges = try perform("Lift words") { try $0.lift(ranges: ranges, tracks: r.trackIDs) }
+        case "removeSilences":
+            let ranges = try need(r.ranges)
+            out.ranges = try perform("Remove silence") { try $0.removeSilences(ranges, tracks: r.trackIDs) }
+        case "insertSourceRange":
+            let id = try need(r.mediaID), range = try need(r.range), mode = try sourceEditMode(r.mode)
+            let placed = try perform(mode.title) {
+                try $0.insertSourceRange(media: id, range: range, mode: mode, at: r.time ?? .zero,
+                                         videoTrack: r.videoTrackID, audioTrack: r.audioTrackID)
+            }
+            out.clipID = placed.first?.id
+        case "splitAtSceneCuts":
+            let id = try need(r.clipID), cuts = try need(r.times)
+            out.clipIDs = try perform("Split at scene cuts") { try $0.splitAtSceneCuts(id, cuts: cuts) }
+        case "addSceneMarkers":
+            let id = try need(r.clipID), cuts = try need(r.times)
+            try perform("Scene markers") { _ = try $0.addSceneMarkers(for: id, cuts: cuts, color: r.color ?? .orange) }
+
+        // MARK: Graphics (Graphics.swift)
+        case "insertGraphic":
+            let track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
+            let content = try r.graphic ?? GraphicContent.shape(need(r.shape))
+            out.clipID = try perform("Add graphic") {
+                try $0.insertGraphic(content, name: r.name, inTrack: track, at: time,
+                                     duration: r.duration ?? Project.stillDuration, mode: mode).id
+            }
+        case "setGraphic":
+            let id = try need(r.clipID)
+            try perform(r.graphic == nil ? "Remove shapes" : "Graphic") { try $0.setGraphic(id, r.graphic) }
+        case "setShapeParameter":
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter), v = try need(r.value)
+            try perform(p.title) { try $0.setShapeParameter(p, of: shape, in: id, to: v, at: r.time) }
+        case "setShapeKeyframing":
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
+            let on = try need(r.on), time = try need(r.time)
+            try perform(on ? "Animate" : "Stop animating") { try $0.setShapeKeyframing(on, parameter: p, of: shape, in: id, at: time) }
+        case "setShapeKeyframeEasing":
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter)
+            let easing = try need(r.easing), time = try need(r.time)
+            try perform("Keyframe easing") { try $0.setShapeKeyframeEasing(easing, p, of: shape, in: id, at: time) }
+        case "removeShapeKeyframe":
+            let id = try need(r.clipID), shape = try need(r.shapeID), p = try need(r.parameter), time = try need(r.time)
+            try perform("Remove keyframe") { try $0.removeShapeKeyframe(p, of: shape, in: id, at: time) }
+
         case "beginDrag":
             history.beginDrag()
             dragging = true
@@ -580,6 +778,23 @@ public final class EditorSession {
         case .noMarks: return "Set in and out marks on the timeline first."
         case .notGroupable: return "Choose at least two clips to group."
         case .nothingToPaste: return "There are no clips to paste."
+        }
+    }
+
+    static func message(_ error: BinError) -> String {
+        switch error {
+        case .noSuchBin: return "That bin is no longer there."
+        case .noSuchItem: return "That item is no longer in the project."
+        case .wouldContainItself: return "A bin can't go inside itself."
+        case .inUse: return "That media is used on a timeline."
+        case .sequenceOpen: return "Close the sequence before taking it out."
+        }
+    }
+
+    static func message(_ error: GraphicError) -> String {
+        switch error {
+        case .notAGraphic: return "That clip isn't a graphic."
+        case .noSuchShape: return "That shape is no longer there."
         }
     }
 
