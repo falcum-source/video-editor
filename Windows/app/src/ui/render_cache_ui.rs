@@ -101,7 +101,17 @@ impl CacheUi {
 
     /// Render in to out (`in_to_out`) or Render all: what to say in the status bar.
     pub fn render(&mut self, editor: &Editor, in_to_out: bool) -> String {
-        if !self.usable(editor) { return "Rendering works on the main timeline, once an edit has finished.".into(); }
+        // Asked for while the units are still being worked out (or an edit hasn't settled): worked out now, since
+        // the render needs them and was asked for.
+        if !self.fresh && Self::on_main_timeline(editor) && !editor.is_dragging() {
+            let project = editor.root_project();
+            self.units = self.cache.units(project);
+            self.seen = Some(project.clone());
+            self.fresh = true;
+            self.working = None;
+            self.bar = None;
+        }
+        if !self.usable(editor) { return "Only the main timeline can be rendered (not inside a compound clip).".into(); }
         let project = editor.root_project();
         let within = if in_to_out { project.marked_range() } else { None };
         if in_to_out && within.is_none() { return "Mark an in and an out point first (I and O).".into(); }
