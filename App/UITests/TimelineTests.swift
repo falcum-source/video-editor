@@ -62,5 +62,22 @@ final class TimelineTests: XCTestCase {
         shot.name = "Timeline after scrubbing and zooming"
         shot.lifetime = .keepAlways
         add(shot)
+
+        for action in ["Zoom out timeline", "Zoom in timeline", "Fit sequence"] {
+            if !app.buttons[action].exists {
+                app.buttons["Layout"].tap()
+                app.buttons["Timeline zoom"].tap()
+            }
+            app.buttons[action].tap()
+            XCTAssertEqual(clock.value as? String, scrubbed)
+            XCTAssertFalse(app.buttons["Undo"].isEnabled)
+        }
+        let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Blue,'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 3))
+        XCTAssertLessThanOrEqual(last.frame.maxX, timeline.frame.maxX + 1)
+        let fit = XCTAttachment(screenshot: app.screenshot())
+        fit.name = "Full sequence at the same playhead time"
+        fit.lifetime = .keepAlways
+        add(fit)
     }
 }
