@@ -127,6 +127,33 @@ final class ColorGradeTests: XCTestCase {
         XCTAssertGreaterThan(brighter.g, 170, "\(brighter)")
     }
 
+    func testCachedCubeFilterIsSafeAcrossThreadsAndDrawsTheSame() throws {
+        // An inverting look, used from many threads at once (as the compositor does).
+        let cube = ColorCube(CubeLUT.generate(size: 17) { SIMD3(repeating: 1) - $0 })
+        let input = CIImage(color: CIColor(red: 0.2, green: 0.6, blue: 0.9)).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        func pixel(_ image: CIImage) -> [Float] {
+            var out = [Float](repeating: 0, count: 4)
+            context.render(image, toBitmap: &out, rowBytes: 16, bounds: CGRect(x: 2, y: 2, width: 1, height: 1),
+                           format: .RGBAf, colorSpace: nil)
+            return out
+        }
+        let reference = pixel(input.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": cube.side,
+                                                                              "inputCubeData": cube.data]))
+        let results = JobState([[Float]](repeating: [], count: 32))
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: 32) { i in
+            let drawn = cube.apply(to: input)
+            let value = pixel(drawn)
+            lock.withLock { results.value[i] = value }
+        }
+        for value in results.value {
+            XCTAssertEqual(value.count, 4)
+            for (a, b) in zip(value, reference) { XCTAssertEqual(a, b, accuracy: 0.002) }
+        }
+        XCTAssertEqual(reference[0], 0.8, accuracy: 0.02)
+    }
+
     func testScopesOfAFrame() throws {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, nil, &buffer)

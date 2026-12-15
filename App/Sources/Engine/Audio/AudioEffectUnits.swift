@@ -29,6 +29,11 @@ final class AudioEffectUnit {
         case .delay: processor = DelayProcessor(format)
         case .pitch: processor = PitchProcessor(format)
         case .voiceEnhance: processor = VoiceEnhanceProcessor(format)
+        // Noise reduction, de-esser and hum removal: the core's DSP (AudioRepair.swift).
+        case .denoise: processor = DenoiseProcessor(format, profile: effect.noiseProfile)
+        case .deEss: processor = DeEssProcessor(format)
+        case .deHum: processor = DeHumProcessor(format)
+        case .limiter: processor = LimiterProcessor(format)
         }
     }
 
@@ -128,6 +133,23 @@ private final class CompressorProcessor: AudioProcessor {
     }
 
     override func reset() { compressor.reset() }
+}
+
+/// The core's no-delay peak limiter (MixRouting.swift). Settings: gain, ceiling, release.
+private final class LimiterProcessor: AudioProcessor {
+    let limiter: PeakLimiter
+
+    init(_ format: AudioFormat) { limiter = PeakLimiter(sampleRate: format.sampleRate) }
+
+    override func configure(_ v: UnsafePointer<Double>) {
+        limiter.set(ceiling: v[1], releaseMs: v[2], inputGain: v[0])
+    }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        limiter.process(channels, count: count, frames: frames)
+    }
+
+    override func reset() { limiter.reset() }
 }
 
 /// Setting: threshold.

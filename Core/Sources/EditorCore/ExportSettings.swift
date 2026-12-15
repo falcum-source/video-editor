@@ -1,8 +1,8 @@
 import Foundation
 
 // What an export makes: codec, size, frame rate, bitrate, sound, the part of the timeline and the file type. Plain
-// values; the engine turns a `ResolvedExport` into AVAssetWriter settings. The picture is always SDR (Rec. 709):
-// the compositor draws in that colour space, so there is no HDR choice yet.
+// values; the engine turns a `ResolvedExport` into AVAssetWriter settings. The picture is SDR (Rec. 709) or HDR
+// (BT.2020 HLG or PQ, 10-bit HEVC or ProRes): by default what the project is (`ExportDynamicRange`, HDR.swift).
 
 /// The picture's compression.
 public enum ExportCodec: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -27,6 +27,14 @@ public enum ExportCodec: String, Codable, CaseIterable, Sendable, Identifiable {
     }
 
     public var isProRes: Bool { self == .proRes422 || self == .proRes422HQ }
+    /// Whether it can carry HDR (10 bits): HEVC (Main10) and ProRes. H.264 files are always SDR.
+    public var supportsHDR: Bool {
+        switch self {
+        case .hevc, .proRes422, .proRes422HQ: return true
+        case .h264, .hevcAlpha: return false
+        }
+    }
+
     /// ProRes has fixed data rates: no bitrate or keyframe choice.
     public var hasBitrate: Bool { !isProRes }
     /// Only these can go in an .mp4 (the others need .mov).
@@ -239,10 +247,47 @@ public enum ExportFileType: String, Hashable, Codable, CaseIterable, Sendable, I
     public var title: String { self == .mp4 ? "MP4" : "QuickTime (MOV)" }
 }
 
+/// SDR or HDR in the file.
+public enum ExportDynamicRange: String, Hashable, Codable, CaseIterable, Sendable, Identifiable {
+    /// What the project is (`ProjectSettings.dynamicRange`); SDR when the codec can't carry HDR (H.264).
+    case project
+    /// SDR (Rec. 709), HDR clips brought down by their tone mapping: for anywhere that doesn't show HDR well.
+    case sdr
+    case hlg, pq
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .project: return "As the project"
+        case .sdr: return ProjectDynamicRange.sdr.title
+        case .hlg: return ProjectDynamicRange.hlg.title
+        case .pq: return ProjectDynamicRange.pq.title
+        }
+    }
+
+    /// What is written, for a project in `project` with `codec`. Throws `ExportSettingsError.hdrNeedsCodec` when HDR
+    /// is asked for by name and the codec can't carry it.
+    public func resolve(project: ProjectDynamicRange, codec: ExportCodec) throws -> ProjectDynamicRange {
+        let wanted: ProjectDynamicRange
+        switch self {
+        case .project: wanted = project
+        case .sdr: wanted = .sdr
+        case .hlg: wanted = .hlg
+        case .pq: wanted = .pq
+        }
+        guard wanted.isHDR, !codec.supportsHDR else { return wanted }
+        if self == .project { return .sdr }
+        throw ExportSettingsError.hdrNeedsCodec(codec)
+    }
+}
+
 /// Why settings can't be exported, in words for the user.
 public enum ExportSettingsError: Error, Equatable, Sendable, LocalizedError {
     case emptyRange
     case tooLarge(codec: ExportCodec, width: Int, height: Int)
+    /// HDR asked for with a codec that is 8-bit only (H.264).
+    case hdrNeedsCodec(ExportCodec)
 
     public var errorDescription: String? {
         switch self {
@@ -252,6 +297,8 @@ public enum ExportSettingsError: Error, Equatable, Sendable, LocalizedError {
             let max = codec.maxSize
             return "\(codec.title) can't make a \(w) × \(h) video (at most \(max.long) × \(max.short)). "
                 + "Choose a smaller size or another codec."
+        case .hdrNeedsCodec(let codec):
+            return "\(codec.title) can't carry HDR. Choose HEVC or ProRes, or export in SDR."
         }
     }
 }
@@ -266,13 +313,57 @@ public struct ExportSettings: Hashable, Codable, Sendable {
     public var audio: ExportAudio
     public var range: ExportRange
     public var fileType: ExportFileType
+    /// Measure the mix first, then bring it to this loudness with a true-peak limiter at −1 dBTP; nil: as mixed.
+    public var loudnessTarget: LoudnessTarget? = nil
+    /// Captions tracks drawn into the picture (they are titles); false hides them in the export only.
+    public var includeCaptions: Bool = true
+    /// Also put the captions in the file as a soft subtitle track (tx3g / mov_text) that players can turn on and
+    /// off. Only where the device's writer takes one (the engine checks); otherwise the file has none.
+    public var embedSubtitles: Bool = false
+    /// The track the soft subtitles come from; nil: the top captions track.
+    public var subtitleTrackID: UUID? = nil
+    /// Write the markers into the file as chapters (a chapter text track).
+    public var embedChapters: Bool = false
+    /// SDR or HDR in the file (`.project`: as the project, SDR with H.264).
+    public var dynamicRange: ExportDynamicRange = .project
 
     public init(codec: ExportCodec = .h264, resolution: ExportResolution = .project,
                 frameRate: ExportFrameRate = .project, bitrate: ExportBitrate = .auto(.high),
                 keyframeInterval: Double = 2, audio: ExportAudio = .aac(.kbps256), range: ExportRange = .whole,
-                fileType: ExportFileType = .mp4) {
+                fileType: ExportFileType = .mp4, loudnessTarget: LoudnessTarget? = nil, includeCaptions: Bool = true,
+                embedSubtitles: Bool = false, subtitleTrackID: UUID? = nil, embedChapters: Bool = false,
+                dynamicRange: ExportDynamicRange = .project) {
         self.codec = codec; self.resolution = resolution; self.frameRate = frameRate; self.bitrate = bitrate
         self.keyframeInterval = keyframeInterval; self.audio = audio; self.range = range; self.fileType = fileType
+        self.loudnessTarget = loudnessTarget; self.includeCaptions = includeCaptions
+        self.embedSubtitles = embedSubtitles; self.subtitleTrackID = subtitleTrackID; self.embedChapters = embedChapters
+        self.dynamicRange = dynamicRange
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case codec, resolution, frameRate, bitrate, keyframeInterval, audio, range, fileType, loudnessTarget
+        case includeCaptions, embedSubtitles, subtitleTrackID, embedChapters
+        case dynamicRange
+    }
+
+    // Settings saved before captions, subtitles and chapters were export options decode with their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ExportSettings()
+        codec = try c.decodeIfPresent(ExportCodec.self, forKey: .codec) ?? d.codec
+        resolution = try c.decodeIfPresent(ExportResolution.self, forKey: .resolution) ?? d.resolution
+        frameRate = try c.decodeIfPresent(ExportFrameRate.self, forKey: .frameRate) ?? d.frameRate
+        bitrate = try c.decodeIfPresent(ExportBitrate.self, forKey: .bitrate) ?? d.bitrate
+        keyframeInterval = try c.decodeIfPresent(Double.self, forKey: .keyframeInterval) ?? d.keyframeInterval
+        audio = try c.decodeIfPresent(ExportAudio.self, forKey: .audio) ?? d.audio
+        range = try c.decodeIfPresent(ExportRange.self, forKey: .range) ?? d.range
+        fileType = try c.decodeIfPresent(ExportFileType.self, forKey: .fileType) ?? d.fileType
+        loudnessTarget = try c.decodeIfPresent(LoudnessTarget.self, forKey: .loudnessTarget)
+        includeCaptions = try c.decodeIfPresent(Bool.self, forKey: .includeCaptions) ?? true
+        embedSubtitles = try c.decodeIfPresent(Bool.self, forKey: .embedSubtitles) ?? false
+        subtitleTrackID = try c.decodeIfPresent(UUID.self, forKey: .subtitleTrackID)
+        embedChapters = try c.decodeIfPresent(Bool.self, forKey: .embedChapters) ?? false
+        dynamicRange = try c.decodeIfPresent(ExportDynamicRange.self, forKey: .dynamicRange) ?? .project
     }
 
     /// The file type it will really be written as: .mov when the codec or the sound can't go in an .mp4.
@@ -290,21 +381,25 @@ public struct ExportSettings: Hashable, Codable, Sendable {
         if Swift.max(size.width, size.height) > max.long || Swift.min(size.width, size.height) > max.short {
             throw ExportSettingsError.tooLarge(codec: codec, width: size.width, height: size.height)
         }
+        let pictureRange = try dynamicRange.resolve(project: project.settings.dynamicRange, codec: codec)
         let rate = frameRate.rate(project: project.settings.frameRate)
         let fps = rate.framesPerSecond
         let videoBits = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: size.width,
-                                                          height: size.height, fps: fps)
+                                                          height: size.height, fps: fps, hdr: pictureRange.isHDR)
         let keyFrames: Int? = codec.hasBitrate && keyframeInterval > 0
             ? Swift.max(1, Int((keyframeInterval * fps).rounded())) : nil
         return ResolvedExport(codec: codec, width: size.width, height: size.height, frameRate: rate,
                               videoBitsPerSecond: videoBits, keyframeIntervalFrames: keyFrames,
                               keyframeIntervalSeconds: keyFrames == nil ? nil : keyframeInterval,
-                              audio: audio, range: range, fileType: effectiveFileType)
+                              audio: audio, range: range, fileType: effectiveFileType, dynamicRange: pictureRange)
     }
 
-    /// The picture's data rate in bits per second.
+    /// How much more an automatic bitrate gives an HDR picture: 10 bits and highlights need about a quarter more.
+    public static let hdrBitrateFactor = 1.25
+
+    /// The picture's data rate in bits per second. `hdr`: an automatic bitrate is `hdrBitrateFactor` higher.
     public static func videoBitsPerSecond(codec: ExportCodec, bitrate: ExportBitrate, width: Int, height: Int,
-                                          fps: Double) -> Int {
+                                          fps: Double, hdr: Bool = false) -> Int {
         let pixelsPerSecond = Double(width * height) * fps
         if codec.isProRes {
             return Int(codec.proResReferenceRate * pixelsPerSecond / (1920 * 1080 * 30000 / 1001))
@@ -312,7 +407,8 @@ public struct ExportSettings: Hashable, Codable, Sendable {
         switch bitrate {
         case .auto(let quality):
             // At least 1 Mbit/s: small pictures still need some.
-            return Swift.max(1_000_000, Int(pixelsPerSecond * codec.bitsPerPixel * quality.factor))
+            let more = hdr ? hdrBitrateFactor : 1
+            return Swift.max(1_000_000, Int(pixelsPerSecond * codec.bitsPerPixel * quality.factor * more))
         case .custom(let mbps):
             let clamped = Swift.min(Swift.max(mbps.isFinite ? mbps : 10, ExportBitrate.mbpsRange.lowerBound),
                                     ExportBitrate.mbpsRange.upperBound)
@@ -324,8 +420,9 @@ public struct ExportSettings: Hashable, Codable, Sendable {
     public func estimatedFileSize(duration: Time, project: ProjectSettings) -> Int64 {
         let size = resolution.size(projectWidth: project.width, projectHeight: project.height)
         let fps = frameRate.rate(project: project.frameRate).framesPerSecond
+        let hdr = (try? dynamicRange.resolve(project: project.dynamicRange, codec: codec))?.isHDR ?? false
         let bits = ExportSettings.videoBitsPerSecond(codec: codec, bitrate: bitrate, width: size.width,
-                                                     height: size.height, fps: fps) + audio.bitsPerSecond
+                                                     height: size.height, fps: fps, hdr: hdr) + audio.bitsPerSecond
         return ExportSettings.bytes(bitsPerSecond: bits, duration: duration)
     }
 
@@ -348,15 +445,20 @@ public struct ResolvedExport: Hashable, Sendable {
     public var audio: ExportAudio
     public var range: TimeRange
     public var fileType: ExportFileType
+    /// What the picture is written in: SDR, or HDR (HEVC Main10 / ProRes tagged BT.2020 HLG or PQ).
+    public var dynamicRange: ProjectDynamicRange
 
     public init(codec: ExportCodec, width: Int, height: Int, frameRate: FrameRate, videoBitsPerSecond: Int,
                 keyframeIntervalFrames: Int?, keyframeIntervalSeconds: Double?, audio: ExportAudio, range: TimeRange,
-                fileType: ExportFileType) {
+                fileType: ExportFileType, dynamicRange: ProjectDynamicRange = .sdr) {
         self.codec = codec; self.width = width; self.height = height; self.frameRate = frameRate
         self.videoBitsPerSecond = videoBitsPerSecond; self.keyframeIntervalFrames = keyframeIntervalFrames
         self.keyframeIntervalSeconds = keyframeIntervalSeconds; self.audio = audio; self.range = range
-        self.fileType = fileType
+        self.fileType = fileType; self.dynamicRange = dynamicRange
     }
+
+    /// How the compositor draws this export of a project.
+    public func colorPipeline(for project: Project) -> ColorPipeline { project.colorPipeline(output: dynamicRange) }
 
     public var fileExtension: String { fileType.fileExtension }
     public var estimatedFileSize: Int64 { estimatedFileSize(duration: range.duration) }
@@ -433,9 +535,12 @@ public enum AudioExportFormat: Hashable, Codable, Sendable {
 public struct AudioExportSettings: Hashable, Codable, Sendable {
     public var format: AudioExportFormat
     public var range: ExportRange
+    /// As `ExportSettings.loudnessTarget`.
+    public var loudnessTarget: LoudnessTarget? = nil
 
-    public init(format: AudioExportFormat = .m4a(.kbps256), range: ExportRange = .whole) {
-        self.format = format; self.range = range
+    public init(format: AudioExportFormat = .m4a(.kbps256), range: ExportRange = .whole,
+                loudnessTarget: LoudnessTarget? = nil) {
+        self.format = format; self.range = range; self.loudnessTarget = loudnessTarget
     }
 
     public func resolvedRange(for project: Project) throws -> TimeRange {
