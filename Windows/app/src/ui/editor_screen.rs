@@ -50,6 +50,8 @@ pub struct EditorScreen {
     /// A file dialog's answer, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
+    archive: super::archive_dialog::ArchiveDialog,
+    versions: super::archive_dialog::VersionsWindow,
     left_tab: LeftTab,
     layout: Layout,
     /// The layout as last written to disk.
@@ -89,7 +91,7 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
@@ -157,7 +159,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -305,6 +307,9 @@ impl EditorScreen {
             });
 
         self.export.ui(ctx, &mut self.editor);
+        self.archive.ui(ctx, &mut self.editor);
+        self.versions.ui(ctx, &mut self.editor);
+        self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
@@ -518,6 +523,7 @@ impl EditorScreen {
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
             Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
+            OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
                 && track.is_some_and(|t| t.kind == TrackKind::Video),
@@ -567,6 +573,9 @@ impl EditorScreen {
             Import => self.ask_for_media(ctx),
             ImportProject => self.go = Some(Go::ImportProject),
             Export => self.open_export(),
+            ArchiveProject => self.archive.open(),
+            OpenArchive => {}
+            Versions => self.versions.open(),
             CloseProject => self.go = Some(Go::BackToProjects),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),

@@ -63,6 +63,8 @@ pub struct ProjectsScreen {
     show_about: bool,
     /// Pinned and removed projects, remembered between runs (recent.rs).
     prefs: RecentPrefs,
+    /// File → Open archive…
+    opener: super::archive_dialog::ArchiveOpener,
 }
 
 /// A project's row, and the card at its left.
@@ -91,7 +93,7 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), opener: Default::default() }
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
@@ -139,6 +141,7 @@ impl ProjectsScreen {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
                 Action::ImportProject => go = Go::ImportProject,
+                Action::OpenArchive => self.opener.ask(ctx),
                 Action::Shortcuts => go = Go::ShowShortcuts,
                 Action::CheckUpdates => crate::update::updater().check_now(),
                 Action::About => self.show_about = true,
@@ -170,6 +173,15 @@ impl ProjectsScreen {
                 let mut page = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 if let Some(g) = self.page(&mut page, ctx, store) { go = g; }
             });
+        match self.opener.poll(ctx, store.root.clone()) {
+            Some(Ok((folder, notes))) => {
+                if !notes.is_empty() { self.error = Some(notes.join(" ")); }
+                go = Go::Open(folder);
+            }
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
+        }
+        self.opener.progress_ui(ctx);
         self.confirm_delete(ctx, store);
         self.settings_window(ctx, store);
         menu::about_window(ctx, &mut self.show_about);
@@ -186,6 +198,10 @@ impl ProjectsScreen {
                 ui.label(RichText::new("Start").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::plain_button(ui, "Open archive…", "Open archive", !self.opener.is_busy())
+                    .on_hover_text("Open a .destinova project file (from another computer or an iPad) as a new project").clicked() {
+                    self.opener.ask(ctx);
+                }
                 if widgets::plain_button(ui, "Import project…", "Import project", true)
                     .on_hover_text("Bring in a timeline from Final Cut Pro (FCPXML), Premiere (XML) or an EDL as a new project").clicked() {
                     go = Some(Go::ImportProject);

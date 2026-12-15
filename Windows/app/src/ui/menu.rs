@@ -56,7 +56,8 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(CloseProject), None, Some(Exit)], o));
+            Some(ImportProject), Some(ImportSubtitles), Some(Export), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), None,
             Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
@@ -98,11 +99,11 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
 pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     use Action::*;
     let mut s = MenuState::default();
-    for a in [NewProject, OpenProject, ImportProject, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
+    for a in [NewProject, OpenProject, ImportProject, OpenArchive, Exit, FullScreen, Shortcuts, CheckUpdates, About] { s.enabled.insert(a, true); }
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), None, Some(Exit)], o));
+        ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), Some(OpenArchive), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
         ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
