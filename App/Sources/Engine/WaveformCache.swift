@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import EditorCore
 
 /// The shapes of the project's sounds, for drawing them on the timeline. Reading a whole sound takes a moment, so
@@ -11,6 +12,7 @@ final class WaveformCache {
     /// A subset mixed for analysis must never stand in for the full recording.
     private struct Key: Hashable {
         let id: UUID
+        let fileName: String
         let stream: Int
         var mix: [Int] = []
     }
@@ -31,13 +33,17 @@ final class WaveformCache {
     /// `stream`: which of the file's sound tracks (AudioStreams.swift); the first by default.
     @discardableResult
     func waveform(for item: MediaItem, stream: Int = 0, completion: @escaping (Waveform?) -> Void) -> Waveform? {
-        let key = Key(id: item.id, stream: max(0, stream))
+        guard stream >= 0 else {
+            DispatchQueue.main.async { completion(nil) }
+            return nil
+        }
+        let key = Key(id: item.id, fileName: item.fileName, stream: stream)
         lock.lock()
         if let waveform = ready[key] {
             lock.unlock()
             return waveform
         }
-        if !item.hasAudio || !item.hasFile || missing.contains(key) {
+        if (!item.hasAudio && item.kind != .audio) || !item.hasFile || missing.contains(key) {
             lock.unlock()
             DispatchQueue.main.async { completion(nil) }
             return nil
@@ -50,24 +56,33 @@ final class WaveformCache {
         waiting[key] = [completion]
         lock.unlock()
 
-        // The first stream keeps the name it always had, so waveforms made before streams are found again.
-        let name = key.stream == 0 ? item.id.uuidString : item.id.uuidString + "-s\(key.stream + 1)"
-        let file = folder.appendingPathComponent(name + ".waveform")
         let entry = library.entry(item.id)
-        queue.async { [weak self] in
+        let expected = library.url(item)
+        let folder = self.folder
+        queue.async {
+            // Relinking keeps the media ID. Include the backing file so undo restores its own waveform.
+            let source = SHA256.hash(data: Data(key.fileName.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            let file = folder.appendingPathComponent("\(key.id)-\(source)-s\(key.stream).waveform")
             if let data = try? Data(contentsOf: file), let saved = Waveform(encoded: data) {
-                self?.finish(key, saved, final: true)
+                self.finish(key, saved, final: true)
                 return
             }
             // Not open yet (the project is still loading): say so now, and let a later ask try again.
-            guard let entry else { self?.finish(key, nil, final: false); return }
-            guard let track = entry.audio(stream: key.stream), let made = WaveformCache.read(entry.asset, track: track) else {
-                self?.finish(key, nil, final: true)
+            guard let entry, entry.asset.url.standardizedFileURL == expected.standardizedFileURL else {
+                self.finish(key, nil, final: false)
+                return
+            }
+            guard let track = entry.audio(stream: key.stream) else {
+                self.finish(key, nil, final: false)
+                return
+            }
+            guard let made = WaveformCache.read(entry.asset, track: track, length: entry.length) else {
+                self.finish(key, nil, final: true)
                 return
             }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? made.encoded().write(to: file, options: .atomic)
-            self?.finish(key, made, final: true)
+            self.finish(key, made, final: true)
         }
         return nil
     }
@@ -77,23 +92,21 @@ final class WaveformCache {
     /// else given to `completion` later on the main queue.
     @discardableResult
     func waveform(for clip: Clip, of item: MediaItem, completion: @escaping (Waveform?) -> Void) -> Waveform? {
-        let streams = clip.audioStreams(of: max(1, item.audioStreamCount))
-        guard streams.count > 1 else { return waveform(for: item, stream: streams.first ?? 0, completion: completion) }
-        return waveform(for: item, streams: streams, completion: completion)
+        let count = library.entry(item.id)?.streams.count ?? item.audioStreamCount
+        return waveform(for: item, streams: clip.audioStreams(of: count), completion: completion)
     }
 
     /// Several streams of a file drawn as one (`Waveform.combined`), kept once made.
     @discardableResult
     func waveform(for item: MediaItem, streams: [Int], completion: @escaping (Waveform?) -> Void) -> Waveform? {
         var seen = Set<Int>()
-        // Order matters for mismatched sample rates (the first stream defines the rate).
-        let streams = streams.filter { $0 >= 0 && seen.insert($0).inserted }
-        guard let first = streams.first else {
+        let streams = streams.filter { seen.insert($0).inserted }.sorted()
+        guard let first = streams.first, first >= 0 else {
             DispatchQueue.main.async { completion(nil) }
             return nil
         }
         if streams.count == 1 { return waveform(for: item, stream: first, completion: completion) }
-        let key = Key(id: item.id, stream: Clip.allAudioStreams, mix: streams)
+        let key = Key(id: item.id, fileName: item.fileName, stream: Clip.allAudioStreams, mix: streams)
         lock.lock()
         if let made = ready[key] {
             lock.unlock()
@@ -119,9 +132,12 @@ final class WaveformCache {
             }
             if let wave = waveform(for: item, stream: stream, completion: collect) { collect(wave) }
         }
-        group.notify(queue: queue) { [weak self] in
+        group.notify(queue: queue) {
             let inputs = inputLock.withLock { streams.compactMap { found[$0] } }
-            self?.finish(key, Waveform.combined(inputs), final: false)
+            // Never cache a partial result. A temporarily missing voice track could otherwise be
+            // mistaken for silence in analysis, even after its source opens.
+            let combined = inputs.count == streams.count ? Self.outline(inputs) : nil
+            self.finish(key, combined, final: false)
         }
         return nil
     }
@@ -134,8 +150,32 @@ final class WaveformCache {
         DispatchQueue.main.async { callbacks.forEach { $0(waveform) } }
     }
 
+    /// Core combines like-rate peak pyramids directly. A recorder may use 44.1 kHz for music
+    /// and 48 kHz for the mic. Draw both on a common 5 ms grid without resampling the audio.
+    static func outline(_ waves: [Waveform]) -> Waveform? {
+        guard let first = waves.first, waves.allSatisfy({ !$0.isEmpty && $0.sampleRate > 0 }) else { return nil }
+        if waves.allSatisfy({ $0.sampleRate == first.sampleRate }) { return Waveform.combined(waves) }
+        let duration = waves.map(\.duration).max() ?? .zero
+        var builder = WaveformBuilder(sampleRate: 200, channels: 2, samplesPerPeak: 1)
+        let count = Int(ceil(duration.seconds * 200))
+        for start in stride(from: 0, to: count, by: 4096) {
+            let length = min(count - start, 4096)
+            let range = TimeRange(start: Time(seconds: Double(start) / 200), duration: Time(seconds: Double(length) / 200))
+            var extremes = [Float](repeating: 0, count: length * 2)
+            for wave in waves {
+                let samples = wave.peaks(in: range, count: length)
+                for i in 0..<length {
+                    extremes[2 * i] = min(extremes[2 * i], samples.low[i])
+                    extremes[2 * i + 1] = max(extremes[2 * i + 1], samples.high[i])
+                }
+            }
+            builder.append(extremes)
+        }
+        return builder.finish()
+    }
+
     /// Decodes the whole sound once and keeps only its peaks.
-    private static func read(_ asset: AVAsset, track: AVAssetTrack) -> Waveform? {
+    private static func read(_ asset: AVAsset, track: AVAssetTrack, length: Time) -> Waveform? {
         guard let reader = try? AVAssetReader(asset: asset) else { return nil }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -152,10 +192,12 @@ final class WaveformCache {
 
         var builder: WaveformBuilder?
         var samples: [Float] = []
+        var written = 0
         while let buffer = output.copyNextSampleBuffer() {
             // A hot device: wait (PerformanceMonitor.swift). Nothing cancels a waveform.
             BackgroundWork.shared.waitWhilePaused { false }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { return nil }
             if builder == nil {
                 // The sample rate and channel count come from what the reader actually hands out.
                 guard let format = CMSampleBufferGetFormatDescription(buffer),
@@ -171,10 +213,25 @@ final class WaveformCache {
                 return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
                                                   destination: base)
             }
-            guard status == kCMBlockBufferNoErr else { continue }
-            samples.withUnsafeBufferPointer { all in
-                builder?.append(UnsafeBufferPointer(rebasing: all[0..<count]))
+            guard status == kCMBlockBufferNoErr, let channels = builder?.channels,
+                  let rate = builder?.sampleRate, count % channels == 0 else { return nil }
+            // A microphone can start later than the picture or have a gap between takes.
+            let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+            guard pts.isFinite, abs(pts) <= length.seconds + 1, rate <= 1_000_000 else { return nil }
+            let start = Int((pts * rate).rounded())
+            if start > written {
+                let zeros = [Float](repeating: 0, count: channels * 4096)
+                while written < start {
+                    let gap = min(start - written, 4096)
+                    zeros.withUnsafeBufferPointer { builder?.append(UnsafeBufferPointer(rebasing: $0[..<(gap * channels)])) }
+                    written += gap
+                }
             }
+            let skip = min(count / channels, max(0, written - start))
+            samples.withUnsafeBufferPointer { all in
+                builder?.append(UnsafeBufferPointer(rebasing: all[(skip * channels)..<count]))
+            }
+            written += count / channels - skip
         }
         guard reader.status == .completed, let builder else { return nil }
         return builder.finish()

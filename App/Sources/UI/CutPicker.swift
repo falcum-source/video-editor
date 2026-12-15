@@ -13,6 +13,10 @@ struct CutPicker: View {
     @State private var kind = TransitionKind.crossDissolve
     @State private var frames: Double = 1
     @State private var failed = false
+    @State private var curve: Easing?
+    @State private var editingCurve = false
+    @State private var initialized = false
+    private var easing: Easing { curve ?? kind.defaultEasing }
 
     var body: some View {
         if let at = model.project.locate(clipID), at.clip > 0, model.canHaveTransition(clipID) {
@@ -22,11 +26,15 @@ struct CutPicker: View {
             let limit = max(1, rate.frameIndex(at: min(track.clips[at.clip - 1].duration, clip.duration)))
             let length = rate.time(ofFrame: min(limit, Int64(frames)))
             let audio = track.kind == .audio
-            ClipToolPanel(title: audio ? "Audio crossfade" : "Transition", action: "Apply", enabled: true,
-                          height: audio ? 242 : 484, apply: {
-                // Changing the duration of a preset must preserve its custom curve.
-                let easing = clip.transitionIn.flatMap { $0.kind == kind ? $0.easing : nil }
-                save(EditorCore.Transition(kind: kind, duration: length, easing: easing))
+            ClipToolPanel(title: audio ? "Audio crossfade" : "Transition", action: "Apply", enabled: !model.isDragging,
+                          height: audio ? 242 : 504, apply: {
+                if let original = clip.transitionIn, original.kind == kind, original.duration == length,
+                   original.easing != easing {
+                    if model.setTransitionEasing(easing, for: clipID) { dismiss() }
+                    else { failed = true }
+                } else {
+                    save(EditorCore.Transition(kind: kind, duration: length, easing: easing))
+                }
             }) {
                 let controls = timing(rate, limit: limit, length: length, audio: audio, removable: clip.transitionIn != nil)
                 if audio {
@@ -36,7 +44,11 @@ struct CutPicker: View {
                 }
             }
             .onAppear {
+                guard !initialized else { return }
+                initialized = true
+                model.player.pause()
                 let transition = clip.transitionIn ?? EditorCore.Transition()
+                curve = transition.easing == transition.kind.defaultEasing ? nil : transition.easing
                 kind = audio ? .crossDissolve : transition.kind
                 frames = Double(min(limit, max(1, rate.frameIndex(at: transition.duration))))
             }
@@ -73,6 +85,32 @@ struct CutPicker: View {
                 .accessibilityValue(rate.timecode(length))
             Stepper("\(Int(frames)) frames", value: $frames, in: 1...Double(limit), step: 1)
                 .frame(minHeight: 44)
+            if !audio {
+                Button { editingCurve = true } label: {
+                    HStack {
+                        Text("Easing")
+                        Spacer()
+                        Text(easing.title).foregroundStyle(Studio.sky)
+                        Image(systemName: "chevron.right").foregroundStyle(Studio.muted)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Transition easing")
+                .accessibilityValue(easing.title)
+                .popover(isPresented: $editingCurve) {
+                    ScrollView {
+                        TransitionCurve(easing: Binding(get: { easing }, set: { value in
+                            curve = value == kind.defaultEasing ? nil : value
+                        }), defaultCurve: kind.defaultEasing) { editingCurve = false }
+                    }
+                    .frame(idealWidth: 330, idealHeight: 390)
+                    .presentationDetents([.height(390), .large])
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationBackground(Studio.panel)
+                    .preferredColorScheme(.dark)
+                }
+            }
         }
         .background(Color(red: 0.106, green: 0.118, blue: 0.149))
     }

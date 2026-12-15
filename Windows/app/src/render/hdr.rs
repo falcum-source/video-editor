@@ -27,9 +27,13 @@ fn mul(m: &Matrix, c: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2])
 }
 
-/// The project's dynamic range, which the preview draws in. SDR until `ProjectSettings` carries the iPad's
-/// `dynamicRange` (claude/win-core-edits adds it); an export chooses its own (`ColourTags`).
-pub fn project_range(_project: &Project) -> ProjectDynamicRange { ProjectDynamicRange::Sdr }
+/// The project's dynamic range (its settings' `dynamic_range`), which the preview draws in; an export chooses its
+/// own (`ColourTags`).
+pub fn project_range(project: &Project) -> ProjectDynamicRange { project.settings.dynamic_range }
+
+/// What the preview draws in: the window is SDR, so HDR clips are tone-mapped for it whatever the project's range
+/// (an HDR project's highlights are kept for its HDR exports).
+pub fn screen_range(_project: &Project) -> ProjectDynamicRange { ProjectDynamicRange::Sdr }
 
 /// How one HDR clip's picture is read into the renderer's light.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -409,14 +409,9 @@ pub struct ProjectSettings {
     pub audio_stream_layout: crate::audio_streams::AudioStreamLayout,
 }
 
-/// What a project's picture is drawn and exported in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum DynamicRange { #[default] Sdr, Hlg, Pq }
-
-impl DynamicRange {
-    pub fn is_sdr(&self) -> bool { *self == DynamicRange::Sdr }
-}
+/// What a project's picture is drawn and exported in: HDR.swift's `ProjectDynamicRange` (hdr.rs), under the name the
+/// model has used.
+pub use crate::hdr::ProjectDynamicRange as DynamicRange;
 
 impl ProjectSettings {
     pub const DEFAULT_WIDTH: i64 = 1920;

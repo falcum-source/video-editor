@@ -11,6 +11,12 @@ struct ColourGrading: View {
     @State private var tool = Tool.wheels
     @State private var measuring = false
 
+    // The analyser can read file-backed video and photos only.
+    private var measurable: Bool {
+        guard let item = model.project.mediaItem(clip.mediaID) else { return false }
+        return item.kind == .video || item.kind == .image
+    }
+
     private var grade: Binding<ColorGrade> {
         Binding(get: { model.project.clip(clip.id)?.color.grade ?? clip.color.grade }, set: { value in
             guard model.selection == clip.id else { return }
@@ -21,7 +27,7 @@ struct ColourGrading: View {
     var body: some View {
         DisclosureGroup {
             VStack(spacing: 3) {
-                if clip.title == nil {
+                if measurable {
                     Button { analyse() } label: {
                         Label("Auto colour", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -33,7 +39,7 @@ struct ColourGrading: View {
                 GradeScopes(model: model)
                 Picker("Tool", selection: $tool) {
                     ForEach(Tool.allCases, id: \.self) { item in
-                        if item != .match || clip.title == nil { Text(item.rawValue).tag(item) }
+                        if item != .match || measurable { Text(item.rawValue).tag(item) }
                     }
                 }
                 .pickerStyle(.menu)
@@ -43,7 +49,7 @@ struct ColourGrading: View {
                 case .wheels: GradeWheel(model: model, grade: grade)
                 case .curves: GradeCurve(model: model, curves: grade.curves)
                 case .secondary: secondary
-                case .match: match
+                case .match: if measurable { match }
                 }
                 Divider()
                 Button("Reset grade") { model.resetGrade() }
@@ -60,6 +66,9 @@ struct ColourGrading: View {
                 .font(.headline).frame(minHeight: 44)
         }
         .tint(Color(red: 0.58, green: 0.81, blue: 1))
+        .onChange(of: measurable) { _, available in
+            if !available && tool == .match { tool = .wheels }
+        }
         if clip.color.grade.secondary?.showMask == true {
             Button("Hide HSL mask") { grade.wrappedValue.secondary?.showMask = false }
                 .frame(minHeight: 44)
@@ -76,7 +85,7 @@ struct ColourGrading: View {
             defer { measuring = false }
             guard model.selection == clip.id else { return }
             if let reference {
-                await model.matchColor(to: reference)
+                await model.matchColor(to: reference, strength: clip.color.grade.match?.strength ?? 1)
             } else {
                 await model.autoColor()
             }
@@ -85,7 +94,8 @@ struct ColourGrading: View {
 
     @ViewBuilder private var match: some View {
         let references = model.project.videoTracks.flatMap(\.clips).filter {
-            $0.id != clip.id && $0.title == nil && model.project.mediaItem($0.mediaID) != nil
+            guard $0.id != clip.id, let item = model.project.mediaItem($0.mediaID) else { return false }
+            return item.kind == .video || item.kind == .image
         }
         if references.isEmpty {
             Text("Add another video or photo to match its colour.").foregroundStyle(.secondary)
@@ -104,9 +114,26 @@ struct ColourGrading: View {
         }
         if let match = clip.color.grade.match {
             GradeSlider(model: model, label: "Match strength", value: Binding(
-                get: { match.strength }, set: { value in grade.wrappedValue.match?.strength = value }
+                get: { model.project.clip(clip.id)?.color.grade.match?.strength ?? match.strength },
+                set: { value in
+                    guard model.selection == clip.id else { return }
+                    model.setColorMatchStrength(value)
+                }
             ))
-            Button("Remove match") { model.removeColorMatch() }.frame(minHeight: 44)
+            Toggle("Match lightness", isOn: Binding(
+                get: { grade.wrappedValue.match?.matchesLightness ?? match.matchesLightness },
+                set: { value in
+                    guard model.selection == clip.id else { return }
+                    model.adjustGrade("Match lightness") { $0.match?.matchesLightness = value }
+                }
+            ))
+            .frame(minHeight: 44)
+            .accessibilityHint("Turn off to match colour while keeping the original brightness.")
+            Button("Remove match") {
+                guard model.selection == clip.id else { return }
+                model.removeColorMatch()
+            }
+            .frame(minHeight: 44)
         }
     }
 

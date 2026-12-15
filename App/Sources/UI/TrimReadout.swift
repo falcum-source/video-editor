@@ -50,13 +50,14 @@ final class TrimReadout: UIView {
         }
     }
 
-    func showCopy(_ timecode: String?) {
+    func showPlacement(_ timecode: String?, copying: Bool) {
         isHidden = false
         title.isHidden = false
         first.isHidden = true
         last.isHidden = true
-        title.textColor = timecode == nil ? .systemRed : .systemMint
-        title.text = timecode.map { "Copy   " + $0 } ?? "Copy · Find empty space on an unlocked track"
+        let action = copying ? "Copy" : "Move"
+        title.textColor = timecode == nil ? .systemRed : (copying ? .systemMint : .systemYellow)
+        title.text = timecode.map { action + "   " + $0 } ?? action + " · Find empty space on an unlocked track"
     }
 
     private final class Endpoint: UIView {

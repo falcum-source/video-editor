@@ -29,7 +29,9 @@ final class ExportQueueRunner: ObservableObject {
     let background: ExportBackgroundTime
 
     private var loaded = false
+    private var unreadableQueue = false
     private var runningID: UUID?
+    private var runningURL: URL?
     private var runningModel: EditorModel?
     private var watching: Set<AnyCancellable> = []
     /// Kept for the runner's life (the app's one lives as long as the app; the blocks hold it weakly).
@@ -67,15 +69,28 @@ final class ExportQueueRunner: ObservableObject {
     /// Reads the saved queue once and starts what is waiting (called at launch; safe to call again).
     func startIfNeeded() {
         guard !loaded else { return }
+        loadQueue()
+        pump()
+    }
+
+    private func loadQueue() {
+        guard !loaded else { return }
         loaded = true
-        if let data = try? Data(contentsOf: queueFile), var saved = try? ExportQueue.decode(data) {
-            // Whatever was running when the app ended starts again from the beginning; its half-written file goes.
-            for item in saved.items where item.status == .running { removeFile(for: item) }
+        do {
+            let data = try Data(contentsOf: queueFile)
+            var saved = try ExportQueue.decode(data)
+            // Older versions could persist the previous successful filename while retrying. Never
+            // remove a published file on recovery. Only our private, ID-based work files are disposable.
+            for item in saved.items { try? FileManager.default.removeItem(at: stagingURL(for: item)) }
             saved.recoverAfterLaunch()
             queue = saved
             save()
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            unreadableQueue = true
+            persistenceWarning = "Couldn’t open the saved queue. It has been preserved. Reopen Studio to try again."
         }
-        pump()
     }
 
     // MARK: What the screens call (through EditorModel+ExportQueue.swift)
@@ -84,6 +99,7 @@ final class ExportQueueRunner: ObservableObject {
     @discardableResult
     func add(project: Project, settings: ExportSettings, title: String, presetID: String? = nil) throws -> ExportQueueItem {
         startIfNeeded()
+        if unreadableQueue { throw ExportError.failed(persistenceWarning ?? "Couldn’t open the saved queue.") }
         let item = try ExportQueueItem(project: project, settings: settings, title: title, presetID: presetID)
         queue.add(item)
         save()
@@ -108,7 +124,7 @@ final class ExportQueueRunner: ObservableObject {
         if runningID == id {
             cancel(id)
         }
-        if deleteFile { removeFile(for: item) }
+        if deleteFile, let file = fileURL(for: item) { try? FileManager.default.removeItem(at: file) }
         // A running one is taken out once it has stopped (`finishRun`).
         if !queue.remove(id) { pendingRemovals.insert(id) }
         save()
@@ -138,11 +154,13 @@ final class ExportQueueRunner: ObservableObject {
 
     /// Nothing new starts while paused (a running export finishes).
     func pause() {
+        loadQueue()
         queue.isPaused = true
         save()
     }
 
     func resume() {
+        loadQueue()
         queue.isPaused = false
         save()
         userStarted = true
@@ -151,9 +169,12 @@ final class ExportQueueRunner: ObservableObject {
 
     /// The finished file of an export, if it is still there.
     func fileURL(for item: ExportQueueItem) -> URL? {
-        guard case .finished(let name) = item.status else { return nil }
+        guard case .finished(let name) = item.status, !name.isEmpty, !name.contains("/"),
+              name != ".", name != ".." else { return nil }
         let url = outputFolder.appendingPathComponent(name, isDirectory: false)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+        return url
     }
 
     /// 0…1 over the exports queued together.
@@ -174,6 +195,7 @@ final class ExportQueueRunner: ObservableObject {
 
     private func run(_ item: ExportQueueItem) {
         queue.start(item.id)
+        queue.setOutputName(item.id, stagingURL(for: item).lastPathComponent)
         save()
         runningID = item.id
         leftDuringExport = UIApplication.shared.applicationState == .background
@@ -194,12 +216,14 @@ final class ExportQueueRunner: ObservableObject {
         }
         let url: URL
         do {
-            url = try freshOutputURL(for: item)
+            url = stagingURL(for: item)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
             finishRun(item.id, failure: ExportError.message(for: error))
             return
         }
         let model = EditorModel(project: project, store: store, exportOnly: true)
+        runningURL = url
         runningModel = model
         let job = model.export(settings: item.settings, to: url)
         job.rendersInBackground = background.allowsGPU
@@ -229,7 +253,11 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     private func finished(_ id: UUID, file: URL) {
-        guard let item = queue.item(id) else { return finishRun(id, failure: nil) }
+        // The user can cancel, remove, or immediately retry between writer completion and this callback.
+        guard let item = queue.item(id), item.status == .running, !stoppedBySystem else {
+            try? FileManager.default.removeItem(at: file)
+            return finishRun(id, failure: nil)
+        }
         let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         // A size target the encoder overshot: a second pass with a corrected budget, the first file dropped.
         if item.settings.sizeTarget != nil, queue.needsSecondPass(id, actualBytes: bytes) {
@@ -237,7 +265,16 @@ final class ExportQueueRunner: ObservableObject {
             endRun()
             return
         }
-        queue.finish(id, fileName: file.lastPathComponent)
+        do {
+            guard bytes > 0 else { throw ExportError.failed("The export produced no data.") }
+            let destination = try freshOutputURL(for: item)
+            try FileManager.default.moveItem(at: file, to: destination)
+            queue.setOutputName(id, destination.lastPathComponent)
+            queue.finish(id, fileName: destination.lastPathComponent)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return finishRun(id, failure: ExportError.message(for: error))
+        }
         ExportNotifications.post(title: "Export finished", body: "\(item.projectName): \(item.title) is ready in Files › Destinova Studio › Exports.",
                                  id: id.uuidString)
         endRun()
@@ -248,7 +285,6 @@ final class ExportQueueRunner: ObservableObject {
         if let item = queue.item(id), item.status == .running {
             if stoppedBySystem || (interrupted && failure != nil) {
                 // Starts again from the beginning (or fails after too many tries); its partial file goes.
-                removeFile(for: item)
                 queue.interrupt(id)
             } else if let failure {
                 queue.fail(id, message: failure)
@@ -262,6 +298,8 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     private func endRun() {
+        if let url = runningURL { try? FileManager.default.removeItem(at: url) }
+        runningURL = nil
         if let id = runningID, pendingRemovals.remove(id) != nil { queue.remove(id) }
         watching = []
         job = nil
@@ -285,6 +323,7 @@ final class ExportQueueRunner: ObservableObject {
     private var queueFile: URL { folder.appendingPathComponent("queue.json", isDirectory: false) }
 
     private func save() {
+        guard loaded, !unreadableQueue else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try ExportQueue.encode(queue).write(to: queueFile, options: .atomic)
@@ -306,16 +345,14 @@ final class ExportQueueRunner: ObservableObject {
             url = outputFolder.appendingPathComponent("\(stem) \(n)").appendingPathExtension(ext)
             n += 1
         }
-        // Remembered before it is written, so a half-written file can be found and removed after a crash.
-        queue.setOutputName(item.id, url.lastPathComponent)
         return url
     }
 
-    private func removeFile(for item: ExportQueueItem) {
-        let name: String?
-        if case .finished(let finished) = item.status { name = finished } else { name = item.outputName }
-        guard let name, !name.isEmpty else { return }
-        try? FileManager.default.removeItem(at: outputFolder.appendingPathComponent(name, isDirectory: false))
+    /// Keep a partial render out of Files until the writer has closed it, including size correction.
+    private func stagingURL(for item: ExportQueueItem) -> URL {
+        folder.appendingPathComponent("Rendering", isDirectory: true)
+            .appendingPathComponent(item.id.uuidString)
+            .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
     }
 
     private static var applicationSupport: URL {

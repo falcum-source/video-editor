@@ -133,6 +133,8 @@ pub enum ProjectDynamicRange {
 impl ProjectDynamicRange {
     pub const ALL: [ProjectDynamicRange; 3] = [ProjectDynamicRange::Sdr, ProjectDynamicRange::Hlg, ProjectDynamicRange::Pq];
     pub fn is_hdr(self) -> bool { self != ProjectDynamicRange::Sdr }
+    /// For `skip_serializing_if`: SDR isn't written.
+    pub fn is_sdr(&self) -> bool { *self == ProjectDynamicRange::Sdr }
     pub fn title(self) -> &'static str {
         match self {
             ProjectDynamicRange::Sdr => "SDR (Rec. 709)",
@@ -292,6 +294,15 @@ impl Project {
 
     /// Sets an HDR clip's tone mapping (None or `Automatic`: the system's). Clips of SDR media take it too (it does
     /// nothing for them), so a choice survives a relink.
+    /// Sets what the project is drawn and exported in, and remembers it was chosen (so importing an HDR video no
+    /// longer suggests a change). True when something changed.
+    pub fn set_dynamic_range(&mut self, range: ProjectDynamicRange) -> bool {
+        let before = (self.settings.dynamic_range, self.settings.dynamic_range_chosen);
+        self.settings.dynamic_range = range;
+        self.settings.dynamic_range_chosen = true;
+        before != (range, true)
+    }
+
     pub fn set_tone_mapping(&mut self, method: Option<HdrToneMapping>, clip_id: Id) -> EditResult<()> {
         let (t, c) = self.locate(clip_id).ok_or(EditError::NoSuchClip)?;
         if self.tracks[t].locked { return Err(EditError::TrackLocked); }
