@@ -707,6 +707,9 @@ pub mod looks {
             for p in editor_core::MaskParameter::ALL { keys.extend(mask.get(p).keyframes.iter().copied()); }
         }
         if let Some(lut) = clip.color_adjustment().lut { keys.extend(lut.intensity_keyframes); }
+        if let Some(g) = &clip.graphic {
+            for shape in &g.shapes { keys.extend(shape.parameters.values().flat_map(|a| a.keyframes.iter().copied())); }
+        }
         keys
     }
 
