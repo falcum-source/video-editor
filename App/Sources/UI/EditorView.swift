@@ -105,7 +105,7 @@ struct EditorView: View {
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
-                MediaImportProgress(progress: model.galleryImport)
+                MediaImportProgress(progress: model.pasteProgress.isRunning ? model.pasteProgress : model.galleryImport)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     .padding(8)
                     .allowsHitTesting(false)
@@ -370,10 +370,24 @@ struct EditorView: View {
                     }
             }
         }
+        .modifier(MediaDropTarget(model: model))
         .clipped()
     }
 
     private var mediaList: some View {
+        browserContent.modifier(MediaDropTarget(model: model))
+    }
+
+    private func mediaTab(photos: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(photos ? "Gallery" : "Project media")
+                .font(.footnote.weight(.semibold))
+                .fixedSize()
+            Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
+        }
+    }
+
+    private var browserContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Image(systemName: "line.3.horizontal")
@@ -384,17 +398,16 @@ struct EditorView: View {
                     .accessibilityLabel("Move media browser")
                 ForEach([true, false], id: \.self) { photos in
                     Button { browsePhotos = photos } label: {
-                        Text(photos ? "Gallery" : "Project media")
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                        mediaTab(photos: photos)
                             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                             .background(browsePhotos == photos ? Color.accentColor.opacity(0.18) : Color.clear)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(photos ? "Gallery" : "Project media")
                     .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
                 }
+                MediaPasteButton(model: model, identifier: "browser.paste")
             }
             Divider()
             if browsePhotos {

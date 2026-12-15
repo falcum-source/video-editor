@@ -15,6 +15,13 @@ struct EditorTools: View {
     @State private var showTitle = false
 
     var body: some View {
+        HStack(spacing: 0) {
+            MediaPasteButton(model: model, identifier: "timeline.paste")
+            scrollingTools
+        }
+    }
+
+    private var scrollingTools: some View {
         GeometryReader { area in
             ScrollView(.horizontal, showsIndicators: false) {
                 // Reserve a full touch target for each tool, including voice-over.
