@@ -19,7 +19,7 @@ struct EditorTools: View {
         GeometryReader { area in
             ScrollView(.horizontal, showsIndicators: false) {
                 // Reserve a full touch target for each tool, including voice-over.
-                tools(wide: area.size.width >= 740)
+                tools(wide: area.size.width >= 740, inline: area.size.width >= 980)
                     .frame(minWidth: area.size.width, minHeight: area.size.height)
             }
         }
@@ -30,7 +30,7 @@ struct EditorTools: View {
         }
     }
 
-    private func tools(wide: Bool) -> some View {
+    private func tools(wide: Bool, inline: Bool) -> some View {
         HStack(spacing: 0) {
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
@@ -53,9 +53,12 @@ struct EditorTools: View {
             .accessibilityLabel("Add title")
 
             if !docked { AutoCaptionButton(model: model, showsLabel: wide) }
-            Button(action: model.splitAtPlayhead) { tool("Split", "scissors", wide: wide) }
+            Button(action: model.splitAtPlayhead) { tool("Split", "rectangle.split.2x1", wide: wide) }
                 .accessibilityLabel("Split at playhead")
+                .accessibilityHint("Divides the clip in two and keeps both parts.")
                 .disabled(model.project.isEmpty)
+
+            ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles)
 
             Group {
                 Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide) }

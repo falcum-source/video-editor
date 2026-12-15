@@ -298,7 +298,6 @@ struct EditorView: View {
                     }
                     .frame(height: 44)
                 }
-                ClipEditMenu(model: model)
                 if !docked {
                     Button {
                         compactBrowser = !showBrowser
