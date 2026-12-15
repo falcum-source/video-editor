@@ -7,7 +7,7 @@ import XCTest
 /// Stills, frames, animated pictures and the text tracks of a video export, on the demo project (1280 × 720, 9 s).
 @MainActor
 final class ExportExtrasTests: XCTestCase {
-    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+    nonisolated(unsafe) private var root = URL(fileURLWithPath: NSTemporaryDirectory())
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory
