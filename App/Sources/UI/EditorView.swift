@@ -381,7 +381,17 @@ struct EditorView: View {
                 if docked {
                     panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
                 } else {
-                    tabs(first: .timeline)
+                    GeometryReader { area in
+                        if area.size.width < 132 {
+                            // On narrow phone panels keep all three tabs reachable beside the fixed tools.
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                tabs(first: .timeline).frame(width: 300)
+                            }
+                        } else {
+                            tabs(first: .timeline)
+                        }
+                    }
+                    .frame(height: 44)
                 }
                 if !docked {
                     Button {
