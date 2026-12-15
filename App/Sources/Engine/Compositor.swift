@@ -26,6 +26,9 @@ struct FrameLayer {
     var original: CGFloat = 0
     /// For a slowed clip mixed with its next frame (`Clip.slowMotionQuality`): where that frame comes from.
     var blend: SlowMotionBlend? = nil
+    /// For a clip whose motion blur measures the movement in its picture: the track that plays it one media frame
+    /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
+    var previous: ShiftedLane? = nil
 
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
@@ -110,7 +113,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// another thread than the drawing queue).
     private var cancels = 0
     private let lock = NSLock()
-    /// Optical flow for motion blur. Only touched on `queue`.
+    /// Optical flow for motion blur (small copies of frames and flows measured lately). Only touched on `queue`.
     private let motion = MotionTracker()
     /// Waits for frames the graphics chip is drawing and hands them back, so `queue` can prepare the next one.
     private let finisher = DispatchQueue(label: "editor.compositor.finish", qos: .userInteractive)
@@ -144,7 +147,6 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let time = Time(request.compositionTime)
             self.stats.asked(time, frame: instruction.frame)
             if Compositor.passesFramesThrough, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
-                self.motion.endFrame()
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.finisher.async {
                     request.finish(withComposedVideoFrame: source)
@@ -161,11 +163,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 return
             }
             let frame = CGRect(origin: .zero, size: size)
-            let composed: CIImage?
-            do {
-                defer { self.motion.endFrame() }
-                composed = self.compose(instruction, request: request, size: size, at: time, asked: asked)
-            }
+            let composed = self.compose(instruction, request: request, size: size, at: time, asked: asked)
             guard let image = composed else {
                 self.inFlight.signal()
                 request.finishCancelledRequest()
@@ -215,6 +213,10 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private func draw(_ layers: [FrameLayer], over base: CIImage, instruction: FrameInstruction,
               request: AVAsynchronousVideoCompositionRequest, size: CGSize, at time: Time, asked: Int) -> CIImage? {
         var image = base
+        // One frame of what is drawn (an export can be at another rate than the project): motion blur's shutter is
+        // a share of it.
+        let drawnFrame = Time(request.renderContext.videoComposition.frameDuration)
+        let outputFrame = drawnFrame > .zero ? drawnFrame : instruction.frame
         for layer in layers {
             // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
             if self.cancelCount != asked { return nil }
@@ -261,10 +263,11 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 var context = EffectRenderer.Context(pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
                                                                                        original: layer.original),
                                                      sourceTime: sourceTime)
-                if case .track(let id, _) = layer.source,
+                if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
-                    context.motion = self.motion.field(for: picture, track: id, clip: clip, time: time,
-                                                       frame: instruction.frame, quality: quality, context: self.context)
+                    context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,
+                                                       request: request, at: time, outputFrame: outputFrame,
+                                                       quality: quality, fitting: picture.extent, context: self.context)
                 }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
@@ -283,7 +286,7 @@ final class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                                                original: layer.original),
                                              sourceTime: sourceTime)
             }
-            picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: instruction.frame,
+            picture = MotionBlur.place(picture, in: size, clip: clip, at: time, frame: outputFrame,
                                        shutter: EffectRenderer.shutterAngle(clip.effects, at: sourceTime),
                                        original: layer.original)
             if let dip, dip.1 > 0 {

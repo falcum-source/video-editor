@@ -25,6 +25,8 @@ enum CompositionBuilder {
         var laneOf: [UUID: CMPersistentTrackID] = [:]
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
+        /// Clips whose motion blur measures movement in the picture: the track that plays it a frame behind.
+        var previousOf: [UUID: ShiftedLane] = [:]
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
@@ -35,6 +37,8 @@ enum CompositionBuilder {
             var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
             /// Each lane's clips one media frame ahead, for smooth slow motion; made when first needed.
             var blendLanes: [AVMutableCompositionTrack?] = [nil, nil]
+            /// Each lane's motion-blurred clips one media frame behind, for optical flow; made when first needed.
+            var previousLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
             /// The clips with audio effects on each audio lane, for its effects tap.
@@ -65,6 +69,9 @@ enum CompositionBuilder {
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
                             for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
                             reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
+                        previousOf[clip.id] = TimeRemapRenderer.previousFrameTrack(
+                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
+                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame)
                     }
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
@@ -89,6 +96,7 @@ enum CompositionBuilder {
             for l in 0..<2 {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = blendLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
+                if let made = previousLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = audioLanes[l] {
                     if made.segments.isEmpty {
                         composition.removeTrack(made)
@@ -147,7 +155,7 @@ enum CompositionBuilder {
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id])
+                              blend: blendOf[clip.id], previous: previousOf[clip.id])
         }
 
         let instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
