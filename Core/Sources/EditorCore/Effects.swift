@@ -108,6 +108,7 @@ extension Clip {
     /// New ids for its effects, for a copy of a clip.
     mutating func renewEffectIDs() {
         for i in effects.indices { effects[i].id = UUID() }
+        for i in audioEffects.indices { audioEffects[i].id = UUID() }
     }
 }
 

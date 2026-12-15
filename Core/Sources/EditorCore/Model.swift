@@ -71,23 +71,27 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var effects: [Effect]
     /// Animation of the clip's own settings.
     public var keyframes: ClipKeyframes
+    /// Effects on the sound, applied in order. Only on clips with sound (`Project.hasSound`).
+    public var audioEffects: [AudioEffect]
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
                 transform: ClipTransform = .identity, fadeIn: Time = .zero, fadeOut: Time = .zero,
                 color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil,
-                effects: [Effect] = [], keyframes: ClipKeyframes = .none) {
+                effects: [Effect] = [], keyframes: ClipKeyframes = .none, audioEffects: [AudioEffect] = []) {
         self.id = id; self.mediaID = mediaID; self.start = start; self.duration = duration
         self.sourceStart = sourceStart; self.speed = speed; self.volume = volume; self.muted = muted
         self.opacity = opacity; self.transform = transform; self.fadeIn = fadeIn; self.fadeOut = fadeOut
         self.color = color; self.transitionIn = transitionIn; self.title = title
         self.effects = effects; self.keyframes = keyframes
+        self.audioEffects = audioEffects
     }
 
     // Projects saved before fades, colour, transitions, titles, effects and keyframes existed open with none of them.
     private enum CodingKeys: String, CodingKey {
         case id, mediaID, start, duration, sourceStart, speed, volume, muted, opacity, transform
         case fadeIn, fadeOut, color, transitionIn, title, effects, keyframes
+        case audioEffects
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +113,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         title = try c.decodeIfPresent(TitleContent.self, forKey: .title)
         effects = try c.decodeIfPresent([Effect].self, forKey: .effects) ?? []
         keyframes = try c.decodeIfPresent(ClipKeyframes.self, forKey: .keyframes) ?? .none
+        audioEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .audioEffects) ?? []
     }
 
     public var end: Time { start + duration }

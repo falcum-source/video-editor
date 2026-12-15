@@ -238,7 +238,10 @@ extension Project {
         sound.title = nil
         sound.effects = []
         sound.keyframes = ClipKeyframes(volume: clip.keyframes.volume)
+        // The sound's effects go with it (same ids: they move, they aren't copied).
+        sound.audioEffects = clip.audioEffects
         tracks[at.track].clips[at.clip].muted = true
+        tracks[at.track].clips[at.clip].audioEffects = []
         tracks[t].clips.append(sound)
         tracks[t].clips.sort { $0.start < $1.start }
         return sound
@@ -377,7 +380,7 @@ extension Project {
         clip.id = old.id; clip.mediaID = old.mediaID
         clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
         clip.transitionIn = old.transitionIn
-        clip.effects = old.effects; clip.keyframes = old.keyframes
+        clip.effects = old.effects; clip.keyframes = old.keyframes; clip.audioEffects = old.audioEffects
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -446,6 +449,7 @@ extension Project {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
+                out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
                 cursor = clip.end
             }
         }

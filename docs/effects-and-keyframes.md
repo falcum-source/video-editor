@@ -69,3 +69,42 @@ public mutating func setKeyframe(_ property: ClipProperty, of clipID: UUID, at t
 public mutating func removeKeyframe(_ property: ClipProperty, of clipID: UUID, at time: Time) throws
 public mutating func clearKeyframes(_ property: ClipProperty, of clipID: UUID) throws
 ```
+
+## Audio effects (on the sound of any clip with sound)
+`Project.hasSound(clip)`: a sound file, or a video file with sound (on either kind of track). Pictures, titles
+and silent videos are refused with `EditError.noSound`. Keyframe times are source times, as above.
+```swift
+public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
+    case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
+    public var title: String
+    public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
+}
+public struct AudioEffect: Identifiable, Hashable, Codable, Sendable {   // like Effect
+    public var id: UUID; public var kind: AudioEffectKind; public var enabled: Bool
+    public var parameters: [String: Animatable]
+    public init(kind: AudioEffectKind)
+    public func value(_ key: String, at sourceTime: Time) -> Double
+}
+public var audioEffects: [AudioEffect]              // on Clip, run in order, after the clip's volume and fades
+@discardableResult public mutating func addAudioEffect(_ kind: AudioEffectKind, to clipID: UUID) throws -> AudioEffect
+public mutating func removeAudioEffect(_ effectID: UUID, from clipID: UUID) throws
+public mutating func moveAudioEffect(_ effectID: UUID, in clipID: UUID, to index: Int) throws
+public mutating func setAudioEffectEnabled(_ effectID: UUID, in clipID: UUID, _ enabled: Bool) throws
+public mutating func setAudioEffectParameter(_ key: String, of effectID: UUID, in clipID: UUID, to value: Double, at time: Time?) throws
+public mutating func setAudioEffectKeyframing(_ on: Bool, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
+public mutating func setAudioEffectKeyframeEasing(_ easing: Easing, parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
+public mutating func removeAudioEffectKeyframe(parameter key: String, of effectID: UUID, in clipID: UUID, at time: Time) throws
+```
+Parameters (key: range, default, unit):
+- equalizer: low −24...24, 0, "dB" (shelf at 120 Hz); mid −24...24, 0, "dB"; midFrequency 200...5000, 1000, "Hz"; high −24...24, 0, "dB" (shelf at 8 kHz)
+- highPass: frequency 20...2000, 80, "Hz"
+- lowPass: frequency 500...20000, 8000, "Hz"
+- compressor: threshold −60...0, −18, "dB"; ratio 1...20, 4, ""; attack 0.1...200, 10, "ms"; release 10...2000, 150, "ms"; makeup 0...24, 0, "dB"
+- noiseGate: threshold −90...0, −50, "dB"
+- reverb: mix 0...1, 0.3, ""; size 0...1, 0.5, ""
+- delay (title "Echo"): time 1...2000, 250, "ms"; feedback 0...0.95, 0.35, ""; mix 0...1, 0.3, ""
+- pitch: semitones −12...12, 0, "st" (keeps the speed)
+- voiceEnhance: amount 0...1, 0.5, "" (high pass, less mud, more presence, gentle compression)
+
+Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
+to the new sound clip (same ids) and leaves the video clip with none.
