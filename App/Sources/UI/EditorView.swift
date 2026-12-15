@@ -12,8 +12,6 @@ struct EditorView: View {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
     }
 
-    @State private var commandSheet: EditorCommandSheet?
-
     private enum Panel: String {
         case browser, monitor, sequence
     }
@@ -28,6 +26,7 @@ struct EditorView: View {
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     @State private var browsePhotos = true
+    @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
 
     private var showBrowser: Bool {
@@ -116,13 +115,13 @@ struct EditorView: View {
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
-        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
-                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .preferredColorScheme(.dark)
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
         }
         .environment(\.editingMask, $activeMask)
+        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .onChange(of: model.selection) { _, _ in activeMask = nil }
         .task { await model.open() }
         .onDisappear { model.close() }
@@ -339,10 +338,6 @@ struct EditorView: View {
                     }
                 }
             }
-            Button("Command palette", systemImage: "command") { commandSheet = .palette }
-                .disabled(cannotLeaveProject)
-            Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
-                .disabled(cannotLeaveProject)
             Button("Restore layout") {
                 splitEffects = false
                 timelineFirst = false
@@ -350,6 +345,11 @@ struct EditorView: View {
                 monitorPercent = 50
                 browserPercent = 42
             }
+            Divider()
+            Button("Command palette", systemImage: "command") { commandSheet = .palette }
+                .disabled(cannotLeaveProject)
+            Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
+                .disabled(cannotLeaveProject)
         } label: {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
