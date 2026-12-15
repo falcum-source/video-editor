@@ -43,11 +43,13 @@ pub enum Action {
     InsertSource, OverwriteSource, Lift, Extract,
     // Clip tools with a window, and groups (clip_tools.rs)
     PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip,
+    // Media whose file is missing (relink.rs)
+    RelinkMedia,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 114] = {
+    pub const ALL: [Action; 115] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive,
@@ -66,7 +68,8 @@ impl Action {
          Shortcuts, CheckUpdates, About,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
          InsertSource, OverwriteSource, Lift, Extract,
-         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip]
+         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip,
+         RelinkMedia]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -108,7 +111,7 @@ impl Action {
             ShowCaptions => "Captions", ShowProxies => "Proxies",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
             PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
-            RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…",
+            RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
         }
     }
 
@@ -140,6 +143,7 @@ impl Action {
             Lift | Extract => "Sequence",
             PipLayout | Group | Ungroup | ReplaceClip => "Clip",
             PasteAttributes | RemoveAttributes => "Edit",
+            RelinkMedia => "File",
         }
     }
 

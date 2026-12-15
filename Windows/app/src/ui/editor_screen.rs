@@ -94,6 +94,8 @@ pub struct EditorScreen {
     source: super::source_monitor::SourceMonitor,
     /// Picture in picture, Paste / Remove attributes and Replace with clip.
     clip_tools: super::clip_tools::ClipTools,
+    /// File > Relink media… (relink.rs).
+    relink: super::relink::RelinkDialog,
     /// The Audio Track Mixer's levels and settings.
     mixer: super::mixer::Mixer,
     /// The multicam angles in place of the program monitor (`multicam_view` when on), and Create multicam.
@@ -117,7 +119,7 @@ impl EditorScreen {
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
-            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(),
+            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
             preferences: Default::default(),
             render_cache: Default::default(),
@@ -151,7 +153,7 @@ impl EditorScreen {
         if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
-        if matches!(scene.name.as_str(), "pip" | "attributes" | "replace") {
+        if matches!(scene.name.as_str(), "pip" | "attributes" | "replace" | "relink") {
             // A video clip selected; for Paste Attributes, a changed clip copied first.
             let p = self.editor.project();
             let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
@@ -160,6 +162,7 @@ impl EditorScreen {
                 super::multi_select::select_only(&mut self.editor, id);
                 match scene.name.as_str() {
                     "pip" => self.clip_tools.open_pip(),
+                    "relink" => self.relink.open(),
                     "attributes" => {
                         self.editor.edit("Demo", |p| p.adjust(id, |c| { c.opacity = 0.7; c.transform.scale = 0.8; c.fade_in = Time::seconds(0.5); }));
                         self.clipboard = super::clipboard::Clipboard::of(self.editor.project(), id);
@@ -269,6 +272,7 @@ impl EditorScreen {
         self.workspace_area(ctx, frames, waveforms);
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
+        self.relink.ui(ctx, &mut self.editor);
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
@@ -866,6 +870,7 @@ impl EditorScreen {
             InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
             PipLayout => self.clip_tools.open_pip(),
+            RelinkMedia => self.relink.open(),
             Group => self.editor.group_selection(),
             Ungroup => self.editor.ungroup_selection(),
             PasteAttributes => { let ids = self.editor.selected_ids(); self.clip_tools.open_paste_attributes(self.editor.project(), &self.clipboard, &ids); }
