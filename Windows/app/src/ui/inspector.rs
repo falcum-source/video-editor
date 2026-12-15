@@ -18,6 +18,7 @@ use std::ops::RangeInclusive;
 pub struct Inspector {
     /// The title being typed or recoloured, if any.
     title: TitleState,
+    graphic: super::graphics_inspector::GraphicState,
 }
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
@@ -31,7 +32,7 @@ impl Inspector {
             return;
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            clip_ui(ui, editor, &clip, &mut self.title);
+            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic);
             cards(ui, editor);
         });
     }
@@ -60,7 +61,7 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
     });
 }
 
-fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState) {
+fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };
@@ -97,6 +98,9 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
 
     if item.kind == MediaKind::Title && clip.title.is_some() {
         fold(ui, "Title", true, |ui| titles::ui(ui, editor, clip, title));
+    }
+    if editor.project().is_graphic(clip) {
+        fold(ui, "Graphic", true, |ui| super::graphics_inspector::ui(ui, editor, clip, graphic));
     }
     if track.kind == TrackKind::Video {
         let playhead = editor.playhead();
@@ -182,7 +186,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
 }
 
 /// A card with a title that folds it open and shut ("▼ Motion"); remembered while the app runs.
-fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: impl FnOnce(&mut egui::Ui)) {
     let id = ui.make_persistent_id(("fold", title));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open_at_first && !super::demo_scene::folded(title));
     widgets::card().inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: if open { 4 } else { 1 } }).show(ui, |ui| {

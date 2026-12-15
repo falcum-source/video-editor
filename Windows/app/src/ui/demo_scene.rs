@@ -136,6 +136,17 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 .find(|c| c.id != clip && c.title.is_none()).map(|c| c.id);
             editor.selection = other;
         }
+        "graphic" => {
+            let mut placed = vec![];
+            editor.edit("Demo", |p| {
+                placed = p.add_template(editor_core::templates::GraphicTemplate::Countdown, None, Time::seconds(1.0), None, false)?;
+                Ok(())
+            });
+            let clip = placed.iter().copied().find(|&i| editor.project().clip(i).is_some_and(|c| c.graphic.as_ref().is_some_and(|g| g.counter.is_some())))
+                .or(placed.first().copied());
+            editor.selection = clip;
+            editor.seek(Time::seconds(3.0));
+        }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.
             let ids: Vec<Id> = editor.project().tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
