@@ -104,6 +104,8 @@ struct EditorEffects: View {
     @ViewBuilder
     private func clipControls(_ clip: Clip, item: MediaItem, track: Track) -> some View {
         if track.kind == .video {
+            ColourGrading(model: model, clip: clip)
+                .id(clip.id)
             DisclosureGroup(isExpanded: $showColour) {
                 colourSlider("Exposure", \.exposure, -3...3)
                 colourSlider("Contrast", \.contrast, 0...2)
