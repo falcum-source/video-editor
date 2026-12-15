@@ -452,8 +452,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 guard let model = self?.model, let clip = model.selectedClip else { return false }
                 let delta = model.project.settings.frameRate.time(ofFrame: Int64(frames))
                 return model.edit(start ? "Trim start" : "Trim end") {
-                    if start { try $0.trimStart(clip.id, to: clip.start + delta) }
-                    else { try $0.trimEnd(clip.id, to: clip.end + delta) }
+                    if start { try $0.trimGroupStart(clip.id, to: clip.start + delta) }
+                    else { try $0.trimGroupEnd(clip.id, to: clip.end + delta) }
                 }
             }
         }
@@ -477,7 +477,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let hit = scroll.hitTest(sender.location(in: scroll), with: nil)
                 id = visible.first(where: { $0.value === hit })?.key
             }
-            guard let id else { return }
+            guard let id, !model.isDragging else { return }
             let offset = (sender as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero
             let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
             guard let drag = TimelineDrag(mode: mode, id: id, origin: origin, project: model.project,
@@ -485,14 +485,19 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.player.pause()
             gesture = drag
             activeRecognizer = sender
+            let selected = model.selectedIDs
+            // Grabbing a linked or grouped partner must preserve the rest of the selection.
+            if selected.contains(id) { model.selectedClipIDs.insert(id) }
             model.selection = id
-            selectedIDs = Set(model.linkedClips(of: id).map(\.id))
+            selectedIDs = gesture?.prepare(in: model.project, selected: selected, playhead: model.player.time,
+                                           beats: model.snapToBeats) ?? []
             for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             model.beginDrag()
             if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === sender, let drag = gesture else { return }
+            guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
             let valid = drag.mode != .move || destination.map(drag.accepts) == true
