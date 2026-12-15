@@ -2,6 +2,7 @@ import Combine
 import EditorCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
@@ -26,6 +27,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
     private let headers = UIView()
+    private let dropGuide = TimelineDropGuide()
+    private var dropKind: TrackKind?
+    private var dropCount = 0
     private let ruler = TimelineRuler()
     private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
@@ -750,6 +754,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
+            dropGuide.removeFromSuperview()
             finishFade(cancel: true)
             finishEdit(cancel: true)
         }
@@ -805,18 +810,81 @@ private final class TimelineRuler: UIView {
 }
 
 extension TimelineSurface: UIDropInteractionDelegate {
-    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    private func localPhotos(_ session: UIDropSession) -> Bool {
         session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [GalleryTransfer.type])
     }
 
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        localPhotos(session) || session.hasItemsConforming(toTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
+    }
+
+    private func destination(_ session: UIDropSession) -> TimelineDropTarget? {
+        guard let model, model.isOpen, !model.isImporting, !model.isDragging, zoomStart == nil else { return nil }
+        return TimelineDropTarget(point: session.location(in: self), viewport: scroll.frame,
+                                  offset: scroll.contentOffset, rowHeight: rowHeight, rows: rows.count, scale: scale)
+    }
+
+    // Check advertised types only when entering or adding items to a drag. A link,
+    // a mixed selection or a Photos selection may use more than one track.
+    private func preferredKind(_ session: UIDropSession) -> TrackKind? {
+        var kind: TrackKind?
+        for item in session.items {
+            let provider = item.itemProvider
+            let audio = provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier)
+            let picture = [UTType.image, .movie, .video].contains {
+                provider.hasItemConformingToTypeIdentifier($0.identifier)
+            }
+            guard audio != picture else { return nil }
+            let next: TrackKind = audio ? .audio : .video
+            if let kind, kind != next { return nil }
+            kind = next
+        }
+        return kind
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+        dropCount = 0
+    }
+
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-        let ready = model?.isOpen == true && model?.isImporting == false
-        return UIDropProposal(operation: ready && session.location(in: self).x >= scroll.frame.minX ? .copy : .cancel)
+        guard let target = destination(session) else {
+            dropGuide.removeFromSuperview()
+            return UIDropProposal(operation: .cancel)
+        }
+        if dropCount != session.items.count {
+            dropKind = preferredKind(session)
+            dropCount = session.items.count
+        }
+        let track = target.row.map { rows[$0] }
+        let automatic = track?.locked != false || track?.kind != dropKind
+        if dropGuide.superview == nil { addSubview(dropGuide) }
+        dropGuide.frame = bounds
+        dropGuide.show(target, viewport: scroll.frame, rate: scale.rate, automatic: automatic)
+        return UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        dropGuide.removeFromSuperview()
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        dropGuide.removeFromSuperview()
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-        guard let model, model.isOpen, !model.isImporting, let provider = session.items.first?.itemProvider else { return }
-        let target = scale.time(scroll.contentOffset.x + session.location(in: self).x - scroll.frame.midX)
+        dropGuide.removeFromSuperview()
+        guard let model, let target = destination(session) else { return }
+        guard localPhotos(session) else {
+            let providers = session.items.map(\.itemProvider)
+            guard !providers.isEmpty else { return }
+            let track = target.row.map { rows[$0].id }
+            model.player.pause()
+            Task { @MainActor in
+                await model.importDropped(providers, at: target.time, track: track)
+            }
+            return
+        }
+        guard let provider = session.items.first?.itemProvider else { return }
         provider.loadDataRepresentation(forTypeIdentifier: GalleryTransfer.type) { [weak self, weak model] data, _ in
             Task { @MainActor in
                 guard let model, self?.model === model, model.isOpen, !model.isImporting else { return }
@@ -825,9 +893,47 @@ extension TimelineSurface: UIDropInteractionDelegate {
                     return
                 }
                 model.player.pause()
-                model.editorSeek(target)
+                // NEEDS ENGINE: importFromGallery(_:at:track:) should keep the dropped frame
+                // even if the user scrubs while Photos downloads the selection.
+                model.editorSeek(target.time)
                 await model.importFromGallery(ids)
             }
         }
+    }
+}
+
+private final class TimelineDropGuide: UIView {
+    private let band = UIView()
+    private let line = UIView()
+    private let stamp = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        band.backgroundColor = UIColor.systemMint.withAlphaComponent(0.18)
+        band.layer.borderColor = UIColor.systemMint.cgColor
+        band.layer.borderWidth = 1
+        line.backgroundColor = .systemMint
+        stamp.backgroundColor = .systemMint
+        stamp.textColor = .black
+        stamp.textAlignment = .center
+        stamp.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        stamp.adjustsFontSizeToFitWidth = true
+        stamp.layer.cornerRadius = 4
+        stamp.clipsToBounds = true
+        [band, line, stamp].forEach { addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func show(_ target: TimelineDropTarget, viewport: CGRect, rate: FrameRate, automatic: Bool) {
+        band.frame = automatic ? .zero : target.band
+        let x = min(max(target.x, viewport.minX + 1), viewport.maxX - 1)
+        line.frame = CGRect(x: x - 1, y: 0, width: 2, height: bounds.height)
+        let width = min(viewport.width, automatic ? 146 : 104)
+        let origin = max(viewport.minX, min(x - width / 2, viewport.maxX - width))
+        stamp.frame = CGRect(x: origin, y: 7, width: width, height: 28)
+        stamp.text = (automatic ? "Auto · " : "") + rate.timecode(target.time)
     }
 }
