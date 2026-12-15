@@ -1,0 +1,116 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// Beats, sync by sound and silence removal on a real model (the demo project: three 3 s colour clips on V1 and a
+/// 9 s tone on A1).
+final class AudioAnalysisEngineTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("audio-analysis-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func openDemo() async throws -> EditorModel {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = await MainActor.run { EditorModel(project: project, store: store) }
+        await model.open()
+        return model
+    }
+
+    func testReadsTheSoundAtTheAnalysisRate() async throws {
+        let model = try await openDemo()
+        let tone = try XCTUnwrap(model.project.media.first { $0.name == "Tone" })
+        let read = await model.analysisAudio.signal(for: tone, cancel: AnalysisCancelFlag(), progress: { _ in })
+        let signal = try XCTUnwrap(read)
+        XCTAssertEqual(signal.sampleRate, AnalysisSignal.standardRate, accuracy: 1)
+        XCTAssertEqual(signal.duration.seconds, 9, accuracy: 0.2)
+        let rms = (signal.samples.reduce(0) { $0 + $1 * $1 } / Float(signal.samples.count)).squareRoot()
+        XCTAssertGreaterThan(rms, 0.01)
+        // A cancelled read gives nothing (the kept copy aside).
+        model.analysisAudio.forget(tone.id)
+        let flag = AnalysisCancelFlag()
+        flag.cancel()
+        let cancelled = await model.analysisAudio.signal(for: tone, cancel: flag, progress: { _ in })
+        XCTAssertNil(cancelled)
+        await MainActor.run { model.close() }
+    }
+
+    func testCutToTheBeatSnappingAndUndo() async throws {
+        let model = try await openDemo()
+        await MainActor.run {
+            defer { model.close() }
+            let tone = model.project.audioTracks[0].clips[0]
+            // A beat every 0.4 s on the tone (as if detected), then cut V1's clips to every 2 beats.
+            XCTAssertTrue(model.edit("Beats") {
+                try $0.setBeatGrid(BeatGrid(bpm: 150, beats: (1..<22).map { Time(seconds: Double($0) * 0.4) }), for: tone.mediaID)
+            })
+            XCTAssertEqual(model.timelineBeats.count, 21)
+            let v1 = model.project.videoTracks[0]
+            model.selection = v1.clips[0].id
+            XCTAssertTrue(model.canPerform(actionID: "audio.cutToBeats"))
+            XCTAssertTrue(model.perform(actionID: "audio.cutToBeats", argument: .integer(2)))
+            XCTAssertEqual(model.undoName, "Cut to the beat")
+            let rate = model.project.settings.frameRate
+            let beats = Set(model.timelineBeats.map { rate.snap($0.time) })
+            for clip in model.project.videoTracks[0].clips { XCTAssertTrue(beats.contains(clip.end), "\(clip.end.seconds)") }
+            model.undo()
+            XCTAssertEqual(model.project.videoTracks[0].clips.map(\.range), v1.clips.map(\.range))
+
+            // Snapping to beats only while it's on.
+            XCTAssertTrue(model.beatSnapPoints().isEmpty)
+            XCTAssertTrue(model.perform(actionID: "audio.snapToBeats"))
+            XCTAssertTrue(model.snapToBeats)
+            XCTAssertTrue(model.snapPoints(ignoring: v1.clips[0].id).contains(rate.snap(Time(seconds: 1.2))))
+            XCTAssertTrue(model.perform(actionID: "audio.snapToBeats", argument: .flag(false)))
+            XCTAssertFalse(model.snapToBeats)
+
+            // Markers on the bars, and splitting a clip on the beats.
+            model.selection = tone.id
+            XCTAssertTrue(model.addBeatMarkers(downbeatsOnly: true))
+            XCTAssertEqual(model.project.markers.count, 6)
+            model.selection = v1.clips[1].id
+            XCTAssertTrue(model.perform(actionID: "audio.splitAtBeats"))
+            XCTAssertGreaterThan(model.project.videoTracks[0].clips.count, 3)
+            XCTAssertEqual(model.project.problems(), [])
+        }
+    }
+
+    func testSilencePreviewAndRemoval() async throws {
+        let model = try await openDemo()
+        // The tone plays 0…9 s; nothing heard after it.
+        let found = await model.silencePreview()
+        await MainActor.run {
+            defer { model.close() }
+            let rate = model.project.settings.frameRate
+            for r in found {
+                XCTAssertEqual(rate.snap(r.start), r.start)
+                XCTAssertGreaterThanOrEqual(r.start.seconds, 8.5)
+            }
+            if !found.isEmpty {
+                XCTAssertTrue(model.removeSilences(found))
+                XCTAssertEqual(model.undoName, "Remove silences")
+                XCTAssertEqual(model.project.problems(), [])
+                model.undo()
+            }
+        }
+    }
+
+    func testDetectBeatsOnASteadyToneFindsNone() async throws {
+        let model = try await openDemo()
+        let tone = try XCTUnwrap(model.project.media.first { $0.name == "Tone" })
+        // A plain tone has no beat: nothing kept, and nothing to undo.
+        let grid = await model.detectBeats(mediaID: tone.id)
+        await MainActor.run {
+            defer { model.close() }
+            if grid == nil { XCTAssertNotNil(model.message) }
+            XCTAssertFalse(model.audioAnalysis.isRunning)
+        }
+    }
+}

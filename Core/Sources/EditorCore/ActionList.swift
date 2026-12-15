@@ -273,7 +273,29 @@ extension ActionSpec {
                    parameter: lufs, summary: "Brings the whole mix to a loudness with the master fader."),
         ActionSpec("audio.voiceOver", "Record Voice-Over", .audio, symbol: "mic", shortcut: K("r", [.command, .shift]),
                    effect: .background, summary: "Starts recording a voice-over at the playhead, or stops and places it."),
+        ActionSpec("audio.detectBeats", "Detect Beats", .audio, symbol: "metronome", effect: .background,
+                   parameter: clipParameter, summary: "Finds the tempo, beats and bars of the selected clip's music."),
+        ActionSpec("audio.snapToBeats", "Snap to Beats", .audio, symbol: "metronome.fill", effect: .navigation,
+                   parameter: ActionParameter("on", .flag, "On or off; switches when left out."),
+                   summary: "Lets dragged clips and edges snap to the music's beats."),
+        ActionSpec("audio.beatMarkers", "Add Beat Markers", .audio, symbol: "bookmark.circle",
+                   parameter: beats, summary: "Puts a marker on every beat (or every few) of the selected music clip."),
+        ActionSpec("audio.cutToBeats", "Cut to the Beat", .audio, symbol: "scissors.circle", parameter: beats,
+                   summary: "Trims the selected clip and the ones after it on its track so every cut lands on a beat."),
+        ActionSpec("audio.splitAtBeats", "Split at Beats", .audio, symbol: "square.split.2x1", parameter: beats,
+                   summary: "Cuts the selected clip on the music's beats."),
+        ActionSpec("audio.syncBySound", "Sync by Sound", .audio, symbol: "waveform.path.badge.plus", effect: .background,
+                   parameter: ActionParameter("clip", .clip, "The clip to line up with; the one playing beside the selected clip when left out."),
+                   summary: "Moves the selected clip so its sound lines up with another recording of the same moment."),
+        ActionSpec("audio.removeSilences", "Remove Silences", .audio, symbol: "waveform.badge.minus", effect: .background,
+                   parameter: ActionParameter("threshold", .number, "Quieter than this (dB) is silence.",
+                                              minimum: SilenceSettings.thresholdRange.lowerBound,
+                                              maximum: SilenceSettings.thresholdRange.upperBound, defaultValue: .number(-40)),
+                   summary: "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps."),
     ]
+
+    private static let beats = ActionParameter("beats", .integer, "How many beats apart.", minimum: 1, maximum: 64,
+                                               defaultValue: .integer(1))
 
     static let tracks: [ActionSpec] = [
         ActionSpec("tracks.addVideo", "Add Video Track", .tracks, symbol: "plus.rectangle.on.rectangle",
