@@ -8,10 +8,11 @@ final class WaveformCache {
     private let folder: URL
     private let queue = DispatchQueue(label: "editor.waveforms", qos: .utility)
     private let lock = NSLock()
-    /// A file's stream (AudioStreams.swift); `Clip.allAudioStreams` for all of them drawn as one.
+    /// A subset mixed for analysis must never stand in for the full recording.
     private struct Key: Hashable {
         let id: UUID
         let stream: Int
+        var mix: [Int] = []
     }
     private var ready: [Key: Waveform] = [:]
     /// Streams without sound, or whose sound can't be read: not tried again.
@@ -84,29 +85,45 @@ final class WaveformCache {
     /// Several streams of a file drawn as one (`Waveform.combined`), kept once made.
     @discardableResult
     func waveform(for item: MediaItem, streams: [Int], completion: @escaping (Waveform?) -> Void) -> Waveform? {
-        let key = Key(id: item.id, stream: Clip.allAudioStreams)
-        if let made = lock.withLock({ ready[key] }) { return made }
+        var seen = Set<Int>()
+        // Order matters for mismatched sample rates (the first stream defines the rate).
+        let streams = streams.filter { $0 >= 0 && seen.insert($0).inserted }
+        guard let first = streams.first else {
+            DispatchQueue.main.async { completion(nil) }
+            return nil
+        }
+        if streams.count == 1 { return waveform(for: item, stream: first, completion: completion) }
+        let key = Key(id: item.id, stream: Clip.allAudioStreams, mix: streams)
+        lock.lock()
+        if let made = ready[key] {
+            lock.unlock()
+            return made
+        }
+        if waiting[key] != nil {
+            waiting[key]?.append(completion)
+            lock.unlock()
+            return nil
+        }
+        waiting[key] = [completion]
+        lock.unlock()
+
+        // Even when every input is cached, combining hours of peaks can stall the timeline.
+        let group = DispatchGroup()
+        let inputLock = NSLock()
         var found: [Int: Waveform] = [:]
-        var left = streams.count
-        // Each stream either comes back at once or later on the main queue; the last one in makes the whole.
-        let gather: (Int, Waveform?) -> Waveform? = { [weak self] stream, wave in
-            if let wave { found[stream] = wave }
-            left -= 1
-            guard left == 0, let self else { return nil }
-            let whole = Waveform.combined(streams.compactMap { found[$0] })
-            if let whole { self.lock.withLock { self.ready[key] = whole } }
-            return whole
-        }
-        var whole: Waveform?
-        var immediate = true
         for stream in streams {
-            let now = waveform(for: item, stream: stream) { wave in
-                if let done = gather(stream, wave) { completion(done) } else if left == 0 { completion(nil) }
+            group.enter()
+            let collect: (Waveform?) -> Void = { wave in
+                inputLock.withLock { found[stream] = wave }
+                group.leave()
             }
-            if let now, let done = gather(stream, now) { whole = done }
-            if now == nil { immediate = false }
+            if let wave = waveform(for: item, stream: stream, completion: collect) { collect(wave) }
         }
-        return immediate ? whole : nil
+        group.notify(queue: queue) { [weak self] in
+            let inputs = inputLock.withLock { streams.compactMap { found[$0] } }
+            self?.finish(key, Waveform.combined(inputs), final: false)
+        }
+        return nil
     }
 
     private func finish(_ key: Key, _ waveform: Waveform?, final: Bool) {
