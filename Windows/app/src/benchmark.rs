@@ -62,7 +62,8 @@ pub fn run(folder: Option<PathBuf>) -> String {
     out.push(String::new());
     out.push("2a. Export of a made-up 1080p project, one moving video clip with 5 effects and a colour grade, 10 seconds \
               (drawn; nothing written)".into());
-    out.extend(made_up_export().into_iter().map(|l| format!("   {l}")));
+    // (Not in the tests' quick run: it is ten seconds of 1080p.)
+    if !cfg!(test) { out.extend(made_up_export().into_iter().map(|l| format!("   {l}"))); }
     // The project.
     let folder = folder.or_else(latest_project);
     let Some(folder) = folder else {
