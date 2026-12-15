@@ -2,6 +2,7 @@ import Combine
 import EditorCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
@@ -21,6 +22,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
     private let headers = UIView()
+    private let dropGuide = TimelineDropGuide()
+    private var dropKind: TrackKind?
+    private var dropCount = 0
     private let ruler = TimelineRuler()
     private let addMarker = UIButton(type: .system)
     private let markers = MarkerRibbon()
@@ -49,7 +53,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private lazy var fadeOut = makeFadeHandle(false)
     private var fading: (clip: Clip, incoming: Bool)?
     private let ghost = UIView()
-    private let dropGuide = TimelineDropGuide()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -625,13 +628,39 @@ extension TimelineSurface: UIDropInteractionDelegate {
                                   offset: scroll.contentOffset, rowHeight: rowHeight, rows: rows.count, scale: scale)
     }
 
+    // Check advertised types only when entering or adding items to a drag. A link,
+    // a mixed selection or a Photos selection may use more than one track.
+    private func preferredKind(_ session: UIDropSession) -> TrackKind? {
+        var kind: TrackKind?
+        for item in session.items {
+            let provider = item.itemProvider
+            let audio = provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier)
+            let picture = [UTType.image, .movie, .video].contains {
+                provider.hasItemConformingToTypeIdentifier($0.identifier)
+            }
+            guard audio != picture else { return nil }
+            let next: TrackKind = audio ? .audio : .video
+            if let kind, kind != next { return nil }
+            kind = next
+        }
+        return kind
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+        dropCount = 0
+    }
+
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
         guard let target = destination(session) else {
             dropGuide.removeFromSuperview()
             return UIDropProposal(operation: .cancel)
         }
+        if dropCount != session.items.count {
+            dropKind = preferredKind(session)
+            dropCount = session.items.count
+        }
         let track = target.row.map { rows[$0] }
-        let automatic = localPhotos(session) || track?.locked != false
+        let automatic = track?.locked != false || track?.kind != dropKind
         if dropGuide.superview == nil { addSubview(dropGuide) }
         dropGuide.frame = bounds
         dropGuide.show(target, viewport: scroll.frame, rate: scale.rate, automatic: automatic)
@@ -668,6 +697,8 @@ extension TimelineSurface: UIDropInteractionDelegate {
                     return
                 }
                 model.player.pause()
+                // NEEDS ENGINE: importFromGallery(_:at:track:) should keep the dropped frame
+                // even if the user scrubs while Photos downloads the selection.
                 model.editorSeek(target.time)
                 await model.importFromGallery(ids)
             }
