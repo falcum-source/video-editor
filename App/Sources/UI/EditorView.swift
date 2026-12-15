@@ -7,6 +7,7 @@ struct EditorView: View {
     @Environment(\.scenePhase) private var phase
 
     @State private var showTranscript = false
+    @State private var reviewCuts = false
     @State private var showVoiceOver = false
 
     private enum Tab: String {
@@ -121,6 +122,13 @@ struct EditorView: View {
         }
         .environment(\.editingMask, $activeMask)
         .onChange(of: model.selection) { _, _ in activeMask = nil }
+        .onReceive(model.interfaceRequests) { request in
+            if request.actionID == "transcript.removeFillers" { reviewCuts = true }
+            if request.actionID == "transcript.transcribe" { showTranscript = true }
+        }
+        .sheet(isPresented: $reviewCuts) {
+            TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")
+        }
         .sheet(isPresented: $showTranscript) {
             TranscriptPanel(model: model, store: model.transcripts, progress: model.transcriptProgress)
         }
