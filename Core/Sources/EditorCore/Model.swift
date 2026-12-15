@@ -28,6 +28,9 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     /// For a moving picture (an animated GIF, APNG or WebP): its frames' timing. nil for a still picture and
     /// everything else (StillAnimation.swift). Optional, so older files decode without it.
     public var animation: StillAnimation? = nil
+    /// For music (a sound or a video's sound): the beats found in it, in its own time (BeatDetection.swift). nil
+    /// until detected. Optional, so older files decode without it.
+    public var beats: BeatGrid? = nil
 
     public init(id: UUID = UUID(), name: String, kind: MediaKind, fileName: String, duration: Time,
                 width: Int = 0, height: Int = 0, frameRate: FrameRate? = nil, hasAudio: Bool = false) {

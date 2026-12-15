@@ -57,6 +57,12 @@ final class EditorModel: ObservableObject {
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
     let audioMeters = AudioMeters()
     let loudnessProgress = LoudnessProgress()
+    /// Beat detection, sync by sound and silence finding going on; see EditorModel+AudioAnalysis.swift.
+    let audioAnalysis = AudioAnalysisProgress()
+    /// The media's sound read for analysis, kept while the project is open.
+    lazy var analysisAudio = AnalysisAudioCache(library: library)
+    /// Dragged clips and edges also snap to the music's beats (`snapPoints(ignoring:extra:)`).
+    @Published var snapToBeats = false
     /// The project's saved versions (automatic, before risky operations, and named); see EditorModel+Versions.swift.
     let versionKeeper: VersionKeeper
 

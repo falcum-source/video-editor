@@ -364,6 +364,37 @@ extension EditorAction {
             return later({ m, _ in m.project.duration > .zero }) { m, a in
                 await m.normalizeLoudness(target: .forLUFS(a?.number), scope: .mix)
             }
+        case "audio.detectBeats":
+            return later({ m, a in
+                guard let clip = m.targetClip(a), let sound = m.soundClip(of: clip.id) else { return false }
+                return !m.audioAnalysis.isRunning && m.project.mediaItem(sound.mediaID)?.hasAudio == true
+            }) { m, a in await m.detectBeats(clipID: m.targetClip(a)?.id) }
+        case "audio.snapToBeats":
+            return now(always) { m, a in
+                m.snapToBeats = a?.flag ?? !m.snapToBeats
+                return true
+            }
+        case "audio.beatMarkers":
+            return now({ m, _ in m.beatSourceClip != nil }) { m, a in m.addBeatMarkers(every: a?.integer ?? 1) }
+        case "audio.cutToBeats":
+            return now({ m, _ in m.beatSourceClip != nil && !m.defaultBeatTargets().isEmpty }) { m, a in
+                m.cutToBeats(every: a?.integer ?? 1)
+            }
+        case "audio.splitAtBeats":
+            return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
+                m.splitAtBeats(every: a?.integer ?? 1)
+            }
+        case "audio.syncBySound":
+            return later({ m, a in
+                guard let clip = m.selectedClip, !m.audioAnalysis.isRunning, m.soundClip(of: clip.id) != nil else { return false }
+                return (a?.id ?? m.defaultSyncReference(for: clip.id)?.id) != nil
+            }) { m, a in await m.syncBySound(reference: a?.id) }
+        case "audio.removeSilences":
+            return later({ m, _ in m.project.duration > .zero && !m.audioAnalysis.isRunning }) { m, a in
+                var settings = SilenceSettings()
+                if let threshold = a?.number { settings.threshold = threshold }
+                return await m.removeSilences(settings: settings)
+            }
         case "audio.voiceOver":
             return later(always) { m, _ in
                 if m.isRecordingVoiceOver {

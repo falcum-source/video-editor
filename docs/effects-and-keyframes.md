@@ -1029,7 +1029,7 @@ Every `EditorModel` call below is one undo step.
 - Core: `createMulticam(media:sync:name:) -> UUID` (a nested sequence with `multicam: MulticamInfo`: each video on a
   track "Angle n" with its sound linked on an audio track; a sound file is an angle with sound only),
   `MulticamSync` (`.start`, `.timecode([Time])`, `.syncPoints([Time])` (a clap or marker in each file),
-  `.audio([Waveform])`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
+  `.audio([Waveform])`, `.offsets([Time])` from `AudioSync`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
   `offset(of:against:maxLag:)` (loudness cross-correlation, coarse then 1/100 s), `switchAngle(_:to:at:) -> UUID`,
   `setMulticamAudio(_:angle:followsVideo:)`. `Clip.multicamAngle` (nil: the first angle); `MulticamInfo.angles`
   (`name`, `videoTrackID`, `audioTrackID`), `audioAngle`, `audioFollowsVideo`.
@@ -1252,6 +1252,123 @@ buttons) and a master strip with the meters and momentary LUFS; a "Loudness" she
 mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
 Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
 automatic).
+## Beats, sync by sound and silence removal (Core: BeatDetection.swift, AudioSync.swift, SilenceRemoval.swift; engine: Audio/AnalysisAudioReader.swift, EditorModel+AudioAnalysis.swift)
+
+Plain-Swift DSP in the core, tested on Linux with made-up click tracks, shifted noise and silences. The engine reads a
+file's sound for analysis with `AVAssetReader` at 11 025 Hz, the channels averaged into one (`AnalysisAudioCache`,
+off the main thread, cancellable, kept in memory while the project is open). Silence uses the waveforms that are
+already made for the timeline. Every change is one undo step through `History`.
+
+```swift
+// Core – the sound read for analysis
+struct AnalysisSignal { sampleRate; samples: [Float]; duration; static standardRate = 11_025; static downmix(_:channels:sampleRate:) }
+
+// Core – beats (saved on the media item, in the file's own time; older files have none)
+MediaItem.beats: BeatGrid?
+struct BeatGrid: Codable { bpm; beats: [Time]; beatsPerBar; firstDownbeat; confidence (0…1)
+                           isDownbeat(_ index) -> Bool; downbeats: [Time]; cleaned(length:) }
+struct BeatSettings { minBPM 60, maxBPM 200, preferredBPM 120, beatsPerBar 4, tightness 100; clamped }
+BeatDetector.analyze(_ signal, settings:) -> BeatGrid?     // nil: too short or silent
+BeatDetector.onsetEnvelope(_:) -> OnsetEnvelope; tempo(_:settings:); track(_:period:tightness:); downbeatPhase(…)
+struct TimelineBeat { time; isDownbeat; clipID; index }
+Project.setBeatGrid(_ grid: BeatGrid?, for mediaID) throws              // noSuchMedia
+Project.timelineBeats(clipIDs: Set<UUID>? = nil, excluding: Set<UUID> = []) -> [TimelineBeat]
+Project.beatSnapPoints(ignoring: UUID?) -> [Time]
+Project.snapPoints(ignoring:extra:beats: Bool) -> [Time]                // the old snapPoints plus the beats
+Project.addBeatMarkers(clipID:every: = 1, downbeatsOnly: = false, color: = .purple) throws -> Int
+Project.cutToBeats(_ clipIDs, every: = 1, beatSource: UUID? = nil) throws -> [UUID]   // outOfRange: no beats
+Project.splitAtBeats(_ clipIDs, every: = 1, beatSource: UUID? = nil) throws -> [UUID] // the new pieces
+
+// Core – sync by sound
+struct AudioSyncResult { offset: Time /* the other file's start in the reference file's time */; confidence (0…1);
+                         correlation; static trustworthy = 0.3 }
+AudioSync.offset(of: other, against: reference, maxLag: Time? = nil) -> AudioSyncResult?
+AudioSync.offsets(_ signals, maxLag:) -> [AudioSyncResult?]               // against the first
+Project.syncedStart(of: clipID, to: referenceID, offset:) throws -> Time
+Project.syncClips(to referenceID, offsets: [UUID: Time]) throws -> [UUID]   // noRoom, outOfRange
+MulticamSync.offsets([Time])                                                // createMulticam from AudioSync's offsets
+
+// Core – silence
+struct SilenceSettings { threshold −40 dB, minLength 0.5 s, padding 0.1 s, ignoreSoundsShorterThan 0.05 s,
+                         step 10 ms; clamped; static thresholdRange −70…−10 }
+SilenceDetector.silences(levels:start:step:settings:frameRate:) -> [TimeRange]
+Project.timelineLevels(waveforms:tracks:step:) -> [Double]                  // dB, the loudest track heard
+Project.findSilences(waveforms:settings:tracks:within:) -> [TimeRange]      // on frames
+Project.removeSilences(_ ranges, tracks:) throws -> [TimeRange]             // = extract(ranges:tracks:)
+
+// Engine (EditorModel)
+let audioAnalysis: AudioAnalysisProgress    // observe: job (.beats/.sync/.silence, `title`), fraction, isRunning,
+                                            // lastSync [clip id: AudioSyncResult]; cancel()
+lazy var analysisAudio: AnalysisAudioCache  // signal(for:cancel:progress:) async, forget(_:)
+@Published var snapToBeats: Bool
+func snapPoints(ignoring: UUID?, extra: [Time] = []) -> [Time]   // use instead of project.snapPoints in drags
+func beatSnapPoints(ignoring: UUID? = nil) -> [Time]             // empty while snapToBeats is off
+func beatGrid(of mediaID) -> BeatGrid?;  var timelineBeats: [TimelineBeat];  var beatSourceClip: Clip?
+@MainActor func detectBeats(mediaID:settings:) async -> BeatGrid?           // "Detect beats"
+@MainActor func detectBeats(clipID: UUID? = nil, settings:) async -> Bool   // the selected clip's media
+func clearBeats(mediaID:) -> Bool                                            // "Clear beats"
+func addBeatMarkers(clipID: UUID? = nil, every: = 1, downbeatsOnly: = false) -> Bool   // "Add beat markers"
+func defaultBeatTargets() -> [UUID]       // the selected clip and the ones after it on its track
+func cutToBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool              // "Cut to the beat"
+func splitAtBeats(_ clipIDs: [UUID] = [], every: Int = 1) -> Bool            // "Split at beats"
+func defaultSyncReference(for clipID) -> Clip?
+@MainActor func findSync(reference:clips:maxLag:) async -> [UUID: AudioSyncResult]   // nothing changes
+@MainActor func syncBySound(reference: UUID? = nil, clips: [UUID] = [], minimumConfidence: = 0.3, maxLag:) async -> Bool  // "Sync by sound"
+@MainActor func createMulticamSyncedBySound(_:name:) async -> UUID?          // now by the sound itself
+@MainActor func silencePreview(settings:tracks:within:) async -> [TimeRange] // within: the marks when set
+func removeSilences(_ ranges: [TimeRange], tracks: [UUID]? = nil) -> Bool    // "Remove silences"
+@MainActor func removeSilences(settings:tracks:) async -> Bool               // preview and apply in one go
+func cancelAudioAnalysis()
+```
+
+- **Beats**: spectral flux (frames of ~46 ms every 10 ms, log magnitudes, rises summed; the slow drift taken out),
+  the tempo from its autocorrelation weighted by a log-normal around `preferredBPM` (so 128 BPM isn't taken for 64),
+  the beats by dynamic programming (Ellis 2007), each moved onto the strongest onset within 10 ms; the downbeats are
+  the beat of the bar with the strongest low (< 150 Hz) onsets. A click track comes out within a beat per minute and
+  20 ms of each click. Beats in silence at the ends are dropped. `confidence` under ~0.1: no steady beat (the
+  model refuses under 0.05 and says so). Beats follow every edit: they are mapped through each clip's timing
+  (speed, ramps, reverse; none in a freeze frame); a linked picture and sound give each beat once.
+- **Cut to the beat**: each clip (one per link group, in time order) is trimmed at its end, rippling, to `every`
+  beats after the first beat at or after its start; clips that touched then all start and end on beats. A clip
+  whose media runs out ends on the last beat it reaches. The beats come from every clip with beats except those
+  being cut (or `beatSource`), worked out again after each trim. **Split at beats** cuts on every `every`th beat
+  inside each clip, linked clips along.
+- **Sync by sound**: the loudness every 10 ms in dB, minus its one-second average, cross-correlated over every lag with
+  FFTs and scored per lag by Pearson correlation times √overlap (Fisher z), so a lucky short overlap doesn't win;
+  then the samples themselves ±15 ms around it, between samples, ignoring the sign (a microphone wired backwards
+  still lines up). Recordings 7.3456 s apart, one quieter, hissy and inverted, come out within half a millisecond.
+  `confidence` = the correlation × how far the best lag's significance stands above the next best lag's (≥ 0.25 s
+  away): unrelated sounds and steady beats (which match at every beat) score low. The clip moves with its linked
+  clips on its own track; a head that would start before 0 is trimmed off; `noRoom` when something is in the way
+  (nothing changes). Clips at different speeds, ramped, reversed or frozen can't be synced (`outOfRange`).
+- **Silence**: the level is the loudest track heard (waveform peaks × clip volume, every 10 ms). 8-bit peaks mean
+  −42 dBFS is the quietest level told apart from digital silence. Stretches below the threshold at least `minLength`
+  long (sounds shorter than `ignoreSoundsShorterThan` inside them ignored) lose `padding` on each side (not at the
+  timeline's start and end) and are rounded inwards to frames. Removing is `extract(ranges:)`: every unlocked track
+  (or `tracks`) and the tracks linked to what is cut, so picture and sound stay together, and the playhead stays on
+  the same moment. Gaps and stretches where nothing with sound plays count as silence.
+
+Actions (category Audio): `audio.detectBeats` (clip), `audio.snapToBeats` (flag; switches), `audio.beatMarkers`,
+`audio.cutToBeats`, `audio.splitAtBeats` (beats: 1…64, 1), `audio.syncBySound` (clip: the reference),
+`audio.removeSilences` (threshold dB, −40). No default shortcuts.
+
+### Suggested interface (ChatGPT's side)
+- **Beats**: "Detect beats" in a music clip's menu and the audio inspector (`audioAnalysis` bar with Cancel);
+  then the BPM and confidence there, beats drawn as ticks along the clip from `timelineBeats` (downbeats taller,
+  in the marker purple), a magnet-with-note toggle next to the snapping toggle (`snapToBeats`). In the timeline's
+  drag code, take the points from `model.snapPoints(ignoring:extra:)` (it adds the beats when on).
+- **Cut to the beat** sheet (from the clip menu with several clips, or the selected clip): "Every 1 / 2 / 4 / 8
+  beats" segmented control, a "Split instead of trim" switch, then Apply (`cutToBeats` / `splitAtBeats`). "Add beat
+  markers" with "Bars only".
+- **Sync by sound**: "Sync by sound" in the clip menu when another clip with sound plays beside it (enabled per
+  `canPerform`); a sheet listing the clips with each one's confidence from `findSync` (green ≥ 0.6, amber 0.3…0.6,
+  red below, which isn't applied unless the user lowers `minimumConfidence`), then Apply. In "Create multicam",
+  the sound choice uses `createMulticamSyncedBySound` and shows `lastSync`.
+- **Remove silences** sheet: threshold slider (`SilenceSettings.thresholdRange`, dB), minimum length (0.2…3 s),
+  padding (0…0.5 s), which tracks count (dialogue only is common), "Between marks only"; a live preview from
+  `silencePreview` drawn as red bands on the timeline and a list with ticks and times ("12 silences, 1:23 in all"),
+  then "Remove n" (`removeSilences(_:)` with the ticked ones).
+
 ## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
 
 For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
@@ -1613,7 +1730,9 @@ EditorAction.catalog                              // = ActionCatalog.standard
   `transitions.<TransitionKind>` (seconds, 1), e.g. `transitions.crossDissolve`, `transitions.whipPanLeft`.
 - Titles and captions: `text.addTitle` ⌘T (text), `text.captions`.
 - Colour: `color.auto`, `color.resetGrade`.
-- Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place).
+- Audio: `audio.normalizeClip`, `audio.normalizeMix` (lufs, −14), `audio.voiceOver` ⇧⌘R (start, or stop and place),
+  `audio.detectBeats`, `audio.snapToBeats`, `audio.beatMarkers`, `audio.cutToBeats`, `audio.splitAtBeats` (beats, 1),
+  `audio.syncBySound` (clip), `audio.removeSilences` (threshold, −40).
 - Tracks: `tracks.addVideo`, `tracks.addAudio`.
 - Sequence: `sequence.nest`, `sequence.unnest`, `sequence.open`, `sequence.close`, `sequence.adjustmentLayer`.
 - Transcript: `transcript.transcribe`, `transcript.removeFillers`.
