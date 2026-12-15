@@ -92,6 +92,25 @@ final class CaptionEngineTests: XCTestCase {
         XCTAssertFalse(CaptionGenerationReview.canHide(track))
     }
 
+    func testRepeatedCaptionChecksEachSpeakerIncludingClearedWords() throws {
+        var project = Project(name: "Interview")
+        let second = Time(seconds: 1)
+        func line(_ first: Int?, _ last: Int?) -> TimedCaption {
+            let phrase = TranscribedWord(text: "Hi there", start: .zero, duration: second, speaker: first)
+            let reply = TranscribedWord(text: "Hello", start: second, duration: second, speaker: last)
+            return TimedCaption(text: "Hi there Hello", range: TimeRange(start: .zero, duration: Time(seconds: 2)),
+                                words: [phrase, reply])
+        }
+        let plain = try project.addCaptions(timed: [line(nil, nil)])
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(0, 1)], in: project))
+        let labelled = try project.addCaptions(timed: [line(0, 1)])
+        XCTAssertEqual(CaptionGenerationReview.duplicate([line(0, 1)], in: project)?.id, labelled)
+        XCTAssertEqual(CaptionGenerationReview.duplicate([line(nil, nil)], in: project)?.id, plain)
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(1, 0)], in: project))
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(0, nil)], in: project))
+        XCTAssertNil(CaptionGenerationReview.duplicate([line(nil, 1)], in: project))
+    }
+
     func testCaptionsFromTheTranscriptCutAgainAndBleeps() async throws {
         let model = try await openDemo()
         await MainActor.run {

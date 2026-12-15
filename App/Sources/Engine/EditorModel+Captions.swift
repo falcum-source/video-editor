@@ -288,23 +288,40 @@ enum CaptionGenerationReview {
 
     /// The recogniser can return a slightly different start or punctuation after a second listen.
     static func duplicate(_ captions: [TimedCaption], in project: Project) -> Track? {
-        guard let first = captions.first, let last = captions.last else { return nil }
+        let tracks = project.captionTracks
+        guard !tracks.isEmpty, let first = captions.first, let last = captions.last else { return nil }
         func normalized(_ text: String) -> String {
             let punctuation = CharacterSet(charactersIn: ".,!?。！？")
             return text.lowercased().split(whereSeparator: \.isWhitespace)
                 .map { $0.trimmingCharacters(in: punctuation) }.joined(separator: " ")
         }
         let text = normalized(captions.map(\.text).joined(separator: " "))
+        // The same text can have new, corrected or cleared speaker assignments. As in
+        // Project.titleWords, expand a phrase returned as one word into its displayed tokens.
+        func speakers(_ caption: TimedCaption) -> [Int?] {
+            if caption.words.isEmpty {
+                return Array(repeating: nil, count: caption.text.split(whereSeparator: \.isWhitespace).count)
+            }
+            return caption.words.flatMap { word in
+                word.text.split(whereSeparator: \.isWhitespace).map { _ in word.speaker }
+            }
+        }
+        let requested = captions.flatMap(speakers)
         let tolerance = Time(seconds: 0.35).flicks
         // Prefer visible matches so a hidden copy cannot block consolidating duplicate tracks.
-        let tracks = project.captionTracks
         let ordered = tracks.filter { !$0.hidden } + tracks.filter(\.hidden)
         return ordered.first { track in
             let titles = track.clips.filter { $0.title != nil }
             guard let start = titles.first?.start, let end = titles.last?.end,
                   abs((start - first.range.start).flicks) <= tolerance,
                   abs((end - last.range.end).flicks) <= tolerance else { return false }
-            return normalized(titles.compactMap { $0.title?.text }.joined(separator: " ")) == text
+            let existing = titles.compactMap(\.title)
+            guard normalized(existing.map(\.text).joined(separator: " ")) == text else { return false }
+            let saved = existing.flatMap { title -> [Int?] in
+                if !title.words.isEmpty { return title.words.map(\.speaker) }
+                return Array(repeating: nil, count: title.text.split(whereSeparator: \.isWhitespace).count)
+            }
+            return saved == requested
         }
     }
 
