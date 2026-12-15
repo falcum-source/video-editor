@@ -1,0 +1,937 @@
+// Every pass that writes a working picture (linear, premultiplied, 16-bit float). Each entry point is the GPU
+// twin of a step of the CPU renderer, named in its comment; the numbers it needs are in `P`, in the order the
+// Rust side (gpu/layer.rs) writes them.
+
+fn dst_size() -> vec2<i32> { return vec2<i32>(textureDimensions(dst)); }
+
+fn put(id: vec3<u32>, c: vec4<f32>) { textureStore(dst, vec2<i32>(id.xy), c); }
+
+fn outside(id: vec3<u32>) -> bool {
+    let s = dst_size();
+    return i32(id.x) >= s.x || i32(id.y) >= s.y;
+}
+
+fn here(id: vec3<u32>) -> vec4<f32> { return textureLoad(A, vec2<i32>(id.xy), 0); }
+
+// Core Image's coordinates of the centre of pixel (x, y) of a picture `h` high (`effects::ci`).
+fn ci(id: vec3<u32>, h: f32) -> vec2<f32> { return vec2<f32>(f32(id.x) + 0.5, h - (f32(id.y) + 0.5)); }
+
+// MARK: Pictures in
+
+// 8-bit RGBA or BGRA in Rec. 709's curve, straight or premultiplied (`Image::from_bytes`).
+// 0: BGRA order, 1: premultiplied.
+@compute @workgroup_size(8, 8)
+fn in_rgba8(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    var s = here(id);
+    if (pu(0u) != 0u) { s = s.bgra; }
+    let a8 = round(s.a * 255.0);
+    if (a8 >= 255.0) { put(id, vec4<f32>(to_linear3(s.rgb), 1.0)); return; }
+    if (a8 <= 0.0) { put(id, vec4<f32>(0.0)); return; }
+    let a = a8 / 255.0;
+    var c = s.rgb;
+    if (pu(1u) != 0u) { c = min(c / a, vec3<f32>(1.0)); }
+    put(id, vec4<f32>(to_linear3(c) * a, a));
+}
+
+// NV12: a brightness plane (A, one channel) and a half-size plane of colour pairs (B, two channels).
+// 0: BT.601 instead of BT.709, 1: full range instead of video range.
+@compute @workgroup_size(8, 8)
+fn in_nv12(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let y8 = textureLoad(A, vec2<i32>(id.xy), 0).r;
+    // The colour planes' samples sit between each 2×2 block: read between them.
+    let uv = sample_clamped(B, (f32(id.x) + 0.5) * 0.5, (f32(id.y) + 0.5) * 0.5).rg;
+    var yy: f32;
+    var cb: f32;
+    var cr: f32;
+    if (pu(1u) != 0u) {
+        yy = y8;
+        cb = uv.x - 128.0 / 255.0;
+        cr = uv.y - 128.0 / 255.0;
+    } else {
+        yy = (y8 * 255.0 - 16.0) / 219.0;
+        cb = (uv.x * 255.0 - 128.0) / 224.0;
+        cr = (uv.y * 255.0 - 128.0) / 224.0;
+    }
+    var rgb: vec3<f32>;
+    if (pu(0u) != 0u) {
+        rgb = vec3<f32>(yy + 1.402 * cr, yy - 0.344136 * cb - 0.714136 * cr, yy + 1.772 * cb);
+    } else {
+        rgb = vec3<f32>(yy + 1.5748 * cr, yy - 0.187324 * cb - 0.468124 * cr, yy + 1.8556 * cb);
+    }
+    put(id, vec4<f32>(to_linear3(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0));
+}
+
+// A picture as it is (32-bit floats in, an adjustment layer's copy of the canvas).
+@compute @workgroup_size(8, 8)
+fn copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, here(id));
+}
+
+// Every value times 0: 0 (a fade, opacity, a picture that can't be drawn).
+@compute @workgroup_size(8, 8)
+fn scale(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, here(id) * pf(0u));
+}
+
+// MARK: Blurs (render/blur.rs)
+
+fn axis(id: vec3<u32>, dir: u32, o: i32) -> vec4<f32> {
+    if (dir == 0u) { return load_clamped(A, i32(id.x) + o, i32(id.y)); }
+    return load_clamped(A, i32(id.x), i32(id.y) + o);
+}
+
+// One pass of an exact Gaussian. 0: direction (0 along rows), 1: reach, 2: where its weights start in D.
+@compute @workgroup_size(8, 8)
+fn gauss(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let dir = pu(0u);
+    let r = pi(1u);
+    let off = pu(2u);
+    var acc = vec4<f32>(0.0);
+    for (var k = -r; k <= r; k++) { acc += axis(id, dir, k) * D[off + u32(k + r)]; }
+    put(id, acc);
+}
+
+// One box of the three that make a large Gaussian. 0: direction, 1: half-width.
+@compute @workgroup_size(8, 8)
+fn box_blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let dir = pu(0u);
+    let r = pi(1u);
+    var acc = vec4<f32>(0.0);
+    for (var k = -r; k <= r; k++) { acc += axis(id, dir, k); }
+    put(id, acc / f32(2 * r + 1));
+}
+
+// One comb of `along_line`. 0: reads, 1: spacing, 2, 3: direction.
+@compute @workgroup_size(8, 8)
+fn comb_line(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let k = pu(0u);
+    let spacing = pf(1u);
+    let d = vec2<f32>(pf(2u), pf(3u));
+    let c = vec2<f32>(f32(id.x) + 0.5, f32(id.y) + 0.5);
+    let mid = (f32(k) - 1.0) / 2.0;
+    var acc = vec4<f32>(0.0);
+    for (var i = 0u; i < k; i++) {
+        let o = (f32(i) - mid) * spacing;
+        acc += sample_clamped(A, c.x + o * d.x, c.y + o * d.y);
+    }
+    put(id, acc / f32(k));
+}
+
+// One comb of `zoom`. 0: reads, 1: spacing, 2, 3: centre.
+@compute @workgroup_size(8, 8)
+fn comb_zoom(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let k = pu(0u);
+    let spacing = pf(1u);
+    let p = vec2<f32>(f32(id.x) + 0.5, f32(id.y) + 0.5);
+    let v = vec2<f32>(pf(2u), pf(3u)) - p;
+    var acc = vec4<f32>(0.0);
+    for (var i = 0u; i < k; i++) {
+        let s = f32(i) * spacing;
+        acc += sample_clamped(A, p.x + v.x * s, p.y + v.y * s);
+    }
+    put(id, acc / f32(k));
+}
+
+// `spin`. 0: reads, 1, 2: centre, 3: clear outside, 4: the whole turn.
+@compute @workgroup_size(8, 8)
+fn spin(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let n = pu(0u);
+    let c = vec2<f32>(pf(1u), pf(2u));
+    let clear = pu(3u) != 0u;
+    let angle = pf(4u);
+    let d = vec2<f32>(f32(id.x) + 0.5 - c.x, -(f32(id.y) + 0.5 - c.y));
+    var acc = vec4<f32>(0.0);
+    for (var i = 0u; i < n; i++) {
+        var t = 0.0;
+        if (n > 1u) { t = (f32(i) / f32(n - 1u) - 0.5) * angle; }
+        let co = cos(t);
+        let si = sin(t);
+        let r = vec2<f32>(d.x * co - d.y * si, d.x * si + d.y * co);
+        acc += sample_edges(A, c.x + r.x, c.y - r.y, clear);
+    }
+    put(id, acc / f32(n));
+}
+
+// One pass of `grow`: the largest value within the reach along a row or column. 0: direction, 1: reach.
+@compute @workgroup_size(8, 8)
+fn grow(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let dir = pu(0u);
+    let r = pi(1u);
+    let s = size_of(A);
+    var at = i32(id.x);
+    var len = s.x;
+    if (dir != 0u) { at = i32(id.y); len = s.y; }
+    let a = max(at - r, 0);
+    let b = min(at + r, len - 1);
+    var m = vec4<f32>(0.0);
+    for (var i = a; i <= b; i++) {
+        var q: vec4<f32>;
+        if (dir == 0u) { q = textureLoad(A, vec2<i32>(i, i32(id.y)), 0); } else { q = textureLoad(A, vec2<i32>(i32(id.x), i), 0); }
+        m = max(m, q);
+    }
+    put(id, m);
+}
+
+// `bloom`'s mix: the picture (A) brightened by its blurred copy (B). 0: strength.
+@compute @workgroup_size(8, 8)
+fn bloom(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    var p = here(id);
+    let b = textureLoad(B, vec2<i32>(id.xy), 0);
+    let glow = max(b.rgb * pf(0u), vec3<f32>(0.0));
+    let c = p.rgb + glow * max(vec3<f32>(p.a) - p.rgb, vec3<f32>(0.0));
+    put(id, vec4<f32>(c, p.a));
+}
+
+// Sharpen (CIUnsharpMask): the picture (A) plus some of what its blur (B) takes away. 0: amount.
+@compute @workgroup_size(8, 8)
+fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let p = here(id);
+    let b = textureLoad(B, vec2<i32>(id.xy), 0);
+    var o = p + (p - b) * pf(0u);
+    o.a = clamp(o.a, 0.0, 1.0);
+    put(id, o);
+}
+
+// MARK: Effects (render/effects.rs)
+
+// 0: intensity, 1: reach.
+@compute @workgroup_size(8, 8)
+fn vignette(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(dst_size());
+    let p = here(id);
+    let d = length(vec2<f32>(f32(id.x) + 0.5 - s.x / 2.0, f32(id.y) + 0.5 - s.y / 2.0));
+    let t = min(d / pf(1u), 1.0);
+    let k = clamp(1.0 - pf(0u) * t * t, 0.0, 1.0);
+    put(id, vec4<f32>(p.rgb * k, p.a));
+}
+
+fn hue_sat_turns(c: vec3<f32>) -> vec2<f32> {
+    let hi = max(max(c.r, c.g), c.b);
+    let lo = min(min(c.r, c.g), c.b);
+    let delta = hi - lo;
+    var hue = 0.0;
+    if (delta > 0.0) {
+        if (hi == c.r) { hue = ((c.g - c.b) / delta + 6.0) % 6.0; }
+        else if (hi == c.g) { hue = (c.b - c.r) / delta + 2.0; }
+        else { hue = (c.r - c.g) / delta + 4.0; }
+    }
+    var sat = 0.0;
+    if (hi > 0.0) { sat = delta / hi; }
+    return vec2<f32>(hue, sat);
+}
+
+// 0: key hue (turns), 1: tolerance, 2: softness, 3: spill.
+@compute @workgroup_size(8, 8)
+fn chroma_key(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    if (s.a <= 0.0) { put(id, s); return; }
+    var c = s.rgb / s.a;
+    let hi = max(max(c.r, c.g), c.b);
+    let hs = hue_sat_turns(c);
+    let hue = hs.x / 6.0;
+    let sat = hs.y;
+    let tol = pf(1u);
+    let soft = pf(2u);
+    var d = abs(hue - pf(0u));
+    d = min(d, 1.0 - d) * 2.0;
+    let colourful = smoothstep1(0.08, 0.25, sat) * smoothstep1(0.03, 0.15, hi);
+    let key = (1.0 - smoothstep1(tol, tol + soft + 0.0001, d)) * colourful;
+    let near = (1.0 - smoothstep1(tol, tol + soft + 0.2, d)) * colourful;
+    let grey = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722;
+    let m = clamp(pf(3u) * near, 0.0, 1.0);
+    c = c + (vec3<f32>(grey) - c) * m;
+    let a = s.a * (1.0 - key);
+    put(id, vec4<f32>(c * a, a));
+}
+
+fn grain_noise(ix: i32, iy: i32) -> f32 {
+    let a = mul64(from_i32(ix), vec2<u32>(0x7F4A7C15u, 0x9E3779B9u));
+    let b = mul64(from_i32(iy), vec2<u32>(0x27D4EB4Fu, 0xC2B2AE3Du));
+    let v = hash64(a ^ b);
+    return f32(v.y >> 8u) / 16777216.0;
+}
+
+// Film grain. 0: amount, 1: cell, 2, 3: where in the noise.
+@compute @workgroup_size(8, 8)
+fn grain(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let p = here(id);
+    let h = f32(dst_size().y);
+    let cell = pf(1u);
+    let u = (f32(id.x) + 0.5) / cell + pf(2u) - 0.5;
+    let v = (h - f32(id.y) - 0.5) / cell + pf(3u) - 0.5;
+    let fu = floor(u);
+    let fv = floor(v);
+    let tu = u - fu;
+    let tv = v - fv;
+    let iu = i32(fu);
+    let iv = i32(fv);
+    let top = grain_noise(iu, iv) + (grain_noise(iu + 1, iv) - grain_noise(iu, iv)) * tu;
+    let bottom = grain_noise(iu, iv + 1) + (grain_noise(iu + 1, iv + 1) - grain_noise(iu, iv + 1)) * tu;
+    let n = top + (bottom - top) * tv;
+    let amount = pf(0u);
+    let k = 1.0 - amount / 2.0 + amount * n;
+    put(id, vec4<f32>(p.rgb * k, p.a));
+}
+
+// `pixelate`. 0: block size, 1, 2: where blocks start.
+@compute @workgroup_size(8, 8)
+fn pixelate(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let size = pf(0u);
+    let o = vec2<f32>(pf(1u), pf(2u));
+    let bx = floor((f32(id.x) + 0.5 - o.x) / size);
+    let by = floor((f32(id.y) + 0.5 - o.y) / size);
+    put(id, sample_clamped(A, o.x + (bx + 0.5) * size, o.y + (by + 0.5) * size));
+}
+
+// `Affine2::warp`: 0–3 the inverse's a, b, c, d; 4, 5: the forward move; 6: clear outside.
+@compute @workgroup_size(8, 8)
+fn warp(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let px = f32(id.x) + 0.5 - pf(4u);
+    let py = f32(id.y) + 0.5 - pf(5u);
+    put(id, sample_edges(A, pf(0u) * px + pf(2u) * py, pf(1u) * px + pf(3u) * py, pu(6u) != 0u));
+}
+
+// RGB split, in Core Image's coordinates. 0, 1: the offset.
+@compute @workgroup_size(8, 8)
+fn rgb_split(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let h = f32(dst_size().y);
+    let p = ci(id, h);
+    let o = vec2<f32>(pf(0u), pf(1u));
+    let r = sample_ci(A, p.x + o.x, p.y + o.y);
+    let g = sample_ci(A, p.x, p.y);
+    let b = sample_ci(A, p.x - o.x, p.y - o.y);
+    put(id, vec4<f32>(r.r, g.g, b.b, max(max(g.a, r.a), b.a)));
+}
+
+// The glitch kernel with its random numbers worked out on the processor (`effects::glitch`): per band of rows
+// (slid?, slide, colour jitter) and per block (moved?, x, y). 0: band height, 1: block, 2: intensity,
+// 3: slice shift, 4: block shift, 5: jitter, 6: bands' start in D, 7: bands, 8: blocks' start, 9, 10: blocks across
+// and down.
+@compute @workgroup_size(8, 8)
+fn glitch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let h = f32(dst_size().y);
+    let q = ci(id, h);
+    var p = q;
+    let intensity = pf(2u);
+    let band = u32(clamp(floor(q.y / pf(0u)), 0.0, f32(pu(7u) - 1u)));
+    let bo = pu(6u) + band * 3u;
+    var slid = 0.0;
+    if (D[bo] >= 1.0 - intensity * 0.55) { slid = 1.0; }
+    p.x += (D[bo + 1u] - 0.5) * 2.0 * pf(3u) * slid;
+    let b = max(pf(1u), 1.0);
+    let cx = u32(clamp(floor(q.x / b), 0.0, f32(pu(9u) - 1u)));
+    let cy = u32(clamp(floor(q.y / b), 0.0, f32(pu(10u) - 1u)));
+    let co = pu(8u) + (cy * pu(9u) + cx) * 3u;
+    var moved = 0.0;
+    if (D[co] >= 1.0 - intensity * 0.3) { moved = 1.0; }
+    p.x += (D[co + 1u] - 0.5) * 2.0 * pf(4u) * moved;
+    p.y += (D[co + 2u] - 0.5) * 2.0 * pf(4u) * moved;
+    let j = pf(5u) * intensity * (0.4 + 0.6 * max(slid, moved));
+    let jx = (D[bo + 2u] - 0.5) * 2.0 * j;
+    let r = sample_ci(A, p.x + jx, p.y);
+    let g = sample_ci(A, p.x, p.y);
+    let bl = sample_ci(A, p.x - jx, p.y);
+    put(id, vec4<f32>(r.r, g.g, bl.b, max(max(g.a, r.a), bl.a)));
+}
+
+// A glitch transition's colours pulled apart along x. 0: amount, 1: clear outside.
+@compute @workgroup_size(8, 8)
+fn rgb_apart(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let p = vec2<f32>(f32(id.x) + 0.5, f32(id.y) + 0.5);
+    let clear = pu(1u) != 0u;
+    let r = sample_edges(A, p.x + pf(0u), p.y, clear);
+    let g = here(id);
+    let b = sample_edges(A, p.x - pf(0u), p.y, clear);
+    put(id, vec4<f32>(r.r, g.g, b.b, max(max(g.a, r.a), b.a)));
+}
+
+// The flash effect's kernel. 0: strength.
+@compute @workgroup_size(8, 8)
+fn flash(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let k = pf(0u);
+    let m = clamp(k * 0.6, 0.0, 1.0);
+    let c = min(s.rgb + (vec3<f32>(s.a) - s.rgb) * m + s.rgb * k * 0.4, vec3<f32>(s.a));
+    put(id, vec4<f32>(c, s.a));
+}
+
+// A flash transition's white. 0: how white.
+@compute @workgroup_size(8, 8)
+fn whiten(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let k = pf(0u);
+    put(id, vec4<f32>(vec3<f32>(k * s.a) + s.rgb * (1.0 - k), s.a));
+}
+
+// 0: mode.
+@compute @workgroup_size(8, 8)
+fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(dst_size());
+    let w = s.x;
+    let h = s.y;
+    var q = ci(id, h);
+    let mode = pi(0u);
+    if (mode == 0 && q.x > w * 0.5) { q.x = w - q.x; }
+    if (mode == 1 && q.x < w * 0.5) { q.x = w - q.x; }
+    if (mode == 2 && q.y < h * 0.5) { q.y = h - q.y; }
+    if (mode == 3 && q.y > h * 0.5) { q.y = h - q.y; }
+    if (mode == 4) {
+        if (q.x > w * 0.5) { q.x = w - q.x; }
+        if (q.y < h * 0.5) { q.y = h - q.y; }
+    }
+    put(id, sample_ci(A, q.x, q.y));
+}
+
+fn rem_euclid(a: f32, b: f32) -> f32 {
+    let r = a % b;
+    return select(r, r + abs(b), r < 0.0);
+}
+
+// 0: start angle, 1: wedge.
+@compute @workgroup_size(8, 8)
+fn kaleidoscope(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(dst_size());
+    let p = ci(id, s.y);
+    let d = p - s / 2.0;
+    let r = length(d);
+    let start = pf(0u);
+    let wedge = pf(1u);
+    var a = rem_euclid(atan2(d.y, d.x) - start, wedge);
+    if (a > wedge / 2.0) { a = wedge - a; }
+    a = a + start;
+    put(id, sample_ci(A, s.x / 2.0 + r * cos(a), s.y / 2.0 + r * sin(a)));
+}
+
+// 0: bend (−amount / 2), 1: zoom, 2: half the diagonal.
+@compute @workgroup_size(8, 8)
+fn lens(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(dst_size());
+    let hd = pf(2u);
+    let k = pf(0u);
+    let p = vec2<f32>(f32(id.x) + 0.5 - s.x / 2.0, f32(id.y) + 0.5 - s.y / 2.0);
+    let d = p / hd;
+    let r2 = d.x * d.x + d.y * d.y;
+    let f = (1.0 + k * r2 + k * 0.5 * r2 * r2) / max(pf(1u), 0.01);
+    put(id, sample_clamped(A, s.x / 2.0 + d.x * f * hd, s.y / 2.0 + d.y * f * hd));
+}
+
+// 0: levels.
+@compute @workgroup_size(8, 8)
+fn posterize(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let p = here(id);
+    if (p.a <= 0.0) { put(id, p); return; }
+    let n = pf(0u) - 1.0;
+    let c = round(clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0)) * n) / n;
+    put(id, vec4<f32>(c * p.a, p.a));
+}
+
+// 0: amount.
+@compute @workgroup_size(8, 8)
+fn invert(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    put(id, vec4<f32>(s.rgb + (vec3<f32>(s.a) - s.rgb - s.rgb) * pf(0u), s.a));
+}
+
+// 0, 1: the band kept; 2: the bars' opacity.
+@compute @workgroup_size(8, 8)
+fn letterbox(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let yc = f32(id.y) + 0.5;
+    if (yc >= pf(0u) && yc <= pf(1u)) { put(id, s); return; }
+    put(id, s + (vec4<f32>(0.0, 0.0, 0.0, 1.0) - s) * pf(2u));
+}
+
+// The picture moved into a bigger clear one. 0: the margin.
+@compute @workgroup_size(8, 8)
+fn pad(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let m = pi(0u);
+    put(id, load_clear(A, i32(id.x) - m, i32(id.y) - m));
+}
+
+// The outline's colour where the grown picture covers. 0–2: colour.
+@compute @workgroup_size(8, 8)
+fn colourise(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let a = here(id).a;
+    put(id, vec4<f32>(vec3<f32>(pf(0u), pf(1u), pf(2u)) * a, a));
+}
+
+// The line (A) over its glow (B, blurred), the glow strengthened, all of it weakened by the intensity.
+// 0: the glow's strength, 1: intensity, 2: whether there is a glow.
+@compute @workgroup_size(8, 8)
+fn outline_under(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    var l = here(id);
+    if (pu(2u) != 0u) {
+        let p = textureLoad(B, vec2<i32>(id.xy), 0);
+        var hz = vec4<f32>(0.0);
+        if (p.a > 0.0) {
+            let k = pf(0u);
+            let a = min(p.a * k, 1.0);
+            let s = a / p.a * k;
+            hz = vec4<f32>(p.rgb * s, a);
+        }
+        l = l + hz * (1.0 - l.a);
+    }
+    let intensity = pf(1u);
+    if (intensity < 1.0) { l = l * intensity; }
+    put(id, l);
+}
+
+// The picture (A) over its outline (B, padded). 0: the margin.
+@compute @workgroup_size(8, 8)
+fn outline_over(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let m = pi(0u);
+    let u = textureLoad(B, vec2<i32>(i32(id.x) + m, i32(id.y) + m), 0);
+    put(id, s + u * (1.0 - s.a));
+}
+
+// MARK: Colour (render/color.rs)
+
+fn lut_apply(rgb: vec3<f32>, base: u32, l: texture_3d<f32>) -> vec3<f32> {
+    let n = pu(base);
+    let last = f32(n - 1u);
+    let dmin = vec3<f32>(pf(base + 1u), pf(base + 2u), pf(base + 3u));
+    let dmax = vec3<f32>(pf(base + 4u), pf(base + 5u), pf(base + 6u));
+    var p = clamp((rgb - dmin) / (dmax - dmin), vec3<f32>(0.0), vec3<f32>(1.0));
+    // NaN to 0.
+    p = select(vec3<f32>(0.0), p, p == p) * last;
+    let off = pu(base + 7u);
+    if (off != 0xffffffffu) {
+        // A 1D table, in D.
+        var out = vec3<f32>(0.0);
+        for (var c = 0u; c < 3u; c++) {
+            let i0 = min(u32(p[c]), n - 2u);
+            let f = p[c] - f32(i0);
+            let a = D[off + i0 * 3u + c];
+            let b = D[off + (i0 + 1u) * 3u + c];
+            out[c] = a + (b - a) * f;
+        }
+        return out;
+    }
+    let i0 = min(vec3<u32>(p), vec3<u32>(n - 2u));
+    let f = p - vec3<f32>(i0);
+    let i = vec3<i32>(i0);
+    let c000 = textureLoad(l, i, 0).rgb;
+    let c100 = textureLoad(l, i + vec3<i32>(1, 0, 0), 0).rgb;
+    let c010 = textureLoad(l, i + vec3<i32>(0, 1, 0), 0).rgb;
+    let c110 = textureLoad(l, i + vec3<i32>(1, 1, 0), 0).rgb;
+    let c001 = textureLoad(l, i + vec3<i32>(0, 0, 1), 0).rgb;
+    let c101 = textureLoad(l, i + vec3<i32>(1, 0, 1), 0).rgb;
+    let c011 = textureLoad(l, i + vec3<i32>(0, 1, 1), 0).rgb;
+    let c111 = textureLoad(l, i + vec3<i32>(1, 1, 1), 0).rgb;
+    let c00 = mix(c000, c100, f.x);
+    let c10 = mix(c010, c110, f.x);
+    let c01 = mix(c001, c101, f.x);
+    let c11 = mix(c011, c111, f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+fn table_at(off: u32, x: f32) -> f32 {
+    var v = clamp(x, 0.0, 1.0);
+    if (x != x) { v = 0.0; }
+    let s = v * 1023.0;
+    let i = min(u32(s), 1022u);
+    let f = s - f32(i);
+    return D[off + i] + (D[off + i + 1u] - D[off + i]) * f;
+}
+
+fn luma709(c: vec3<f32>) -> f32 { return c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722; }
+
+fn ramp(x: f32, a: f32, b: f32) -> f32 {
+    if (b <= a) { return select(0.0, 1.0, x >= a); }
+    let t = clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn wheel(x0: f32, lift: f32, gamma: f32, gain: f32) -> f32 {
+    var x = x0 * (1.0 + gain);
+    x += lift * (1.0 - x);
+    let p = exp2(-gamma);
+    if (x < 0.0) { return -pow(-x, p); }
+    return pow(x, p);
+}
+
+// The basic correction in linear light, then the grade on display values (`render::adjust`). The flags and
+// numbers are laid out by `layer::colour_params`.
+@compute @workgroup_size(8, 8)
+fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let flags = pu(0u);
+    var c = s.rgb / a;
+    // Basic.
+    if ((flags & 1u) != 0u) { c = c * pf(1u); }
+    if ((flags & 2u) != 0u) {
+        let y = c.r * 0.2125 + c.g * 0.7154 + c.b * 0.0721;
+        c = ((vec3<f32>(y) + (c - vec3<f32>(y)) * pf(3u)) - 0.5) * pf(2u) + 0.5;
+    }
+    if ((flags & 4u) != 0u) {
+        c = vec3<f32>(dot(vec3<f32>(pf(4u), pf(5u), pf(6u)), c), dot(vec3<f32>(pf(8u), pf(9u), pf(10u)), c),
+                      dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), c));
+    }
+    if ((flags & 8u) != 0u) {
+        c = to_display3(c);
+        if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
+        if ((flags & 32u) != 0u) {
+            let looked = lut_apply(c, 56u, L1);
+            c = c + (looked - c) * pf(15u);
+        }
+        let cur = pu(7u);
+        if ((flags & 64u) != 0u) {
+            let y = luma709(c);
+            c = c + vec3<f32>(table_at(cur, y) - y);
+        }
+        if ((flags & 128u) != 0u) {
+            c = vec3<f32>(table_at(cur + 1024u, c.r), table_at(cur + 2048u, c.g), table_at(cur + 3072u, c.b));
+        }
+        if ((flags & 256u) != 0u) {
+            let h = hue_sat_turns(c).x * 60.0 / 360.0 * 1024.0;
+            let i0 = min(u32(h), 1023u);
+            let f = h - f32(i0);
+            var i1 = i0 + 1u;
+            if (i1 >= 1024u) { i1 = 0u; }
+            let k = D[cur + 4096u + i0] + (D[cur + 4096u + i1] - D[cur + 4096u + i0]) * f;
+            let y = luma709(c);
+            c = vec3<f32>(y) + (c - vec3<f32>(y)) * k;
+        }
+        if ((flags & 512u) != 0u) {
+            c = vec3<f32>(wheel(c.r, pf(20u), pf(24u), pf(28u)), wheel(c.g, pf(21u), pf(25u), pf(29u)),
+                          wheel(c.b, pf(22u), pf(26u), pf(30u)));
+        }
+        if ((flags & 1024u) != 0u) {
+            let hs = hue_sat_turns(c);
+            let hue = hs.x * 60.0;
+            var d = abs(hue - pf(32u)) % 360.0;
+            d = min(d, 360.0 - d);
+            let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
+            let sl = pf(35u);
+            let shi = pf(36u);
+            let ss = pf(37u);
+            let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
+            let y = luma709(c);
+            let ll = pf(38u);
+            let lh = pf(39u);
+            let ls = pf(40u);
+            let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
+            var m = mh * ms * ml;
+            if ((flags & 4096u) != 0u) { m = 1.0 - m; }
+            if ((flags & 2048u) != 0u) {
+                c = vec3<f32>(y) + (c - vec3<f32>(y)) * m;
+            } else {
+                let k = 1.0 / 3.0;
+                let r3 = sqrt(k);
+                let ca = pf(41u);
+                let sa = pf(42u);
+                let m0 = vec3<f32>(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
+                let m1 = vec3<f32>(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
+                let m2 = vec3<f32>(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
+                let t = vec3<f32>(dot(m0, c), dot(m1, c), dot(m2, c));
+                let y2 = luma709(t);
+                let changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
+                c = c + (changed - c) * m;
+            }
+        }
+        c = to_linear3(c);
+    }
+    put(id, vec4<f32>(c * a, a));
+}
+
+// MARK: Masks (render/masks.rs)
+
+// One mask's cover at a point (`masks::coverage`); its numbers at D[o…o+11].
+fn coverage(o: u32, x: f32, y: f32) -> f32 {
+    let dx = x - D[o + 2u];
+    let dy = -(y - D[o + 3u]);
+    let hx = D[o + 4u];
+    let hy = D[o + 5u];
+    let si = D[o + 6u];
+    let co = D[o + 7u];
+    let soft = D[o + 8u];
+    let px = dx * co - dy * si;
+    let py = dx * si + dy * co;
+    var distance: f32;
+    if (hx <= 0.0 || hy <= 0.0) {
+        distance = 1.0e6;
+    } else if (D[o] != 0.0) {
+        let k0 = length(vec2<f32>(px / hx, py / hy));
+        let k1 = length(vec2<f32>(px / (hx * hx), py / (hy * hy)));
+        if (k1 > 0.0) { distance = k0 * (k0 - 1.0) / k1; } else { distance = -min(hx, hy); }
+    } else {
+        let r = D[o + 9u] * min(hx, hy);
+        let qx = abs(px) - (hx - r);
+        let qy = abs(py) - (hy - r);
+        distance = length(vec2<f32>(max(qx, 0.0), max(qy, 0.0))) + min(max(qx, qy), 0.0) - r;
+    }
+    let t = clamp((distance + soft * 0.5) / soft, 0.0, 1.0);
+    return (1.0 - t * t * (3.0 - 2.0 * t)) * D[o + 10u];
+}
+
+// What a set of masks shows (`masks::shown`). Masks at D[off], `count` of them, shown ones first.
+fn shown(off: u32, count: u32, start: f32, id: vec3<u32>) -> f32 {
+    var a = start;
+    let x = f32(id.x) + 0.5;
+    let y = f32(id.y) + 0.5;
+    for (var i = 0u; i < count; i++) {
+        let o = off + i * 12u;
+        let cover = coverage(o, x, y);
+        if (D[o + 1u] != 0.0) { a = a * (1.0 - cover); } else { a = max(a, cover); }
+    }
+    return a;
+}
+
+// The cutting masks. 0: their start in D, 1: how many, 2: the value before the first.
+@compute @workgroup_size(8, 8)
+fn mask_cut(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, here(id) * shown(pu(0u), pu(1u), pf(2u), id));
+}
+
+// A blurring or pixelating mask: the hidden copy (B) where it covers. 0: its start in D, 2: the value before it.
+@compute @workgroup_size(8, 8)
+fn mask_redact(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let k = shown(pu(0u), 1u, pf(2u), id);
+    let h = textureLoad(B, vec2<i32>(id.xy), 0);
+    put(id, h * k + here(id) * (1.0 - k));
+}
+
+// MARK: Placing (render/place.rs)
+
+// Half the size each way (`Image::halved`).
+@compute @workgroup_size(8, 8)
+fn halve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = size_of(A);
+    let x0 = min(2 * i32(id.x), s.x - 1);
+    let y0 = min(2 * i32(id.y), s.y - 1);
+    let x1 = min(2 * i32(id.x) + 1, s.x - 1);
+    let y1 = min(2 * i32(id.y) + 1, s.y - 1);
+    let a = textureLoad(A, vec2<i32>(x0, y0), 0);
+    let b = textureLoad(A, vec2<i32>(x1, y0), 0);
+    let c = textureLoad(A, vec2<i32>(x0, y1), 0);
+    let d = textureLoad(A, vec2<i32>(x1, y1), 0);
+    put(id, (a + b + c + d) * 0.25);
+}
+
+// One copy of a placed picture (A) added, weighted, to what is there (B). 0: moved by whole pixels, 1: weight,
+// 2: add to B, 3, 4: the whole-pixel move; 4–9 the inverse placement; 12–15: the area drawn.
+@compute @workgroup_size(8, 8)
+fn place(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    var p = vec4<f32>(0.0);
+    if (pu(2u) != 0u) { p = textureLoad(B, vec2<i32>(id.xy), 0); }
+    let weight = pf(1u);
+    if (pu(0u) != 0u) {
+        let s = load_clear(A, i32(id.x) - pi(3u), i32(id.y) - pi(11u));
+        put(id, p + s * weight);
+        return;
+    }
+    let x = i32(id.x);
+    let y = i32(id.y);
+    if (x < pi(12u) || x >= pi(14u) || y < pi(13u) || y >= pi(15u)) { put(id, p); return; }
+    let fx = f32(id.x) + 0.5;
+    let fy = f32(id.y) + 0.5;
+    let u = pf(4u) * fx + pf(5u) * fy + pf(8u);
+    let v = pf(6u) * fx + pf(7u) * fy + pf(9u);
+    put(id, p + sample_clear(A, u, v) * weight);
+}
+
+// MARK: Transitions (render/transitions.rs, export/driver.rs)
+
+// 0: strength, 1: reach, 4–6: the first light's centre and radius, 8–10 its colour, 12–14 and 16–18 the second's.
+@compute @workgroup_size(8, 8)
+fn light_leak(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let pic = here(id);
+    if (pic.a <= 0.0) { put(id, pic); return; }
+    let p = vec2<f32>(f32(id.x) + 0.5, f32(id.y) + 0.5);
+    let strength = pf(0u);
+    let reach = pf(1u);
+    var l: array<vec4<f32>, 2>;
+    for (var i = 0u; i < 2u; i++) {
+        let b = 4u + i * 8u;
+        let t = clamp(length(p - vec2<f32>(pf(b), pf(b + 1u))) / (pf(b + 2u) * reach), 0.0, 1.0);
+        let a = strength * (1.0 - t);
+        l[i] = vec4<f32>(vec3<f32>(pf(b + 4u), pf(b + 5u), pf(b + 6u)) * a, a);
+    }
+    let leak = l[0] + l[1] - l[0] * l[1];
+    put(id, (leak + pic - leak * pic) * pic.a);
+}
+
+// 0: progress, 1: softness.
+@compute @workgroup_size(8, 8)
+fn luma_fade(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    if (s.a <= 0.0) { put(id, s); return; }
+    let luma = (s.r * 0.2126 + s.g * 0.7152 + s.b * 0.0722) / s.a;
+    let soft = pf(1u);
+    let edge = 1.0 - pf(0u) * (1.0 + soft);
+    let t = clamp((luma - edge) / soft, 0.0, 1.0);
+    put(id, s * (t * t * (3.0 - 2.0 * t)));
+}
+
+// A dip, a wipe and the layer's strength (`driver::dip`, `driver::wipe`, opacity). 0: dip?, 1: its colour,
+// 2: how much, 3: only where shown, 4–7: the dip's area, 8: wipe?, 9, 10: the wipe's edges, 11: strength.
+@compute @workgroup_size(8, 8)
+fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    var p = here(id);
+    let x = i32(id.x);
+    let y = i32(id.y);
+    if (pu(0u) != 0u && x >= pi(4u) && x < pi(6u) && y >= pi(5u) && y < pi(7u)) {
+        let white = pf(1u);
+        let k = pf(2u);
+        if (pu(3u) != 0u) {
+            p = vec4<f32>(vec3<f32>(white * k * p.a) + p.rgb * (1.0 - k), p.a);
+        } else {
+            p = vec4<f32>(vec3<f32>(white * k) + p.rgb * (1.0 - k), k + p.a * (1.0 - k));
+        }
+    }
+    if (pu(8u) != 0u) {
+        let c = f32(id.x) + 0.5;
+        if (!(c >= pf(9u) && c < pf(10u))) { p = vec4<f32>(0.0); }
+    }
+    put(id, p * pf(11u));
+}
+
+// MARK: Blending (render/blend.rs)
+
+fn hard_light(s: f32, b: f32) -> f32 {
+    if (s <= 0.5) { return b * 2.0 * s; }
+    let t = 2.0 * s - 1.0;
+    return b + t - b * t;
+}
+
+fn soft_light(s: f32, b: f32) -> f32 {
+    if (s <= 0.5) { return b - (1.0 - 2.0 * s) * b * (1.0 - b); }
+    var d: f32;
+    if (b <= 0.25) { d = ((16.0 * b - 12.0) * b + 4.0) * b; } else { d = sqrt(b); }
+    return b + (2.0 * s - 1.0) * (d - b);
+}
+
+fn dodge(s: f32, b: f32) -> f32 {
+    if (b <= 0.0) { return 0.0; }
+    if (s >= 1.0) { return 1.0; }
+    return min(b / (1.0 - s), 1.0);
+}
+
+fn burn(s: f32, b: f32) -> f32 {
+    if (b >= 1.0) { return 1.0; }
+    if (s <= 0.0) { return 0.0; }
+    return 1.0 - min((1.0 - b) / s, 1.0);
+}
+
+fn lum(c: vec3<f32>) -> f32 { return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; }
+
+fn clip_colour(c: vec3<f32>) -> vec3<f32> {
+    let l = lum(c);
+    let n = min(min(c.r, c.g), c.b);
+    let x = max(max(c.r, c.g), c.b);
+    var o = c;
+    if (n < 0.0 && l - n > 0.0) { o = vec3<f32>(l) + (o - vec3<f32>(l)) * l / (l - n); }
+    if (x > 1.0 && x - l > 0.0) { o = vec3<f32>(l) + (o - vec3<f32>(l)) * (1.0 - l) / (x - l); }
+    return o;
+}
+
+fn set_lum(c: vec3<f32>, l: f32) -> vec3<f32> { return clip_colour(c + vec3<f32>(l - lum(c))); }
+
+fn sat(c: vec3<f32>) -> f32 { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
+
+fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let mx = max(max(c.r, c.g), c.b);
+    let mn = min(min(c.r, c.g), c.b);
+    if (mx <= mn) { return vec3<f32>(0.0); }
+    return (c - vec3<f32>(mn)) * s / (mx - mn);
+}
+
+// The modes in `gpu::blend_code`'s order.
+fn blend_mix(cs: vec3<f32>, cb: vec3<f32>, mode: u32) -> vec3<f32> {
+    switch (mode) {
+        case 2u: { return cs * cb; }
+        case 3u: { return cs + cb - cs * cb; }
+        case 4u: { return vec3<f32>(hard_light(cb.r, cs.r), hard_light(cb.g, cs.g), hard_light(cb.b, cs.b)); }
+        case 5u: { return vec3<f32>(soft_light(cs.r, cb.r), soft_light(cs.g, cb.g), soft_light(cs.b, cb.b)); }
+        case 6u: { return vec3<f32>(hard_light(cs.r, cb.r), hard_light(cs.g, cb.g), hard_light(cs.b, cb.b)); }
+        case 7u: { return min(cs, cb); }
+        case 8u: { return max(cs, cb); }
+        case 9u: { return vec3<f32>(dodge(cs.r, cb.r), dodge(cs.g, cb.g), dodge(cs.b, cb.b)); }
+        case 10u: { return vec3<f32>(burn(cs.r, cb.r), burn(cs.g, cb.g), burn(cs.b, cb.b)); }
+        case 11u: { return abs(cs - cb); }
+        case 12u: { return cs + cb - 2.0 * cs * cb; }
+        case 13u: { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
+        case 14u: { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
+        case 15u: { return set_lum(cs, lum(cb)); }
+        case 16u: { return set_lum(cb, lum(cs)); }
+        default: { return cs; }
+    }
+}
+
+fn blend_pixel(s: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
+    let sa = s.a;
+    let ba = b.a;
+    if (mode == 0u) { return s + b * (1.0 - sa); }
+    if (mode == 1u) { return vec4<f32>(s.rgb + b.rgb, min(sa + ba, 1.0)); }
+    if (sa <= 0.0) { return b; }
+    if (ba <= 0.0) { return s; }
+    let cs = clamp(s.rgb / sa, vec3<f32>(0.0), vec3<f32>(1.0));
+    let cb = clamp(b.rgb / ba, vec3<f32>(0.0), vec3<f32>(1.0));
+    let both = sa * ba;
+    let c = (1.0 - ba) * s.rgb + (1.0 - sa) * b.rgb + both * blend_mix(cs, cb, mode);
+    return vec4<f32>(c, sa + ba - both);
+}
+
+// The layer (A) over the canvas (B). 0: mode, 4–7: the area the layer covers.
+@compute @workgroup_size(8, 8)
+fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let b = textureLoad(B, vec2<i32>(id.xy), 0);
+    let x = i32(id.x);
+    let y = i32(id.y);
+    if (x < pi(4u) || x >= pi(6u) || y < pi(5u) || y >= pi(7u)) { put(id, b); return; }
+    let s = here(id);
+    let mode = pu(0u);
+    if (s.a <= 0.0 && mode != 1u) { put(id, b); return; }
+    put(id, blend_pixel(s, b, mode));
+}
+
+// The canvas filled (0–3: the colour).
+@compute @workgroup_size(8, 8)
+fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, vec4<f32>(pf(0u), pf(1u), pf(2u), pf(3u)));
+}
