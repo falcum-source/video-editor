@@ -186,6 +186,7 @@ final class PerformanceMonitor: ObservableObject {
     private func memoryWarning() {
         performanceLog.info("Memory warning: emptying caches")
         // The process-wide caches (they refill as frames are drawn).
+        RenderCachePlan.discardCachedHashes()
         StillCache.shared.clear()
         AnimatedFrameCache.shared.clear()
         TitleRenderer.shared.clear()

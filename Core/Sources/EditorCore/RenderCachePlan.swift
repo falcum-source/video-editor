@@ -298,6 +298,9 @@ public enum RenderCachePlan {
         return made
     }
 
+    /// Release retained clip and media snapshots under memory pressure.
+    public static func discardCachedHashes() { HashMemo.shared.clear() }
+
     /// Unit hashes already worked out (`memoHash`). Safe from any thread: the units are worked out on the main
     /// thread and, during a drag, on the timeline-build queue.
     final class HashMemo: @unchecked Sendable {
@@ -316,6 +319,11 @@ public enum RenderCachePlan {
         private static let capacity = 4096
         private let lock = NSLock()
         private var entries = [(Key, String)?](repeating: nil, count: capacity)
+
+        func clear() {
+            var empty = [(Key, String)?](repeating: nil, count: Self.capacity)
+            lock.withLock { swap(&entries, &empty) }
+        }
 
         func hash(for key: Key) -> String? {
             let slot = key.hashValue & (Self.capacity - 1)
