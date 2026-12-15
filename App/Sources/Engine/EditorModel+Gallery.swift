@@ -114,7 +114,7 @@ extension EditorModel {
             imports -= 1
         }
         let job = Task { @MainActor in
-            var added: [MediaItem] = []
+            var staged: [MediaLibrary.Staged] = []
             var report = PhotoImportReport()
             for index in 0..<count {
                 guard !Task.isCancelled, !self.isGone else { break }
@@ -126,8 +126,8 @@ extension EditorModel {
                     defer { file.remove() }
                     try Task.checkCancellation()
                     guard !self.isGone else { break }
-                    let media = try await self.library.importFile(at: file.url, name: file.name, moving: true)
-                    added.append(media)
+                    let media = try await self.library.stageImport(at: file.url, name: file.name, moving: true)
+                    staged.append(media)
                 } catch {
                     if Task.isCancelled { break }
                     report.record(error, item: index + 1)
@@ -137,10 +137,14 @@ extension EditorModel {
                 }
             }
             progress.finishCopying()
-            if Task.isCancelled {
+            let added = staged.map(\.item)
+            if Task.isCancelled || self.isGone {
                 // Only fresh UUID files from this batch. The project has not seen them yet.
                 for item in added { try? FileManager.default.removeItem(at: self.library.url(item)) }
                 return
+            }
+            for media in staged {
+                if let playback = media.playback { self.library.install(playback, for: media.item.id) }
             }
             await self.add(added, at: destination, track: track)
             if !self.isGone, let summary = report.message(added: added.count, total: count) {

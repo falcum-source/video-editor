@@ -496,7 +496,9 @@ final class EditorModel: ObservableObject {
     @MainActor
     func importOne(at url: URL, name: String? = nil, moving: Bool = false) async -> MediaItem? {
         do {
-            return try await library.importFile(at: url, name: name, moving: moving)
+            let media = try await library.stageImport(at: url, name: name, moving: moving)
+            if let playback = media.playback { library.install(playback, for: media.item.id) }
+            return media.item
         } catch {
             let shown = url.lastPathComponent
             importLog.error("Import of \(shown, privacy: .public) failed: \(String(describing: error), privacy: .public)")
