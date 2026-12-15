@@ -197,7 +197,7 @@ extension Clip {
     public func volume(at time: Time) -> Double { value(of: .volume, at: time) }
     public func transform(at time: Time) -> ClipTransform {
         ClipTransform(x: value(of: .x, at: time), y: value(of: .y, at: time), scale: value(of: .scale, at: time),
-                      rotation: value(of: .rotation, at: time))
+                      rotation: value(of: .rotation, at: time), fit: transform.fit)
     }
 
     /// Keyframes closer than this in source time count as the same one: half a timeline frame.

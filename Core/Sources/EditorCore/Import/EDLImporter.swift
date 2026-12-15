@@ -122,7 +122,7 @@ enum EDLImporter {
         for e in events { if let n = e.clipName, reelNames[e.reel] == nil { reelNames[e.reel] = n } }
         for i in events.indices where events[i].clipName == nil { events[i].clipName = reelNames[events[i].reel] }
 
-        var settings = ProjectSettings()
+        var settings = ProjectSettings(sizeChosen: true)  // the file's own size, not a default
         settings.frameRate = rate
         var builder = ImportBuilder(name: title, settings: settings)
         for w in warnings { builder.warn(w) }

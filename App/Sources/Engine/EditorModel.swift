@@ -82,6 +82,9 @@ final class EditorModel: ObservableObject {
     var imports = 0 {
         didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
     }
+    /// The next showing of a drag's state in the player, and when the last one was (`scheduleLivePreview`).
+    private var livePreview: DispatchWorkItem?
+    private var lastLivePreview: TimeInterval = 0
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over.
     private var waitingMedia: [[MediaItem]] = []
 
@@ -213,7 +216,8 @@ final class EditorModel: ObservableObject {
         await Task { @MainActor in await self.runImport(files: urls) }.value
     }
 
-    /// A media item of the project, onto the timeline at the playhead.
+    /// A media item of the project, onto the timeline at the playhead. A video's sound goes on an audio track as a
+    /// clip linked to the picture.
     func place(_ mediaID: UUID) {
         guard let item = project.mediaItem(mediaID) else { return }
         guard let track = EditorModel.track(for: item.kind, in: project) else {
@@ -221,7 +225,10 @@ final class EditorModel: ObservableObject {
             return
         }
         let time = player.time
-        edit("Add clip") { _ = try $0.insert(media: mediaID, inTrack: track, at: time) }
+        edit("Add clip") {
+            $0.matchFirstVideo(item)
+            _ = try $0.insert(media: mediaID, inTrack: track, at: time)
+        }
     }
 
     /// The selected clip if the playhead is in it, else every clip under it.
@@ -386,6 +393,11 @@ final class EditorModel: ObservableObject {
         var locked: MediaKind?
         edit("Add media") { project in
             project.media.append(contentsOf: items)
+            // An empty project takes the first video's frame rate (and size, if nobody picked one), before
+            // anything is placed with the old ones.
+            if let first = items.first(where: { $0.kind == .video }), EditorModel.track(for: .video, in: project) != nil {
+                project.matchFirstVideo(first)
+            }
             // Per track, where the clip that was placed last ends.
             var ends: [UUID: Time] = [:]
             for item in items {
@@ -400,8 +412,11 @@ final class EditorModel: ObservableObject {
                     let length = EditorModel.length(of: item, in: project)
                     start = EditorModel.freeStart(on: track, from: end, length: length)
                 }
+                // A video's sound goes on an audio track as a clip linked to the picture (`Project.insert`).
                 if let clip = try? project.insert(media: item.id, inTrack: trackID, at: start) {
-                    ends[trackID] = clip.end
+                    for placed in project.linkedClips(of: clip.id) {
+                        if let t = project.locate(placed.id)?.track { ends[project.tracks[t].id] = placed.end }
+                    }
                 }
             }
         }
@@ -411,10 +426,15 @@ final class EditorModel: ObservableObject {
 
     // MARK: After a change
 
-    /// Brings the selection, the player and the saved file in line with the project. Called after every change;
-    /// does nothing during a drag, whose end calls it again.
+    /// Brings the selection, the player and the saved file in line with the project. Called after every change.
+    /// During a drag only the player's picture and sound follow (`scheduleLivePreview`); its end calls this again.
     private func projectChanged() {
-        guard dragStart == nil else { return }
+        guard dragStart == nil else {
+            scheduleLivePreview()
+            return
+        }
+        livePreview?.cancel()
+        livePreview = nil
         if !waitingMedia.isEmpty {
             // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
             let waiting = waitingMedia
@@ -427,6 +447,49 @@ final class EditorModel: ObservableObject {
             player.load(CompositionBuilder.build(project, library: library, filler: filler))
         }
         if saved != project { scheduleSave() } else { cancelSave() }
+    }
+
+    /// Shows a drag's newest state in the player, at most about 30 times a second: a slider or a gesture on a
+    /// clip's scale, position, colour, volume… is seen while the finger moves. Only changes that leave every clip
+    /// where it is in time: those swap the player's drawing and mix (`PlayerEngine.update`), which costs no file
+    /// reads and doesn't interrupt playing. A drag that moves or trims clips is shown when it ends, as before:
+    /// replacing the player's timeline many times a second would flash and stall the picture and make the
+    /// timeline under the finger stutter.
+    private func scheduleLivePreview() {
+        guard mediaIsOpen, livePreview == nil else { return }
+        let wait = max(0, lastLivePreview + 1.0 / 30 - ProcessInfo.processInfo.systemUptime)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.livePreview = nil
+            self.showLive()
+        }
+        livePreview = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    private func showLive() {
+        guard dragStart != nil, mediaIsOpen, let shown, shown != project,
+              EditorModel.timing(of: project) == EditorModel.timing(of: shown) else { return }
+        lastLivePreview = ProcessInfo.processInfo.systemUptime
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler), player.update(built)
+        else { return }
+        self.shown = project
+    }
+
+    /// What decides which pieces of which files the player's timeline holds, and where: equal for two projects
+    /// whose timelines differ only in how they are drawn and mixed. (`PlayerEngine.update` checks the timeline
+    /// itself too; this only saves building one that can't be swapped in.)
+    private static func timing(of project: Project) -> [AnyHashable] {
+        var out: [AnyHashable] = [project.settings.frameRate, project.media.count]
+        for track in project.tracks {
+            out.append([track.id, track.kind, track.hidden, track.muted, track.clips.count] as [AnyHashable])
+            for c in track.clips {
+                let audible = c.volume > 0 || c.keyframes.volume.contains { $0.value > 0 }
+                out.append([c.id, c.mediaID, c.start, c.duration, c.sourceStart, c.speed, c.muted, audible,
+                            c.transitionIn] as [AnyHashable])
+            }
+        }
+        return out
     }
 
     /// Saves half a second from now, unless another change comes first and puts it off again.
