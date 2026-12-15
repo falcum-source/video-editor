@@ -38,6 +38,21 @@ final class StudioWorkspaceTests: XCTestCase {
         add(shot)
         app.buttons["Motion blur"].tap()
         XCTAssertFalse(slider.exists)
+        app.buttons["Gaming"].tap()
+        app.buttons["Mirror"].tap()
+        let mode = app.buttons["Mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 4))
+        mode.tap()
+        app.descendants(matching: .any)["Four ways"].firstMatch.tap()
+        let gaming = XCTAttachment(screenshot: app.screenshot())
+        gaming.name = "Mirror mode choices in the compact inspector"
+        gaming.lifetime = .keepAlways
+        add(gaming)
+        app.buttons["Presets"].tap()
+        app.buttons["Cinematic bars"].tap()
+        XCTAssertTrue(app.buttons["effect.remove.letterbox"].waitForExistence(timeout: 4))
+        app.buttons["Undo"].tap()
+        XCTAssertFalse(app.buttons["effect.remove.letterbox"].exists)
         app.buttons["Combine effects tabs"].tap()
         XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
         app.buttons["Layout"].tap()

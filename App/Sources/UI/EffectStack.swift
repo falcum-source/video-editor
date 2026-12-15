@@ -10,21 +10,64 @@ struct EffectBrowser: View {
         StudioHeading("Video effects")
         tile(.motionBlur)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5)], spacing: 5) {
-            ForEach(EffectKind.allCases.filter { $0 != .motionBlur }, id: \.self) { kind in
+            ForEach(EffectKind.allCases.filter { $0 != .motionBlur && !EffectKind.gaming.contains($0) }, id: \.self) { kind in
                 tile(kind)
             }
         }
+        HStack(spacing: 5) {
+            Menu {
+                ForEach(EffectKind.gaming, id: \.self) { kind in
+                    Button(kind.title) { add(kind) }
+                }
+            } label: {
+                category("Gaming", icon: "gamecontroller")
+            }
+            .accessibilityLabel("Gaming")
+            Menu {
+                ForEach(EffectPreset.builtIn) { preset in
+                    Button(preset.name) {
+                        guard let clip, model.selection == clip.id else { return }
+                        model.player.pause()
+                        if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+                    }
+                }
+            } label: {
+                category("Presets", icon: "wand.and.stars")
+            }
+            .accessibilityLabel("Presets")
+        }
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
         Divider()
+    }
+
+    private func category(_ title: String, icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).foregroundStyle(Studio.sky)
+            Text(title).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Studio.muted)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 6)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(Studio.card, in: .rect(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Studio.line) }
+        .contentShape(Rectangle())
+    }
+
+    private func add(_ kind: EffectKind) {
+        guard let clip, model.selection == clip.id else { return }
+        model.player.pause()
+        let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
+        if added { revealControls() }
     }
 
     private func tile(_ kind: EffectKind) -> some View {
         let (symbol, tint) = icon(kind)
         let title = kind == .gaussianBlur ? "Gaussian blur" : kind.title
         return Button {
-            guard let clip, model.selection == clip.id else { return }
-            model.player.pause()
-            let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
-            if added { revealControls() }
+            add(kind)
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
@@ -50,6 +93,7 @@ struct EffectBrowser: View {
         case .chromaKey: return ("key", Studio.sky)
         case .filmGrain: return ("circle.dotted", Studio.lilac)
         case .pixelate: return ("square.grid.2x2", Studio.mint)
+        default: return ("slider.horizontal.3", Studio.sky)
         }
     }
 }
@@ -173,6 +217,7 @@ private struct EffectParameterSlider: View {
         let outside = animated && !(clip.start...clip.end).contains(playhead)
         let source = clip.sourceTime(at: player.time)
         let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
+        let choices = effect.kind.options(parameter.key)
         let current = effect.value(parameter.key, at: source)
         let value = isQuality ? current.rounded() : current
         let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
@@ -181,7 +226,7 @@ private struct EffectParameterSlider: View {
             HStack {
                 Text(parameter.title)
                 Spacer(minLength: 0)
-                Text(label).foregroundStyle(Studio.sky)
+                if choices == nil { Text(label).foregroundStyle(Studio.sky) }
                 Button { setValue(parameter.defaultValue) } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                 }
@@ -191,12 +236,28 @@ private struct EffectParameterSlider: View {
             if isQuality {
                 Text(qualityHint(value)).font(.caption).foregroundStyle(.secondary)
             }
-            slider(binding, stepped: isQuality)
-                .frame(minHeight: 44)
-                .disabled(outside)
+            if let choices {
+                Picker(parameter.title, selection: Binding(
+                    get: { Int(value.rounded()) },
+                    set: { player.pause(); setValue(Double($0)) }
+                )) {
+                    ForEach(choices.indices, id: \.self) { index in
+                        Text(choices[index]).tag(index)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel(parameter.title)
-                .accessibilityValue(label)
-                .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
+                .disabled(outside)
+            } else {
+                slider(binding, stepped: isQuality)
+                    .frame(minHeight: 44)
+                    .disabled(outside)
+                    .accessibilityLabel(parameter.title)
+                    .accessibilityValue(label)
+                    .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
+            }
             EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
         .font(.caption.monospacedDigit())
