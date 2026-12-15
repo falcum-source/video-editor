@@ -463,6 +463,10 @@ extension EditorAction {
             return now({ m, _ in m.beatSourceClip != nil && m.selectedClip != nil }) { m, a in
                 m.splitAtBeats(every: a?.integer ?? 1)
             }
+        case "audio.remix":
+            return later({ m, _ in m.remixClip != nil && !m.audioAnalysis.isRunning }) { m, a in
+                await m.remixMusic(to: MusicRemixEnd(rawValue: a?.text ?? "") ?? .videoEnd) != nil
+            }
         case "audio.syncBySound":
             return later({ m, a in
                 guard let clip = m.selectedClip, !m.audioAnalysis.isRunning, m.soundClip(of: clip.id) != nil else { return false }

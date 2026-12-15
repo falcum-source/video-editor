@@ -2100,6 +2100,83 @@ Actions (category Audio): `audio.detectBeats` (clip), `audio.snapToBeats` (flag;
   `silencePreview` drawn as red bands on the timeline and a list with ticks and times ("12 silences, 1:23 in all"),
   then "Remove n" (`removeSilences(_:)` with the ticked ones).
 
+## Remix: music to length (Core: MusicRemix.swift, BeatDetection.swift; engine: EditorModel+Remix.swift)
+
+As Premiere's Remix: a music clip made a chosen length by cutting the song and joining it again where it sounds the
+same, so it starts at its own start and ends at its own ending, only where the video ends. A target longer than the
+song extends it by playing sections again (the same search; jumps then go backwards). Plain Swift in the core,
+tested on Linux with made-up songs (sections of different chords and loudness over a click track, repeated
+choruses).
+
+```swift
+// Core – planning
+enum MusicRemixCrossfade: String, Codable { none, short /* ~50 ms, at least a frame */, beat /* one beat */ }
+struct MusicRemixSettings: Codable { toleranceBeats 1; jumpCost 1; keepIntroBars 2; keepOutroBars 2;
+                                     trimSilence true; crossfade .short }
+struct MusicRemixSegment: Codable { sourceStart; sourceEnd; duration }        // media time
+struct MusicRemixJump: Codable { from; to; similarity (0…1); onDownbeat; keepsBar }
+struct MusicRemixPlan: Codable { mediaID?; segments; jumps; target; duration; beat; withinTolerance;
+                                 songRange; error /* duration − target */; extends }
+enum MusicRemixError: Error { noBeat, tooShort, tooLong, cancelled, notMusic, linkedToPicture, noRoom, noTarget }
+struct MusicBeatFeatures { beats; phase; beatsPerBar; chroma [[12]]; timbre [[8]]; loudness (dB); songStart; songEnd }
+MusicRemixer.songRange(_ signal, trim: = true) -> TimeRange            // silence at the ends left out
+MusicRemixer.features(_ signal, grid:, trimSilence: = true) -> MusicBeatFeatures
+MusicRemixer.plan(_ signal, grid: BeatGrid?, target: Time, settings:, progress:, isCancelled:) throws -> MusicRemixPlan
+MusicRemixer.plan(features:target:settings:progress:isCancelled:) throws -> MusicRemixPlan
+
+// Core – on the timeline
+enum MusicRemixTarget { duration(Time), endingAt(Time) /* playhead */, videoEnd, marks }
+struct MusicRemixSource { mediaID; trackIndex; clipIDs; start; end; isRemix }
+Project.musicRemixSource(of clipID) throws -> MusicRemixSource     // notMusic, linkedToPicture
+Project.musicRemixRange(of clipID, target:) throws -> TimeRange     // start and length, on frames; noTarget
+Project.applyMusicRemix(_ plan, to clipID, at start: Time? = nil, crossfade: = .short) throws -> [UUID]
+                                                                    // noRoom, trackLocked; the pieces in order
+
+// Engine (EditorModel)
+enum MusicRemixEnd: String, CaseIterable { videoEnd, playhead, marks; title }
+var remixClip: Clip?                                   // the selected clip when it can be remixed
+func remixTarget(_ end: MusicRemixEnd) -> MusicRemixTarget
+func remixRange(clipID: UUID? = nil, to: MusicRemixEnd) -> TimeRange?      // for showing before it runs
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixTarget, settings:) async -> MusicRemixPlan?  // "Remix music"
+@MainActor func remixMusic(clipID: UUID? = nil, to: MusicRemixEnd, settings:) async -> MusicRemixPlan?
+// progress and cancel: audioAnalysis (job .remix, "Remixing the music"), cancel()
+```
+
+- **Profile per beat**: an FFT of the analysis sound (2048 points, hop 1024 at 11 025 Hz), each frame's magnitudes
+  summed into the 12 pitch classes (65 Hz…2.1 kHz, the chroma) and 8 log-spaced bands (50 Hz…5 kHz, the timbre),
+  averaged over the frames inside each beat; the loudness from the samples. Two beats' similarity = 0.55 × chroma
+  cosine + 0.3 × timbre cosine + 0.15 × (1 − loudness difference / 12 dB). A jump from beat boundary p to q is
+  judged by the bar before and the bar after each (the self-similarity matrix's diagonal around (p, q)).
+- **Search**: dynamic programming over (beats played, place in the song), from the song's start to its last beat
+  and its tail. Playing on costs nothing; a jump costs `jumpCost` + 3 × (1 − similarity), +0.6 off the downbeat
+  (same beat of the bar), +4 when it breaks the bar (only taken when no whole-bar path lands within the
+  tolerance). Jumps are never into or out of the first `keepIntroBars` and last `keepOutroBars` bars (one each for
+  a short song), so intro and outro play whole. The cheapest ending within `toleranceBeats` of the target wins
+  (a quarter of a jump's cost added per beat away from the target); with none in reach, the nearest (shorter than
+  the intro and outro together: the shortest there is, `withinTolerance` false). The same input always gives the same plan.
+  The song already fitting within half a beat: played as it is. Up to ~20× the song (`tooLong` beyond).
+- **Applying**: the clip (or every piece of an earlier remix: a group of touching clips of the same file on one
+  track, so re-remixing starts again from the whole song) is replaced on its track by one clip per segment from the
+  music's start (the in mark for `.marks`), on frames (each edge at the frame nearest its exact time, so rounding
+  never adds up), grouped (Groups.swift), each join a `.crossDissolve` `transitionIn` (the audio crossfades through
+  the clips' handles, CompositionBuilder's transition lanes). The pieces keep the clip's volume, mute and sound
+  effects (new effect ids), the first its fade in and the last its fade out; keyframes don't carry over.
+  `noRoom` when other clips on the track are in the way (nothing changes). Only sound clips on audio tracks
+  playing forwards at normal speed (`notMusic`); a video's linked sound must be unlinked first. The file's beat
+  grid is used, or found and kept on it in the same undo step. Nothing new is saved: a remix is ordinary clips.
+
+Action (category Audio): `audio.remix` (to: videoEnd / playhead / marks; videoEnd), background.
+
+### Suggested interface (ChatGPT's side)
+- "Remix…" in a music clip's menu and the audio inspector (enabled per `canPerform("audio.remix")`). A compact
+  sheet: "End at" segmented control (End of video / Playhead / Marks, `MusicRemixEnd`), the length it gives from
+  `remixRange` ("0:42 → 0:30"), a "Crossfade" picker (Short / One beat / None) and, folded away, "Keep intro" and
+  "Keep ending" steppers (bars). Remix runs with the `audioAnalysis` bar and Cancel.
+- After it: the pieces show as one group with small seam marks at the joins (the pieces' starts); a toast "Remixed
+  to 0:30.2 (2 edits)" from the returned plan (`duration`, `jumps.count`), and `message` when the song can't reach
+  the length. Selecting a piece and choosing Remix again re-remixes from the whole song. Dragging the group's end
+  edge could offer "Remix to here" (`remixMusic(to: .endingAt(time))`).
+
 ## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
 
 For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
