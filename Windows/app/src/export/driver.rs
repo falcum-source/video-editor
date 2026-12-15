@@ -2,13 +2,14 @@
 //! to the encoder, which runs on its own thread so drawing the next frame overlaps encoding this one. The files
 //! are read by a `Media` and written by an `Encoder` (Media Foundation on Windows; stand-ins in the tests).
 
-use super::picture::{self, Look, Picture};
-use super::plan::{self, Timeline, TransitionLook, FLICKS_PER_SAMPLE};
+use super::picture::{self, Picture};
+use super::plan::{self, Role, Timeline, TransitionLook, FLICKS_PER_SAMPLE};
 use super::sound::{self, ClipSound, SoundSource};
 use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
-use editor_core::{MediaKind, Project, Time};
+use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
+use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,8 +50,197 @@ pub type MakeEncoder = Box<dyn FnOnce() -> Result<Box<dyn Encoder>, String> + Se
 
 enum Visual {
     Video(Box<dyn VideoSource>),
-    Still(Arc<Picture>),
+    /// A picture file or a title, in linear light, made once.
+    Still(Arc<Image>),
     Nothing,
+}
+
+/// Draws the frames: every clip's picture with its look (src/render), placed, through its transition, mixed over
+/// what is under it by its blend mode, in linear light as the iPad's compositor does (`Compositor.draw`). Keeps the
+/// files it has open from one frame to the next.
+struct Drawer<'a> {
+    project: &'a Project,
+    folder: &'a Path,
+    size: (usize, usize),
+    /// One frame of the export: a motion blur's shutter is a share of it.
+    frame: Time,
+    luts: LutLibrary,
+    /// By clip id (a compound clip's content has ids of its own, made from the compound clip's).
+    visuals: HashMap<Id, Visual>,
+    stills: HashMap<PathBuf, Arc<Image>>,
+    /// Compound clips' content, as a project and timeline of their own, made once.
+    nested: HashMap<Id, Arc<(Project, Timeline)>>,
+    /// The clips drawn in this frame, so the files of the others are closed.
+    used: HashSet<Id>,
+    missing: HashSet<String>,
+}
+
+impl<'a> Drawer<'a> {
+    fn new(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time) -> Drawer<'a> {
+        Drawer { project, folder, size: (width as usize, height as usize), frame, luts: LutLibrary::for_media_folder(folder),
+                 visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
+                 missing: HashSet::new() }
+    }
+
+    /// The whole frame at `t` into `canvas` (opaque).
+    fn frame(&mut self, timeline: &Timeline, t: Time, canvas: &mut Image, media: &mut dyn Media) {
+        canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        self.used.clear();
+        let project = self.project;
+        self.draw(project, timeline, t, canvas, media);
+        let used = std::mem::take(&mut self.used);
+        self.visuals.retain(|id, _| used.contains(id));
+        self.stills.retain(|_, p| Arc::strong_count(p) > 1);
+        self.used = used;
+    }
+
+    /// A timeline's layers at `t` drawn over `canvas`, lowest first.
+    fn draw(&mut self, project: &Project, timeline: &Timeline, t: Time, canvas: &mut Image, media: &mut dyn Media) {
+        let (w, h) = self.size;
+        for layer in timeline.layers_at(project, t) {
+            let clip = &project.tracks[layer.track].clips[layer.clip];
+            let Some(item) = project.media_item(clip.media_id) else { continue };
+            let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
+            let strength = plan::strength(clip, t) * tr.strength;
+            if !tr.shown || strength <= 0.001 { continue; }
+            let look = ClipLook::read(clip);
+
+            // The clip's own picture, and its width at one file pixel per project pixel (for "Original").
+            let (mut img, original) = match item.kind {
+                // What is drawn so far is its picture.
+                MediaKind::Adjustment => (canvas.clone(), 0.0),
+                // The content drawn on its own, over nothing; the compound clip's settings then apply to it.
+                MediaKind::Sequence => {
+                    let inner = self.nested_for(project, clip);
+                    let mut content = Image::new(w, h);
+                    self.draw(&inner.0, &inner.1, t, &mut content, media);
+                    (content, 0.0)
+                }
+                MediaKind::Audio => continue,
+                MediaKind::Video | MediaKind::Image | MediaKind::Title => {
+                    let Some(img) = self.picture(clip, item, t, media) else { continue };
+                    // A title is drawn the frame's size; a file's own size against the project's.
+                    let original = if item.kind == MediaKind::Title { 1.0 }
+                        else { item.width as f64 / self.project.settings.width.max(1) as f64 };
+                    (img, original)
+                }
+            };
+            if img.is_empty() { continue; }
+            if item.kind == MediaKind::Title {
+                // Its in and out animation moves its picture before anything is drawn on it.
+                let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                if !state.is_at_rest() {
+                    let font = TitleLook::read(clip.title.as_ref()).font_size(h as u32);
+                    img = title_motion::animate(&img, &state, font);
+                }
+            }
+
+            // Effects, colour and masks, in the media's own time.
+            let source_time = clip.source_time(t);
+            let scale = render::pixel_scale((img.width as f64, img.height as f64), (w as f64, h as f64), clip.transform.fit, original);
+            render::process(&mut img, &look, source_time, scale, &self.luts);
+
+            // Placed by its (animated) settings, blurred along its own movement when it has a motion blur.
+            let mut placed = place::motion_blurred(&img, (w, h), t, self.frame, look.shutter_angle(source_time),
+                                                   look.keys.animates_placement(), |at| look.keys.transform(clip, at), original);
+            drop(img);
+            if let (Some(p), Some(ltr)) = (tr.moving, layer.transition) {
+                match transitions::apply(&placed, ltr.kind, ltr.role == Role::Incoming, p, t) {
+                    Some(moved) => placed = moved,
+                    None => continue,
+                }
+            }
+            if let Some((white, k)) = tr.dip.filter(|d| d.1 > 0.0) {
+                // A masked clip dips only where it shows, so what its masks cut away stays cut away.
+                dip(&mut placed, white, k, !look.masks.is_empty());
+            }
+            if let Some((a, b)) = tr.wipe { wipe(&mut placed, a, b); }
+            if strength < 1.0 {
+                let k = strength as f32;
+                placed.img.px.iter_mut().for_each(|p| *p = p.map(|v| v * k));
+            }
+            // Opacity, fades and dissolves are in the picture's alpha, so they weaken the blend too.
+            blend::blend_onto(canvas, &placed.img, look.blend, placed.area());
+        }
+    }
+
+    /// A file's or title's picture at `t`, in linear light; None when there is none (missing, not decoded yet).
+    fn picture(&mut self, clip: &Clip, item: &MediaItem, t: Time, media: &mut dyn Media) -> Option<Image> {
+        self.used.insert(clip.id);
+        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
+        let path = self.folder.join(&item.file_name);
+        if !self.visuals.contains_key(&clip.id) {
+            let opened = match item.kind {
+                MediaKind::Video => media.video(&path, clip.source_time(t).max(Time::ZERO)).map(Visual::Video),
+                MediaKind::Image => match self.stills.get(&path) {
+                    Some(p) => Ok(Visual::Still(p.clone())),
+                    None => media.still(&path, w.max(h) * 2).map(|p| {
+                        let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
+                        self.stills.insert(path.clone(), img.clone());
+                        Visual::Still(img)
+                    }),
+                },
+                MediaKind::Title => Ok(media.title(&TitleLook::read(clip.title.as_ref()), w, h)
+                    .map(|p| Visual::Still(Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))))
+                    .unwrap_or(Visual::Nothing)),
+                _ => Ok(Visual::Nothing),
+            };
+            let visual = opened.unwrap_or_else(|_| {
+                self.missing.insert(item.file_name.clone());
+                Visual::Nothing
+            });
+            self.visuals.insert(clip.id, visual);
+        }
+        match self.visuals.get_mut(&clip.id)? {
+            Visual::Video(v) => {
+                v.advance(clip.source_time(t));
+                let p = v.picture()?;
+                Some(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra))
+            }
+            Visual::Still(img) => Some((**img).clone()),
+            Visual::Nothing => None,
+        }
+    }
+
+    /// A compound clip's content as a timeline of its own: the nested sequence's tracks moved into this timeline's
+    /// time, a multicam's angles that aren't shown hidden (`Project::content_tracks`).
+    fn nested_for(&mut self, project: &Project, clip: &Clip) -> Arc<(Project, Timeline)> {
+        self.nested.entry(clip.id).or_insert_with(|| {
+            let mut inner = project.clone();
+            inner.tracks = project.content_tracks(clip, true, false, ContentIds::Derived).into_iter()
+                .map(|(mut track, plays)| { if !plays { track.hidden = true; } track })
+                .collect();
+            let timeline = Timeline::new(&inner);
+            Arc::new((inner, timeline))
+        }).clone()
+    }
+}
+
+/// A dip's colour washed over the placed picture, `k` of it: over the picture's whole box, or only where it shows.
+fn dip(placed: &mut Placed, white: f32, k: f32, only_where_shown: bool) {
+    let (x0, y0, x1, y1) = placed.area();
+    let k = k.clamp(0.0, 1.0);
+    placed.img.map(|x, y, p| {
+        if x < x0 || x >= x1 || y < y0 || y >= y1 { return p; }
+        if only_where_shown {
+            let a = p[3];
+            [white * k * a + p[0] * (1.0 - k), white * k * a + p[1] * (1.0 - k), white * k * a + p[2] * (1.0 - k), a]
+        } else {
+            [white * k + p[0] * (1.0 - k), white * k + p[1] * (1.0 - k), white * k + p[2] * (1.0 - k), k + p[3] * (1.0 - k)]
+        }
+    });
+}
+
+/// Only the part between two fractions of the frame's width kept (a wipe).
+fn wipe(placed: &mut Placed, from: f64, to: f64) {
+    let w = placed.img.width as f64;
+    let (a, b) = (from * w, to * w);
+    placed.img.map(|x, _, p| {
+        let c = x as f64 + 0.5;
+        if c >= a && c < b { p } else { [0.0; 4] }
+    });
+    placed.bounds.x0 = placed.bounds.x0.max(a as f32);
+    placed.bounds.x1 = placed.bounds.x1.min(b as f32);
 }
 
 /// One frame for the encoder; sent back afterwards so its buffers are used again.
@@ -93,69 +283,20 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             encoder.finish()
         }).map_err(|e| format!("Couldn't start the encoder: {e}"))?;
 
-        let mut canvas = Picture::new(width, height);
-        let mut visuals: HashMap<(usize, usize), Visual> = HashMap::new();
-        let mut stills: HashMap<PathBuf, Arc<Picture>> = HashMap::new();
-        let mut missing: HashSet<String> = HashSet::new();
+        let mut drawer = Drawer::new(project, folder, width, height, rate.frame());
+        let mut canvas = Image::new(width as usize, height as usize);
+        let mut finished = Picture::new(width, height);
         let mut next_sound = 0;
         let mut playing: Vec<ClipSound> = vec![];
         let mut mix: Vec<f32> = vec![];
-        let still_side = width.max(height) * 2;
 
         for n in 0..total {
             if shared.is_cancelled() { break; }
             let t = plan::frame_time(n, rate);
-            let layers = timeline.layers_at(project, t);
-            visuals.retain(|k, _| layers.iter().any(|l| (l.track, l.clip) == *k));
-            stills.retain(|_, p| Arc::strong_count(p) > 1);
 
             // The picture.
-            canvas.fill([0, 0, 0, 255]);
-            for layer in &layers {
-                let clip = &project.tracks[layer.track].clips[layer.clip];
-                let Some(item) = project.media_item(clip.media_id) else { continue };
-                let tr = layer.transition.map(|tr| plan::transition_look(&tr, t)).unwrap_or(TransitionLook::NONE);
-                let strength = plan::strength(clip, t) * tr.strength;
-                if !tr.shown || strength <= 0.001 { continue; }
-                let visual = visuals.entry((layer.track, layer.clip)).or_insert_with(|| {
-                    let path = folder.join(&item.file_name);
-                    let opened = match item.kind {
-                        MediaKind::Video => media.video(&path, clip.source_time(t).max(Time::ZERO)).map(Visual::Video),
-                        MediaKind::Image => match stills.get(&path) {
-                            Some(p) => Ok(Visual::Still(p.clone())),
-                            None => media.still(&path, still_side).map(|p| {
-                                let p = Arc::new(p);
-                                stills.insert(path.clone(), p.clone());
-                                Visual::Still(p)
-                            }),
-                        },
-                        MediaKind::Title => {
-                            return media.title(&TitleLook::read(clip.title.as_ref()), width, height)
-                                .map(|p| Visual::Still(Arc::new(p))).unwrap_or(Visual::Nothing);
-                        }
-                        MediaKind::Audio => Ok(Visual::Nothing),
-                    };
-                    opened.unwrap_or_else(|_| {
-                        missing.insert(item.file_name.clone());
-                        Visual::Nothing
-                    })
-                });
-                let picture: &Picture = match visual {
-                    Visual::Video(v) => {
-                        v.advance(clip.source_time(t));
-                        match v.picture() { Some(p) => p, None => continue }
-                    }
-                    Visual::Still(p) => p,
-                    Visual::Nothing => continue,
-                };
-                // A title is drawn the frame's size; a file's own size against the project's, for "Original".
-                let original = if item.kind == MediaKind::Title { 1.0 }
-                    else { item.width as f64 / project.settings.width.max(1) as f64 };
-                let m = plan::placement((picture.width as f64, picture.height as f64), (width as f64, height as f64),
-                                        &clip.transform, original);
-                picture::draw(&mut canvas, picture, &m, &Look { strength: strength as f32, dip: tr.dip, wipe: tr.wipe },
-                              threads);
-            }
+            drawer.frame(&timeline, t, &mut canvas, media);
+            canvas.write_bgra_premultiplied(&mut finished.bgra);
 
             // The sound of this frame.
             let s0 = plan::sample_index(t);
@@ -172,7 +313,7 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
                     Ok(source) => playing.push(ClipSound::new(source, clip, s.envelope)),
                     // A video file that is there but has no sound isn't missing.
                     Err(_) if path.exists() => {}
-                    Err(_) => { missing.insert(item.file_name.clone()); }
+                    Err(_) => { drawer.missing.insert(item.file_name.clone()); }
                 }
             }
             mix.clear();
@@ -183,14 +324,14 @@ pub fn run(project: &Project, folder: &Path, settings: &ExportSettings, media: &
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0;
-            picture::to_nv12(&canvas, &mut packet.nv12, threads);
+            picture::to_nv12(&finished, &mut packet.nv12, threads);
             sound::to_pcm16(&mix, &mut packet.pcm);
             // The encoder stopped (it failed): its error is the export's.
             if to_encoder.send(packet).is_err() { break; }
             shared.set_progress(0.99 * (n + 1) as f32 / total as f32);
         }
         drop(to_encoder);
-        let mut names: Vec<String> = missing.into_iter().collect();
+        let mut names: Vec<String> = drawer.missing.into_iter().collect();
         names.sort();
         *shared.missing.lock() = names;
         let result = encoder.join().unwrap_or_else(|_| Err("The encoder stopped unexpectedly.".into()));

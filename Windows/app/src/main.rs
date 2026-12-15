@@ -11,6 +11,7 @@
 mod analysis;
 mod editor;
 mod export;
+mod import_project;
 mod media;
 mod render;
 mod scopes;

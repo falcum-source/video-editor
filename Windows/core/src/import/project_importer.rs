@@ -38,7 +38,7 @@ impl ImportFormat {
             return if ext == "fcpxml" || ext == "fcpxmld" { Some(ImportFormat::Fcpxml) } else { None };
         }
         if ext == "edl" { return Some(ImportFormat::Edl); }
-        let lines: Vec<&str> = head.split(|c: char| matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+        let lines: Vec<&str> = head.split(['\n', '\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}'])
             .filter(|l| !l.is_empty()).collect();
         if lines.iter().any(|l| l.starts_with("TITLE:") || l.starts_with("FCM:")) { return Some(ImportFormat::Edl); }
         if lines.iter().any(|l| edl::is_event_line(l)) { return Some(ImportFormat::Edl); }

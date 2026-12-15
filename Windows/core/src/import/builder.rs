@@ -206,8 +206,6 @@ impl ImportBuilder {
     pub fn build(&self) -> ImportedProject { self.clone().make() }
 
     fn make(mut self) -> ImportedProject {
-        let rate = self.settings.frame_rate;
-        let frame = rate.frame();
         let mut project = Project::new(&self.name);
         project.settings = self.settings;
         project.tracks = vec![];
@@ -267,7 +265,7 @@ impl ImportBuilder {
             });
             project.media.push(item);
         }
-        project.media.extend(counts.title_items.drain(..));
+        project.media.append(&mut counts.title_items);
 
         for (id, t, name) in std::mem::take(&mut counts.pending_transitions) {
             if project.set_transition(id, Some(t)).is_err() {
@@ -294,7 +292,6 @@ impl ImportBuilder {
             self.warn(format!("{} clip{} before the start of its file and now starts later.", c.before_media,
                               plural(c.before_media, " started", "s started")));
         }
-        let _ = frame;
         ImportedProject { format: ImportFormat::Fcpxml, project, media: imported, warnings: self.warnings }
     }
 
@@ -341,7 +338,7 @@ struct Counts {
 
 /// The first line of a title's words that isn't empty (Swift's `split(whereSeparator: \.isNewline).first`).
 fn first_line(text: &str) -> &str {
-    text.split(|c: char| matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+    text.split(['\n', '\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}'])
         .find(|l| !l.is_empty()).unwrap_or("")
 }
 
