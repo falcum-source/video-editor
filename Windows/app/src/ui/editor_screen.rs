@@ -179,6 +179,8 @@ impl EditorScreen {
             "maximised" => self.maximized = Some(Panel::Timeline),
             // Shuttling forwards at 4× (its badge on the Program monitor).
             "shuttle" => self.shuttle = 4.0,
+            // The Project panel in icon view.
+            "project-icons" => { self.bin.show_icons(); self.workspaces.focus(Panel::Project); }
             "command-palette" => self.palette.set_up_demo("panel"),
             // The mixer in a real window of its own.
             "panel-window" => {
@@ -1142,7 +1144,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
         if !matches!(tab, Panel::Program | Panel::Timeline) { ui.add_space(4.0); }
         match tab {
             Panel::Project => {
-                if s.bin.ui(ui, &mut s.editor) { s.ask_for_media(ctx); }
+                if s.bin.ui(ui, &mut s.editor, frames) { s.ask_for_media(ctx); }
                 if let Some(id) = s.bin.opened.take() { self.out.open_source = Some(id); }
             }
             Panel::Effects => {

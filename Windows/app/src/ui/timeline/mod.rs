@@ -13,7 +13,7 @@ pub use draw::marker_colour;
 pub mod geometry;
 mod profile;
 pub use profile::note_whole_frame;
-mod thumbs;
+pub mod thumbs;
 
 use super::media_bin::MediaDrag;
 use super::clipboard::Clipboard;

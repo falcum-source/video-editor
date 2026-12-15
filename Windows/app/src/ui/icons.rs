@@ -35,6 +35,7 @@ pub const SPARKLES: &str = "\u{e412}";
 pub const SQUARE_USER: &str = "\u{e465}";
 pub const DOTS: &str = "\u{e3b1}";
 pub const GRID: &str = "\u{e0ff}";
+pub const LIST: &str = "\u{e106}";
 pub const SWAP: &str = "\u{e417}";
 pub const LOCK: &str = "\u{e10b}";
 pub const UNLOCK: &str = "\u{e10c}";
