@@ -26,6 +26,8 @@ enum CompositionBuilder {
             var videoLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var audioLanes: [AVMutableCompositionTrack?] = [nil, nil]
             var mixes2: [AVMutableAudioMixInputParameters?] = [nil, nil]
+            /// The clips with audio effects on each audio lane, for its effects tap.
+            var programs = [AudioLaneProgram(), AudioLaneProgram()]
             var lane = 0
             let played = project.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -59,6 +61,7 @@ enum CompositionBuilder {
                     }
                     if let to = audioLanes[lane], piece.insert(from, into: to, freezeEdges: false), let mix = mixes2[lane] {
                         Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window)
+                        programs[lane].add(clip, before: before, after: after)
                     }
                 }
             }
@@ -67,7 +70,13 @@ enum CompositionBuilder {
             for l in 0..<2 {
                 if let made = videoLanes[l], made.segments.isEmpty { composition.removeTrack(made) }
                 if let made = audioLanes[l] {
-                    if made.segments.isEmpty { composition.removeTrack(made) } else if let mix = mixes2[l] { mixes.append(mix) }
+                    if made.segments.isEmpty {
+                        composition.removeTrack(made)
+                    } else if let mix = mixes2[l] {
+                        // Only lanes with audio effects get a tap: the others cost nothing extra.
+                        if !programs[l].isEmpty { mix.audioTapProcessor = AudioEffectsTap.make(programs[l]) }
+                        mixes.append(mix)
+                    }
                 }
             }
         }

@@ -241,7 +241,10 @@ extension Project {
         sound.keyframes = ClipKeyframes(volume: clip.keyframes.volume)
         sound.blendMode = .normal
         sound.masks = []
+        // The sound's effects go with it (same ids: they move, they aren't copied).
+        sound.audioEffects = clip.audioEffects
         tracks[at.track].clips[at.clip].muted = true
+        tracks[at.track].clips[at.clip].audioEffects = []
         tracks[t].clips.append(sound)
         tracks[t].clips.sort { $0.start < $1.start }
         return sound
@@ -380,7 +383,7 @@ extension Project {
         clip.id = old.id; clip.mediaID = old.mediaID
         clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
         clip.transitionIn = old.transitionIn
-        clip.effects = old.effects; clip.keyframes = old.keyframes
+        clip.effects = old.effects; clip.keyframes = old.keyframes; clip.audioEffects = old.audioEffects
         // Blend mode and masks go through their own edits (setBlendMode, the mask edits).
         clip.blendMode = old.blendMode; clip.masks = old.masks
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
@@ -453,6 +456,7 @@ extension Project {
                 }
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
                 out += maskProblems(clip, on: track, seen: &masksSeen)
+                out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
                 cursor = clip.end
             }
         }

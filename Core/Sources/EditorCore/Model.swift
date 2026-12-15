@@ -75,17 +75,20 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     public var blendMode: BlendMode = .normal
     /// Shapes that cut out part of its picture, in the clip's own picture (see `Mask`).
     public var masks: [Mask] = []
+    /// Effects on the sound, applied in order. Only on clips with sound (`Project.hasSound`).
+    public var audioEffects: [AudioEffect]
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
                 transform: ClipTransform = .identity, fadeIn: Time = .zero, fadeOut: Time = .zero,
                 color: ColorAdjustment = .identity, transitionIn: Transition? = nil, title: TitleContent? = nil,
-                effects: [Effect] = [], keyframes: ClipKeyframes = .none) {
+                effects: [Effect] = [], keyframes: ClipKeyframes = .none, audioEffects: [AudioEffect] = []) {
         self.id = id; self.mediaID = mediaID; self.start = start; self.duration = duration
         self.sourceStart = sourceStart; self.speed = speed; self.volume = volume; self.muted = muted
         self.opacity = opacity; self.transform = transform; self.fadeIn = fadeIn; self.fadeOut = fadeOut
         self.color = color; self.transitionIn = transitionIn; self.title = title
         self.effects = effects; self.keyframes = keyframes
+        self.audioEffects = audioEffects
     }
 
     // Projects saved before fades, colour, transitions, titles, effects and keyframes existed open with none of them.
@@ -93,6 +96,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case id, mediaID, start, duration, sourceStart, speed, volume, muted, opacity, transform
         case fadeIn, fadeOut, color, transitionIn, title, effects, keyframes
         case blendMode, masks
+        case audioEffects
     }
 
     public init(from decoder: Decoder) throws {
@@ -116,6 +120,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         keyframes = try c.decodeIfPresent(ClipKeyframes.self, forKey: .keyframes) ?? .none
         blendMode = try c.decodeIfPresent(BlendMode.self, forKey: .blendMode) ?? .normal
         masks = try c.decodeIfPresent([Mask].self, forKey: .masks) ?? []
+        audioEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .audioEffects) ?? []
     }
 
     public var end: Time { start + duration }

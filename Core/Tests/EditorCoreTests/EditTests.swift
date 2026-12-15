@@ -404,7 +404,7 @@ final class RandomEditTests: XCTestCase {
                 let name = "seed \(seed) step \(step)"
                 do {
                     try h.perform(name) { p in
-                        switch Int.random(in: 0..<25, using: &dice) {
+                        switch Int.random(in: 0..<27, using: &dice) {
                         case 0, 1:
                             let item = media.randomElement(using: &dice)!
                             // Any track: a video on an audio track is its sound alone, a picture there is refused.
@@ -513,6 +513,20 @@ final class RandomEditTests: XCTestCase {
                                 if let k = mask[parameter].keyframes.randomElement(using: &dice) {
                                     try p.removeMaskKeyframe(parameter, of: mask.id, in: clip.id,
                                                              at: clip.start + (k.time - clip.sourceStart).scaled(by: 1 / clip.speed))
+                                }
+                            }
+                        case 25: if let clip { try p.addAudioEffect(AudioEffectKind.allCases.randomElement(using: &dice)!, to: clip.id) }
+                        case 26:
+                            if let clip, let effect = clip.audioEffects.randomElement(using: &dice),
+                               let key = effect.kind.parameters.randomElement(using: &dice)?.key {
+                                let value = Double.random(in: -30000...30000, using: &dice)
+                                switch Int.random(in: 0..<6, using: &dice) {
+                                case 0: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
+                                case 1: try p.setAudioEffectParameter(key, of: effect.id, in: clip.id, to: value, at: time)
+                                case 2: try p.setAudioEffectKeyframing(Bool.random(using: &dice), parameter: key, of: effect.id, in: clip.id, at: time)
+                                case 3: try p.setAudioEffectEnabled(effect.id, in: clip.id, Bool.random(using: &dice))
+                                case 4: try p.removeAudioEffect(effect.id, from: clip.id)
+                                default: try p.moveAudioEffect(effect.id, in: clip.id, to: Int.random(in: -1...3, using: &dice))
                                 }
                             }
                         case 12: try p.moveTrack(p.tracks.randomElement(using: &dice)!.id, by: Int.random(in: -3...3, using: &dice))
