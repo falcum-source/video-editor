@@ -25,6 +25,7 @@ mod render;
 mod render_cache;
 mod scopes;
 mod self_test;
+mod startup;
 mod store;
 mod ui;
 mod update;
@@ -90,6 +91,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 }
 
 fn main() {
+    startup::begin();
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
     if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
     if let Some(code) = render::gpu::probe::run_from_args() { std::process::exit(code); }
@@ -115,7 +117,11 @@ fn main() {
     if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Destinova Studio")
+            // Which build this is, in the title bar: "Destinova Studio — build 33".
+            .with_title(match update::current_build().number() {
+                Some(n) => format!("Destinova Studio — build {n}"),
+                None => "Destinova Studio — dev build".to_string(),
+            })
             // The app's mark in the title bar and taskbar (assets/icon.svg; the exe's own icon is assets/icon.ico).
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default())
             .with_app_id("DestinovaStudio")

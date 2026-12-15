@@ -253,6 +253,27 @@ impl CaptureThread {
     }
 }
 
+/// A microphone this PC has: Windows' id for it and its name ("Microphone (USB Audio Device)").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphone voice-overs are recorded from; None: Windows' default.
+static CHOSEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Records from this microphone from the next recording on (None: Windows' default).
+pub fn set_microphone(id: Option<String>) {
+    if let Ok(mut c) = CHOSEN.lock() { *c = id; }
+}
+
+/// The microphone chosen, if any.
+pub fn chosen_microphone() -> Option<String> { CHOSEN.lock().ok().and_then(|c| c.clone()) }
+
+/// The PC's microphones that are plugged in and on (none elsewhere than Windows).
+pub fn microphones() -> Vec<Microphone> { super::imp::microphones() }
+
 /// Opens the microphone and starts handing its sound to the sink; returns once it is recording (or couldn't).
 pub type StartCapture = dyn Fn(Arc<CaptureSink>) -> Result<CaptureThread, RecordError> + Send + Sync;
 

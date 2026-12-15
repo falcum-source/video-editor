@@ -64,6 +64,8 @@ pub struct EditorScreen {
     export: ExportDialog,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
+    stills: super::stills_dialog::StillsDialog,
+    exchange: super::exchange_dialog::ExchangeDialog,
     markers_panel: super::markers_panel::MarkersPanel,
     templates: super::templates_panel::TemplatesPanel,
     /// The preview's quality and statistics.
@@ -124,7 +126,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(), templates: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), markers_panel: Default::default(), templates: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -210,6 +212,11 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
+            // High contrast at 120 %, with Preferences open on Appearance.
+            "appearance" => {
+                crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
+                self.preferences.open_on_appearance();
+            }
             "history" => {
                 // A few changes, the last one undone, so the History panel has done and undone steps to show.
                 self.editor.add_marker();
@@ -217,11 +224,6 @@ impl EditorScreen {
                 self.editor.split_at_playhead();
                 self.editor.undo();
                 self.workspaces.focus(Panel::History);
-            }
-            // High contrast at 120 %, with Preferences open on Appearance.
-            "appearance" => {
-                crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
-                self.preferences.open_on_appearance();
             }
             // The mixer in a real window of its own.
             "panel-window" => {
@@ -264,7 +266,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -309,6 +311,8 @@ impl EditorScreen {
         self.relink.ui(ctx, &mut self.editor, |id| proxies.is_offline(id));
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
+        self.stills.ui(ctx, &mut self.editor);
+        self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
@@ -556,12 +560,8 @@ impl EditorScreen {
         widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
-            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
-            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
+            // The dock's tab names the sequence; the toolbar starts with the tools.
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(6.0);
             let current = &mut self.timeline.tool;
             widgets::tool_group(ui, |ui| {
                 for tool in Tool::ALL {
@@ -658,7 +658,6 @@ impl EditorScreen {
             }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
                     // Whether the project file has every change, and the newest backup copy (Preferences → General).
@@ -667,6 +666,13 @@ impl EditorScreen {
                         else { ("Saving…".to_string(), "Changes are written to the project file moments after they are made") };
                     ui.label(dim(saved)).on_hover_text(tip);
                     ui.separator();
+                    // Which build this is, at the far right; click it to check for updates.
+                    let build = crate::update::build_label(crate::update::current_build());
+                    if ui.add(egui::Label::new(dim(build)).sense(egui::Sense::click())).on_hover_text("Check for updates").clicked() {
+                        crate::update::open_check_window();
+                    }
+                    ui.separator();
+                    crate::update::update_banner(ui, &mut crate::update::updater());
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
                     ui.separator();
                     ui.label(dim(widgets::rate_text(s.frame_rate)));
@@ -755,7 +761,7 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
-            Split | SplitAll | Export | NextEdit | PreviousEdit => !p.is_empty(),
+            Split | SplitAll | Export | ExportFrame | ExportGif | ExportForEditors | NextEdit | PreviousEdit => !p.is_empty(),
             OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
             DetachAudio => unlocked && clip.is_some_and(|c| c.link_id.is_none() && p.plays_own_sound(c))
@@ -823,6 +829,10 @@ impl EditorScreen {
             ImportProject => self.go = Some(Go::ImportProject),
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
+            ExportFrame => self.stills.open_frame(),
+            ExportGif => self.stills.open_gif(&self.editor),
+            ExportForEditors => self.exchange.open_editors(),
+            ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
             CloseProject => self.go = Some(Go::BackToProjects),
@@ -959,7 +969,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
-            CheckUpdates => crate::update::updater().check_now(),
+            CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }

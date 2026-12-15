@@ -96,9 +96,15 @@ jobs:
               $p = Start-Process -FilePath $exe -ArgumentList (@($run.Args) + @('--screenshot', $png)) -PassThru -NoNewWindow -WorkingDirectory $shots `
                 -RedirectStandardOutput (Join-Path $shots 'out.log') -RedirectStandardError (Join-Path $shots 'err.log')
               $null = $p.Handle
-              if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Host "::error::$($run.Name) didn't finish in 180 s."; $bad = $true; continue }
+              # Memory can only be read while the process lives, so it is sampled until it ends.
+              $peakWs = 0; $peakPriv = 0
+              while (-not $p.HasExited -and $sw.Elapsed.TotalSeconds -lt 180) {
+                try { $p.Refresh(); $peakWs = [math]::Max($peakWs, $p.PeakWorkingSet64); $peakPriv = [math]::Max($peakPriv, $p.PrivateMemorySize64) } catch {}
+                Start-Sleep -Milliseconds 100
+              }
+              if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Host "::error::$($run.Name) didn't finish in 180 s."; $bad = $true; continue }
               $p.WaitForExit(); $sw.Stop()
-              $mb = [math]::Round($p.PeakWorkingSet64 / 1MB); $pb = [math]::Round($p.PeakPagedMemorySize64 / 1MB)
+              $mb = [math]::Round($peakWs / 1MB); $pb = [math]::Round($peakPriv / 1MB)
               $line = "{0} (run {1}): {2:N1} s to picture and quit, peak working set {3} MB, peak private {4} MB, exit {5}" -f $run.Name, $try, $sw.Elapsed.TotalSeconds, $mb, $pb, $p.ExitCode
               Write-Host $line; $rows += "| $($run.Name) | $try | $([math]::Round($sw.Elapsed.TotalSeconds,1)) | $mb | $pb |"
               if ($p.ExitCode -ne 0) { Write-Host "::error::$($run.Name) ended with exit code $($p.ExitCode)."; $bad = $true }

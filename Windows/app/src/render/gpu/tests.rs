@@ -519,3 +519,43 @@ fn benchmark_1080p_three_layers() {
     let line = super::bench::synthetic(r.lock(), (1920, 1080), 5);
     eprintln!("{line}");
 }
+
+/// What the renderer costs at the start and in memory (item 23). Run with
+/// `cargo test -p destinova-studio --release memory_and_start -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn memory_and_start() {
+    let start = std::time::Instant::now();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    eprintln!("renderer made in {:?}", start.elapsed());
+    eprintln!("every pipeline compiled in {:?}", r.engine.warm_up());
+    for size in [(1920u32, 1080u32), (3840, 2160), (1920, 1080)] {
+        eprintln!("{}", super::bench::synthetic(r, size, 4));
+        let (bytes, count) = r.engine.pool_bytes();
+        eprintln!("  pool after: {count} pictures, {:.0} MB: {}", bytes as f64 / 1e6, r.engine.pool_kinds());
+    }
+    r.trim();
+    eprintln!("  after trim: {:?}", r.engine.pool_bytes());
+}
+
+/// Pictures of a size the frames stopped using go after a few frames, not a second; `trim` lets go of the rest.
+#[test]
+fn unused_sizes_are_let_go() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    r.trim();
+    // The app compiles the pipelines on a thread of its own while frames are drawn; the tests otherwise don't.
+    r.engine.compile_the_rest();
+    let luts = LutLibrary::new(None);
+    let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 6}))], json!({}), vec![], "normal"));
+    let big = picture(64, 48, 1);
+    let small = picture(32, 24, 2);
+    r.render_frame(&[layer(&big, &look, &luts, (64, 48))], (64, 48));
+    let kinds = |r: &GpuRenderer| r.engine.pool_kinds();
+    assert!(kinds(r).contains("64x48"));
+    for _ in 0..5 { r.render_frame(&[layer(&small, &look, &luts, (32, 24))], (32, 24)); }
+    assert!(!kinds(r).contains("64x48"), "{}", kinds(r));
+    r.trim();
+    assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
+}

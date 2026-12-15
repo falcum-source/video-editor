@@ -111,6 +111,12 @@ const PRESETS: [Preset; 8] = [
     Preset { name: "Draft 720p", size: SizePreset::Sd, quality: Quality::Small, codec: Codec::H264, container: Container::Mp4 },
 ];
 
+/// The presets as plain values, for the self-test: name, size choice, quality, codec, file type.
+#[allow(dead_code)]
+pub(crate) fn presets() -> Vec<(&'static str, SizePreset, Quality, Codec, Container)> {
+    PRESETS.iter().map(|p| (p.name, p.size, p.quality, p.codec, p.container)).collect()
+}
+
 /// Seconds between key frames offered (0: the encoder chooses).
 const KEYFRAMES: [(f64, &str); 5] = [(0.0, "Automatic"), (0.5, "Every ½ s"), (1.0, "Every second"), (2.0, "Every 2 s"), (5.0, "Every 5 s")];
 
@@ -464,6 +470,14 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
             choice.options.colour = ColourTags::for_range(range);
             if range.is_hdr() { choice.options.ten_bit = true; }
         }
+    });
+    ui.end_row();
+    ui.label("Burn in");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut choice.options.burn_timecode, "Timecode")
+            .on_hover_text("The timeline's timecode at the bottom of every frame, for review copies");
+        ui.checkbox(&mut choice.options.captions, "Captions")
+            .on_hover_text("Draw the caption tracks into the picture; off leaves them out");
     });
     ui.end_row();
     ui.label("Encoder");
