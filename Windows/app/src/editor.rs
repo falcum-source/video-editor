@@ -663,27 +663,22 @@ pub mod looks {
         project.remove_effect_keyframe(key, effect_id, clip_id, time)
     }
 
-    /// Every keyframe of a clip: its settings', its effects' and its masks' (for the marks drawn on it).
-    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
-        let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip_keys(clip, p)).collect();
-        for effect in effects(clip).into_iter().flatten() {
-            keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
-        }
-        // Masks keep each number as an animatable value of its own.
-        for mask in &clip.masks {
-            let Some(fields) = mask.as_object() else { continue };
-            for v in fields.values() {
-                if let Some(list) = v.get("keyframes").and_then(|k| serde_json::from_value::<Vec<Keyframe>>(k.clone()).ok()) {
-                    keys.extend(list);
-                }
-            }
-        }
-        keys
-    }
-
     /// Every timeline time a clip has a keyframe at (its settings, effects, masks and look), in order.
     #[cfg(test)]
     pub fn keyframe_times(clip: &Clip) -> Vec<Time> { clip.keyframe_times() }
+
+    /// Every keyframe of a clip: its settings', its effects', its masks' and its look's (for the marks drawn on it).
+    pub fn all_keyframes(clip: &Clip) -> Vec<Keyframe> {
+        let mut keys: Vec<Keyframe> = ClipProperty::ALL.iter().flat_map(|&p| clip.keys_of(p)).collect();
+        for effect in clip.effect_list().into_iter().flatten() {
+            keys.extend(effect.parameters.values().flat_map(|a| a.keyframes.iter().copied()));
+        }
+        for mask in clip.mask_list().into_iter().flatten() {
+            for p in editor_core::MaskParameter::ALL { keys.extend(mask.get(p).keyframes.iter().copied()); }
+        }
+        if let Some(lut) = clip.color_adjustment().lut { keys.extend(lut.intensity_keyframes); }
+        keys
+    }
 
     // MARK: Titles
 

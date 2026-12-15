@@ -125,8 +125,6 @@ public final class EditorSession {
         var decibels: Double?
         /// A built-in effect preset's id, for `applyEffectPreset`.
         var effectPreset: String?
-        /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
-        var analysis: AnalysisRequest?
         /// A clip's look: an effect or a mask on it, an effect kind's name, a setting's key and value, a place in
         /// the effect stack, on or off, a keyframe's curve, a clip setting (`ClipProperty`) or a mask's number
         /// (`MaskParameter`) by name, and the rest whole.
@@ -148,6 +146,11 @@ public final class EditorSession {
         var lut: LUTReference?
         var grade: ColorGrade?
         var colorMatch: ColorMatch?
+        /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
+        var width: Int?
+        var height: Int?
+        /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
+        var analysis: AnalysisRequest?
     }
 
     struct State: Encodable {
@@ -525,6 +528,15 @@ public final class EditorSession {
         case "setColorMatch":
             let id = try need(r.clipID)
             try perform(r.colorMatch == nil ? "Remove colour match" : "Match colour") { try $0.setColorMatch(r.colorMatch, of: id) }
+
+        // Project settings and links (ProjectSettingsChange.swift, Links.swift).
+        case "changeSettings":
+            let size = r.width.flatMap { w in r.height.map { (width: w, height: $0) } }
+            // On the whole project even while a nested sequence is open: every timeline moves to the new frames.
+            try history.perform("Project settings") { try $0.changeSettings(size: size, rate: r.frameRate) }
+        case "link":
+            let ids = try need(r.clipIDs)
+            try perform("Link") { _ = try $0.link(ids) }
 
         // The mixer (Mixer.swift).
         case "setTrackVolume":

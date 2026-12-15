@@ -444,6 +444,22 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(firstClip.color.lut)
     }
 
+    func testChangeSettingsAndLink() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let picture = firstClip.id.uuidString, sound = session.project.audioTracks[0].clips[0].id.uuidString
+        try ok(["op": "unlink", "clipID": picture])
+        try ok(["op": "link", "clipIDs": [picture, sound]])
+        XCTAssertEqual(try undoName(), "Link")
+        XCTAssertNotNil(firstClip.linkID)
+        XCTAssertEqual(try send(["op": "link", "clipIDs": [UUID().uuidString]])["ok"] as? Bool, false)
+        try ok(["op": "changeSettings", "width": 1280, "height": 720, "frameRate": ["numerator": 30000, "denominator": 1001]])
+        XCTAssertEqual(try undoName(), "Project settings")
+        XCTAssertEqual([session.project.settings.width, session.project.settings.height], [1280, 720])
+        XCTAssertEqual(session.project.settings.frameRate, .ntsc30)
+        XCTAssertEqual(try send(["op": "changeSettings", "width": 0, "height": 720])["ok"] as? Bool, false)
+    }
+
     func testImportProjectFromAFile() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

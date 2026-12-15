@@ -203,6 +203,8 @@ enum Target {
     Compound(usize), Multicam(usize), SequenceMedia(usize), MulticamMedia(usize),
     /// Title clips only; clips with a creative look only.
     Title(usize), WithLook(usize),
+    /// Clips at the same place and length on different tracks (what `link` takes), the i-th such set.
+    Aligned(usize),
     /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
     /// mask (with its clip).
     Effect(usize, usize), Mask(usize),
@@ -243,6 +245,14 @@ fn resolve(project: &Project, target: Target) -> Value {
         Target::WithLook(i) => {
             let looks: Vec<&&Clip> = clips.iter().filter(|c| c.color_adjustment().lut.is_some()).collect();
             looks.get(i % looks.len().max(1)).map(|c| c.id)
+        }
+        Target::Aligned(i) => {
+            let mut sets: Vec<Vec<Id>> = vec![];
+            for a in &clips {
+                let set: Vec<Id> = clips.iter().filter(|b| b.start == a.start && b.duration == a.duration).map(|b| b.id).collect();
+                if set.len() > 1 && !sets.contains(&set) { sets.push(set); }
+            }
+            return json!(sets.get(i % sets.len().max(1)).cloned().unwrap_or_default());
         }
         Target::Effect(..) | Target::Mask(_) => unreachable!("set by concrete"),
         Target::Clips(bits) => {
@@ -328,7 +338,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(64) {
+    match rng.below(66) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -476,8 +486,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         43 => (json!({"op": "setMulticamAudio", "angle": rng.below(4), "followsVideo": rng.chance(40)}),
                vec![("sequenceID", Target::Sequence(rng.below(4)))]),
         44 => {
-            let ids = ["hitShake", "glitchHit", "velocityPunch", "flashHit", "beatPulse", "cinematicBars", "vhsTape",
-                       "fisheyeCam", "neonCutout", "noSuchPreset"];
+            let ids: Vec<&str> = EffectPreset::built_in().iter().map(|p| p.id).chain(["noSuchPreset"]).collect();
             let mut request = json!({"op": "applyEffectPreset", "effectPreset": rng.pick(&ids)});
             if rng.chance(85) { request["time"] = json!(rng.time(30)); }
             (request, vec![("clipID", clip)])
@@ -579,6 +588,24 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             let target = if rng.chance(85) { Target::Title(rng.below(6)) } else { clip };
             (json!({"op": "setTitle", "title": title_content(rng)}), vec![("clipID", target)])
         },
+        // Project settings and links.
+        62 => {
+            let mut request = json!({"op": "changeSettings"});
+            if rng.chance(70) {
+                let rates = [(24, 1), (25, 1), (30, 1), (60, 1), (24000, 1001), (30000, 1001), (60000, 1001), (50, 1)];
+                let (n, d) = rng.pick(&rates);
+                request["frameRate"] = json!({"numerator": n, "denominator": d});
+            }
+            if rng.chance(40) {
+                request["width"] = json!(rng.pick(&[1280, 1920, 1080, 3840, 0]));
+                request["height"] = json!(rng.pick(&[720, 1080, 1920, 2160, -1]));
+            }
+            (request, vec![])
+        }
+        63 => {
+            let target = if rng.chance(70) { Target::Aligned(rng.below(4)) } else { Target::Clips((rng.next() as u32) & 0x3f) };
+            (json!({"op": "link"}), vec![("clipIDs", target)])
+        }
         // Colour.
         60 => {
             let mut request = match rng.below(6) {
