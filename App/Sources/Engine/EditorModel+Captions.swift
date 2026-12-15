@@ -39,6 +39,7 @@ extension EditorModel {
         let rate = timeline.settings.frameRate
         let report = progress.reporter()
         var words: [TranscribedWord] = []
+        var firstGap: Time?
         var failure: Error?
         for (n, listening) in tries.enumerated() {
             guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
@@ -55,6 +56,7 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
+                firstGap = outcome.firstPossibleGap
                 failure = TimelineTranscriber.explain(outcome)
             } catch is CancellationError {
                 return false
@@ -87,7 +89,11 @@ extension EditorModel {
             message = "The timeline changed during recognition. Generate captions again."
             return false
         }
-        return addReviewedCaptions(captions, style: style, hiding: previous)
+        let added = addReviewedCaptions(captions, style: style, hiding: previous)
+        if added, let firstGap {
+            message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
+        }
+        return added
     }
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's

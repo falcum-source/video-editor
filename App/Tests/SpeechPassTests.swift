@@ -66,4 +66,46 @@ final class SpeechPassTests: XCTestCase {
         XCTAssertEqual(lines.last?.text, "One more.")
         XCTAssertGreaterThan(lines.count, 3)
     }
+
+    func testRecoveryFitsShortRequestsBeforeTheFinalPhrase() {
+        let duration = Time(seconds: 15)
+        let last = [word("One", 13.9), word("more.", 14.3)]
+        let attempts = SpeechPass.recoveryChunks(duration: duration, words: last)
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(attempts.last?.range.end, last[0].start)
+        let answers = [(attempts[0], [word("Start.", 0.3), word("Here.", 5.2)]),
+                       (attempts[1], [word("Here.", 0.2)]),
+                       (attempts[2], [word("Middle.", 1), word("One", 3.8)])]
+        XCTAssertEqual(SpeechPass.recovered(answers, before: last, duration: duration),
+                       [word("Start.", 0.3), word("Here.", 5.2), word("Middle.", 11)] + last)
+        XCTAssertEqual(SpeechPass.recovered([], before: last, duration: duration), last)
+    }
+
+    func testEmptyRecoveryAndNoRedundantRetry() {
+        XCTAssertEqual(SpeechPass.recoveryChunks(duration: Time(seconds: 15), words: []).count, 3)
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 15), words: [word("Hi.", 0.2)]).isEmpty)
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 5), words: []).isEmpty)
+    }
+
+    func testGapBeyondOverlapKeepsItsOwnTime() {
+        let samples = (0..<96000).map { i -> Float in
+            guard i >= 48000 else { return 0 }
+            let level: Double = i % 4000 < 2000 ? 0.12 : 0.01
+            return Float(level * sin(Double(i) * 0.4))
+        }
+        let gaps = SpeechPass.possibleGaps(samples, sampleRate: 16000, offset: Time(seconds: 13))
+        XCTAssertEqual(gaps, [TimeRange(start: Time(seconds: 16), duration: Time(seconds: 3))])
+    }
+
+    func testRecoveryBoundaryRetainsDistinctWordsAndDropsSameTokenJitter() {
+        let duration = Time(seconds: 15)
+        let next = [word("One", 5)]
+        let chunk = SpeechPass.recoveryChunks(duration: duration, words: next)[0]
+        var echo = word("One.", 4.9)
+        echo.duration = Time(seconds: 0.09)
+        XCTAssertEqual(SpeechPass.recovered([(chunk, [echo])], before: next, duration: duration), next)
+        let joined = SpeechPass.recovered([(chunk, [word("Here", 4.71)])], before: next, duration: duration)
+        XCTAssertEqual(joined.map(\.text), ["Here", "One"])
+        XCTAssertEqual(joined.first?.end, next[0].start)
+    }
 }
