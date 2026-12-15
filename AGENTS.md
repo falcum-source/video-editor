@@ -23,12 +23,16 @@ how they stay out of each other's way. Read all of it before changing anything.
 - `App/` – the iPhone/iPad app. `App/project.yml` makes the Xcode project (xcodegen); the `.xcodeproj` is never
   committed. `App/Sources/Engine` turns a project into what AVFoundation plays (`CompositionBuilder`, `Compositor`);
   `App/Sources/UI` is the screens.
+- `Windows/` – the Windows app, all in Rust (a cargo workspace): `Windows/core` is a copy of `Core/`'s model and
+  edit rules, `Windows/app` the app (`DestinovaStudio.exe`). See `Windows/README.md`.
 - `.github/workflows/` – the checks and builds.
 
 ## Who owns what: two sides
 - **Claude: the engine side.** `Core/` (the model and edit rules), `App/Sources/Engine/` (media, playback, the
   compositor, export, project storage, and `EditorModel`), `App/Tests`, `App/project.yml` and `.github/` (builds).
   Claude pushes to `main`.
+- **The Windows app (all of `Windows/`) is Claude's for now**: the owner asked Claude to build it. A change to an
+  edit rule in `Core/` must be made in `Windows/core` too, in the same push; the `Windows` check compares the two.
 - **ChatGPT: the interface side.** Everything in `App/Sources/UI/` and `App/UITests`: every screen, the timeline
   view, toolbars, inspectors, gestures, layout for iPhone and iPad. ChatGPT never pushes to `main`: it works on a
   branch named `chatgpt/<topic>` and opens a pull request to `main`. The owner asks Claude to check and merge it.
@@ -53,7 +57,8 @@ how they stay out of each other's way. Read all of it before changing anything.
 - No third-party packages without the owner's OK.
 - Two checks run on GitHub for every push and pull request: `Core` (the core's tests, on Linux) and `App` (builds
   the app on a Mac, runs its tests in the simulator and keeps screenshots as an artifact). A pull request isn't
-  ready until both pass.
+  ready until both pass. A third, `Windows`, runs when `Windows/` or `Core/` change: it checks that the Rust
+  rules agree with the Swift ones, builds the Windows app, starts it for screenshots and keeps it as a download.
 - Comments say why, in plain words, where it isn't obvious. No comments that repeat the code.
 - Nothing in commits, code or pull requests about which AI model wrote it.
 

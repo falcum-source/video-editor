@@ -1,0 +1,108 @@
+import AVFoundation
+import CoreGraphics
+import EditorCore
+import XCTest
+@testable import Editor
+
+/// Motion blur of movement inside the picture (optical flow between a frame and the media frame before it): a white
+/// square sliding across a blue clip must come out smeared along its path, whether one frame is drawn alone (a
+/// paused frame, a scrub) or the whole clip is exported.
+final class MotionBlurTests: XCTestCase {
+    private var root = URL(fileURLWithPath: NSTemporaryDirectory())
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("motion-blur-tests-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// 640×360 at 30 fps, one clip of half a second whose square (90 pixels, along the top edge) moves about 39
+    /// pixels a frame. `blur`: with a motion blur effect at its defaults (180°, quality 2).
+    private func makeProject(blur: Bool) async throws -> BuiltTimeline {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects-\(blur)", isDirectory: true))
+        var project = try store.create(name: "Motion blur", settings: ProjectSettings(width: 640, height: 360, frameRate: .fps30))
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let file = root.appendingPathComponent("square-\(blur).mp4")
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 0.5, fps: 30, color: SampleMedia.demoBlue)
+        let item = try await library.importFile(at: file, name: "Square")
+        project.media.append(item)
+        let v1 = try XCTUnwrap(project.videoTracks.first).id
+        let clip = try project.insert(media: item.id, inTrack: v1, at: .zero)
+        if blur { try project.addEffect(.motionBlur, to: clip.id) }
+        XCTAssertEqual(project.problems(), [])
+        await library.open(project.media)
+        let filler = await SampleMedia.filler()
+        return try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler))
+    }
+
+    /// One frame drawn on its own, as the paused preview and a scrub draw it.
+    private func frame(of asset: AVAsset, composition: AVVideoComposition?, at seconds: Double) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.videoComposition = composition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try generator.copyCGImage(at: CMTime(seconds: seconds, preferredTimescale: 600), actualTime: nil)
+    }
+
+    /// How many pixels across the square's middle row are between the blue and the white: a sharp square has only
+    /// a few at its edges (the video's own softness), a blurred one a long ramp on each side.
+    private func smear(_ image: CGImage) throws -> Int {
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn, "no bitmap to read the picture from")
+        // The square fills the top quarter; its middle row, from the top (the bitmap's rows run down).
+        let row = height / 8
+        var count = 0
+        for x in 0..<width {
+            // Green: about 40 in the blue, 255 in the white.
+            let g = Int(bytes[(row * width + x) * 4 + 1])
+            if g > 80 && g < 210 { count += 1 }
+        }
+        return count
+    }
+
+    func testPausedFrameIsBlurred() async throws {
+        let plain = try await makeProject(blur: false)
+        let blurred = try await makeProject(blur: true)
+        // The middle of the 8th frame: the square is near the middle, moving about 39 pixels a frame.
+        let at = 7.5 / 30
+        let sharp = try smear(frame(of: plain.composition, composition: plain.videoComposition, at: at))
+        let smeared = try smear(frame(of: blurred.composition, composition: blurred.videoComposition, at: at))
+        // At 180° each edge is spread over about half a frame's movement (about 20 pixels).
+        XCTAssertGreaterThan(smeared, sharp + 12, "a single frame drawn alone isn't blurred (sharp \(sharp), blurred \(smeared))")
+    }
+
+    func testFirstFrameHasNothingToBlur() async throws {
+        let plain = try await makeProject(blur: false)
+        let blurred = try await makeProject(blur: true)
+        // The clip's first frame: there is no frame before it in the media, so it is drawn as it is.
+        let at = 0.5 / 30
+        let sharp = try smear(frame(of: plain.composition, composition: plain.videoComposition, at: at))
+        let smeared = try smear(frame(of: blurred.composition, composition: blurred.videoComposition, at: at))
+        XCTAssertLessThanOrEqual(abs(smeared - sharp), 4, "the first frame changed (sharp \(sharp), blurred \(smeared))")
+    }
+
+    func testExportIsBlurred() async throws {
+        var counts: [Int] = []
+        for blur in [false, true] {
+            let built = try await makeProject(blur: blur)
+            let url = root.appendingPathComponent("export-\(blur).mp4")
+            try await Exporter().export(built, to: url)
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            counts.append(try smear(frame(of: asset, composition: nil, at: 7.5 / 30)))
+        }
+        XCTAssertGreaterThan(counts[1], counts[0] + 12, "the export isn't blurred (sharp \(counts[0]), blurred \(counts[1]))")
+    }
+}

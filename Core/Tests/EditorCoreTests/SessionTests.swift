@@ -1,0 +1,166 @@
+import XCTest
+@testable import EditorCore
+@testable import EditorSession
+
+/// The JSON-lines session the Windows app talks to (EditorSession.swift).
+final class SessionTests: XCTestCase {
+    let session = EditorSession()
+    let second = Time.perSecond
+
+    /// Sends one request and gives the answer as a dictionary.
+    @discardableResult
+    func send(_ request: [String: Any], file: StaticString = #filePath, line: UInt = #line) throws -> [String: Any] {
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        let answer = session.handle(text)
+        XCTAssertFalse(answer.contains("\n"), "an answer is one line", file: file, line: line)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: Any], file: file, line: line)
+    }
+
+    @discardableResult
+    func ok(_ request: [String: Any], file: StaticString = #filePath, line: UInt = #line) throws -> [String: Any] {
+        let answer = try send(request, file: file, line: line)
+        XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer["error"] ?? "")", file: file, line: line)
+        XCTAssertEqual(session.project.problems(), [], file: file, line: line)
+        return answer
+    }
+
+    func video(seconds: Int64, sound: Bool = true) -> [String: Any] {
+        ["id": UUID().uuidString, "name": "clip.mp4", "kind": "video", "fileName": "clip.mp4",
+         "duration": seconds * second, "width": 1920, "height": 1080, "hasAudio": sound]
+    }
+
+    var v1: UUID { session.project.videoTracks[0].id }
+    var firstClip: Clip { session.project.videoTracks[0].clips[0] }
+
+    func testANewProjectHasOneTrackOfEachKind() throws {
+        let answer = try ok(["id": 7, "op": "new", "name": "Trip"])
+        XCTAssertEqual(answer["id"] as? Int, 7)
+        let state = try XCTUnwrap(answer["state"] as? [String: Any])
+        let project = try XCTUnwrap(state["project"] as? [String: Any])
+        XCTAssertEqual(project["name"] as? String, "Trip")
+        XCTAssertEqual((project["tracks"] as? [Any])?.count, 2)
+        XCTAssertEqual(state["canUndo"] as? Bool, false)
+    }
+
+    func testAddedVideoGoesOnTheTimelineWithItsSoundLinked() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        XCTAssertEqual(session.project.media.count, 1)
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 1)
+        XCTAssertEqual(session.project.audioTracks[0].clips.count, 1)
+        XCTAssertNotNil(firstClip.linkID)
+        // An empty project took the video's size.
+        XCTAssertEqual(session.project.settings.width, 1920)
+        let undo = try ok(["op": "undo"])
+        XCTAssertEqual((undo["state"] as? [String: Any])?["redoName"] as? String, "Add media")
+        XCTAssertTrue(session.project.media.isEmpty)
+    }
+
+    func testMediaCanBeAddedWithoutPlacingIt() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 4)]])
+        XCTAssertEqual(session.project.media.count, 1)
+        XCTAssertTrue(session.project.isEmpty)
+        let placed = try ok(["op": "place", "mediaID": session.project.media[0].id.uuidString, "time": 2 * second])
+        XCTAssertEqual(placed["clipID"] as? String, firstClip.id.uuidString)
+        XCTAssertEqual(firstClip.start, Time(seconds: 2))
+    }
+
+    func testSplitMoveTrimAndDelete() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10, sound: false)], "time": 0])
+        let id = firstClip.id
+        let split = try ok(["op": "split", "clipID": id.uuidString, "time": 4 * second])
+        let right = try XCTUnwrap(split["clipID"] as? String)
+        XCTAssertEqual(session.project.videoTracks[0].clips.count, 2)
+        try ok(["op": "move", "clipID": right, "trackID": v1.uuidString, "start": 6 * second])
+        XCTAssertEqual(session.project.clip(UUID(uuidString: right)!)?.start, Time(seconds: 6))
+        try ok(["op": "trimEnd", "clipID": id.uuidString, "time": 3 * second])
+        XCTAssertEqual(firstClip.duration, Time(seconds: 3))
+        try ok(["op": "remove", "clipID": id.uuidString, "ripple": true])
+        XCTAssertEqual(firstClip.start, Time(seconds: 3))
+    }
+
+    func testAnImpossibleEditChangesNothing() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 5, sound: false)], "time": 0])
+        let before = session.project
+        // The left edge can't go before the start of the media.
+        let answer = try send(["op": "trimStart", "clipID": UUID().uuidString, "time": 0])
+        XCTAssertEqual(answer["ok"] as? Bool, false)
+        XCTAssertEqual(answer["error"] as? String, "That clip is no longer there.")
+        XCTAssertEqual(session.project, before)
+        XCTAssertEqual(try send(["op": "dance"])["ok"] as? Bool, false)
+        XCTAssertEqual(try send(["op": "move"])["ok"] as? Bool, false)
+        XCTAssertEqual(session.handle("not json").contains("\"ok\":false"), true)
+    }
+
+    func testADragIsOneUndoStep() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 5, sound: false)], "time": 0])
+        let id = firstClip.id.uuidString
+        try ok(["op": "beginDrag"])
+        for s in 1...5 { try ok(["op": "move", "clipID": id, "trackID": v1.uuidString, "start": Int64(s) * second]) }
+        let end = try ok(["op": "endDrag", "name": "Move"])
+        XCTAssertEqual((end["state"] as? [String: Any])?["undoName"] as? String, "Move")
+        try ok(["op": "undo"])
+        XCTAssertEqual(firstClip.start, .zero)
+        try ok(["op": "redo"])
+        XCTAssertEqual(firstClip.start, Time(seconds: 5))
+    }
+
+    func testSetClipKeepsWhatItMayNotChange() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 5, sound: false)], "time": 0])
+        var clip = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(firstClip)) as? [String: Any])
+        clip["volume"] = 9          // above the most there is
+        clip["opacity"] = 0.5
+        clip["start"] = 99 * second // its place changes through move only
+        clip["fadeIn"] = 2 * second
+        try ok(["op": "setClip", "clip": clip, "name": "Opacity"])
+        XCTAssertEqual(firstClip.opacity, 0.5)
+        XCTAssertEqual(firstClip.volume, 4)
+        XCTAssertEqual(firstClip.start, .zero)
+        XCTAssertEqual(firstClip.fadeIn, Time(seconds: 2))
+    }
+
+    func testSnapAnswersOnlyTheTime() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 5, sound: false)], "time": 0])
+        let near = try ok(["op": "snap", "time": 5 * second + 1000, "tolerance": second / 10])
+        XCTAssertNil(near["state"])
+        XCTAssertEqual((near["time"] as? NSNumber)?.int64Value, 5 * second)
+        let far = try ok(["op": "snap", "time": 3 * second, "tolerance": second / 10])
+        XCTAssertNil(far["time"])
+    }
+
+    func testSaveAndOpenGiveTheSameProject() throws {
+        try ok(["op": "new", "name": "Round trip"])
+        try ok(["op": "addMedia", "media": [video(seconds: 5)], "time": 0])
+        try ok(["op": "addMarker", "time": 2 * second, "name": "Here", "color": "red"])
+        let project = session.project
+        let file = try XCTUnwrap(try ok(["op": "save"])["file"] as? String)
+        try ok(["op": "new"])
+        try ok(["op": "open", "file": file])
+        XCTAssertEqual(session.project, project)
+        XCTAssertEqual(try send(["op": "open", "file": "{\"format\": 99}"])["ok"] as? Bool, false)
+    }
+
+    func testTracksAndMarkers() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addTrack", "kind": "video"])
+        XCTAssertEqual(session.project.videoTracks.count, 2)
+        let top = session.project.videoTracks[1].id.uuidString
+        try ok(["op": "setTrack", "trackID": top, "locked": true, "name": "Overlay"])
+        XCTAssertEqual(session.project.videoTracks[1].locked, true)
+        XCTAssertEqual(session.project.videoTracks[1].name, "Overlay")
+        try ok(["op": "removeTrack", "trackID": top])
+        XCTAssertEqual(try send(["op": "removeTrack", "trackID": v1.uuidString])["ok"] as? Bool, false)
+        try ok(["op": "addMarker", "time": second])
+        let marker = session.project.markers[0].id.uuidString
+        try ok(["op": "updateMarker", "markerID": marker, "name": "Chorus"])
+        XCTAssertEqual(session.project.markers[0].name, "Chorus")
+        try ok(["op": "removeMarker", "markerID": marker])
+        XCTAssertTrue(session.project.markers.isEmpty)
+    }
+}

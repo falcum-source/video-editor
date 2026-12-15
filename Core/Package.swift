@@ -5,9 +5,15 @@ import PackageDescription
 let package = Package(
     name: "EditorCore",
     platforms: [.iOS(.v17), .macOS(.v14)],
-    products: [.library(name: "EditorCore", targets: ["EditorCore"])],
+    products: [
+        .library(name: "EditorCore", targets: ["EditorCore"]),
+        // The helper program the Windows app runs to use the same edit rules (see EditorSession).
+        .executable(name: "EditorService", targets: ["EditorService"]),
+    ],
     targets: [
         .target(name: "EditorCore"),
-        .testTarget(name: "EditorCoreTests", dependencies: ["EditorCore"]),
+        .target(name: "EditorSession", dependencies: ["EditorCore"]),
+        .executableTarget(name: "EditorService", dependencies: ["EditorSession"]),
+        .testTarget(name: "EditorCoreTests", dependencies: ["EditorCore", "EditorSession"]),
     ]
 )
