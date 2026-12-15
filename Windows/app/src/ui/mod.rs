@@ -6,6 +6,7 @@ mod color;
 mod curve_editor;
 mod editor_screen;
 mod demo_scene;
+mod dock;
 mod effects;
 mod export_dialog;
 mod icons;

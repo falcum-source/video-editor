@@ -1,4 +1,4 @@
-//! The menu bar along the top of the window: File, Edit, Clip, Sequence, View and Help. Every item shows its
+//! The menu bar along the top of the window: File, Edit, Clip, Sequence, View, Window and Help. Every item shows its
 //! shortcut (from `shortcuts`), is greyed out when it can't be used now, and gives back the same `Action` the
 //! buttons, keys and right-click menus use, so each command is carried out in one place.
 
@@ -15,6 +15,9 @@ pub struct MenuState {
     pub checked: HashMap<Action, bool>,
     pub labels: HashMap<Action, String>,
     pub quality: Option<PreviewQuality>,
+    /// Window → Workspaces: every workspace's name, and the one in use.
+    pub workspaces: Vec<String>,
+    pub workspace: usize,
 }
 
 /// What was chosen in the menus.
@@ -22,6 +25,8 @@ pub struct MenuState {
 pub enum Chosen {
     Action(Action),
     Quality(PreviewQuality),
+    /// A workspace, by its place in `MenuState::workspaces`.
+    Workspace(usize),
 }
 
 impl MenuState {
@@ -76,8 +81,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
-            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleControlsPanel), Some(ShowCaptions), Some(ShowProxies),
-                Some(TogglePlaybackStats)], o);
+            items(ui, s, &[Some(TogglePlaybackStats)], o);
             if let Some(current) = s.quality {
                 ui.menu_button("Preview quality", |ui| {
                     ui.set_min_width(140.0);
@@ -86,9 +90,25 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                     }
                 });
             }
-            items(ui, s, &[None, Some(ResetLayout), Some(FullScreen)], o);
+            items(ui, s, &[None, Some(FullScreen)], o);
         });
-        ui.menu_button("Window", |ui| items(ui, s, &[Some(ToggleMixer), Some(ToggleMulticamView)], o));
+        ui.menu_button("Window", |ui| {
+            ui.set_min_width(300.0);
+            ui.menu_button("Workspaces", |ui| {
+                ui.set_min_width(260.0);
+                let built_in = [(WorkspaceEditing, "Editing"), (WorkspaceColor, "Color"), (WorkspaceAudio, "Audio"), (WorkspaceEffects, "Effects")];
+                for (i, name) in s.workspaces.iter().enumerate() {
+                    let keys = built_in.iter().find(|(_, n)| n == name).map(|(a, _)| shortcuts::text(*a)).unwrap_or_default();
+                    if widgets::menu_check(ui, name, &keys, i == s.workspace) { *o = Some(Chosen::Workspace(i)); }
+                }
+                items(ui, s, &[None, Some(ResetLayout), Some(SaveWorkspace)], o);
+            });
+            ui.separator();
+            // The panels, as Premiere lists them; ticked when they show in front.
+            items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
+                Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
+                Some(ShowProxies), None, Some(ToggleMulticamView), Some(MaximizePanel)], o);
+        });
         ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
