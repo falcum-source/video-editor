@@ -37,11 +37,13 @@ pub enum Action {
     Shortcuts, CheckUpdates, About,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+    // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
+    InsertSource, OverwriteSource, Lift, Extract,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 92] = {
+    pub const ALL: [Action; 96] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive,
@@ -57,7 +59,8 @@ impl Action {
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          ToggleMixer, ToggleMulticamView,
          Shortcuts, CheckUpdates, About,
-         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies]
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
+         InsertSource, OverwriteSource, Lift, Extract]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -93,6 +96,7 @@ impl Action {
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions panel", ShowProxies => "Proxies panel",
+            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", Lift => "Lift", Extract => "Extract",
         }
     }
 
@@ -118,6 +122,8 @@ impl Action {
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
             ShowCaptions | ShowProxies => "View",
+            InsertSource | OverwriteSource => "Clip",
+            Lift | Extract => "Sequence",
         }
     }
 
@@ -238,6 +244,10 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::MarkIn, NONE, Key::I),
     k(Action::MarkOut, NONE, Key::O),
     k(Action::ClearInOut, CTRL_SHIFT, Key::X),
+    k(Action::InsertSource, NONE, Key::Comma),
+    k(Action::OverwriteSource, NONE, Key::Period),
+    k(Action::Lift, NONE, Key::Semicolon),
+    k(Action::Extract, NONE, Key::Quote),
     k(Action::ZoomIn, NONE, Key::Equals),
     k(Action::ZoomIn, NONE, Key::Plus),
     k(Action::ZoomOut, NONE, Key::Minus),
