@@ -28,7 +28,11 @@ enum KeyframeTrack {
 
     // Called at playback rate. Inspect only the neighbours of the playhead in the sorted source keys.
     func neighbours(in clip: Clip, at time: Time, project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
-        let keys = keys(in: clip)
+        Self.neighbours(keys(in: clip), in: clip, at: time, project: project)
+    }
+
+    static func neighbours(_ keys: [Keyframe], in clip: Clip, at time: Time,
+                           project: Project) -> (previous: Time?, current: Keyframe?, next: Time?) {
         let rate = project.settings.frameRate
         let source = clip.sourceTime(at: time)
         var low = 0, high = keys.count
@@ -73,6 +77,13 @@ enum KeyframeTrack {
         }
         for effect in clip.effects {
             for parameter in effect.parameters.values {
+                for key in parameter.keyframes {
+                    if let time = position(key, in: clip) { times.insert(time) }
+                }
+            }
+        }
+        for shape in clip.graphic?.shapes ?? [] {
+            for parameter in shape.parameters.values {
                 for key in parameter.keyframes {
                     if let time = position(key, in: clip) { times.insert(time) }
                 }
