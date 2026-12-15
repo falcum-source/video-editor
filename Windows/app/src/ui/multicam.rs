@@ -2,12 +2,11 @@
 //! multicam sequence (by their starts, their start timecodes or a sync point in each), and the angle viewer shows
 //! every angle of the multicam clip under the playhead in a grid. Clicking an angle, or pressing 1–9 (also while
 //! playing, as in Premiere's multicam view), cuts to it at the playhead. Each is one undo step, on the timeline
-//! being edited (`SequenceNav`).
+//! being edited (`Editor::project`).
 
 // Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
 #![allow(dead_code)]
 
-use super::nesting::SequenceNav;
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::FrameServer;
@@ -50,12 +49,12 @@ fn angle_source(view: &Project, clip: &Clip, angle: usize, time: Time) -> Option
 
 /// Cuts to another angle at the playhead on `multicam_clip_at_playhead`; the angle shown from there on is
 /// selected. One undo step "Switch angle". `angle` counts from 0.
-pub fn switch_angle(nav: &SequenceNav, editor: &mut Editor, angle: usize) -> bool {
+pub fn switch_angle(editor: &mut Editor, angle: usize) -> bool {
     let time = editor.playhead();
-    let Some(clip) = multicam_clip_at_playhead(&nav.view(editor), editor.selection, time) else { return false };
-    if angle >= multicam_angles(&nav.view(editor), &clip).len() { return false; }
+    let Some(clip) = multicam_clip_at_playhead(editor.project(), editor.selection, time) else { return false };
+    if angle >= multicam_angles(editor.project(), &clip).len() { return false; }
     let mut shown = None;
-    let done = nav.edit(editor, "Switch angle", |p| p.switch_angle(clip.id, angle as i64, time).map(|id| shown = Some(id)));
+    let done = editor.edit("Switch angle", |p| p.switch_angle(clip.id, angle as i64, time).map(|id| shown = Some(id)));
     if done { editor.selection = shown; }
     done
 }
@@ -63,20 +62,20 @@ pub fn switch_angle(nav: &SequenceNav, editor: &mut Editor, angle: usize) -> boo
 /// The keys 1–9: switch to that angle when a multicam clip is under the playhead (also while playing). Call once a
 /// frame before the editor's own shortcuts; the keys are left alone when there is no multicam clip there, or while
 /// typing. Gives whether it switched.
-pub fn multicam_keys(ctx: &egui::Context, nav: &SequenceNav, editor: &mut Editor) -> bool {
+pub fn multicam_keys(ctx: &egui::Context, editor: &mut Editor) -> bool {
     if ctx.wants_keyboard_input() { return false; }
-    if multicam_clip_at_playhead(&nav.view(editor), editor.selection, editor.playhead()).is_none() { return false; }
+    if multicam_clip_at_playhead(editor.project(), editor.selection, editor.playhead()).is_none() { return false; }
     use egui::Key::*;
     for (i, key) in [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9].into_iter().enumerate() {
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) { return switch_angle(nav, editor, i); }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) { return switch_angle(editor, i); }
     }
     false
 }
 
 /// Which angle's sound the clip's sequence plays, or that it follows the angle shown. One undo step.
-pub fn set_multicam_audio(nav: &SequenceNav, editor: &mut Editor, clip_id: Id, angle: usize, follows_video: bool) -> bool {
-    let Some(sequence) = nav.view(editor).clip(clip_id).map(|c| c.media_id) else { return false };
-    nav.edit(editor, "Multicam sound", |p| p.set_multicam_audio(sequence, angle as i64, follows_video))
+pub fn set_multicam_audio(editor: &mut Editor, clip_id: Id, angle: usize, follows_video: bool) -> bool {
+    let Some(sequence) = editor.project().clip(clip_id).map(|c| c.media_id) else { return false };
+    editor.edit("Multicam sound", |p| p.set_multicam_audio(sequence, angle as i64, follows_video))
 }
 
 // MARK: The angle viewer
@@ -90,9 +89,9 @@ pub struct MulticamViewer {
 /// The multicam angle viewer: every angle of the multicam clip under the playhead in a grid, the one shown framed
 /// in the accent colour, the one heard marked with a speaker; click one to cut to it at the playhead. Above the
 /// grid, which angle's sound plays.
-pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, nav: &SequenceNav, editor: &mut Editor, frames: &FrameServer) {
+pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Editor, frames: &FrameServer) {
     let time = editor.playhead();
-    let view = nav.view(editor).into_owned();
+    let view = editor.project().clone();
     let Some(clip) = multicam_clip_at_playhead(&view, editor.selection, time) else {
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::MONITOR);
@@ -123,7 +122,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, nav: &SequenceN
                 }
             });
             ui.label(RichText::new(format!("{} Sound", icons::VOLUME)).color(theme::TEXT_DIM));
-            if let Some((angle, follows)) = choice { set_multicam_audio(nav, editor, clip.id, angle, follows); }
+            if let Some((angle, follows)) = choice { set_multicam_audio(editor, clip.id, angle, follows); }
         });
     });
 
@@ -180,7 +179,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, nav: &SequenceN
     }
     ui.allocate_rect(area, Sense::hover());
     viewer.textures.retain(|&i, _| i < info.angles.len());
-    if let Some(i) = clicked { switch_angle(nav, editor, i); }
+    if let Some(i) = clicked { switch_angle(editor, i); }
 }
 
 /// An angle's picture as a texture (the newest the decoder has), made again only when the picture changed.
@@ -262,7 +261,7 @@ impl MulticamDialog {
         *self = MulticamDialog { open: true, chosen: chosen.to_vec(), ..Default::default() };
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, nav: &SequenceNav, editor: &mut Editor) {
+    pub fn ui(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         if !self.open { return; }
         let mut open = self.open;
         let mut create = false;
@@ -328,12 +327,12 @@ impl MulticamDialog {
                 if widgets::plain_button(ui, "Cancel", "Close without making anything", true).clicked() { cancel = true; }
             });
         });
-        if create { self.create(nav, editor); }
+        if create { self.create(editor); }
         self.open = open && !cancel && self.open;
     }
 
     /// Makes the sequence (and its clip at the playhead) as one undo step; closes the window when it worked.
-    fn create(&mut self, nav: &SequenceNav, editor: &mut Editor) {
+    fn create(&mut self, editor: &mut Editor) {
         let rate = editor.project().settings.frame_rate;
         let times: Option<Vec<Time>> = self.chosen.iter()
             .map(|id| parse_timecode(self.times.get(id).map_or("", String::as_str), rate)).collect();
@@ -351,7 +350,7 @@ impl MulticamDialog {
         let place = !self.leave_off_timeline;
         let at = rate.snap(editor.playhead()).max(Time::ZERO);
         let mut placed = None;
-        let done = nav.edit(editor, "Create multicam", |p| {
+        let done = editor.edit("Create multicam", |p| {
             let id = p.create_multicam(&ids, &sync, name.as_deref())?;
             if place {
                 if let Some(track) = p.track_for(MediaKind::Sequence) {
@@ -371,12 +370,12 @@ impl MulticamDialog {
 
 /// For the build's screenshot (the demo project): a multicam sequence of the demo's video files after the end of
 /// the timeline, the playhead in it and angle 2 switched to there. Gives whether it worked.
-pub fn set_up_demo(nav: &SequenceNav, editor: &mut Editor) -> bool {
+pub fn set_up_demo(editor: &mut Editor) -> bool {
     let videos: Vec<Id> = editor.project().media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
     if videos.is_empty() { return false; }
     let at = editor.project().duration();
     let mut placed = None;
-    let done = nav.edit(editor, "Demo", |p| {
+    let done = editor.edit("Demo", |p| {
         let id = p.create_multicam(&videos, &MulticamSync::Start, Some("Interview"))?;
         let track = p.track_for(MediaKind::Sequence).ok_or(editor_core::EditError::NoSuchTrack)?;
         placed = Some(p.insert(id, track, at, PlaceMode::NearestFree, true)?.id);
@@ -385,7 +384,7 @@ pub fn set_up_demo(nav: &SequenceNav, editor: &mut Editor) -> bool {
     if !done { return false; }
     editor.selection = placed;
     editor.seek(at + Time::seconds(2.0));
-    switch_angle(nav, editor, 1.min(videos.len() - 1));
+    switch_angle(editor, 1.min(videos.len() - 1));
     editor.seek(at + Time::seconds(3.0));
     true
 }
