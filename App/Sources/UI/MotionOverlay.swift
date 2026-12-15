@@ -11,7 +11,10 @@ struct MotionPreviewLink: View {
 
     var body: some View {
         let range = clip.range
-        ZStack { link }
+        VStack(spacing: 0) {
+            link
+            MotionPathTools(model: model, clip: clip)
+        }
         .onReceive(player.clock.$time.map { !range.contains($0) }.removeDuplicates()) { value in
             if outside != value { outside = value }
         }
@@ -105,11 +108,13 @@ private struct MotionSurface: UIViewRepresentable {
 
     func updateUIView(_ view: MotionView, context: Context) {
         view.time = time
+        view.updatePath(clip)
         view.accessibilityValue = clip.transform(at: time).scale.formatted(.percent.precision(.fractionLength(0)))
         view.setNeedsDisplay()
     }
 
     static func dismantleUIView(_ view: MotionView, coordinator: ()) {
+        view.stopSampling()
         view.finish(cancel: true)
     }
 }
@@ -155,6 +160,132 @@ private final class MotionView: UIView {
     private var resizing = false
     private var editing = false
 
+    private struct PathTarget {
+        let index: Int
+        let side: KeyframeHandleSide?
+        let point: CGPoint
+    }
+    private var target: PathTarget?
+    private var pathClip: Clip?
+    private var dots: [PathPoint] = []
+    private var sampling: Task<Void, Never>?
+
+    func stopSampling() { sampling?.cancel() }
+
+    // Scrubbing changes the current frame but leaves the path unchanged. Only sample again after
+    // an edit, and keep expensive position evaluation off the UI thread on long recordings.
+    func updatePath(_ clip: Clip) {
+        let next = clip.keyframes.motionPath != nil ? clip : nil
+        guard next != pathClip else { return }
+        pathClip = next
+        sampling?.cancel()
+        dots = []
+        guard let next, next.keyframes.followsMotionPath,
+              let first = next.keyframes.x.first, let last = next.keyframes.x.last else { return }
+        let rate = model.project.settings.frameRate
+        sampling = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled else { return }
+            let points = await Self.sample(next, rate, first.time, last.time)
+            guard !Task.isCancelled else { return }
+            self?.dots = points
+            self?.setNeedsDisplay()
+        }
+    }
+
+    nonisolated private static func sample(_ clip: Clip, _ rate: FrameRate, _ first: Time, _ last: Time) async -> [PathPoint] {
+        let a = clip.timelineTime(atSource: first), b = clip.timelineTime(atSource: last)
+        var t = rate.ceil(max(clip.start, min(a, b)))
+        let end = min(clip.end, max(a, b))
+        let step = rate.frame.scaled(by: max(1, ceil((end - t).seconds / rate.frame.seconds / 400)))
+        var result: [PathPoint] = []
+        while t <= end && !Task.isCancelled {
+            let frame = clip.transform(at: t)
+            result.append(PathPoint(x: frame.x, y: frame.y))
+            t += step
+        }
+        return result
+    }
+
+    private func screen(_ x: Double, _ y: Double) -> CGPoint {
+        CGPoint(x: (0.5 + CGFloat(x)) * bounds.width, y: (0.5 + CGFloat(y)) * bounds.height)
+    }
+
+    // Match the exact cubic control points used for playback. Frame dots may still be loading.
+    @discardableResult
+    private func pathTargets(draw: Bool) -> [PathTarget] {
+        guard let clip = pathClip, clip.keyframes.followsMotionPath else { return [] }
+        let keys = clip.keyframes
+        var hits: [PathTarget] = []
+        let curve = UIBezierPath(), lines = UIBezierPath()
+        var previous = CGPoint.zero
+        for i in keys.x.indices {
+            let x = keys.x[i].value, y = keys.y[i].value
+            let p = screen(x, y)
+            let s = keys.x[i].spatial ?? SpatialTangents(interpolation: .linear)
+            let incoming = s.interpolation == .linear ? p : screen(x + s.inX, y + s.inY)
+            let outgoing = s.interpolation == .linear ? p : screen(x + s.outX, y + s.outY)
+            if i == 0 { curve.move(to: p) }
+            else { curve.addCurve(to: p, controlPoint1: previous, controlPoint2: incoming) }
+            previous = outgoing
+            guard (clip.start...clip.end).contains(clip.timelineTime(atSource: keys.x[i].time)) else { continue }
+            hits.append(PathTarget(index: i, side: nil, point: p))
+            func handle(_ q: CGPoint, _ side: KeyframeHandleSide) {
+                guard hypot(q.x - p.x, q.y - p.y) >= 5 else { return }
+                lines.move(to: p)
+                lines.addLine(to: q)
+                hits.append(PathTarget(index: i, side: side, point: q))
+            }
+            if i > 0 { handle(incoming, .incoming) }
+            if i + 1 < keys.x.count { handle(outgoing, .outgoing) }
+        }
+        guard draw else { return hits }
+        UIColor.black.withAlphaComponent(0.65).setStroke()
+        curve.lineWidth = 4
+        curve.stroke()
+        UIColor.systemCyan.setStroke()
+        curve.lineWidth = 2
+        curve.stroke()
+        UIColor.white.setFill()
+        let marks = UIBezierPath()
+        for dot in dots {
+            let p = screen(dot.x, dot.y)
+            marks.append(UIBezierPath(ovalIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)))
+        }
+        marks.fill()
+        UIColor.systemYellow.setStroke()
+        lines.stroke()
+        UIColor.black.setStroke()
+        for hit in hits.reversed() {
+            let p = hit.point
+            let handle = hit.side != nil
+            let r: CGFloat = handle ? 5 : 7
+            let box = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
+            let mark = handle ? UIBezierPath(ovalIn: box) : UIBezierPath(roundedRect: box, cornerRadius: 3)
+            (handle ? UIColor.systemYellow : UIColor.systemCyan).setFill()
+            mark.fill()
+            mark.stroke()
+        }
+        return hits
+    }
+
+    private func moveTarget(_ hit: PathTarget, by delta: CGPoint, clip: Clip) {
+        // Roving can change a point's time during the same drag. Follow its index.
+        guard clip.keyframes.x.indices.contains(hit.index) else { return }
+        let when = clip.timelineTime(atSource: clip.keyframes.x[hit.index].time)
+        let point = PathPoint(x: Double((hit.point.x + delta.x) / bounds.width - 0.5),
+                              y: Double((hit.point.y + delta.y) / bounds.height - 0.5))
+        if !editing {
+            model.beginDrag()
+            editing = true
+        }
+        if let side = hit.side {
+            model.setMotionPathTangent(of: clipID, at: when, side: side, to: point)
+        } else {
+            model.moveMotionPathPoint(of: clipID, at: when, to: point)
+        }
+    }
+
     init(model: EditorModel, clipID: UUID, media: MediaItem) {
         self.model = model
         self.clipID = clipID
@@ -194,6 +325,7 @@ private final class MotionView: UIView {
             handle.fill()
             handle.stroke()
         }
+        pathTargets(draw: true)
     }
 
     override func accessibilityIncrement() { scale(by: 0.05) }
@@ -208,9 +340,14 @@ private final class MotionView: UIView {
     // One touch can become two and back again without splitting the undo step.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard editing || !model.isDragging, let frame = picture else { return }
+        guard target == nil else { return }
         fingers.append(contentsOf: touches.prefix(2 - fingers.count))
         previous = fingers.map { $0.location(in: self) }
         if let p = previous.first {
+            if fingers.count == 1 {
+                func distance(_ h: PathTarget) -> CGFloat { hypot(h.point.x - p.x, h.point.y - p.y) }
+                target = pathTargets(draw: false).filter { distance($0) <= 22 }.min { distance($0) < distance($1) }
+            }
             resizing = fingers.count == 1 && frame.corners.contains { hypot($0.x - p.x, $0.y - p.y) <= 32 }
         }
     }
@@ -219,6 +356,11 @@ private final class MotionView: UIView {
         guard let frame = picture, let clip = model.selectedClip, !previous.isEmpty,
               bounds.width > 0, bounds.height > 0, editing == model.isDragging else { return }
         let points = fingers.map { $0.location(in: self) }
+        if let target, let p = points.first {
+            let delta = CGPoint(x: p.x - previous[0].x, y: p.y - previous[0].y)
+            if editing || hypot(delta.x, delta.y) > 2 { moveTarget(target, by: delta, clip: clip) }
+            return
+        }
         defer { previous = points }
         let t = clip.transform(at: time)
         var values: [ClipProperty: Double] = [:]
@@ -257,8 +399,17 @@ private final class MotionView: UIView {
     func finish(cancel: Bool) {
         fingers.removeAll()
         previous.removeAll()
-        guard editing else { return }
+        let hit = target
+        target = nil
+        guard editing else {
+            if !cancel, let hit, let clip = pathClip, clip.keyframes.x.indices.contains(hit.index) {
+                let frame = model.project.settings.frameRate.frame
+                let requested = clip.timelineTime(atSource: clip.keyframes.x[hit.index].time)
+                model.editorSeek(requested.clamped(clip.start, clip.end - frame))
+            }
+            return
+        }
         editing = false
-        if cancel { model.cancelDrag() } else { model.endDrag("Transform clip") }
+        if cancel { model.cancelDrag() } else { model.endDrag(hit == nil ? "Transform clip" : "Motion path") }
     }
 }
