@@ -25,6 +25,7 @@ struct EditorView: View {
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
+    @AppStorage("workspace.panelArrangement") private var dockData = Data()
     @State private var browsePhotos = true
     @State private var compactBrowser: Bool?
 
@@ -45,7 +46,7 @@ struct EditorView: View {
             let browserWidth = size.width * CGFloat(browserPercent) / 100
             let sideWidth = min(max(208, browserWidth * 0.63), (size.width - 286) / 2)
 
-            layout {
+            let standard = layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
                     if timeline {
                         sequence(docked: docked, compact: sideBySide, horizontal: horizontal)
@@ -91,6 +92,14 @@ struct EditorView: View {
             .background(Color(uiColor: .secondarySystemBackground))
             .allowsHitTesting(!showVoiceOver)
             .accessibilityHidden(showVoiceOver)
+
+            Group {
+                if docked && !dockData.isEmpty && !showVoiceOver {
+                    workspace
+                } else {
+                    standard
+                }
+            }
             .overlay {
                 // Leave the preview playing and keep the timeline's scroll and zoom underneath.
                 if showVoiceOver {
@@ -110,6 +119,14 @@ struct EditorView: View {
                     .padding(8)
                     .allowsHitTesting(false)
             }
+        }
+        .onChange(of: browserRight) { _, right in
+            guard !dockData.isEmpty else { return }
+            arrangement.move(.project, to: right ? .right : .left, swap: true)
+        }
+        .onChange(of: timelineFirst) { _, first in
+            guard !dockData.isEmpty else { return }
+            arrangement.move(.sequence, to: first ? .centre : .bottom, swap: true)
         }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
@@ -138,6 +155,48 @@ struct EditorView: View {
         }
     }
 
+    private var arrangement: PanelArrangement {
+        get { (try? JSONDecoder().decode(PanelArrangement.self, from: dockData)) ?? PanelArrangement() }
+        nonmutating set { dockData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+    }
+
+    private func startDocking(floating: Bool) {
+        var panels = arrangement
+        if dockData.isEmpty { panels.reveal(tab == .project ? .project : .effects) }
+        if floating { panels.floatControls() }
+        arrangement = panels
+    }
+
+    private var workspace: some View {
+        let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
+        return PanelWorkspace(arrangement: binding, rowFraction: CGFloat(monitorPercent) / 100,
+                              sideFraction: CGFloat(browserPercent) / 168, restore: restorePanels) { pane in
+            switch pane {
+            case .project:
+                mediaList
+            case .program:
+                VStack(spacing: 0) {
+                    panelHeader("Program · \(model.project.name)", note: resolution, panel: .monitor)
+                        .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
+                    preview
+                    EditorTransport(model: model, player: model.player).frame(height: 48)
+                }
+            case .sequence:
+                sequence(docked: true, compact: false, horizontal: true)
+            case .effects, .controls:
+                let separate = arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
+                EditorEffects(model: model, controls: pane == .controls, paired: separate) {
+                    arrangement.reveal(.controls)
+                }
+            }
+        }
+    }
+
+    private func restorePanels() {
+        dockData = Data()
+        tab = .project
+    }
+
     private var resolution: String {
         let settings = model.project.settings
         return "\(settings.width) × \(settings.height)"
@@ -148,6 +207,13 @@ struct EditorView: View {
     }
 
     private func move(_ items: [String], to destination: Panel) -> Bool {
+        if let pane = EditorPane.dragged(items), items[0] == pane.transfer {
+            var panels = PanelArrangement()
+            let target: PanelDock = destination == .browser ? .left : (destination == .monitor ? .centre : .bottom)
+            panels.move(pane, to: target, swap: destination != .browser)
+            arrangement = panels
+            return true
+        }
         guard items.count == 1, let source = Panel(rawValue: items[0]), source != destination else { return false }
         if source == .sequence || destination == .sequence {
             timelineFirst.toggle()
@@ -212,11 +278,20 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
+            .draggable(EditorPane.controls.transfer)
             .padding(.leading, 12)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
             effectsPanel(controls: true)
         }
         .frame(width: width)
+        .dropDestination(for: String.self) { items, location in
+            guard let pane = EditorPane.dragged(items), pane != .controls else { return false }
+            var panels = PanelArrangement()
+            panels.reveal(.effects)
+            panels.move(pane, to: .right, swap: location.y >= 44)
+            arrangement = panels
+            return true
+        }
     }
 
     private var mobileEffects: some View {
@@ -258,6 +333,7 @@ struct EditorView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(active ? .isSelected : [])
+                    .modifier(PanelTabDrag(pane: first == .project ? EditorPane(rawValue: item.rawValue) : nil))
                 }
             }
         }
@@ -289,6 +365,8 @@ struct EditorView: View {
                 }
                 layoutMenu(docked: docked, horizontal: horizontal)
             }
+            .modifier(PanelToolbar(scroll: docked && !dockData.isEmpty))
+            .padding(.trailing, docked && !dockData.isEmpty && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
             if !docked && (tab == .effects || tab == .controls) {
                 if showingBoth {
                     mobileEffects
@@ -310,6 +388,18 @@ struct EditorView: View {
 
     private func layoutMenu(docked: Bool, horizontal: Bool) -> some View {
         Menu {
+            if docked {
+                if dockData.isEmpty {
+                    Button("Arrange panels", systemImage: "square.grid.2x2") { startDocking(floating: false) }
+                } else {
+                    Button("Use standard panels") { restorePanels() }
+                }
+                if !dockData.isEmpty && arrangement.floating {
+                    Button("Dock Effect Controls") { arrangement.dockControls() }
+                } else {
+                    Button("Float Effect Controls", systemImage: "rectangle.on.rectangle") { startDocking(floating: true) }
+                }
+            }
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(cannotLeaveProject)
             Divider()
@@ -320,6 +410,7 @@ struct EditorView: View {
                     if enabled { tab = .effects }
                 }
             ))
+            .disabled(docked && !dockData.isEmpty)
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
@@ -341,6 +432,7 @@ struct EditorView: View {
                 browserRight = false
                 monitorPercent = 50
                 browserPercent = 42
+                dockData = Data()
             }
         } label: {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
