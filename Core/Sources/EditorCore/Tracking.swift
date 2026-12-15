@@ -382,6 +382,7 @@ extension Project {
         var keyframes = follower.keyframes
         keyframes.x = KeyframeReducer.splice(keyframes.x, KeyframeReducer.reduce(xs, tolerance: Project.trackTolerance / 2), over: span)
         keyframes.y = KeyframeReducer.splice(keyframes.y, KeyframeReducer.reduce(ys, tolerance: Project.trackTolerance / 2), over: span)
+        keyframes.motionPath = nil   // follows the tracked points as they are, not a curve through them
         tracks[f.track].clips[f.clip].keyframes = keyframes
     }
 

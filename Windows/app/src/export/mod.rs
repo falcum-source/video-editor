@@ -9,15 +9,19 @@
 //! silent, the export still succeeds, and `missing_files` names those files so the screen can say so.
 //!
 //! How it works: every frame is drawn on the processor (picture.rs) from each clip's frames, decoded in order with
-//! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs); the timeline rules are in plan.rs,
+//! one seek per clip, never per frame; the sound is mixed at 48 kHz (sound.rs, or media::mix with a loudness target, measured first); the timeline rules are in plan.rs,
 //! the same as the iPad app's. Only reading files and encoding are Windows' (windows_media.rs, windows_writer.rs).
 
 // Elsewhere only the platform-neutral parts are built, for their tests: nothing calls them outside the tests.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod audio_only;
 mod driver;
+pub mod encoders;
+mod frame_copy;
+pub mod options;
 mod picture;
-mod plan;
+pub(crate) mod plan;
 mod sound;
 mod title;
 
@@ -25,6 +29,14 @@ mod title;
 mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
+
+// What the export dialog builds on.
+#[allow(unused_imports)]
+pub use audio_only::{AudioExportSettings, AudioFormat};
+#[allow(unused_imports)]
+pub use encoders::{available_encoders, EncoderInfo};
+#[allow(unused_imports)]
+pub use options::{AacBitrate, ColourTags, Container, EncodeOptions, EncodePlan, SettingsError, VideoBitrate, VideoSound};
 
 use editor_core::{FrameRate, Project};
 use parking_lot::Mutex;
@@ -44,6 +56,9 @@ pub enum Codec {
     /// About a third smaller for the same look; needs a recent computer or phone to play. When this computer can't
     /// write it, H.264 is written instead.
     Hevc,
+    /// About half the size of H.264 for the same look; only on graphics chips that have an AV1 encoder (NVIDIA RTX
+    /// 40, Intel Arc, AMD RX 7000 and newer). Elsewhere HEVC, then H.264, is written instead.
+    Av1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +68,9 @@ pub struct ExportSettings {
     pub frame_rate: FrameRate,
     pub quality: Quality,
     pub codec: Codec,
+    /// Bring the whole mix to this loudness (under a −1 dBTP true-peak ceiling), as the iPad's
+    /// `ExportSettings.loudnessTarget`. None: the mix as it is. Costs a first pass over the sound.
+    pub loudness_target: Option<crate::media::audio_fx::LoudnessTarget>,
 }
 
 impl ExportSettings {
@@ -64,6 +82,7 @@ impl ExportSettings {
             frame_rate: p.settings.frame_rate,
             quality: Quality::High,
             codec: Codec::H264,
+            loudness_target: None,
         }
         .checked()
     }
@@ -78,7 +97,7 @@ impl ExportSettings {
     pub fn video_bitrate(&self) -> u32 {
         let pixels_per_second = self.width as f64 * self.height as f64 * self.frame_rate.per_second();
         let bits_per_pixel = match self.quality { Quality::High => 0.3, Quality::Medium => 0.15, Quality::Small => 0.07 };
-        let codec = match self.codec { Codec::H264 => 1.0, Codec::Hevc => 0.65 };
+        let codec = match self.codec { Codec::H264 => 1.0, Codec::Hevc => 0.65, Codec::Av1 => 0.5 };
         (pixels_per_second * bits_per_pixel * codec).clamp(1_000_000.0, 150_000_000.0) as u32
     }
 
@@ -96,11 +115,16 @@ pub(crate) struct Shared {
     cancel: AtomicBool,
     result: Mutex<Option<Result<(), String>>>,
     missing: Mutex<Vec<String>>,
+    /// The encoder that is writing the file, once it has started; with notes on what isn't as asked.
+    encoder: Arc<Mutex<Option<String>>>,
 }
 
 impl Shared {
     fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
     fn set_progress(&self, p: f32) { self.progress.store(p.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    /// Where the writer, on a thread of its own, says which encoder it got.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn encoder_slot(&self) -> Arc<Mutex<Option<String>>> { self.encoder.clone() }
 }
 
 /// An export running on its own thread.
@@ -112,11 +136,22 @@ pub struct ExportJob {
 impl ExportJob {
     /// Starts exporting `project` (its media files are in `media_folder`) to `output`, replacing a file there.
     pub fn start(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings) -> ExportJob {
+        ExportJob::start_with(project, media_folder, output, settings, EncodeOptions::default())
+    }
+
+    /// As `start`, with the finer choices (file type, bitrate, key frames, 10-bit, colour tags, sound, hardware).
+    /// Settings `EncodeOptions::resolve` refuses end the job at once with its reason.
+    pub fn start_with(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings, options: EncodeOptions) -> ExportJob {
+        ExportJob::spawn(output, move |output, s| run(&project, &media_folder, output, settings.checked(), options, s))
+    }
+
+    /// Runs `work` on the export's thread: the file at `output` is replaced, and deleted if the work fails.
+    fn spawn(output: PathBuf, work: impl FnOnce(&Path, &Shared) -> Result<(), String> + Send + 'static) -> ExportJob {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("export".into()).spawn(move || {
             let _ = std::fs::remove_file(&output);
-            let result = run(&project, &media_folder, &output, settings.checked(), &s);
+            let result = work(&output, &s);
             if result.is_err() {
                 remove_partial(&output);
             } else {
@@ -145,6 +180,11 @@ impl ExportJob {
     /// Media files that couldn't be read: their clips were exported black and silent. Complete once `is_done`.
     #[allow(dead_code)]
     pub fn missing_files(&self) -> Vec<String> { self.shared.missing.lock().clone() }
+
+    /// Which encoder is writing the file ("NVIDIA HEVC Encoder MFT (graphics chip)"), and anything not as asked;
+    /// None until it has started.
+    #[allow(dead_code)]
+    pub fn encoder(&self) -> Option<String> { self.shared.encoder.lock().clone() }
 }
 
 impl Drop for ExportJob {
@@ -166,14 +206,15 @@ fn remove_partial(output: &Path) {
 }
 
 #[cfg(windows)]
-fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, shared: &Shared) -> Result<(), String> {
+fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
+    let plan = options.resolve(&settings, &available_encoders()).map_err(|e| e.to_string())?;
     let mut media = windows_media::MfMedia::new()?;
-    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings);
+    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
     driver::run(project, folder, &settings, &mut media, encoder, shared)
 }
 
 #[cfg(not(windows))]
-fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: &Shared) -> Result<(), String> {
+fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: EncodeOptions, _: &Shared) -> Result<(), String> {
     Err("Exporting a video needs Windows.".into())
 }
 

@@ -3,7 +3,7 @@ import XCTest
 
 final class MediaPasteTests: XCTestCase {
     @MainActor
-    func testPasteControlsInTheTimelineAndBrowser() {
+    func testMediaPasteAppearsOnlyInBrowser() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let original = device.orientation
@@ -20,19 +20,19 @@ final class MediaPasteTests: XCTestCase {
 
         // Availability depends on the system clipboard. Leave its contents untouched.
         let controls = app.descendants(matching: .any)
-        for id in ["timeline.paste", "browser.paste"] {
-            XCTAssertTrue(controls[id].waitForExistence(timeout: 5))
-            XCTAssertEqual(controls[id].label, "Paste media at playhead")
-        }
+        let paste = controls["browser.paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        XCTAssertEqual(paste.label, "Paste media at playhead")
+        XCTAssertFalse(controls["timeline.paste"].exists)
         app.buttons["Project media"].tap()
         XCTAssertTrue(app.buttons["Project media"].isSelected)
-        XCTAssertTrue(controls["browser.paste"].exists)
+        XCTAssertTrue(paste.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "Paste media controls"
+        shot.name = "Paste media in the browser"
         shot.lifetime = .keepAlways
         add(shot)
         app.buttons["Show preview"].tap()
-        XCTAssertTrue(controls["browser.paste"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(controls["timeline.paste"].exists)
+        XCTAssertTrue(paste.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(controls["timeline.paste"].exists)
     }
 }
