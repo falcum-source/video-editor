@@ -119,15 +119,12 @@ final class TimelineClip: UIControl {
         setNeedsDisplay()
         guard model.isOpen, words == nil else { return }
 
-        if !audioOnly {
+        if !audioOnly, item.kind == .video || item.kind == .image {
             let count = max(1, Int(ceil(bounds.width / 72)))
-            for index in 0..<count {
-                let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
-                let step = ThumbnailCache.step.flicks
-                let sample = Time(flicks: source.flicks / step * step)
+            Self.thumbnailRuns(in: range, count: count, still: item.kind == .image) { sample, tiles in
                 model.timelineThumbnail(for: item, at: sample) { [weak self] image in
-                    guard let self, self.request == token else { return }
-                    self.images[index] = image
+                    guard let self, self.request == token, let image else { return }
+                    for index in tiles { self.images[index] = image }
                     self.setNeedsDisplay()
                 }
             }
@@ -146,6 +143,31 @@ final class TimelineClip: UIControl {
             }
         }
         if let ready = model.waveforms.waveform(for: item, completion: receive) { receive(ready) }
+    }
+
+    // A still has one cached picture. At high zoom several consecutive video tiles also
+    // share one sample. Ask once per run so each picture needs just one callback.
+    private static func thumbnailRuns(in range: TimeRange, count: Int, still: Bool,
+                                      visit: (Time, Range<Int>) -> Void) {
+        if still {
+            visit(.zero, 0..<count)
+            return
+        }
+        let step = ThumbnailCache.step.flicks
+        func sample(_ index: Int) -> Time {
+            let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
+            return Time(flicks: source.flicks / step * step)
+        }
+        var first = 0
+        var current = sample(0)
+        for index in 1..<count {
+            let next = sample(index)
+            guard next != current else { continue }
+            visit(current, first..<index)
+            first = index
+            current = next
+        }
+        visit(current, first..<count)
     }
 
     override func draw(_ rect: CGRect) {
