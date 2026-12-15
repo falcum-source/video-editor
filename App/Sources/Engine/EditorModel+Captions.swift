@@ -164,6 +164,11 @@ extension EditorModel {
     }
 
     private func addReviewedCaptions(_ captions: [TimedCaption], style: CaptionStyle, hiding previous: [Track]) -> Bool {
+        let captions = CaptionTimelineBounds.fit(captions, duration: project.duration, rate: project.settings.frameRate)
+        guard !captions.isEmpty else {
+            message = "No captions fit in the current edit."
+            return false
+        }
         let match = CaptionGenerationReview.duplicate(captions, in: project)
         if let match, !(previous.contains(match) && previous.count > 1) {
             message = "These captions already exist on “\(match.name)”" + (match.hidden ? " (hidden)." : ".")
@@ -176,7 +181,7 @@ extension EditorModel {
                       CaptionGenerationReview.canHide(old) else { throw EditError.trackLocked }
                 p.tracks[index].hidden = true
             }
-            if match == nil { try p.addCaptions(timed: captions, style: style) }
+            if match == nil { try CaptionTimelineBounds.add(captions, style: style, to: &p) }
         }
         if !added { message = "Couldn't put the captions on the timeline. Check the existing tracks and try again." }
         return added
