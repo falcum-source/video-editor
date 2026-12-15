@@ -2,7 +2,8 @@
 # - rules: on Linux, the Rust edit rules (Windows/core) are given the same random edits as the Swift ones (Core/)
 #   and must end with the same project; a change to one side without the other turns this red.
 # - build: on a GitHub Windows machine, the tests, the app itself, a quick start of it that saves screenshots,
-#   and the app kept as a download (Actions → Windows → a run → Artifacts → Destinova-Studio-Windows).
+#   an installer (Inno Setup), and the app kept as a download (Actions → Windows → a run → Artifacts →
+#   Destinova-Studio-Windows, and Destinova-Studio-Windows-Installer).
 # - publish: only for pushes to main, once both have passed: a GitHub release `windows-build-<run number>` with the
 #   zipped app and an update.json, which the app reads to update itself (Windows/app/src/update). The last 10 are
 #   kept.
@@ -184,11 +185,36 @@ jobs:
             "Build $(if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { 'dev' }), from commit $env:GITHUB_SHA."
           )
           Set-Content -Path "$dir/How to run.txt" -Value $lines -Encoding utf8
+      # An installer (Windows/installer/DestinovaStudio.iss, Inno Setup) of the same exe, for people who'd rather
+      # install: per user, with a Start menu shortcut and an uninstaller. Kept apart from dist, which is the zip.
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Host }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup couldn't be installed." }
+          # The workspace's version (Windows/Cargo.toml) and the build number, as Windows wants it: 0.1.0.123.
+          $toml = Get-Content Windows/Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $version) { $version = '0.0.0' }
+          $build = if ($env:DESTINOVA_BUILD) { $env:DESTINOVA_BUILD } else { '0' }
+          $out = (New-Item -ItemType Directory -Force -Path installer).FullName
+          & $iscc "/DAppVersion=$version.$build" "/DSourceDir=$((Resolve-Path 'dist/Destinova Studio').Path)" "/DOutputDir=$out" `
+            Windows/installer/DestinovaStudio.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer couldn't be made (ISCC exit code $LASTEXITCODE)." }
+          Get-ChildItem $out | Format-Table Name, Length
       - name: Keep the app
         uses: actions/upload-artifact@v4
         with:
           name: Destinova-Studio-Windows
           path: dist
+          if-no-files-found: error
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: installer/DestinovaStudio-Setup.exe
           if-no-files-found: error
       - name: Keep the screenshots
         if: always()
@@ -217,6 +243,7 @@ jobs:
       BUILD: ${{ github.run_number }}
       TAG: windows-build-${{ github.run_number }}
       ZIP_NAME: DestinovaStudio-windows-x64.zip
+      SETUP: DestinovaStudio-Setup.exe
       KEEP: '10'
     steps:
       - uses: actions/checkout@v4
@@ -227,6 +254,10 @@ jobs:
         with:
           name: Destinova-Studio-Windows
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Destinova-Studio-Windows-Installer
+          path: .
       - name: Zip the app and describe it
         run: |
           set -euo pipefail
@@ -262,7 +293,8 @@ jobs:
             echo
             if [ -n "$changes" ]; then echo "$intro"; echo; echo "$changes"; else echo "Small fixes and improvements."; fi
             echo
-            echo "To install: download $ZIP_NAME below, unzip it and double-click DestinovaStudio.exe."
+            echo "To install: download $SETUP below and run it (no administrator needed), or download $ZIP_NAME,"
+            echo "unzip it and double-click DestinovaStudio.exe."
             echo "If you already have it, the app offers this update by itself."
           } > notes.md
           cat notes.md
@@ -271,9 +303,9 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A re-run of the same workflow run: replace the files.
-            gh release upload "$TAG" "$ZIP_NAME" update.json --clobber
+            gh release upload "$TAG" "$ZIP_NAME" "$SETUP" update.json --clobber
           else
-            gh release create "$TAG" "$ZIP_NAME" update.json --target "$GITHUB_SHA" \
+            gh release create "$TAG" "$ZIP_NAME" "$SETUP" update.json --target "$GITHUB_SHA" \
               --title "Destinova Studio for Windows, build $BUILD" --notes-file notes.md --latest
           fi
       - name: Keep only the newest releases
