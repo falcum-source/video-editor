@@ -11,6 +11,7 @@ mod demo_scene;
 mod dock;
 mod effects;
 mod export_dialog;
+mod history_panel;
 mod icons;
 mod inspector;
 mod keyframes;
