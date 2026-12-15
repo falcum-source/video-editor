@@ -177,6 +177,8 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            // Shuttling forwards at 4× (its badge on the Program monitor).
+            "shuttle" => self.shuttle = 4.0,
             "command-palette" => self.palette.set_up_demo("panel"),
             // The mixer in a real window of its own.
             "panel-window" => {
@@ -464,6 +466,7 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            super::preview::shuttle_badge(&program, frame, self.shuttle);
         } else if self.source.is_open() {
             // As Premiere: the Source monitor on the left, the Program monitor on the right.
             let split = rect.left() + rect.width() / 2.0;
@@ -475,10 +478,12 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            super::preview::shuttle_badge(&program, frame, self.shuttle);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            super::preview::shuttle_badge(&child, frame, self.shuttle);
         }
         ui.advance_cursor_after_rect(rect);
     }

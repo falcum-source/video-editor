@@ -272,12 +272,22 @@ impl Timeline {
             p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         }
         if let (Some(text), Some(pos)) = (&self.readout, ui.input(|i| i.pointer.latest_pos())) {
-            let font = egui::FontId::monospace(theme::TEXT_SIZE);
-            let galley = painter.layout_no_wrap(text.clone(), font, theme::TEXT);
-            let at = egui::pos2((pos.x + 14.0).min(whole.max.x - galley.size().x - 10.0), (areas.ruler.max.y + 4.0).max(pos.y - 28.0));
-            let r = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
-            painter.rect_filled(r, 4, theme::BG.gamma_multiply(0.92));
-            painter.rect_stroke(r, 4, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+            // A dark pill by the pointer: the tool's word in grey, then the timecodes, the change in the accent.
+            let mut job = egui::text::LayoutJob::default();
+            let (word, before, last) = readout_parts(text);
+            if let Some(w) = word {
+                job.append(w, 0.0, egui::text::TextFormat { font_id: theme::bold(theme::LABEL_SIZE), color: theme::TEXT_DIM, valign: egui::Align::Center, ..Default::default() });
+            }
+            if let Some(b) = before {
+                job.append(b, 8.0, egui::text::TextFormat { font_id: theme::timecode(theme::TEXT_SIZE), color: theme::TEXT, valign: egui::Align::Center, ..Default::default() });
+            }
+            job.append(last, 8.0, egui::text::TextFormat { font_id: theme::timecode(theme::TEXT_SIZE), color: theme::ACCENT, valign: egui::Align::Center, ..Default::default() });
+            let galley = painter.layout_job(job);
+            let at = egui::pos2((pos.x + 16.0).min(whole.max.x - galley.size().x - 14.0), (areas.ruler.max.y + 6.0).max(pos.y - 32.0));
+            let r = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(9.0, 5.0));
+            painter.rect_filled(r.translate(egui::vec2(0.0, 2.0)), 7, egui::Color32::from_black_alpha(110));
+            painter.rect_filled(r, 7, egui::Color32::from_rgba_unmultiplied(14, 18, 26, 240));
+            painter.rect_stroke(r, 7, egui::Stroke::new(1.0_f32, theme::ACCENT_MID), egui::StrokeKind::Inside);
             painter.galley(at, galley, theme::TEXT);
         }
         self.hover(ui, &response, editor, &rows, areas);
@@ -574,7 +584,8 @@ impl Timeline {
                 };
                 if let Some(c) = editor.project().clip(clip) {
                     let edge = if *part == Part::Start { c.start } else { c.end() };
-                    self.readout = Some(self.edge_readout(rate, edge));
+                    let what = match (*part == Part::Start, ripple) { (true, true) => "Ripple in", (false, true) => "Ripple out", (true, false) => "In", (false, false) => "Out" };
+                    self.readout = Some(format!("{what}  {}", self.edge_readout(rate, edge)));
                 }
             }
             Drag::Roll { left, points } => {
@@ -583,19 +594,22 @@ impl Timeline {
                 let t = rate.snap(s.unwrap_or(at).max(Time::ZERO));
                 let left = *left;
                 let _ = editor.drag_update(|p| p.roll(left, t).map(|_| ()));
-                if let Some(c) = editor.project().clip(left) { self.readout = Some(self.edge_readout(rate, c.end())); }
+                if let Some(c) = editor.project().clip(left) { self.readout = Some(format!("Roll  {}", self.edge_readout(rate, c.end()))); }
             }
             Drag::Slip { clip, origin } => {
                 // The media is dragged under the clip: right shows earlier frames, as in Premiere.
                 let offset = rate.snap(*origin - at);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slip(clip, offset).map(|_| ()));
-                self.readout = Some(format!("Slip {}", signed_timecode(rate, -offset)));
+                self.readout = Some(format!("Slip  {}", signed_timecode(rate, -offset)));
             }
             Drag::Slide { clip, origin } => {
                 let offset = rate.snap(at - *origin);
                 let clip = *clip;
                 let _ = editor.drag_update(|p| p.slide(clip, offset).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) {
+                    self.readout = Some(format!("Slide  {}  {}", rate.timecode(c.start), signed_timecode(rate, offset)));
+                }
             }
             Drag::Fade { clip, out } => {
                 let Some(c) = editor.project().clip(*clip).cloned() else { return };
@@ -923,6 +937,19 @@ impl Timeline {
     }
 }
 
+/// A readout ("Roll  00:00:04:12  +00:00:00:05") in its three parts: the tool's word, the timecode, and the
+/// change (the last part, drawn in the accent). Parts are two spaces apart; the word and the timecode may be missing.
+fn readout_parts(text: &str) -> (Option<&str>, Option<&str>, &str) {
+    let (word, numbers) = match text.split_once("  ") {
+        Some((w, rest)) if w.chars().next().is_some_and(|c| c.is_alphabetic()) => (Some(w), rest),
+        _ => (None, text),
+    };
+    match numbers.rsplit_once("  ") {
+        Some((before, last)) => (word, Some(before), last),
+        None => (word, None, numbers),
+    }
+}
+
 /// Folds a track to the thinnest row, remembering the height it had by hand; or unfolds it back to that height.
 fn toggle_fold(heights: &mut HashMap<Id, f32>, collapsed: &mut HashMap<Id, Option<f32>>, id: Id) {
     match collapsed.remove(&id) {
@@ -978,6 +1005,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn readouts_split_into_word_timecode_and_change() {
+        assert_eq!(readout_parts("Roll  00:00:04:12  +00:00:00:05"), (Some("Roll"), Some("00:00:04:12"), "+00:00:00:05"));
+        assert_eq!(readout_parts("Ripple in  00:00:01:00  -00:00:00:02"), (Some("Ripple in"), Some("00:00:01:00"), "-00:00:00:02"));
+        assert_eq!(readout_parts("Slip  +00:00:00:03"), (Some("Slip"), None, "+00:00:00:03"));
+        assert_eq!(readout_parts("00:00:04:12  +00:00:00:05"), (None, Some("00:00:04:12"), "+00:00:00:05"));
+    }
 
     #[test]
     fn folding_a_track_and_back_keeps_its_height() {

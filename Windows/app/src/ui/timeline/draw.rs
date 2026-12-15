@@ -135,9 +135,13 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         project.settings.frame_rate.timecode(s.editor.playhead()), theme::timecode(12.5), theme::ACCENT);
 
     if let Some(t) = s.snap_line {
+        // Where a drag snapped: an amber line with a soft glow, and a small arrow on the ruler pointing at it.
         let x = s.view.x(t);
-        painter.with_clip_rect(a.lanes.union(a.ruler)).line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)],
-            Stroke::new(1.0_f32, theme::AMBER));
+        let p = painter.with_clip_rect(a.lanes.union(a.ruler));
+        p.line_segment([egui::pos2(x, a.ruler.max.y), egui::pos2(x, a.whole.max.y)], Stroke::new(5.0_f32, theme::AMBER.gamma_multiply(0.18)));
+        p.line_segment([egui::pos2(x, a.ruler.min.y), egui::pos2(x, a.whole.max.y)], Stroke::new(1.5_f32, theme::AMBER));
+        let y = a.ruler.max.y;
+        p.add(egui::Shape::convex_polygon(vec![egui::pos2(x - 6.0, y - 8.0), egui::pos2(x + 6.0, y - 8.0), egui::pos2(x, y - 1.0)], theme::AMBER, Stroke::NONE));
     }
     playhead(painter, s);
 }
