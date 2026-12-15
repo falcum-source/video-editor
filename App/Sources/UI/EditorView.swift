@@ -29,6 +29,7 @@ struct EditorView: View {
     @State private var activeMask: UUID?
     @State private var showRenderSettings = false
     @State private var tab = Tab.project
+    @State private var showVersions = false
     @State private var cut: TransitionCut?
     @State private var duckingTrack: Track?
     @AppStorage("workspace.splitEffects") private var splitEffects = false
@@ -484,6 +485,12 @@ struct EditorView: View {
                 }
             }
             Button("Projects", systemImage: "folder", action: showProjects)
+                .disabled(cannotLeaveProject || model.isDragging)
+            Button("Versions", systemImage: "clock.arrow.circlepath") {
+                model.player.pause()
+                showVersions = true
+            }
+                .disabled(model.isDragging)
                 .disabled(cannotLeaveProject)
             Button("Project settings", systemImage: "slider.horizontal.3") {
                 model.player.pause()
@@ -557,6 +564,9 @@ struct EditorView: View {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
         .accessibilityLabel("Layout")
+        .sheet(isPresented: $showVersions) {
+            ProjectVersions(model: model, keeper: model.versionKeeper)
+        }
     }
 
     // The engine keeps one player for the life of the model. Selection, undo and alerts
