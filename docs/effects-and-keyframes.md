@@ -543,6 +543,61 @@ public struct ProjectSummary: Identifiable, Hashable        // Core
   returns notes: clips changed to fit, files that couldn't be used (instead of `message`), names several files
   matched. Ids already linked are skipped; how many were linked is what `unlinkedMedia` no longer lists.
 
+## Paste and drop media (engine: MediaTransfer.swift, EditorModel+Paste.swift)
+
+A GIF or picture copied in Safari, Discord, Messages or Photos, a video copied in Files or Photos, or any of them
+dragged in from another app in Split View or Slide Over, goes straight into the project: no saving to Photos first.
+
+```swift
+model.canPasteMedia: Bool                         // cheap, no prompt: only looks at the clipboard's kinds
+model.canPasteMedia(from: UIPasteboard) -> Bool
+@MainActor func pasteMedia(from: UIPasteboard = .general) async -> [UUID]   // reads the clipboard (see below)
+@MainActor func pasteMedia(_ providers: [NSItemProvider]) async -> [UUID]   // from UIPasteControl / PasteButton
+@MainActor func importDropped(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> [UUID]
+model.pasteProgress: GalleryImportProgress        // isRunning, fraction, current, total (as model.galleryImport)
+EditorModel.pasteableTypeIdentifiers: [String]    // UIPasteConfiguration(acceptableTypeIdentifiers:), .onDrop(of:)
+EditorModel.acceptedMediaTypes: [UTType]          // PasteButton(supportedContentTypes:), dropDestination
+```
+- All three give the new media items' ids, in order, and put them on the timeline as one undo step ("Add media"),
+  as any import: a video's sound on an audio track linked to it, the project's fit, and an empty project takes the
+  first video's frame rate. Paste goes at the playhead; a drop at `time` on `track` (snapped to a frame); with nil,
+  at the playhead on the first unlocked tracks. A track that is locked or of the wrong kind (a picture dropped on
+  an audio track) is passed over for the first that takes it. Several items follow one another.
+- Each item is read in its best form: an animated GIF as its own bytes (it keeps moving), then APNG and WebP, PNG
+  (transparency kept), HEIC, JPEG, movies (QuickTime, MPEG-4), sound, a file link (the Files app), a web link (only
+  pictures, videos and sound, at most 1 GB, the server's type checked first), and last a picture the system draws
+  (a TIFF; animation lost). A still that comes with a link to a GIF or video tries the link first.
+- Names: the item's own when it has one ("IMG_0042", a file's name), else "Pasted GIF 1", "Pasted picture 2",
+  "Pasted video 1", "Pasted sound 1" ("Dropped …" for drops), the next number not taken.
+- `message`: "Nothing to paste." (empty clipboard), "Nothing to paste: what is copied isn't a picture, video or
+  sound.", "Couldn't paste it: it is larger than 1 GB.", "…: the link doesn't lead to a picture, video or sound."
+  A file the importer can't read says so itself.
+- Action `media.paste` ⌘V (category Media). There is no copying and pasting of clips yet, so ⌘V is media's; when
+  clips get copy and paste, it stays one key: `media.paste` pastes media when the clipboard has some, else clips.
+
+**The "Allow Paste" prompt.** iOS asks the user the first time the app reads another app's clipboard on its own
+(`itemProviders`, `image`, `string`…). Looking at the kinds (`hasImages`, `hasURLs`, `types`,
+`contains(pasteboardTypes:)`, `detectPatterns`) asks nothing, and neither does a paste the user starts through the
+system: `UIPasteControl`, SwiftUI's `PasteButton`, the Edit menu's Paste or the ⌘V that goes to `paste(_:)`. The
+screens paste through those.
+
+### Suggested interface (ChatGPT's side)
+- **Paste buttons:** a `UIPasteControl` (iOS 16+; SwiftUI: `PasteButton(supportedContentTypes:
+  EditorModel.acceptedMediaTypes) { providers in Task { await model.pasteMedia(providers) } }`) in the media panel
+  and on the timeline toolbar. It shows only when the clipboard has something it takes, and never prompts. A
+  UIKit control's target sets `pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers:
+  EditorModel.pasteableTypeIdentifiers)` and answers `paste(itemProviders:)` with `model.pasteMedia(_:)`.
+- **⌘V:** `model.keyCommands(action:)` gives `media.paste` the standard `paste(_:)` selector, not the one passed
+  in. The editor's view controller sets the `pasteConfiguration` above and overrides `paste(itemProviders:)` (or
+  `paste(_:)` calling `model.pasteMedia()`), and `canPerformAction(_:withSender:)` returns `model.canPasteMedia`
+  for it. Leave it out while a text field is first responder, so text pastes there. `handleKeyPress` and the
+  command palette read the clipboard themselves, so iOS may ask the first time.
+- **Drop targets:** the timeline (`.onDrop(of: EditorModel.acceptedMediaTypes, …)` or a `UIDropInteraction`)
+  works out the time and track under the finger and calls `model.importDropped(providers, at: time, track: id)`;
+  the media panel and the preview call it with `at: nil, track: nil`. Show where it will land while hovering.
+- **Progress:** while `model.pasteProgress.isRunning`, a small bar (`fraction`) and "Pasting 2 of 3"; a web link
+  can take a while to download. Show `model.message` as for any import.
+
 ## Export (Core: ExportSettings.swift; engine: Export/, Exporter.swift, EditorModel+Export.swift)
 Settings are plain values in the core:
 ```swift
@@ -1368,6 +1423,7 @@ EditorAction.catalog                              // = ActionCatalog.standard
 ### The ids and default shortcuts (Premiere-like)
 
 - File: `file.export` ⌘E, `file.import` ⌘I, `file.save` ⌘S.
+- Media: `media.paste` ⌘V (pasted pictures, GIFs, videos and sound; "Paste and drop media").
 - Edit: `edit.undo` ⌘Z, `edit.redo` ⇧⌘Z, `edit.split` ⌘K (the selected clip, else everything under the playhead),
   `edit.razor` C (every track at the playhead), `edit.delete` ⌫, `edit.rippleDelete` ⇧⌫, `edit.lift` ;,
   `edit.extract` ', `edit.insert` , and `edit.overwrite` . (argument: the media item), `edit.selectClipAtPlayhead` D,

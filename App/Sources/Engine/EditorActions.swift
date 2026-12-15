@@ -140,6 +140,12 @@ extension EditorAction {
         case "file.save":
             return now(always) { m, _ in m.saveNow(); return true }
 
+        // Media
+        case "media.paste":
+            // Reads the clipboard: from a key press iOS may ask to allow it, unless the press came through the
+            // system's paste (`keyCommands` gives ⌘V the standard `paste(_:)`; EditorModel+Paste.swift).
+            return later({ m, _ in m.canPasteMedia }) { m, _ in !(await m.pasteMedia()).isEmpty }
+
         // Edit
         case "edit.undo":
             return now({ m, _ in m.canUndo }) { m, _ in m.undo(); return true }
