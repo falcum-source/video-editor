@@ -12,6 +12,8 @@ struct EditorView: View {
         case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
     }
 
+    @State private var commandSheet: EditorCommandSheet?
+
     private enum Panel: String {
         case browser, monitor, sequence
     }
@@ -114,6 +116,8 @@ struct EditorView: View {
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
+        .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
         .preferredColorScheme(.dark)
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
@@ -335,6 +339,10 @@ struct EditorView: View {
                     }
                 }
             }
+            Button("Command palette", systemImage: "command") { commandSheet = .palette }
+                .disabled(cannotLeaveProject)
+            Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
+                .disabled(cannotLeaveProject)
             Button("Restore layout") {
                 splitEffects = false
                 timelineFirst = false
