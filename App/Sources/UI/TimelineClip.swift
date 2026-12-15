@@ -1,0 +1,92 @@
+import EditorCore
+import UIKit
+
+@MainActor
+final class TimelineClip: UIControl {
+    private var request = UUID()
+    private var images: [Int: UIImage] = [:]
+    private var peaks: (low: [Float], high: [Float])?
+    private var title = ""
+    private var audioOnly = false
+    private var hasSound = false
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -max(0, 44 - bounds.width) / 2, dy: 0).contains(point)
+    }
+
+    override var isSelected: Bool {
+        didSet {
+            layer.borderWidth = isSelected ? 2 : 0
+            accessibilityTraits = isSelected ? [.button, .selected] : .button
+        }
+    }
+
+    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange) {
+        request = UUID()
+        let token = request
+        images.removeAll()
+        peaks = nil
+        title = item.name
+        audioOnly = track.kind == .audio
+        hasSound = item.hasAudio
+        accessibilityIdentifier = "editor.clip.\(clip.id)"
+        accessibilityLabel = "\(title), \(track.name)"
+        isAccessibilityElement = true
+        isEnabled = !track.locked
+        backgroundColor = audioOnly ? .systemTeal.withAlphaComponent(0.42) : .systemBlue.withAlphaComponent(0.52)
+        alpha = track.hidden || track.locked ? 0.55 : 1
+        layer.cornerRadius = 4
+        layer.borderColor = UIColor.white.cgColor
+        clipsToBounds = true
+        setNeedsDisplay()
+        guard model.isOpen else { return }
+
+        if !audioOnly {
+            let count = max(1, Int(ceil(bounds.width / 72)))
+            for index in 0..<count {
+                let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
+                model.timelineThumbnail(for: item, at: source) { [weak self] image in
+                    guard let self, self.request == token else { return }
+                    self.images[index] = image
+                    self.setNeedsDisplay()
+                }
+            }
+        }
+        guard hasSound, let cache = model.waveforms else { return }
+        let columns = max(1, Int(ceil(bounds.width)))
+        let receive: (Waveform?) -> Void = { [weak self] waveform in
+            guard let waveform, self?.request == token else { return }
+            Task { @MainActor [weak self] in
+                let samples = await Task.detached(priority: .utility) {
+                    waveform.peaks(in: range, count: columns)
+                }.value
+                guard let self, self.request == token else { return }
+                self.peaks = samples
+                self.setNeedsDisplay()
+            }
+        }
+        if let ready = cache.waveform(for: item, completion: receive) { receive(ready) }
+    }
+
+    override func draw(_ rect: CGRect) {
+        let waveHeight: CGFloat = audioOnly ? 40 : (hasSound ? 16 : 0)
+        let width = bounds.width / max(1, ceil(bounds.width / 72))
+        for (index, image) in images {
+            image.draw(in: CGRect(x: CGFloat(index) * width, y: 18, width: width,
+                                  height: bounds.height - 18 - waveHeight))
+        }
+        if let peaks, let context = UIGraphicsGetCurrentContext() {
+            let half = waveHeight / 2
+            let mid = bounds.height - half
+            context.setFillColor(UIColor.systemMint.cgColor)
+            for column in peaks.low.indices {
+                let top = mid - half * CGFloat(peaks.high[column])
+                let bottom = mid - half * CGFloat(peaks.low[column])
+                context.fill(CGRect(x: CGFloat(column), y: top, width: 1, height: max(1, bottom - top)))
+            }
+        }
+        (title as NSString).draw(in: CGRect(x: 5, y: 1, width: max(0, bounds.width - 10), height: 17),
+                                 withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
+                                                  .foregroundColor: UIColor.white])
+    }
+}
