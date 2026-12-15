@@ -291,7 +291,8 @@ enum Gpu {
 impl Gpu {
     /// The window's device, else one of its own, else none (also when the processor is asked for: `prefs::renderer_is_processor`).
     fn new() -> Gpu {
-        if crate::prefs::renderer_is_processor() { return Gpu::None; }
+        // A card whose driver crashed or drew wrongly when tried in a copy of the app isn't used (gpu/probe.rs).
+        if crate::prefs::renderer_is_processor() || !crate::render::gpu::probe::usable() { return Gpu::None; }
         if let Some(state) = RENDER_STATE.get() {
             if let Ok(r) = crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
                 return Gpu::Shared(r, state.clone());
@@ -696,7 +697,7 @@ mod tests {
     #[test]
     fn the_graphics_card_draws_what_the_processor_draws() {
         // Any card will do here, a software one included; without one there is nothing to compare.
-        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
         let mut gpu = Gpu::Headless(g);
         let mut q = project();
         q.tracks[1].clips[0].blend_mode = serde_json::json!("screen");
@@ -719,7 +720,7 @@ mod tests {
     #[test]
     fn pictures_on_the_card_go_to_the_card_renderer_only() {
         // Any card will do, a software one included; NV12 textures only where the adapter has them.
-        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
         let nv12 = g.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12);
         let texture = g.device().create_texture(&wgpu::TextureDescriptor {
             label: None, size: wgpu::Extent3d { width: 16, height: 8, depth_or_array_layers: 1 }, mip_level_count: 1,

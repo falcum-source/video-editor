@@ -162,6 +162,21 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     Ok(r)
 }
 
+/// For tests: one device for the whole test run, made once and never dropped, and a turn on it. Every test that
+/// draws on a card takes its renderer from here, so tests never make, use and drop devices at the same time (GitHub's
+/// Windows machine, with only Microsoft's software card, crashed when they did).
+#[cfg(test)]
+pub fn test_renderer() -> Option<(parking_lot::MutexGuard<'static, ()>, GpuRenderer)> {
+    static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
+    static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let turn = TURN.lock();
+    let (device, queue) = DEVICE.get_or_init(|| match headless(true) {
+        Ok(r) => Some((r.engine.device.clone(), r.engine.queue.clone())),
+        Err(e) => { eprintln!("graphics card tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
+    }).clone()?;
+    Some((turn, GpuRenderer::new(device, queue).ok()?))
+}
+
 /// The renderer: keeps its shaders, its pool of pictures and the looks' tables between frames.
 pub struct GpuRenderer {
     engine: Engine,
