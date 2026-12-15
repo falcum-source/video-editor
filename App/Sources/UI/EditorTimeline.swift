@@ -214,7 +214,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let time = scale.time(scroll.contentOffset.x)
             if time != position {
                 position = time
-                model?.editorSeek(time)
+                model?.editorScrub(time)
             }
         }
         paint()

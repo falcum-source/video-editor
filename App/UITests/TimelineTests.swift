@@ -48,12 +48,22 @@ final class TimelineTests: XCTestCase {
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
 
         let clock = app.staticTexts["editor.timecode"]
-        let initial = clock.value as? String
-        XCTAssertNotNil(initial)
+        let initial = "00:00:00:00"
+        XCTAssertEqual(clock.value as? String, initial)
         let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.1))
         let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.1))
+        // A fast scrub must leave playback paused and allow an immediate exact jump.
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0.3)
+        let changed = NSPredicate(format: "value != nil AND value != %@", initial)
+        let fast = XCTNSPredicateExpectation(predicate: changed, object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [fast], timeout: 5), .completed)
+        XCTAssertEqual(play.label, "Play")
+        app.buttons["Go to start"].tap()
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial), object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 5), .completed)
+
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
-        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial ?? ""), object: clock)
+        let moved = XCTNSPredicateExpectation(predicate: changed, object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
         let scrubbed = clock.value as? String
         timeline.pinch(withScale: 1.7, velocity: 1.2)
