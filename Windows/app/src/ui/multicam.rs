@@ -4,8 +4,6 @@
 //! playing, as in Premiere's multicam view), cuts to it at the playhead. Each is one undo step, on the timeline
 //! being edited (`Editor::project`).
 
-// Shown once the editor screen calls it (see the lead's hooks); until then nothing does.
-#![allow(dead_code)]
 
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
@@ -370,6 +368,8 @@ impl MulticamDialog {
 
 /// For the build's screenshot (the demo project): a multicam sequence of the demo's video files after the end of
 /// the timeline, the playhead in it and angle 2 switched to there. Gives whether it worked.
+// For a build screenshot scene (demo_scene.rs, not wired yet).
+#[allow(dead_code)]
 pub fn set_up_demo(editor: &mut Editor) -> bool {
     let videos: Vec<Id> = editor.project().media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
     if videos.is_empty() { return false; }

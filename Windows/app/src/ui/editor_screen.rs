@@ -70,6 +70,13 @@ pub struct EditorScreen {
     go: Option<Go>,
     /// Captions, proxies, stabilising, tracking and reversing.
     analysis: super::analysis_panels::AnalysisPanels,
+    /// The Audio Track Mixer, a tab of the right panel (`mixer_tab` when it shows).
+    mixer: super::mixer::Mixer,
+    mixer_tab: bool,
+    /// The multicam angles in place of the program monitor (`multicam_view` when on), and Create multicam.
+    angles: super::multicam::MulticamViewer,
+    multicam_view: bool,
+    multicam_dialog: super::multicam::MulticamDialog,
 }
 
 impl EditorScreen {
@@ -83,6 +90,7 @@ impl EditorScreen {
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
+            mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
         }
     }
 
@@ -134,9 +142,11 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || blocked;
+        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
+        // 1–9 cut between angles while the multicam view shows.
+        if self.multicam_view && !busy { super::multicam::multicam_keys(ctx, &mut self.editor); }
         let used = shortcuts::pressed(&shortcuts::current(), &ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || busy);
         shortcuts::consume(ctx, &used);
         if self.editor.is_dragging() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { self.editor.cancel_drag(); }
@@ -206,16 +216,26 @@ impl EditorScreen {
                 .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
                 .show(ctx, |ui| {
                     use super::analysis_panels::Tab;
-                    let active = match self.analysis.tab { Some(Tab::Captions) => 2, Some(Tab::Proxies) => 3, None => self.color.active as usize };
-                    let (tab, close) = widgets::panel_header(ui, &[("", "Effect Controls"), ("", "Color"), ("", "Captions"), ("", "Proxies")], active, |ui| {
+                    let active = match self.analysis.tab {
+                        Some(Tab::Captions) => 3,
+                        Some(Tab::Proxies) => 4,
+                        None => if self.mixer_tab { 2 } else { self.color.active as usize },
+                    };
+                    let tabs = [("", "Effect Controls"), ("", "Color"), ("", "Audio Track Mixer"), ("", "Captions"), ("", "Proxies")];
+                    let (tab, close) = widgets::panel_header(ui, &tabs, active, |ui| {
                         widgets::icon_button(ui, icons::CLOSE, "Close Effect Controls", true).clicked()
                     });
                     if let Some(t) = tab {
-                        self.analysis.tab = match t { 2 => Some(Tab::Captions), 3 => Some(Tab::Proxies), _ => None };
-                        if t < 2 { self.color.active = t == 1; }
+                        self.analysis.tab = match t { 3 => Some(Tab::Captions), 4 => Some(Tab::Proxies), _ => None };
+                        if t < 3 {
+                            self.color.active = t == 1;
+                            self.mixer_tab = t == 2;
+                        }
                     }
                     if close { self.layout.right_open = false; }
                     if self.analysis.tab_ui(ui, &mut self.editor) {
+                    } else if self.mixer_tab {
+                        super::mixer::mixer_panel(ui, &mut self.mixer, &mut self.editor);
                     } else if self.color.active {
                         self.color.ui(ui, &mut self.editor, frames, self.preview.shown_frame());
                     } else {
@@ -231,7 +251,10 @@ impl EditorScreen {
             .show(ctx, |ui| {
                 let quality = &mut self.layout.preview_quality;
                 let stats = &mut self.layout.playback_stats;
+                let multicam = &mut self.multicam_view;
                 widgets::panel_header(ui, &[("", &title)], 0, |ui| {
+                    let label = "Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it";
+                    if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
                     let on = *stats;
                     if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
                     let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {}", quality.title())).width(108.0)
@@ -247,13 +270,27 @@ impl EditorScreen {
                 let mut rect = ui.available_rect_before_wrap();
                 rect.min.x -= pad as f32;
                 rect.max.x += pad as f32;
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                let frame = self.preview.ui(&mut child, &mut self.editor, frames);
-                self.analysis.preview_overlay(&mut child, &self.editor, frame);
+                if self.multicam_view {
+                    // As Premiere's multi-camera monitor: the angles on the left, the program (with its transport) on
+                    // the right.
+                    let split = rect.left() + rect.width() / 2.0;
+                    let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
+                        egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
+                    let mut angles = ui.new_child(egui::UiBuilder::new().max_rect(left));
+                    super::multicam::multicam_viewer(&mut angles, &mut self.angles, &mut self.editor, frames);
+                    let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
+                    let frame = self.preview.ui(&mut program, &mut self.editor, frames);
+                    self.analysis.preview_overlay(&mut program, &self.editor, frame);
+                } else {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    let frame = self.preview.ui(&mut child, &mut self.editor, frames);
+                    self.analysis.preview_overlay(&mut child, &self.editor, frame);
+                }
                 ui.advance_cursor_after_rect(rect);
             });
 
         self.export.ui(ctx, &mut self.editor);
+        self.multicam_dialog.ui(ctx, &mut self.editor);
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
@@ -322,7 +359,8 @@ impl EditorScreen {
             ui.set_min_height(widgets::HEADER_HEIGHT);
             ui.add_space(-(theme::PANEL_PAD as f32));
             ui.spacing_mut().item_spacing.x = 0.0;
-            widgets::tab(ui, icons::FILM, "Main sequence", true, false);
+            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
+            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(6.0);
             for tool in Tool::ALL {
@@ -347,6 +385,13 @@ impl EditorScreen {
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add a track"));
             r.on_hover_text("Add a track");
+            // Compound clips, adjustment layers, multicam and effect presets.
+            let button = egui::Button::new(RichText::new(icons::GRID).size(theme::TEXT_SIZE)).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
+            let (r, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| super::nesting::nesting_menu(ui, &mut self.editor));
+            let label = "Nest, compound clips, adjustment layers, multicam and effect presets";
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            r.on_hover_text(label);
+            if inner.and_then(|i| i.inner) == Some(super::nesting::NestingCommand::CreateMulticam) { self.multicam_dialog.open(&[]); }
             self.voice.ui(ui, &mut self.editor, waveforms);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(2.0);
@@ -366,6 +411,7 @@ impl EditorScreen {
         });
         ui.painter().hline(strip.x_range(), row.response.rect.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         if let Some(a) = row.inner { if self.can(a) { self.run(a, ctx); } }
+        super::nesting::sequence_breadcrumb(ui, &mut self.editor);
         // The timeline reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
@@ -588,7 +634,8 @@ impl EditorScreen {
             CheckUpdates => crate::update::updater().check_now(),
             About => self.show_about = true,
             AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies => {
-                if a == Stabilize || a == TrackObject { self.color.active = false; }
+                if a == Stabilize || a == TrackObject { self.color.active = false; self.mixer_tab = false; }
+                if matches!(a, AutoCaptions | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies) { self.mixer_tab = false; }
                 if self.analysis.run(a, &mut self.editor, ctx) { self.layout.right_open = true; }
             }
         }

@@ -1,5 +1,6 @@
 //! Destinova Studio for Windows.
 //!
+//! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
 //! `DestinovaStudio.exe [--demo] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
@@ -15,6 +16,7 @@ mod import_project;
 mod media;
 mod render;
 mod scopes;
+mod self_test;
 mod store;
 mod ui;
 mod update;
@@ -74,6 +76,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 }
 
 fn main() {
+    if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
