@@ -40,7 +40,7 @@ branch at once, and tell the lead. Claimed items show their branch in brackets. 
 2. On-preview transform handles (position, scale, rotation, anchor) and mask drawing on the Program monitor [win-curves].
 3. Keyframe graph editor with bezier handles (value and speed graphs, like Premiere) [win-looks-core + win-curves].
 4. Audio effects UI and a microphone picker [win-mixer-nesting-ui].
-5. Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink [win-analysis-ui].
+5. ~~Source monitor: sound, Fit to fill; PiP presets, Group, Paste attributes, Replace, Relink~~ [win-analysis-ui].
 6. Still/GIF export, FCPXML/EDL export, chapters, burn-in [win-core-analysis].
 7. Command palette, Source as its own dock panel, real OS windows for floating panels [win-docking].
 8. Blend mode picker, speed ramp/freeze controls, marquee select, trim readout [win-parity].
