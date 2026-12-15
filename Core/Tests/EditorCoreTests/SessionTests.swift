@@ -586,6 +586,9 @@ final class SessionTests: XCTestCase {
         try ok(["op": "setGraphic", "clipID": clip, "graphic": NSNull()])
         XCTAssertNil(firstClip.graphic)
         XCTAssertEqual(try undoName(), "Edit graphic")
+        let lower = try ok(["op": "addTemplate", "template": "lowerThird", "time": 0])
+        XCTAssertEqual((lower["clipIDs"] as? [String])?.count, 3)
+        XCTAssertEqual(try undoName(), "Add lower third")
     }
 
     func testReplaceClipAndAttributes() throws {

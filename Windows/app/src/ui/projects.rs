@@ -123,6 +123,12 @@ impl ProjectsScreen {
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
 
+    /// The app was started with a `.destinova` file: it is unpacked as a new project and opened.
+    pub fn open_archive_file(&mut self, file: PathBuf) { self.opener.open_file(file); }
+
+    /// An archive is being unpacked.
+    pub fn is_opening(&self) -> bool { self.opener.is_busy() }
+
     /// The strip under the menu bar after a crash. Gives what to open.
     fn recovery_bar(&mut self, ctx: &egui::Context) -> Option<Go> {
         let r = self.recovery.as_ref()?;

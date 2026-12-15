@@ -11,6 +11,9 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
+    /// The core's clipboard, for Paste Attributes.
+    pub fn board(&self) -> Option<&ClipClipboard> { self.board.as_ref() }
+
     pub fn is_empty(&self) -> bool { self.board.as_ref().is_none_or(|b| b.is_empty()) }
 
     /// The clip `id` and the clips that go with it (linked and grouped) as they are now.

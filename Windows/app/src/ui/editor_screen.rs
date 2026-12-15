@@ -93,6 +93,10 @@ pub struct EditorScreen {
     analysis: super::analysis_panels::AnalysisPanels,
     /// The Source monitor (its own panel): the file opened in it, its marks and its playback.
     source: super::source_monitor::SourceMonitor,
+    /// Picture in picture, Paste / Remove attributes and Replace with clip.
+    clip_tools: super::clip_tools::ClipTools,
+    /// File > Relink media… (relink.rs).
+    relink: super::relink::RelinkDialog,
     /// The Audio Track Mixer's levels and settings.
     mixer: super::mixer::Mixer,
     /// The multicam angles in place of the program monitor (`multicam_view` when on), and Create multicam.
@@ -118,7 +122,7 @@ impl EditorScreen {
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), markers_panel: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
-            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(),
+            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
             preferences: Default::default(), palette: Default::default(),
             render_cache: Default::default(),
@@ -153,6 +157,26 @@ impl EditorScreen {
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
+        if matches!(scene.name.as_str(), "pip" | "attributes" | "replace" | "relink") {
+            // A video clip selected; for Paste Attributes, a changed clip copied first.
+            let p = self.editor.project();
+            let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
+                .find(|c| p.media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)).map(|c| c.id);
+            if let Some(id) = video {
+                super::multi_select::select_only(&mut self.editor, id);
+                match scene.name.as_str() {
+                    "pip" => self.clip_tools.open_pip(),
+                    "relink" => self.relink.open(),
+                    "attributes" => {
+                        self.editor.edit("Demo", |p| p.adjust(id, |c| { c.opacity = 0.7; c.transform.scale = 0.8; c.fade_in = Time::seconds(0.5); }));
+                        self.clipboard = super::clipboard::Clipboard::of(self.editor.project(), id);
+                        self.clip_tools.open_paste_attributes(self.editor.project(), &self.clipboard, &[id]);
+                    }
+                    _ => { let source = self.source.media(); self.clip_tools.open_replace(&self.editor, source); }
+                }
+            }
+        }
+        if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
             // The first video open in the Source monitor, its 2–6 s marked, shown at 3 s.
             let p = self.editor.project();
@@ -262,6 +286,8 @@ impl EditorScreen {
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
+        self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
+        self.relink.ui(ctx, &mut self.editor);
         self.export.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
@@ -534,6 +560,7 @@ impl EditorScreen {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             r.on_hover_text(label);
             if inner.and_then(|i| i.inner) == Some(super::nesting::NestingCommand::CreateMulticam) { self.multicam_dialog.open(&[]); }
+            self.voice.armed = self.timeline.header_state.armed(self.editor.project());
             self.voice.ui(ui, &mut self.editor, waveforms);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(2.0);
@@ -695,6 +722,12 @@ impl EditorScreen {
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
+            PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
+            Group => self.editor.selected_ids().len() > 1 && unlocked,
+            Ungroup => self.editor.selected_ids().iter().any(|id| p.is_grouped(*id)),
+            PasteAttributes => clip.is_some() && !self.clipboard.is_empty(),
+            RemoveAttributes => unlocked,
+            ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
@@ -887,6 +920,13 @@ impl EditorScreen {
             }
             InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
+            PipLayout => self.clip_tools.open_pip(),
+            RelinkMedia => self.relink.open(),
+            Group => self.editor.group_selection(),
+            Ungroup => self.editor.ungroup_selection(),
+            PasteAttributes => { let ids = self.editor.selected_ids(); self.clip_tools.open_paste_attributes(self.editor.project(), &self.clipboard, &ids); }
+            RemoveAttributes => { let ids = self.editor.selected_ids(); self.clip_tools.open_remove_attributes(self.editor.project(), &ids); }
+            ReplaceClip => { let source = self.source.media(); self.clip_tools.open_replace(&self.editor, source); }
             Lift | Extract => {
                 let tracks = self.timeline.targets.targeted(self.editor.project());
                 if a == Lift {
