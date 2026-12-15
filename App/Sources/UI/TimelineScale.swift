@@ -4,8 +4,8 @@ import Foundation
 /// Scroll offsets measure the time under the fixed playhead. Half a viewport of
 /// padding at each end lets the first and last frame reach the same point.
 struct TimelineScale {
-    let rate: FrameRate
-    let duration: Time
+    var rate: FrameRate
+    var duration: Time
     var pointsPerSecond: CGFloat = 72
 
     func x(_ time: Time) -> CGFloat { CGFloat(time.seconds) * pointsPerSecond }
