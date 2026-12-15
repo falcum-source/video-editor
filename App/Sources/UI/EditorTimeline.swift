@@ -593,9 +593,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
-            dismissMarquee()
             finishFade(cancel: true)
             finishEdit(cancel: true)
+            dismissMarquee()
         }
         super.willMove(toWindow: newWindow)
     }
