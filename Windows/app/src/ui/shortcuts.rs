@@ -31,11 +31,13 @@ pub enum Action {
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Help
     Shortcuts, CheckUpdates, About,
+    // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
+    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 64] = {
+    pub const ALL: [Action; 72] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, Deselect,
@@ -47,7 +49,8 @@ impl Action {
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
-         Shortcuts, CheckUpdates, About]
+         Shortcuts, CheckUpdates, About,
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -74,6 +77,9 @@ impl Action {
             ToggleProjectPanel => "Project and Effects panel", ToggleControlsPanel => "Effect Controls panel",
             TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset layout", FullScreen => "Full screen",
             Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
+            AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
+            ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
+            ShowCaptions => "Captions panel", ShowProxies => "Proxies panel",
         }
     }
 
@@ -92,6 +98,9 @@ impl Action {
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             ToggleProjectPanel | ToggleControlsPanel | TogglePlaybackStats | ResetLayout | FullScreen => "View",
             Shortcuts | CheckUpdates | About => "Help",
+            ImportSubtitles | ExportSubtitles => "File",
+            AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
+            ShowCaptions | ShowProxies => "View",
         }
     }
 

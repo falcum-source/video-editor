@@ -68,6 +68,8 @@ pub struct EditorScreen {
     shuttle: f64,
     /// What to ask the window for (open another project, go back to the start page…).
     go: Option<Go>,
+    /// Captions, proxies, stabilising, tracking and reversing.
+    analysis: super::analysis_panels::AnalysisPanels,
 }
 
 impl EditorScreen {
@@ -80,7 +82,7 @@ impl EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
-            clipboard: Default::default(), shuttle: 0.0, go: None,
+            clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
         }
     }
 
@@ -104,6 +106,8 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
+        self.analysis.set_up_demo(&mut self.editor, &scene.name);
+        if self.analysis.tab.is_some() { self.layout.right_open = true; }
     }
 
     /// Opens the Export window (also for the build's screenshot of it).
@@ -114,6 +118,8 @@ impl EditorScreen {
         let wake = self.editor.tick();
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
+        self.analysis.tick(ctx, &mut self.editor);
+        self.preview.proxies = self.analysis.preview_files(&self.editor);
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
@@ -199,15 +205,22 @@ impl EditorScreen {
                 .width_range(ranges.right.clone())
                 .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
                 .show(ctx, |ui| {
-                    let (tab, close) = widgets::panel_header(ui, &[("", "Effect Controls"), ("", "Color")], self.color.active as usize, |ui| {
+                    use super::analysis_panels::Tab;
+                    let active = match self.analysis.tab { Some(Tab::Captions) => 2, Some(Tab::Proxies) => 3, None => self.color.active as usize };
+                    let (tab, close) = widgets::panel_header(ui, &[("", "Effect Controls"), ("", "Color"), ("", "Captions"), ("", "Proxies")], active, |ui| {
                         widgets::icon_button(ui, icons::CLOSE, "Close Effect Controls", true).clicked()
                     });
-                    if let Some(t) = tab { self.color.active = t == 1; }
+                    if let Some(t) = tab {
+                        self.analysis.tab = match t { 2 => Some(Tab::Captions), 3 => Some(Tab::Proxies), _ => None };
+                        if t < 2 { self.color.active = t == 1; }
+                    }
                     if close { self.layout.right_open = false; }
-                    if self.color.active {
+                    if self.analysis.tab_ui(ui, &mut self.editor) {
+                    } else if self.color.active {
                         self.color.ui(ui, &mut self.editor, frames, self.preview.shown_frame());
                     } else {
-                        self.inspector.ui(ui, &mut self.editor);
+                        let analysis = &mut self.analysis;
+                        self.inspector.ui(ui, &mut self.editor, |ui, editor| analysis.clip_cards(ui, editor));
                     }
                 });
             self.layout.right_width = right.response.rect.width();
@@ -235,7 +248,8 @@ impl EditorScreen {
                 rect.min.x -= pad as f32;
                 rect.max.x += pad as f32;
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                self.preview.ui(&mut child, &mut self.editor, frames);
+                let frame = self.preview.ui(&mut child, &mut self.editor, frames);
+                self.analysis.preview_overlay(&mut child, &self.editor, frame);
                 ui.advance_cursor_after_rect(rect);
             });
 
@@ -369,6 +383,10 @@ impl EditorScreen {
                 let n = self.editor.importing();
                 ui.label(RichText::new(format!("Importing {n} file{}…", if n == 1 { "" } else { "s" })).size(theme::SMALL_SIZE));
             }
+            if let Some(work) = self.analysis.busy() {
+                ui.spinner();
+                ui.label(RichText::new(work).size(theme::SMALL_SIZE));
+            }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     crate::update::update_banner(ui, &mut crate::update::updater());
@@ -434,6 +452,7 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
             PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             _ => true,
         }
     }
@@ -568,6 +587,10 @@ impl EditorScreen {
             Shortcuts => self.go = Some(Go::ShowShortcuts),
             CheckUpdates => crate::update::updater().check_now(),
             About => self.show_about = true,
+            AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles | ShowCaptions | ShowProxies => {
+                if a == Stabilize || a == TrackObject { self.color.active = false; }
+                if self.analysis.run(a, &mut self.editor, ctx) { self.layout.right_open = true; }
+            }
         }
     }
 

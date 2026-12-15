@@ -6,9 +6,6 @@
 //! The panel is in two parts: `ui` (the card in the inspector) and `overlay` (drawn over the preview's picture,
 //! where the box is drawn and the tracked box is shown at the playhead).
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::analysis_jobs::{hint, Finished, JobSlot};
 use super::{icons, preview, theme, widgets};
 use crate::analysis::tracking::{self, KeyframeReducer, PictureBox, TrackedPath, TRACK_TOLERANCE};
@@ -86,7 +83,7 @@ pub fn follow_with_position(p: &mut Project, path: &TrackedPath, tracked: Id, ta
     let goal = p.clip(target).cloned().ok_or("That clip is no longer there.")?;
     // The tracked picture's size in the frame, as the preview places it.
     let frame = Rect::from_min_size(Pos2::ZERO, egui::vec2(p.settings.width.max(1) as f32, p.settings.height.max(1) as f32));
-    let placed = preview::place_picture(frame, item.width.max(1) as f32, item.height.max(1) as f32, &source);
+    let placed = preview::place_picture(frame, item.width.max(1) as f32, item.height.max(1) as f32, &source.transform);
     let (pw, ph) = ((placed.width() / frame.width()) as f64, (placed.height() / frame.height()) as f64);
     // Where the thing is in the frame, at each timeline time both clips play.
     let rate = p.settings.frame_rate;
@@ -139,8 +136,6 @@ fn masks(clip: &Clip) -> Vec<(Id, String)> {
 
 impl TrackingPanel {
     pub fn is_busy(&self) -> bool { self.job.is_running() }
-    /// Whether the next drag on the preview draws a box (the preview may want to leave its own dragging then).
-    pub fn is_drawing(&self) -> bool { self.drawing }
     /// Starts drawing a box on the preview (for a menu item or shortcut).
     pub fn start_drawing(&mut self) { self.drawing = true; }
 
@@ -197,7 +192,7 @@ impl TrackingPanel {
     /// and the tracked box at the playhead; while drawing, a drag draws the box.
     pub fn overlay(&mut self, ui: &mut egui::Ui, editor: &Editor, frame: Rect) {
         let Some((clip, w, h)) = tracked_clip(editor) else { self.drawing = false; return };
-        let picture = preview::place_picture(frame, w, h, &clip);
+        let picture = preview::place_picture(frame, w, h, &clip.transform);
         let painter = ui.painter_at(frame);
         let t = editor.playhead();
         let playing_here = t >= clip.start && t < clip.end();

@@ -2,9 +2,6 @@
 //! copies of its file (picture and sound), made once in the background with progress and Cancel; then the clip (and
 //! its linked clips) is turned round as one undo step. Turning it forwards again needs no copies.
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::analysis_jobs::{hint, Finished, JobSlot};
 use super::{icons, theme, widgets};
 use crate::analysis::reverse::{self, ReversedCopies};

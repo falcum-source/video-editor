@@ -23,7 +23,8 @@ pub struct Inspector {
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
 
 impl Inspector {
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
+    /// `cards`: more cards after the clip's own (stabilise, tracking, reverse).
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, cards: impl FnOnce(&mut egui::Ui, &mut Editor)) {
         self.title.settle(ui.ctx(), editor);
         let Some(clip) = editor.selected_clip().cloned() else {
             nothing_selected(ui, editor.project());
@@ -31,6 +32,7 @@ impl Inspector {
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             clip_ui(ui, editor, &clip, &mut self.title);
+            cards(ui, editor);
         });
     }
 }

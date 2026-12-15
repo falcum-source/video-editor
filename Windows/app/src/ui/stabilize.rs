@@ -3,9 +3,6 @@
 //! same file is reused at once), then smooths it. Smoothness, mode, auto-scale and zoom change without a new
 //! analysis; a slider drag is one undo step. A clip trimmed longer than its analysis offers to analyse again.
 
-// The editor screen shows these panels once they are hooked in; until then most of this is used only by tests.
-#![allow(dead_code)]
-
 use super::analysis_jobs::{hint, Finished, JobSlot};
 use super::{icons, theme, widgets};
 use crate::analysis::stabilize::{self, MotionAnalysis, Stabilization, StabilizationLibrary, StabilizationMode};
