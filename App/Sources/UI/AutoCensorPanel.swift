@@ -63,7 +63,7 @@ struct AutoCensorPanel: View {
                         }
                     }
                 }
-                .disabled(applying != nil || review != request || choices.isEmpty)
+                .disabled(applying != nil || review != request || choices.isEmpty || (selectedOnly && selected == nil))
             }.frame(minHeight: 44)
             Divider()
             if applying != nil { ProgressView("Applying changes…") }
@@ -112,8 +112,14 @@ struct AutoCensorPanel: View {
                 request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID)
             }.value
             guard !Task.isCancelled else { return }
+            // Preserve explicit skips and mutes when the user adjusts word lists or caption settings.
+            let prior = Set(hits)
+            var next: [String: WordCensor.Sound] = [:]
+            for hit in matches {
+                next[hit.id] = prior.contains(hit) ? choices[hit.id] : .bleep
+            }
             hits = matches
-            choices = Dictionary(uniqueKeysWithValues: matches.map { ($0.id, WordCensor.Sound.bleep) })
+            choices = next
             review = request
         }
         .onDisappear {
