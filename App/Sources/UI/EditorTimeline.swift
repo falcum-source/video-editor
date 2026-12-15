@@ -35,6 +35,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
     private var visible: [UUID: TimelineClip] = [:]
+    private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
@@ -160,6 +161,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if refreshed || selection != model.selection {
             selection = model.selection
             selectedIDs = Set(selection.map { model.linkedClips(of: $0).map(\.id) } ?? [])
+            if !refreshed {
+                for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
+            }
         }
         if refreshed {
             project = model.project
@@ -183,7 +187,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
             setNeedsLayout()
         }
-        for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
         positionHandles()
     }
 
@@ -346,6 +349,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func recycle(_ ids: Set<UUID>) {
+        clipWindow = nil
         for id in ids {
             guard let view = visible.removeValue(forKey: id) else { continue }
             cuts.removeValue(forKey: id)?.removeFromSuperview()
@@ -361,17 +365,20 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let left = scroll.contentOffset.x - padding
         ruler.update(scale, left: left)
         markers.update(model.project.markers, scale: scale, left: left)
-        // Render long clips in bounded sections. Advancing one pixel doesn't start new media requests.
-        let lower = floor(left / 256) * 256
-        let upper = ceil((left + scroll.bounds.width) / 256) * 256
+        // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
+        defer { positionHandles() }
+        let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
+                                        rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond)
+        guard window != clipWindow else { return }
         var stale = Set(visible.keys)
-        for (index, row) in rows.enumerated() {
+        for index in window.rows {
+            let row = rows[index]
             let y = CGFloat(index) * rowHeight
-            guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY else { continue }
-            for clip in scale.visible(row.clips, in: lower..<upper) {
+            for clip in scale.visible(row.clips, in: window.span) {
                 guard let item = media[clip.mediaID] else { continue }
                 stale.remove(clip.id)
-                let start = max(lower, scale.x(clip.start)), end = min(upper, scale.x(clip.end))
+                let start = max(window.span.lowerBound, scale.x(clip.start))
+                let end = min(window.span.upperBound, scale.x(clip.end))
                 let frame = CGRect(x: padding + start, y: y + 2, width: max(1, end - start), height: rowHeight - 4)
                 if zoomStart != nil && visible[clip.id] == nil { continue }
                 let view = visible[clip.id] ?? pool.popLast() ?? TimelineClip()
@@ -400,7 +407,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         recycle(stale)
-        positionHandles()
+        // A pinch stretches existing views without filling new slots until it ends.
+        if zoomStart == nil { clipWindow = window }
     }
 
     private func cutButton(_ clip: Clip, name: String, audio: Bool) -> UIButton {
@@ -449,6 +457,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         fadeIn.isHidden = true
         fadeOut.isHidden = true
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
+              let selection, visible[selection] != nil,
               let model, let clip = model.selectedClip, let view = visible[clip.id], view.isEnabled else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
