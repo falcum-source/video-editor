@@ -86,7 +86,7 @@ pub fn follow_with_position(p: &mut Project, path: &TrackedPath, tracked: Id, ta
     let goal = p.clip(target).cloned().ok_or("That clip is no longer there.")?;
     // The tracked picture's size in the frame, as the preview places it.
     let frame = Rect::from_min_size(Pos2::ZERO, egui::vec2(p.settings.width.max(1) as f32, p.settings.height.max(1) as f32));
-    let placed = preview::place_picture(frame, item.width.max(1) as f32, item.height.max(1) as f32, &source);
+    let placed = preview::place_picture(frame, item.width.max(1) as f32, item.height.max(1) as f32, &source.transform);
     let (pw, ph) = ((placed.width() / frame.width()) as f64, (placed.height() / frame.height()) as f64);
     // Where the thing is in the frame, at each timeline time both clips play.
     let rate = p.settings.frame_rate;
@@ -197,7 +197,7 @@ impl TrackingPanel {
     /// and the tracked box at the playhead; while drawing, a drag draws the box.
     pub fn overlay(&mut self, ui: &mut egui::Ui, editor: &Editor, frame: Rect) {
         let Some((clip, w, h)) = tracked_clip(editor) else { self.drawing = false; return };
-        let picture = preview::place_picture(frame, w, h, &clip);
+        let picture = preview::place_picture(frame, w, h, &clip.transform);
         let painter = ui.painter_at(frame);
         let t = editor.playhead();
         let playing_here = t >= clip.start && t < clip.end();
