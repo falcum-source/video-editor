@@ -2,6 +2,7 @@ import Foundation
 
 public enum EditError: Error, Equatable {
     case noSuchClip, noSuchTrack, noSuchMedia, wrongTrackKind, trackLocked, outOfRange, lastTrack, noSound
+    case noSuchEffect
 }
 
 /// How a clip takes its place when something is already there.
@@ -124,7 +125,7 @@ extension Project {
             }
             if clip.end > range.end {
                 var right = clip
-                if clip.start < range.start { right.id = UUID() }
+                if clip.start < range.start { right.id = UUID(); right.renewEffectIDs() }
                 right.sourceStart = clip.sourceTime(at: range.end)
                 right.start = range.end
                 right.duration = clip.end - range.end
@@ -204,6 +205,7 @@ extension Project {
         guard !tracks[at.track].locked else { throw EditError.trackLocked }
         var copy = tracks[at.track].clips[at.clip]
         copy.id = UUID()
+        copy.renewEffectIDs()
         copy.start = copy.end
         copy.transitionIn = nil
         return place(copy, track: at.track, mode: .ripple)
@@ -234,6 +236,8 @@ extension Project {
         sound.transform = .identity
         sound.color = .identity
         sound.title = nil
+        sound.effects = []
+        sound.keyframes = ClipKeyframes(volume: clip.keyframes.volume)
         tracks[at.track].clips[at.clip].muted = true
         tracks[t].clips.append(sound)
         tracks[t].clips.sort { $0.start < $1.start }
@@ -267,6 +271,7 @@ extension Project {
         left.fadeOut = .zero
         clampFades(&left)
         right.id = UUID()
+        right.renewEffectIDs()
         right.start = cut
         right.duration = clip.end - cut
         right.sourceStart = clip.sourceTime(at: cut)
@@ -372,6 +377,7 @@ extension Project {
         clip.id = old.id; clip.mediaID = old.mediaID
         clip.start = old.start; clip.duration = old.duration; clip.sourceStart = old.sourceStart; clip.speed = old.speed
         clip.transitionIn = old.transitionIn
+        clip.effects = old.effects; clip.keyframes = old.keyframes
         clip.title = old.title == nil ? nil : clip.title?.clamped() ?? old.title
         clip.volume = clip.volume.isFinite ? min(max(clip.volume, 0), 4) : old.volume
         clip.opacity = clip.opacity.isFinite ? min(max(clip.opacity, 0), 1) : old.opacity
@@ -416,7 +422,7 @@ extension Project {
     /// What is wrong with the project, if anything: used by the tests after every edit.
     public func problems() -> [String] {
         var out: [String] = []
-        var seen = Set<UUID>()
+        var seen = Set<UUID>(), effectsSeen = Set<UUID>()
         var audioSeen = false
         for track in tracks {
             if track.kind == .audio { audioSeen = true } else if audioSeen { out.append("video track \(track.name) after an audio track") }
@@ -439,6 +445,7 @@ extension Project {
                 if item.kind == .video || item.kind == .audio, clip.sourceStart + clip.sourceDuration > item.duration + Time(flicks: 128) {
                     out.append("clip runs past its media on \(track.name)")
                 }
+                out += effectProblems(clip, on: track, seen: &effectsSeen)
                 cursor = clip.end
             }
         }
