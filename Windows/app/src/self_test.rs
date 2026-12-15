@@ -98,6 +98,15 @@ fn pattern_nv12(n: u32) -> Vec<u8> {
     out
 }
 
+/// Frame `n` of the colour-cuts clip as NV12: the whole picture in one colour, changing every second.
+fn cut_nv12(n: u32) -> Vec<u8> {
+    let (w, h) = (SRC_W as usize, SRC_H as usize);
+    let (y, cb, cr) = rgb_to_ycbcr(SECOND_COLOURS[(n / SRC_FPS).min(3) as usize]);
+    let mut out = vec![y.round() as u8; w * h];
+    for _ in 0..w * h / 4 { out.push(cb.round() as u8); out.push(cr.round() as u8); }
+    out
+}
+
 /// Sample `i` of a sine at `hz` and `level` (of full scale), 48 kHz.
 fn tone(i: u64, hz: f64, level: f64) -> f64 { level * (2.0 * std::f64::consts::PI * hz * i as f64 / SAMPLE_RATE as f64).sin() }
 
@@ -494,6 +503,13 @@ mod win {
     /// The pattern picture with its tone silent until `silent_until` seconds: the tone's start is then a mark in
     /// the sound to line up with the picture's frame counter.
     pub(super) unsafe fn write_pattern_with_silence(path: &Path, silent_until: f64) -> windows::core::Result<()> {
+        write_video(path, silent_until, &pattern_nv12)
+    }
+
+    /// Four seconds of solid colour, a different one each second, with the tone: hard cuts at 1, 2 and 3 s.
+    pub(super) unsafe fn write_cuts_mp4(path: &Path) -> windows::core::Result<()> { write_video(path, 0.0, &cut_nv12) }
+
+    unsafe fn write_video(path: &Path, silent_until: f64, frame: &dyn Fn(u32) -> Vec<u8>) -> windows::core::Result<()> {
         let _ = std::fs::remove_file(path);
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
@@ -544,7 +560,7 @@ mod win {
         let per_frame = (SAMPLE_RATE / SRC_FPS) as u64;
         for n in 0..SRC_FRAMES {
             let (t0, t1) = (hns(n as u64, SRC_FPS as u64), hns(n as u64 + 1, SRC_FPS as u64));
-            write(&sink, video, &pattern_nv12(n), t0, t1 - t0)?;
+            write(&sink, video, &frame(n), t0, t1 - t0)?;
             let (s0, s1) = (n as u64 * per_frame, (n as u64 + 1) * per_frame);
             let silent = (silent_until * SAMPLE_RATE as f64) as u64;
             let pcm: Vec<u8> = tone_pcm16(s0, s1, TONE_HZ, TONE_LEVEL).iter().enumerate()

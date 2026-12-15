@@ -32,6 +32,8 @@ rayon = "1"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Deflate for project archives (src/archive.rs): already built for `zip` above, named here for its raw deflate.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]

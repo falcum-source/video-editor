@@ -16,11 +16,14 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// For an HDR video's frame read in 10 bits (export/p010.rs): the same picture as RGBA, 16 bits a channel, in
+    /// the file's own coding, which the renderer reads instead of `bgra`.
+    pub deep: Option<Vec<u16>>,
 }
 
 impl Picture {
     pub fn new(width: u32, height: u32) -> Picture {
-        Picture { width, height, bgra: vec![0; width as usize * height as usize * 4] }
+        Picture { width, height, bgra: vec![0; width as usize * height as usize * 4], deep: None }
     }
 
     #[cfg(test)]
@@ -42,6 +45,7 @@ pub fn reorient<'a>(width: usize, height: usize, orientation: u16, opaque: bool,
     if out.width as usize != ow || out.height as usize != oh || out.bgra.len() != ow * oh * 4 {
         *out = Picture::new(ow as u32, oh as u32);
     }
+    out.deep = None;
     let (w1, h1) = (width.saturating_sub(1), height.saturating_sub(1));
     for y in 0..height {
         let src = &row(y)[..width * 4];
