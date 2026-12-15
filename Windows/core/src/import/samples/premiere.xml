@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4">
+  <sequence id="sequence-1">
+    <name>Premiere Cut</name>
+    <duration>320</duration>
+    <rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+    <media>
+      <video>
+        <format><samplecharacteristics>
+          <rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+          <width>1280</width><height>720</height>
+        </samplecharacteristics></format>
+        <track>
+          <clipitem id="clipitem-1">
+            <name>A cam</name><enabled>TRUE</enabled><duration>900</duration>
+            <rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+            <start>0</start><end>100</end><in>10</in><out>110</out>
+            <file id="file-1">
+              <name>A cam.mov</name>
+              <pathurl>file://localhost/Users/me/Footage/A%20cam.mov</pathurl>
+              <rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+              <duration>900</duration>
+              <timecode><string>00:00:00;00</string><reel><name>A001</name></reel></timecode>
+              <media>
+                <video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video>
+                <audio><channelcount>2</channelcount></audio>
+              </media>
+            </file>
+          </clipitem>
+          <transitionitem>
+            <start>90</start><end>110</end><alignment>center</alignment>
+            <rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+            <effect><name>Cross Dissolve</name><effectid>Cross Dissolve</effectid><effecttype>transition</effecttype><mediatype>video</mediatype></effect>
+          </transitionitem>
+          <clipitem id="clipitem-2">
+            <name>B cam</name><enabled>TRUE</enabled>
+            <start>100</start><end>200</end><in>0</in><out>100</out>
+            <file id="file-2">
+              <name>B cam.mp4</name><pathurl>file://localhost/Users/me/Footage/B%20cam.mp4</pathurl>
+              <duration>300</duration>
+              <media><video/></media>
+            </file>
+            <filter><effect><name>Gaussian Blur</name><effectid>GaussianBlur</effectid></effect></filter>
+          </clipitem>
+          <clipitem id="clipitem-3">
+            <name>A cam fast</name><enabled>TRUE</enabled>
+            <start>200</start><end>250</end><in>300</in><out>400</out>
+            <file id="file-1"/>
+            <filter><effect><name>Time Remap</name><effectid>timeremap</effectid>
+              <parameter><parameterid>speed</parameterid><value>200</value></parameter>
+              <parameter><parameterid>reverse</parameterid><value>FALSE</value></parameter>
+            </effect></filter>
+          </clipitem>
+          <clipitem id="clipitem-4">
+            <name>Off</name><enabled>FALSE</enabled>
+            <start>250</start><end>260</end><in>0</in><out>10</out>
+            <file id="file-1"/>
+          </clipitem>
+          <generatoritem id="generator-1">
+            <name>Text</name><enabled>TRUE</enabled>
+            <start>260</start><end>320</end><in>0</in><out>60</out>
+            <effect><name>Text</name><effectid>Text</effectid><effecttype>generator</effecttype>
+              <parameter><parameterid>str</parameterid><value>Chapter One</value></parameter>
+              <parameter><parameterid>fontsize</parameterid><value>48</value></parameter>
+              <parameter><parameterid>fontcolor</parameterid><value><alpha>255</alpha><red>255</red><green>255</green><blue>0</blue></value></parameter>
+              <parameter><parameterid>alignment</parameterid><value>3</value></parameter>
+            </effect>
+          </generatoritem>
+        </track>
+        <track>
+          <clipitem id="clipitem-5">
+            <name>logo.png</name>
+            <start>0</start><end>60</end><in>0</in><out>60</out>
+            <file id="file-3"><name>logo.png</name><pathurl>file://localhost/Users/me/logo.png</pathurl><media><video/></media></file>
+            <filter><effect><name>Opacity</name><effectid>opacity</effectid>
+              <parameter><parameterid>opacity</parameterid><value>50</value></parameter>
+            </effect></filter>
+          </clipitem>
+        </track>
+      </video>
+      <audio>
+        <track>
+          <clipitem id="clipitem-6">
+            <name>A cam</name><start>0</start><end>100</end><in>10</in><out>110</out>
+            <file id="file-1"/>
+            <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
+            <filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid>
+              <parameter><parameterid>level</parameterid><value>0.5</value></parameter>
+            </effect></filter>
+          </clipitem>
+        </track>
+        <track>
+          <clipitem id="clipitem-7">
+            <name>A cam</name><start>0</start><end>100</end><in>10</in><out>110</out>
+            <file id="file-1"/>
+            <sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack>
+          </clipitem>
+        </track>
+      </audio>
+    </media>
+    <marker><name>Look</name><comment>here</comment><in>45</in><out>-1</out></marker>
+  </sequence>
+</xmeml>

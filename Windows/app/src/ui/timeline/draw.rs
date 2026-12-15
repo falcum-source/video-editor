@@ -38,6 +38,8 @@ fn clip_colour(kind: MediaKind, audio_index: usize) -> Color32 {
         MediaKind::Video => Color32::from_rgb(29, 74, 122),
         MediaKind::Image => Color32::from_rgb(62, 58, 128),
         MediaKind::Title => Color32::from_rgb(104, 58, 146),
+        MediaKind::Adjustment => Color32::from_rgb(122, 92, 40),
+        MediaKind::Sequence => Color32::from_rgb(40, 96, 132),
         MediaKind::Audio => if audio_index.is_multiple_of(2) { Color32::from_rgb(24, 92, 82) } else { Color32::from_rgb(36, 92, 52) },
     }
 }
@@ -94,6 +96,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             let rect = Rect::from_min_max(egui::pos2(s.view.x(clip.start), top + 3.0), egui::pos2(s.view.x(clip.end()), top + row.height - 3.0));
             if let Some(t) = clip.transition_in { transition_mark(&lanes, s, rect, t.duration); }
             if selected == Some(clip.id) && !track.locked { fade_handles(&lanes, s, clip, rect); }
+            if selected == Some(clip.id) { keyframe_marks(&lanes, s, clip, rect); }
         }
     }
     // The line between headers and lanes, and the ruler.
@@ -282,6 +285,17 @@ fn fade_handles(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
         p.circle(c, 8.0, theme::AMBER, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
         let mark = if fade > Time::ZERO { icon } else { icons::PLUS };
         p.text(c, Align2::CENTER_CENTER, mark, FontId::proportional(10.0), theme::BG);
+    }
+}
+
+/// The selected clip's keyframes (of its settings, effects and masks): small diamonds along its bottom edge.
+fn keyframe_marks(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
+    let y = rect.max.y - 7.0;
+    for t in crate::editor::looks::keyframe_times(clip) {
+        let x = s.view.x(t).clamp(rect.min.x + 4.0, rect.max.x - 4.0);
+        if x < p.clip_rect().min.x - 6.0 || x > p.clip_rect().max.x + 6.0 { continue; }
+        let points = crate::ui::keyframes::diamond_points(egui::pos2(x, y), 4.5);
+        p.add(egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(190))));
     }
 }
 

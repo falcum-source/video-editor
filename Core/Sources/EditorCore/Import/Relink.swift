@@ -2,7 +2,7 @@ import Foundation
 
 extension Project {
     /// Media items an import left without a file (`fileName` ""), which the user still has to point at a file.
-    public var unlinkedMedia: [MediaItem] { media.filter { $0.fileName.isEmpty && $0.kind != .title } }
+    public var unlinkedMedia: [MediaItem] { media.filter { $0.fileName.isEmpty && $0.hasFile } }
 
     /// Points a media item at a real file, keeping its id so every clip that uses it stays. `file` describes the
     /// file as the app read it (its name in the project's media folder, length, size, rate, sound); its own id is
@@ -13,7 +13,7 @@ extension Project {
     /// track the file can't be on (a sound file on a video track), are taken out. Gives what changed, for the user.
     @discardableResult
     public mutating func relink(_ mediaID: UUID, to file: MediaItem, timecodeStart: Time? = nil) throws -> [String] {
-        guard let m = media.firstIndex(where: { $0.id == mediaID }), media[m].kind != .title else {
+        guard let m = media.firstIndex(where: { $0.id == mediaID }), media[m].hasFile else {
             throw EditError.noSuchMedia
         }
         var item = file

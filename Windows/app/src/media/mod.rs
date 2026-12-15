@@ -5,17 +5,28 @@
 //! THE INTERFACE BETWEEN THE APP AND ITS MEDIA. The app (ui/, editor.rs) uses only what is public here. Nothing in
 //! here blocks the screen: slow work happens on background threads and results are picked up when ready.
 
-use editor_core::{FrameRate, MediaKind, Time};
+use editor_core::{Clip, FrameRate, MediaKind, Project, Time, TimeRange};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// The sound side's interface for the screens (meters, mixer, loudness, voice-over, waveforms): the parts the
+// screens don't call yet would otherwise be reported as unused.
+#[allow(dead_code)]
+pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod maths;
+#[allow(dead_code)]
+pub mod mix;
+#[allow(dead_code)]
+pub mod recording;
+#[allow(dead_code)]
+pub mod waveform;
 #[cfg(windows)]
 mod windows_impl;
 #[cfg(windows)]
 use windows_impl as imp;
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod stand_in;
 #[cfg(not(windows))]
 use stand_in as imp;
@@ -85,6 +96,126 @@ pub struct SoundClip {
     pub volume: f64,
     pub fade_in: Time,
     pub fade_out: Time,
+    /// How loud it is over the timeline (volume keyframes, fades or transitions); None: `volume` with the fades.
+    pub loudness: Option<Arc<audio_fx::Loudness>>,
+    /// Its track's fader × the master, and pan.
+    pub mix: mix::TrackMix,
+    /// Its switched-on audio effects with the clip (for their keyframes' source times); None: no effects.
+    pub effects: Option<Arc<ClipEffects>>,
+    /// Its track's place in the project, for the track meters.
+    pub track: usize,
+}
+
+/// A clip's audio effects, as playback runs them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipEffects {
+    pub clip: Clip,
+    pub effects: Vec<audio_fx::AudioEffect>,
+}
+
+impl SoundClip {
+    /// Just a file's sound with a volume and fades, on track 0 (no keyframes, effects or mixer).
+    #[allow(dead_code)]
+    pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
+        SoundClip {
+            path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
+            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0,
+        }
+    }
+
+    /// The timeline stretch it is heard in (past its edges under transitions).
+    pub fn heard(&self) -> (Time, Time) {
+        match &self.loudness {
+            Some(l) => (l.first, l.last),
+            None => (self.start, self.start + self.duration),
+        }
+    }
+}
+
+/// What the sound player plays: every clip that is heard (audio clips, and video clips that play their own sound;
+/// not muted; on tracks heard by the mixer's mute and solo), with its loudness (volume keyframes, fades,
+/// transitions), its track's fader, master and pan, and its audio effects, in timeline order. Give it to
+/// `AudioPlayer::play` / `update`.
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
+    let mut out: Vec<SoundClip> = mix::heard_clips(project)
+        .into_iter()
+        .filter_map(|h| {
+            let clip = &project.tracks[h.track].clips[h.clip];
+            let item = project.media_item(clip.media_id)?;
+            let effects = audio_fx::AudioEffect::of_clip(clip);
+            Some(SoundClip {
+                path: media_folder.join(&item.file_name),
+                start: clip.start,
+                duration: clip.duration,
+                source_start: clip.source_start,
+                speed: clip.speed,
+                volume: clip.volume,
+                fade_in: clip.fade_in,
+                fade_out: clip.fade_out,
+                loudness: Some(Arc::new(h.loudness)),
+                mix: h.mix,
+                effects: (!effects.is_empty()).then(|| Arc::new(ClipEffects { clip: clip.clone(), effects })),
+                track: h.track,
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| c.heard().0);
+    out
+}
+
+/// One channel of the meters, dBFS (never under `AudioLevels::FLOOR`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelLevel {
+    pub peak: f64,
+    pub rms: f64,
+}
+
+impl ChannelLevel {
+    /// At or over full scale since the last reading.
+    #[allow(dead_code)]
+    pub fn clipped(&self) -> bool { self.peak >= 0.0 }
+}
+
+/// The mix's level now (`AudioPlayer::meters`): left and right, the momentary loudness (LUFS, None while silent),
+/// and each track's peak (dBFS, by the track's place in the project; tracks not playing read `FLOOR`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioLevels {
+    pub channels: [ChannelLevel; 2],
+    pub momentary: Option<f64>,
+    pub tracks: Vec<[f64; 2]>,
+}
+
+impl AudioLevels {
+    pub const FLOOR: f64 = -90.0;
+    pub fn silent() -> AudioLevels {
+        let c = ChannelLevel { peak: Self::FLOOR, rms: Self::FLOOR };
+        AudioLevels { channels: [c, c], momentary: None, tracks: vec![] }
+    }
+}
+
+/// Measures the loudness (EBU R128: integrated, range, true peak, loudest momentary and short-term) of the
+/// project's mix over `range` (None: the whole timeline), as export mixes it. Reads every file of the stretch:
+/// call it on a background thread. `progress` gets 0…1; `cancelled` is asked as it goes (then it gives Err).
+/// Elsewhere than Windows nothing can be read: Err.
+#[allow(dead_code)]
+pub fn measure_loudness(project: &Project, media_folder: &Path, range: Option<TimeRange>, progress: &mut dyn FnMut(f64),
+                        cancelled: &dyn Fn() -> bool) -> Result<audio_fx::LoudnessReport, String> {
+    let range = range.unwrap_or(TimeRange::new(Time::ZERO, project.duration()));
+    imp::check_sound_reading()?;
+    mix::measure(project, media_folder, Box::new(imp::open_sound_source), range, progress, cancelled)
+}
+
+/// The gain in dB that brings a measured mix to a loudness target (None for silence): for the export's finish
+/// (`mix::FinishedMix`) or for turning clips up and down.
+#[allow(dead_code)]
+pub fn normalising_gain(report: &audio_fx::LoudnessReport, target: audio_fx::LoudnessTarget) -> Option<f64> {
+    report.gain_to(target)
+}
+
+/// Opens a file's sound for the 48 kHz mix (`mix::OfflineMix`), from a time of the file. Windows only.
+#[allow(dead_code)]
+pub fn open_sound_source(path: &Path, from: Time) -> Result<Box<dyn mix::SoundSource>, String> {
+    imp::open_sound_source(path, from)
 }
 
 /// Plays the project's sound and is the clock playback follows: the picture shows what is being heard.
@@ -107,4 +238,15 @@ impl AudioPlayer {
 
     /// Recent loudness, 0…1, left and right (for the level meter).
     pub fn levels(&self) -> (f32, f32) { self.inner.levels() }
+
+    /// The meters since the last call (about 20 times a second): left and right peak and RMS, the momentary
+    /// loudness and each track's peak. Silent while stopped.
+    #[allow(dead_code)]
+    pub fn meters(&self) -> AudioLevels { self.inner.meters() }
+
+    /// The highest peak (dBFS) since `reset_peak_hold`, for a "peak hold" number.
+    #[allow(dead_code)]
+    pub fn peak_hold(&self) -> f64 { self.inner.peak_hold() }
+    #[allow(dead_code)]
+    pub fn reset_peak_hold(&self) { self.inner.reset_peak_hold() }
 }

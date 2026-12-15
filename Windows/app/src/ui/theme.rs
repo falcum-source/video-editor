@@ -1,5 +1,6 @@
-//! The look, the same as the iPad app: a deep navy background, panels as rounded cards with a thin border, a light
-//! blue accent, amber for markers, transitions and fades. Dark only. Also the fonts: Segoe UI and Cascadia Mono on
+//! The look: the iPad app's colours (a deep navy background, navy panels, a light blue accent, amber for markers,
+//! transitions and fades), laid out the way desktop editors are: dense, small controls, panels edge to edge with
+//! 1-pixel lines between them, small corner radii. Dark only. Every size the screens use is here, so they agree. Also the fonts: Segoe UI and Cascadia Mono on
 //! Windows, and the Lucide line icons (bundled, `assets/fonts/lucide.ttf`, ISC licence beside it).
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
@@ -29,13 +30,29 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(77, 163, 240);
 pub const MONITOR: Color32 = Color32::from_rgb(10, 12, 16);
 pub const CLEAR: [f32; 4] = [15.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0, 1.0];
 
-/// The height of buttons people click often: a finger on a touch screen can hit them.
-pub const TOUCH: f32 = 44.0;
-/// A smaller button height, for rows of tools inside panels.
-pub const ROW: f32 = 36.0;
-/// The space between the panels.
-pub const GAP: f32 = 6.0;
-pub const RADIUS: u8 = 6;
+// MARK: Sizes (points). A mouse, not a finger: the iPad's 44-point rule doesn't apply on Windows.
+
+/// Body text.
+pub const TEXT_SIZE: f32 = 12.5;
+/// Small print: hints, details, ruler labels.
+pub const SMALL_SIZE: f32 = 11.0;
+/// Headings in dialogs and the start page.
+pub const HEADING_SIZE: f32 = 15.0;
+/// Icons inside buttons.
+pub const ICON_SIZE: f32 = 13.5;
+/// Buttons, fields and list rows.
+pub const CONTROL: f32 = 22.0;
+/// A row of tools (toolbars) and list rows that hold buttons.
+pub const ROW: f32 = 24.0;
+/// The tab strip at the top of each panel.
+pub const TAB_HEIGHT: f32 = 26.0;
+/// The menu bar and the status bar.
+pub const MENU_HEIGHT: f32 = 24.0;
+pub const STATUS_HEIGHT: f32 = 22.0;
+/// Corner radius of buttons, fields and cards.
+pub const RADIUS: u8 = 3;
+/// Room inside a panel, at its sides.
+pub const PANEL_PAD: i8 = 6;
 
 /// The family of the semi-bold font (headings); the normal font where there is none.
 pub fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
@@ -55,8 +72,10 @@ pub fn apply(ctx: &egui::Context) {
         v.faint_bg_color = RAISED;
         v.code_bg_color = BG;
         v.window_stroke = Stroke::new(1.0_f32, LINE);
-        v.window_corner_radius = CornerRadius::same(10);
-        v.menu_corner_radius = CornerRadius::same(8);
+        v.window_corner_radius = CornerRadius::same(4);
+        v.menu_corner_radius = CornerRadius::same(3);
+        v.window_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) };
+        v.popup_shadow = egui::Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(110) };
         v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         v.hyperlink_color = ACCENT;
         v.slider_trailing_fill = true;
@@ -87,17 +106,27 @@ pub fn apply(ctx: &egui::Context) {
         // Chosen buttons, selected text and the filled part of sliders.
         v.selection.bg_fill = Color32::from_rgb(84, 150, 220);
         let s = &mut style.spacing;
-        s.item_spacing = egui::vec2(8.0, 6.0);
-        s.button_padding = egui::vec2(10.0, 5.0);
-        s.interact_size.y = 28.0;
-        s.slider_width = 150.0;
-        s.slider_rail_height = 5.0;
+        s.item_spacing = egui::vec2(6.0, 3.0);
+        s.button_padding = egui::vec2(6.0, 2.0);
+        s.menu_margin = egui::Margin::symmetric(4, 4);
+        s.window_margin = egui::Margin::same(10);
+        s.interact_size = egui::vec2(36.0, 18.0);
+        s.icon_width = 12.0;
+        s.icon_width_inner = 6.0;
+        s.icon_spacing = 5.0;
+        s.slider_width = 140.0;
+        s.slider_rail_height = 3.0;
+        s.combo_height = 300.0;
+        s.indent = 14.0;
+        s.scroll = egui::style::ScrollStyle::thin();
+        // Menus: items as wide as the longest, rows close together.
+        style.visuals.menu_corner_radius = CornerRadius::same(3);
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
-            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+            (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(TEXT_SIZE, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(SMALL_SIZE, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
         ]
         .into();
     });

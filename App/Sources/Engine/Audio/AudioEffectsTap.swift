@@ -13,7 +13,7 @@ enum AudioEffectsTap {
     /// A new tap for one lane, or nil when it can't be made (the lane then plays without its effects). Each player
     /// item or export needs its own, as the tap holds the state of the sound going through it.
     static func make(_ program: AudioLaneProgram) -> MTAudioProcessingTap? {
-        guard !program.isEmpty else { return nil }
+        guard program.needsTap else { return nil }
         let context = Unmanaged.passRetained(AudioEffectsTapContext(program))
         var callbacks = MTAudioProcessingTapCallbacks(
             version: Int32(kMTAudioProcessingTapCallbacksVersion_0),
@@ -77,10 +77,16 @@ final class AudioEffectsTapContext {
     private let channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
     /// Where the next buffer should start if playback runs on; anything else is a jump (a seek).
     private var expected: Time?
+    /// The track's pan as left and right gains; nil when centred.
+    private let panGains: (left: Float, right: Float)?
+    /// The lane's momentary loudness, for the meters (made in `prepare`).
+    private var loudness: LoudnessMeter?
 
     init(_ program: AudioLaneProgram) {
         self.program = program
         channels = .allocate(capacity: AudioFormat.maxChannels)
+        let pan = Mixer.panGains(program.pan)
+        panGains = program.pan == 0 ? nil : (Float(pan.left), Float(pan.right))
     }
 
     deinit {
@@ -102,11 +108,16 @@ final class AudioEffectsTapContext {
         }
         renderer = AudioLaneRenderer(program, format: AudioFormat(sampleRate: format.mSampleRate, channels: channelCount,
                                                                   maxFrames: maxFrames))
+        if program.meters != nil, program.meterSlot != nil {
+            loudness = LoudnessMeter(sampleRate: format.mSampleRate, channels: channelCount, keepsHistory: false,
+                                     truePeak: false)
+        }
         expected = nil
     }
 
     func unprepare() {
         renderer = nil
+        loudness = nil
         planar?.deallocate()
         planar = nil
         expected = nil
@@ -134,6 +145,7 @@ final class AudioEffectsTapContext {
         let startOfStream = flags & MTAudioProcessingTapFlags(kMTAudioProcessingTapFlag_StartOfStream) != 0
         if startOfStream || expected.map({ abs(($0 - start).flicks) > Int64(flicksPerSample * 2) }) ?? true {
             renderer.reset()
+            loudness?.reset()
         }
         expected = start + Time(flicks: Int64((Double(frames) * flicksPerSample).rounded()))
 
@@ -149,6 +161,7 @@ final class AudioEffectsTapContext {
                 VectorOps.gather(samples + c, stride: stride, into: channels[c], frames)
             }
             renderer.render(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+            finishLane(count: count, frames: frames)
             for c in 0..<count { VectorOps.scatter(channels[c], into: samples + c, stride: stride, frames) }
         } else {
             var count = 0
@@ -158,6 +171,21 @@ final class AudioEffectsTapContext {
                 count += 1
             }
             renderer.render(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+            finishLane(count: count, frames: frames)
+        }
+    }
+
+    /// After the clips' effects: the track's pan, then the lane's levels for the meters.
+    private func finishLane(count: Int, frames: Int) {
+        if let pan = panGains, count >= 2 {
+            VectorOps.scale(channels[0], pan.left, frames)
+            VectorOps.scale(channels[1], pan.right, frames)
+        }
+        if let meters = program.meters, let slot = program.meterSlot, let loudness {
+            loudness.process(planar: UnsafePointer(channels), frames: frames)
+            // A one-channel lane plays on both sides: twice the power of one channel.
+            let power = meanSquare(lufs: loudness.momentary) * (count == 1 ? 2 : 1)
+            meters.add(slot: slot, channels: UnsafePointer(channels), count: count, frames: frames, momentaryPower: power)
         }
     }
 }

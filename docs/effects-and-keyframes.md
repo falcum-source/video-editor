@@ -37,6 +37,8 @@ public struct Animatable: Hashable, Codable, Sendable {
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
+    // + the gaming kinds and `unsupported`: see "Gaming effects, transitions and background removal"
+    public static let allCases: [EffectKind]      // every kind that can be added (not `unsupported`)
     public var title: String
     public var parameters: [EffectParameter]
 }
@@ -167,6 +169,7 @@ and silent videos are refused with `EditError.noSound`. Keyframe times are sourc
 ```swift
 public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     case equalizer, highPass, lowPass, compressor, noiseGate, reverb, delay, pitch, voiceEnhance
+    case denoise, deEss, deHum                       // see "Loudness, noise reduction and mixer"
     public var title: String
     public var parameters: [EffectParameter]       // units "dB", "Hz", "ms", "st" (semitones) or ""
 }
@@ -196,6 +199,9 @@ Parameters (key: range, default, unit):
 - delay (title "Echo"): time 1...2000, 250, "ms"; feedback 0...0.95, 0.35, ""; mix 0...1, 0.3, ""
 - pitch: semitones −12...12, 0, "st" (keeps the speed)
 - voiceEnhance: amount 0...1, 0.5, "" (high pass, less mud, more presence, gentle compression)
+- denoise (title "Noise reduction"): amount 0...1, 0.6, "" (0 nothing, 1 up to 30 dB less noise)
+- deEss (title "De-esser"): frequency 2000...12000, 6000, "Hz"; threshold −60...0, −30, "dB"; range 0...24, 8, "dB"
+- deHum (title "Hum removal"): frequency 45...65, 50, "Hz"; harmonics 1...8, 4, ""; amount 0...1, 1, ""
 
 Splitting and duplicating give the copies new audio effect ids; `detachAudio` moves the video clip's audio effects
 to the new sound clip (same ids) and leaves the video clip with none.
@@ -688,6 +694,66 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).
 
+## Adjustment layers, nesting and multicam (Core: Adjustment.swift, Nesting.swift, NestedRender.swift, Multicam.swift; engine: EditorModel+Nesting.swift, Compositor+Nesting.swift, CompositionBuilder.swift)
+
+Every `EditorModel` call below is one undo step.
+
+### Adjustment layers
+- Media kind `MediaKind.adjustment` (no file, no length, like a title). Core: `Project.insertAdjustmentLayer(at:duration:track:mode:)`,
+  `Project.isAdjustmentLayer(_ clip)`, `MediaItem.hasFile` / `hasNoLength`. Render plan: `RenderSegment.Layer.isAdjustment`.
+- Model: `model.addAdjustmentLayer()` (at the playhead, 5 s, on the highest unlocked video track above V1, selected),
+  `model.isAdjustmentLayer(clipID)`.
+- Its effects, colour (look, grade), masks, transform, opacity, fades and blend mode apply to everything drawn under
+  it during its range (the lower tracks; inside a compound clip, only that clip's content). It is moved, trimmed,
+  split, copied and faded like any clip, and uses the same inspectors as a video clip (no speed, no sound).
+- Suggested UI: an "Adjustment layer" tool next to "Add title"; on the timeline a plain bar (no thumbnails) in its own
+  colour with its name; Effect Controls and Colour as for a video clip.
+
+### Nested sequences (compound clips)
+- Model: `Project.nested: [NestedSequence]` (`id`, `name`, `tracks`, `multicam`), saved with the project (older files
+  have none). A compound clip is a clip of a `MediaKind.sequence` media item whose id is the nested sequence's id; its
+  length is the sequence's (`refreshNestedMedia()` keeps it at least as long as every use). It is moved, trimmed, cut,
+  sped up and linked like a video; one with sound has a linked sound clip on an audio track, like a video.
+- Core: `nest(clipIDs:name:) -> UUID` (the compound clip; linked clips come along, timing kept),
+  `unnest(_ clipID) -> [UUID]` (the content it shows goes back, with new ids; the sequence stays in the media list;
+  throws `NestError.notSimple` for a compound at another speed or with a ramp/reverse/freeze),
+  `nestedSequence(_:)`, `sequenceTracks(_:)`, `isCompoundClip(_:)`, `sequence(_:contains:)`,
+  `focused(on:) -> Project?` / `absorb(_:)` (edit inside), `expandedTracks(of:on:among:)`, `flattenedForPlayback()`.
+  Errors: `NestError` (`nothingToNest`, `notACompoundClip`, `wouldContainItself`, `notSimple`, `noSuchSequence`).
+- A sequence never holds itself: placing it (or one that holds it) inside it throws `NestError.wouldContainItself`;
+  `problems()` also checks every nested sequence's own tracks ("in <name>: …"), cycles, and media items.
+- Model: `model.nestSelection(_ clipIDs: [UUID] = [], name:)` (default: the selected clip and its linked clips;
+  selects the compound clip), `model.unnest()` (the selected compound clip), `model.isCompoundClip(clipID)`.
+- Editing inside: `model.openSequence(id)` (a nested sequence's id, or a compound clip's on the open timeline),
+  `model.closeSequence()`, `model.timelinePath` (open sequences, outermost first; empty on the main timeline),
+  `model.timelineNames` (["Main", …] for a path bar). While one is open, `model.project` is that sequence (its
+  `tracks`), the player plays it, and every existing call edits it unchanged. `model.rootProject` is the whole
+  project (saved, exported). Markers and in/out marks are the project's, shared by every timeline.
+- Rendering: the compound clip's content is drawn on its own (its tracks' layers in `RenderSegment.Layer.nested`),
+  then the compound clip's effects, colour, masks, transform, opacity and blend apply to it as a whole. Its speed
+  applies to its content (a ramp counts as its average speed; reverse and freeze frames are not applied inside).
+  Its volume multiplies its content's (volume keyframes and audio effects on the compound clip don't reach it).
+- Suggested UI: "Nest" in the clip menu (and for a multi-selection, passing its ids), "Unnest" on a compound clip;
+  a compound clip drawn as a clip with a stacked-layers badge and its name; double-tap opens it
+  (`openSequence(clip.id)`); a path bar over the timeline from `timelineNames`, tapping a part closes back to it
+  (`closeSequence()` until there). Nested sequences show in the media list like other media (`place(mediaID)`).
+
+### Multicam
+- Core: `createMulticam(media:sync:name:) -> UUID` (a nested sequence with `multicam: MulticamInfo`: each video on a
+  track "Angle n" with its sound linked on an audio track; a sound file is an angle with sound only),
+  `MulticamSync` (`.start`, `.timecode([Time])`, `.syncPoints([Time])` (a clap or marker in each file),
+  `.audio([Waveform])`), `MulticamSyncMath.starts(timecodes:)`, `starts(syncPoints:)`, `starts(audio:maxLag:)`,
+  `offset(of:against:maxLag:)` (loudness cross-correlation, coarse then 1/100 s), `switchAngle(_:to:at:) -> UUID`,
+  `setMulticamAudio(_:angle:followsVideo:)`. `Clip.multicamAngle` (nil: the first angle); `MulticamInfo.angles`
+  (`name`, `videoTrackID`, `audioTrackID`), `audioAngle`, `audioFollowsVideo`.
+- A multicam sequence is placed like any (`model.place(sequenceID)`). Switching an angle cuts the clip at that time
+  and the part after shows the new angle, so cuts are ordinary cuts (roll, trim and undo work).
+- Model: `model.createMulticam(_ mediaIDs, sync:name:) -> UUID?`, `await model.createMulticamSyncedBySound(_:name:)`,
+  `model.multicamClipAtPlayhead`, `model.multicamAngles(of: clipID) -> [String]`, `model.switchAngle(_ angle, at:)`
+  (default at the playhead: tap while playing, as in Premiere), `model.setMulticamAudio(of:angle:followsVideo:)`.
+- Suggested UI: "Create multicam" in the media list's multi-select (sync choice: sound / timecode / start);
+  a multicam view with one tile per angle above the timeline (tiles from thumbnails of each angle's media), tapping a
+  tile (or keys 1–9 on iPad keyboards) calls `switchAngle(i)` while playing; angle names on the clip pieces.
 ## Proxies and media management (Core: Proxies.swift; engine: Proxies/, MediaResolver.swift, EditorModel+Media.swift)
 Proxies are small copies of heavy videos that only the preview plays; export always reads the original files.
 The setting is per device (UserDefaults "proxyMode"), not saved in the project.
@@ -817,3 +883,219 @@ the middle without showing an edge. Change the project's shape first (e.g. 1080 
   preview), calling `attach`.
 - "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
   after it ran (running it again replaces the keyframes).
+
+## Loudness, noise reduction and mixer (Core: LoudnessMeter.swift, TruePeakLimiter.swift, SpectralDenoise.swift, DeEssHum.swift, Mixer.swift; engine: Audio/, Export/ExportAudioFinish.swift, EditorModel+Audio.swift)
+
+Plain-Swift DSP in the core (shared with other ports); the app feeds it the mixed sound and uses Accelerate's FFT.
+```swift
+// Core – loudness (EBU R128 / ITU-R BS.1770-4)
+final class LoudnessMeter(sampleRate:channels:keepsHistory: = true, truePeak: = true)
+    process(interleaved:frames:), process(planar:frames:), process(_ [Float]), reset()
+    momentary (400 ms), shortTerm (3 s), integrated (gated: −70 LUFS, then −10 LU), loudnessRange (EBU Tech 3342),
+    truePeak (dBTP, 4× oversampled), samplePeak, maxMomentary, maxShortTerm, report: LoudnessReport
+struct LoudnessReport { integrated: Double? (LUFS), loudnessRange (LU), truePeak: Double? (dBTP), samplePeak,
+                        maxMomentary, maxShortTerm, seconds; func gain(to: LoudnessTarget) -> Double? (dB); .silent }
+enum LoudnessTarget { .streaming (−14), .podcast (−16), .broadcast (−23), .custom(Double) (−40…−5);
+                      lufs, title, presets, truePeakCeiling (−1 dBTP) }
+KWeighting.shelf(sampleRate:), .highPass(sampleRate:), .channelWeights(_:);  lufs(meanSquare:), meanSquare(lufs:)
+TruePeakDetector, BiquadSection (.notch, .highPass, .bandPass, .highShelf, magnitude), BiquadMemory
+final class TruePeakLimiter(sampleRate:channels:ceiling: = −1, lookahead: 5 ms, release: 0.1 s)
+    latency (frames), process(interleaved:frames:gain:), flush(into:), processWhole(_:gain:), deepestGain
+// Core – noise reduction, de-esser, hum
+protocol SpectralTransform (size, forward, inverse); RadixTwoFFT(size:); SpectralFrames.size(sampleRate:)/hop/window
+struct NoiseProfile { sampleRate, frameSize, power: [Float];
+    static learn(from: [Float], sampleRate:, range: Range<Int>? = nil, quietest: 0.1, transform:) -> NoiseProfile?
+    power(frameSize:sampleRate:), isSound }
+final class SpectralDenoiser(sampleRate:channels:transform:) { amount, latency, setProfile(_:), process, reset }
+final class DeEsser(sampleRate:channels:) { set(frequency:threshold:range:), process, reset, lastReduction }
+final class DeHummer(sampleRate:channels:) { set(frequency:harmonics:amount:), process, reset }
+AudioEffect.noiseProfile: NoiseProfile?                // on .denoise; nil: the noise is followed as it plays
+mutating func setNoiseProfile(_: NoiseProfile?, of effectID: UUID, in clipID: UUID) throws
+func soundClip(for clipID: UUID) -> Clip?               // the clip that plays a clip's sound (itself or linked)
+// Core – mixer
+Track.volume (0…4, 1), Track.pan (−1…1, 0), Track.solo;  Project.masterVolume (0…4, 1)
+Project.hasSolo, isAudible(_ track), mixGain(of: track)   // fader × master, 0 when muted or soloed out
+mutating setTrackVolume(_:to:), setTrackPan(_:to:), setTrackMuted(_:_:), setTrackSolo(_:_:exclusive: = false),
+         setMasterVolume(_:), changeClipGain(_ clipID, by dB) throws -> Double   // dB really applied
+Mixer.panGains(_:) -> (left, right), Mixer.decibels(_:), Mixer.gain(decibels:), Mixer.volumeRange, panRange
+ExportSettings.loudnessTarget: LoudnessTarget?, AudioExportSettings.loudnessTarget   // nil: as mixed
+
+// Engine (EditorModel)
+enum LoudnessScope { case clip(UUID), track(UUID), mix }
+@MainActor func measureLoudness(scope:) async -> LoudnessReport          // .silent when silent or cancelled
+@MainActor @discardableResult func normalizeLoudness(target:scope:) async -> Bool   // "Normalise loudness"
+@MainActor @discardableResult func learnNoiseProfile(clipID:range: TimeRange?) async -> Bool   // "Learn noise"
+model.loudnessProgress: LoudnessProgress   // fraction, isMeasuring, lastReport, cancel()
+setTrackVolume(_:_:), setTrackPan(_:_:), setTrackMuted(_:_:), setTrackSolo(_:_:exclusive:), setMasterVolume(_:)
+model.audioMeters: AudioMeters             // levels: AudioLevels (channels [L, R]: ChannelLevel peak, rms dBFS,
+                                           // clipped; momentary LUFS?), peakHold, resetPeakHold()
+```
+- **Loudness**: K-weighting (coefficients worked out for any sample rate, equal to BS.1770's at 48 kHz), 100 ms
+  blocks, 400 ms gating blocks every 100 ms. A 1 kHz sine at −23 dBFS in both stereo channels reads −23.0 LUFS
+  (EBU Tech 3341 case 1); a −20 dBFS sine reads −20 LUFS in stereo and −23 LUFS in one channel only. The engine
+  measures by reading the mixed sound like export does (`LoudnessAnalyzer`, 48 kHz stereo) on a background thread.
+  `.clip` measures the clip's own sound (its volume and effects, not its track's fader or pan); `.track` the
+  track alone with its fader and pan; `.mix` everything.
+- **Normalise**: `.clip` and `.track` change each clip's volume (and volume keyframes) by the gain it needs, up
+  to +12 dB at its loudest point (`message` says when a clip couldn't get there); `.mix` changes the master fader.
+  Peaks aren't limited while playing.
+- **Export with a loudness target**: the export first measures the mix over its range (the job stays in
+  `.preparing` meanwhile), then puts the sound through that gain and `TruePeakLimiter` at −1 dBTP between the
+  reader and the writer. The limiter's delay is taken out, so the sound stays in sync.
+- **Noise reduction**: frames of about 21 ms (1024 samples at 48 kHz), a quarter hop, square-root Hann windows; a
+  Wiener gain with the decision-directed estimate, smoothed over neighbouring frequencies, never below
+  −30 dB × amount. With a learned profile that is the noise; without, the noise floor is followed from the quiet
+  moments as it plays (it may rise about 3 dB a second). The effect delays its clip's sound by one frame (about
+  21 ms): an effects tap can't read ahead. `learnNoiseProfile` with a `range` (timeline, inside the clip) takes
+  that stretch as noise only; without, the quietest tenth of the clip (at most its first two minutes).
+- **De-esser**: a high shelf at `frequency` comes down by three quarters of how far the high band is over the
+  threshold, at most `range` dB. **Hum removal**: narrow notches (about 5 Hz wide) at the frequency and its
+  harmonics.
+- **Mixer**: a track's fader and the master multiply its clips' volume curves; pan is an equal-power balance
+  (centred: unchanged). When any track is soloed only soloed tracks are heard; a muted track is never heard.
+  Mixer changes are allowed on locked tracks. A compound clip's content plays through the fader, pan and solo of
+  the track the compound clip is on (times its own tracks' faders inside). Gains over 1 are given by the lane's tap (the audio mix's volume
+  stops at 1).
+- **Meters**: about 20 times a second while sound plays. AVFoundation has no tap on the finished mix, so each
+  lane's tap reports its own level and they are added: peaks add (worst case), RMS and loudness add as power.
+  Exact with one track playing.
+
+Suggested interface (ChatGPT's side): a Mixer panel with a strip per track (fader in dB, pan knob, M and S
+buttons) and a master strip with the meters and momentary LUFS; a "Loudness" sheet with Measure (clip, track or
+mix, a progress bar, then integrated / range / true peak), a target picker (`LoudnessTarget.presets` + custom) and
+Normalise; a loudness picker in the export sheet; in the noise reduction effect, "Learn noise" (marked range or
+automatic).
+## Gaming effects, transitions and background removal (Core: GamingEffects.swift, GamingTransitions.swift, EffectPresets.swift; engine: Effects/GamingEffectRenderer.swift, Effects/TransitionRenderer.swift, Effects/BackgroundRemoval.swift, Effects/GamingKernels.metal, EditorModel+EffectPresets.swift)
+
+For gaming clips and short edits (montages, hits, beat cuts). All of it is ordinary effects and transitions: added,
+reordered, switched off and keyframed with the names above (`addEffect`, `setEffectParameter`, `setKeyframing`,
+`setTransition`…). Whatever moves by itself (a shake, a glitch, a pulse at a rate) is worked out from the clip's
+source time and the effect's seed only (`EffectMotion`), so the preview and the export draw the same frame.
+
+### Effects
+```swift
+extension EffectKind {
+    // new cases
+    case cameraShake, rgbSplit, glitch, zoomPunch, flash, vhs, radialBlur, mirror, kaleidoscope, outlineGlow
+    case lensDistortion, posterize, invert, letterbox, removeBackground
+    case unsupported                               // saved by a newer version: kept as saved, draws nothing
+    public static let gaming: [EffectKind]          // the new ones, in menu order
+    public func options(_ key: String) -> [String]? // settings that are a choice: show a picker, values 0, 1, 2…
+}
+public struct Effect { public private(set) var savedKind: String? }   // the name an `unsupported` effect was saved with
+public enum EffectMotion {                          // the numbers moving effects use (tested in Core)
+    public static func pulse(at: Time, rate: Double, decay: Double) -> Double
+    public static func shake(at: Time, amount: Double, frequency: Double, rotation: Double, seed: Double) -> (x: Double, y: Double, degrees: Double)
+    public static func glitchStep(at: Time, rate: Double, seed: Double) -> UInt64
+}
+```
+Parameters (key: range, default, unit). "px" are pixels at a 1080-high frame, as for the others.
+- cameraShake "Camera shake": amount 0...200, 24, "px"; frequency 0.5...30, 12 (moves a second); rotation 0...15, 1.5, "°"; seed 0...999, 1. Smooth noise, zoomed just enough that no edge shows.
+- rgbSplit "RGB split": amount 0...100, 8, "px"; angle 0...360, 0, "°" (red one way, blue the other)
+- glitch "Glitch": intensity 0...1, 0.5; blockSize 4...200, 48, "px"; blockShift 0...200, 40, "px" ("Block displacement"); sliceShift 0...400, 60, "px" ("Slice offset"); colorJitter 0...60, 10, "px"; rate 1...30, 12 (changes a second); seed 0...999, 1
+- zoomPunch "Zoom punch": amount 0...1, 0.2 (extra scale); rate 0...8, 2 (punches a second; 0 = no pulse of its own, keyframe `amount` instead); decay 1...30, 8; blur 0...1, 0.5 (zoom blur by how fast the scale changes: a velocity zoom)
+- flash "Flash": amount 0...2, 1; rate 0...8, 1 (0 = steady, keyframe `amount`); decay 1...40, 12; bloom 0...1, 0.5
+- vhs "VHS": amount 0...1, 0.6; scanlines 0...1, 0.5; lines 60...1080, 270; bleed 0...20, 4, "px"; noise 0...1, 0.3
+- radialBlur "Radial blur": amount 0...200, 30, "px"; centerX, centerY −0.5...0.5, 0 (fractions of the picture from its centre, y down)
+- mirror "Mirror": mode 0...4, 0 — options "Left to right", "Right to left", "Top to bottom", "Bottom to top", "Four ways"
+- kaleidoscope "Kaleidoscope": segments 2...16, 6; angle 0...360, 0, "°"
+- outlineGlow "Outline glow": width 0...40, 6, "px"; glow 0...100, 24, "px"; intensity 0...2, 1; hue 0...360, 190, "°"; saturation 0...1, 0.9; brightness 0...1, 1. Drawn around what the picture covers, so put it after Remove background (or Chroma key / masks); a full picture gets nothing.
+- lensDistortion "Lens distortion": amount −1...1, 0.35 (above 0 fisheye, below 0 pinch); zoom 0.5...2, 1.1
+- posterize "Posterize": levels 2...32, 6
+- invert "Invert": amount 0...1, 1
+- letterbox "Letterbox": ratio 1...4, 2.39 (width / height); opacity 0...1, 1. Bars only when the picture is taller than that shape. It is on the clip's own picture: for bars over the whole frame, put it on an adjustment layer.
+- removeBackground "Remove background": subject 0...1, 0 — options "People", "Any subject"; feather 0...50, 3, "px" ("Edge feather"); background 0...2, 0 — options "See-through", "Blur", "Colour"; blur 0...100, 30, "px"; hue 0...360, 120, "°"; saturation 0...1, 1; brightness 0...1, 0.8 (the colour background)
+
+Saved files: an effect kind a version doesn't know opens as `.unsupported` (its name in `savedKind`, its settings
+kept) and is written back unchanged, so a project made on a newer iPad still opens, and survives saving, on an older
+one; it draws nothing and its settings can't be changed (`addEffect(.unsupported)` is refused). `EffectKind` decoded
+on its own maps an unknown name to `.unsupported` too. App versions from before this change can't open a project
+with the new effects (they never could open unknown kinds); the Windows app keeps effects as they are and is not
+affected.
+
+### Background removal (engine: Effects/BackgroundRemoval.swift)
+- People: `VNGeneratePersonSegmentationRequest`, level `.fast` in the preview (picture made at most 512 pixels long
+  for it) and `.accurate` for export and thumbnails (up to 1024). `subject` "Any subject" uses
+  `VNGenerateForegroundInstanceMaskRequest` (iOS 17, all instances in one mask), falling back to people when it
+  finds nothing. Export is told apart by `CompositionBuilder.build` without a `media` resolver
+  (`FrameInstruction.finalQuality`, `EffectRenderer.Context.finalQuality`).
+- The mask is scaled to the picture, feathered (Gaussian, feather / 2), and the picture is blended with
+  `CIBlendWithMask` over clear (the tracks below show through), itself blurred, or a colour.
+- Masks are kept (`MaskCache`, 150 frames, shared by preview and export; the preview also uses an export's sharper
+  mask of the same frame) per clip, media, stabilisation, the effects before this one, frame time and size. Not kept
+  on adjustment layers and compound clips (their picture is what other clips draw).
+- Performance: Vision runs synchronously on the compositor's queue for every frame not in the cache: drawing the
+  small picture for it makes the graphics chip finish first, then the model runs. The fast level is a few
+  milliseconds a frame on recent devices; the accurate level can be tens of milliseconds, so exports with it are
+  slower than real time. Playback may drop frames on older devices with several cut-outs at once; the preview
+  quality setting doesn't make Vision cheaper (its input is capped already). Frames are cut out one by one, so edges
+  can shimmer a little; feather hides most of it.
+
+### Transitions
+```swift
+extension TransitionKind {
+    // new cases (directions are the way the pictures move)
+    case zoomIn, zoomOut, spin, glitch, flash, lightLeak, lumaFade
+    case whipPanLeft, whipPanRight, whipPanUp, whipPanDown
+    case slideLeft, slideRight, slideUp, slideDown
+    case pushLeft, pushRight, pushUp, pushDown
+    public static let older: [TransitionKind]       // the five every version has
+    public var olderKind: TransitionKind              // what a version without this kind shows
+    public var direction: TransitionDirection?        // .left/.right/.up/.down for whip pans, slides, pushes
+    public var defaultEasing: Easing                  // older kinds .linear; slides/pushes .easeOut; glitch, luma fade .linear; the rest .easeInOut
+    public var suggestedDuration: Time                // 0.4 s whip pans, glitch, flash; 0.5 s zooms, spin, slides, pushes; 1.2 s light leak; else 1 s
+    public static func ease(_ x: Double, _ easing: Easing) -> Double   // 0…1; hold plays as a cut in the middle
+}
+public enum TransitionDirection: String, Codable, CaseIterable, Sendable { case left, right, up, down; public var vector: (x: Double, y: Double) }
+public struct Transition {
+    public var kind: TransitionKind
+    public var duration: Time
+    public var easing: Easing                         // new: kind.defaultEasing unless given
+    public init(kind: TransitionKind = .crossDissolve, duration: Time = Time(seconds: 1), easing: Easing? = nil)
+}
+// PlayedTransition and RenderSegment.LayerTransition gain `easing` and `easedProgress(at:)` (what is drawn by).
+```
+- What each does: zoom in / out (both clips zoom through the cut with a zoom blur, the incoming one fading in over
+  the outgoing near the cut); spin (half a turn out, half in, with a spin blur and a little zoom); whip pan (both
+  pictures slide a whole frame with a motion blur that peaks at the cut); slide (the incoming slides over the
+  outgoing); push (both slide); glitch (a hard cut hidden by a glitch and RGB split that peak at the cut); flash
+  (to white at the cut with bloom); light leak (a dissolve under two warm lights crossing the frame, made from
+  gradients); luma fade (the incoming shows from its brightest parts to its darkest).
+- Played transitions: both clips are in the frame's layers (`RenderSegment.Layer.transition`, the outgoing first) and
+  play from two lanes per track (`CompositionBuilder`), each held at its edge frame past its own end; the compositor
+  draws each placed picture through `TransitionRenderer.apply(_:kind:role:progress:size:time:)` (nil = not drawn).
+  The easing now applies to the older kinds too (linear unless set).
+- Saved files: the older kinds are saved exactly as before (`{"kind": …, "duration": …}`). A new kind is saved with
+  `kind` set to `olderKind` and the real one in `style` (e.g. `{"kind": "wipeRight", "style": "whipPanRight", …}`),
+  so the Windows app and older versions open it as that older kind. `easing` is written only when it isn't the
+  kind's default. An unknown `style` falls back to `kind`; an unknown `kind` opens as a cross dissolve.
+
+### Presets
+```swift
+public struct EffectPreset: Identifiable, Hashable, Codable, Sendable {
+    public struct Key { public var offset: Time; public var value: Double; public var easing: Easing }
+    public struct Item { public var kind: EffectKind; public var values: [String: Double]; public var keyframes: [String: [Key]] }
+    public var id: String; public var name: String; public var items: [Item]
+    public var isTimed: Bool                           // has keyframes: placed at the playhead
+    public static let builtIn: [EffectPreset]
+    public static func builtIn(_ id: String) -> EffectPreset?
+}
+extension Project {
+    @discardableResult
+    public mutating func applyEffectPreset(_ preset: EffectPreset, to clipID: UUID, at time: Time) throws -> [Effect]
+}
+```
+Built in (id, name): hitShake "Hit shake", glitchHit "Glitch hit", velocityPunch "Velocity punch", flashHit
+"Flash hit", beatPulse "Beat pulse", cinematicBars "Cinematic bars", vhsTape "VHS tape", fisheyeCam "Fisheye cam",
+neonCutout "Neon cut-out". The effects go after the clip's own; keyframes start at `time` (snapped to frames; one
+outside the clip counts as its nearest end) and stop at the clip's end. Refused on sound clips, locked tracks and
+empty presets.
+
+EditorModel (App/Sources/Engine/EditorModel+EffectPresets.swift):
+```swift
+@discardableResult func applyEffectPreset(_ preset: EffectPreset, to clipID: UUID? = nil) -> Bool   // selected clip, at the playhead; one undo step named after the preset
+@discardableResult func setTransitionEasing(_ easing: Easing, for clipID: UUID) -> Bool             // one undo step "Transition"
+```
+Suggested interface: a "Gaming" group in the Effects browser (`EffectKind.gaming`), a Presets row above it
+(`EffectPreset.builtIn`), pickers for settings with `options`, and in the transition picker the new kinds (with
+`suggestedDuration` as the starting length) and an easing menu (`Easing.presets`) calling `setTransitionEasing`.
