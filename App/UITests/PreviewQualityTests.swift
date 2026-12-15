@@ -59,6 +59,7 @@ final class PreviewQualityTests: XCTestCase {
                                   "target 30 frames per second", "slowest", "Dropped frames")
         let measured = XCTNSPredicateExpectation(predicate: reading, object: overlay)
         XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 8), .completed)
+        XCTAssertTrue(overlay.label.contains("×"), "The overlay should report the compositor size")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Playback stats"
         shot.lifetime = .keepAlways

@@ -62,6 +62,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
+    private var playbackStart: AnyCancellable?
     private var zoomRequest: AnyCancellable?
     private weak var model: EditorModel?
     private var project: Project?
@@ -193,6 +194,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             // positions on main, before its stored value changes, so use the emitted time directly.
             subscription = model.player.clock.$time.dropFirst().sink { [weak self] time in
                 self?.followPlayer(time)
+            }
+            playbackStart = model.player.$isPlaying.removeDuplicates().sink { [weak self] playing in
+                guard playing, let self, self.scrubbing else { return }
+                // Momentum after lifting a finger must not submit a new seek over Play.
+                self.scrubbing = false
+                self.scroll.setContentOffset(self.scroll.contentOffset, animated: false)
+                self.positionHandles()
             }
             zoomRequest = model.interfaceRequests.sink { [weak self] request in
                 // A panel move can briefly leave the old surface alive.
@@ -363,6 +371,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScrub() }
 
     private func finishScrub() {
+        guard scrubbing else { return }
         scrubbing = false
         positionHandles()
         scroll.contentOffset.x = scale.x(position)
@@ -428,7 +437,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let left = scroll.contentOffset.x - padding
         ruler.update(scale, left: left)
         renderStrip.update(scale, left: left)
-        markers.update(model.project.markers, scale: scale, left: left)
+        markers.update(project?.markers ?? model.project.markers, scale: scale, left: left)
         // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
         defer { positionHandles() }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
@@ -882,6 +891,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
         let modifiers = event?.modifierFlags ?? []
         let extend = extendingSelection || modifiers.contains(.shift) || modifiers.contains(.command)
+        if !extend, event?.touches(for: sender)?.first?.tapCount == 2,
+           model.isOpen, !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
+           model.isCompoundClip(id) {
+            model.player.pause()
+            model.openSequence(id)
+            return
+        }
         let clear = !extend && model.selection == id && model.selectedClipIDs.count <= 1
         model.select(clear ? nil : id, extending: extend)
     }
@@ -951,6 +967,32 @@ extension TimelineSurface: UIGestureRecognizerDelegate {
 }
 
 private final class TimelineRuler: UIView {
+    private let ticks = TimelineTickLabels()
+    private var drawn: TimelineTickWindow?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        ticks.isUserInteractionEnabled = false
+        ticks.isOpaque = false
+        addSubview(ticks)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func update(_ scale: TimelineScale, left: CGFloat) {
+        if let drawn, drawn.covers(scale: scale, left: left, width: bounds.width) {
+            ticks.frame.origin.x = drawn.origin - left
+            return
+        }
+        let window = TimelineTickWindow(scale: scale, left: left, width: bounds.width)
+        drawn = window
+        ticks.frame = CGRect(x: window.origin - left, y: 0, width: window.width, height: 26)
+        ticks.update(scale, left: window.origin)
+    }
+}
+
+private final class TimelineTickLabels: UIView {
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var left: CGFloat = 0
 

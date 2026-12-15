@@ -163,6 +163,14 @@ final class EditorModel: ObservableObject {
     /// never builds a preview, and leaves the project's proxies and media files alone (the editor's model does that).
     let exportOnly: Bool
 
+    // A demo or test must never read, start or clear the user's real exports.
+    @MainActor private(set) lazy var exportQueue: ExportQueueRunner = {
+        if store === ProjectStore.shared { return .shared }
+        let folder = store.root.appendingPathComponent("DemoExports", isDirectory: true)
+        return ExportQueueRunner(store: store, folder: folder,
+                                 outputFolder: folder.appendingPathComponent("Files", isDirectory: true))
+    }()
+
     init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
         self.store = store
         self.exportOnly = exportOnly

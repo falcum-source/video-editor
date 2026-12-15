@@ -291,9 +291,7 @@ fn copy_in(file: &Path, media: &Path) -> Result<MediaItem, String> {
         let _ = std::fs::remove_file(&target);
         store::friendly(&format!("Couldn't copy {shown}"), &e)
     })?;
-    Ok(MediaItem {
-        id: Id::new(), name: String::new(), kind: probe.kind, file_name, duration: probe.duration, width: probe.width,
-        height: probe.height, frame_rate: probe.frame_rate, has_audio: probe.has_audio, extra: Default::default() })
+    Ok(probe.media_item(String::new(), file_name))
 }
 
 #[cfg(test)]

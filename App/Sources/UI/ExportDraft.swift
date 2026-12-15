@@ -3,6 +3,11 @@ import Foundation
 
 // Keep partial input out of ExportSettings so clearing a field never silently exports its previous value.
 struct ExportDraft {
+    var dynamicRange: ExportDynamicRange
+    var loudness: LoudnessTarget?
+    var capEnabled: Bool
+    var capMB: String
+    var lowerResolution: Bool
     var codec: ExportCodec
     var resolution: ExportResolution?
     var width: String
@@ -15,6 +20,11 @@ struct ExportDraft {
     var fileType: ExportFileType
 
     init(_ settings: ExportSettings = ExportSettings(), project: ProjectSettings) {
+        dynamicRange = settings.dynamicRange
+        loudness = settings.loudnessTarget
+        capEnabled = settings.sizeTarget != nil
+        capMB = settings.sizeTarget.map { String(Double($0.bytes) / 1_000_000) } ?? "10"
+        lowerResolution = settings.sizeTarget?.lowerResolutionIfNeeded ?? true
         codec = settings.codec
         let size = settings.resolution.size(projectWidth: project.width, projectHeight: project.height)
         width = String(size.width)
@@ -35,10 +45,11 @@ struct ExportDraft {
     var needsMOV: Bool { !codec.fitsMP4 || audio == .pcm }
 
     enum InputError: LocalizedError {
-        case dimensions, bitrate
+        case dimensions, bitrate, size
 
         var errorDescription: String? {
             switch self {
+            case .size: return "Enter a positive file size in MB."
             case .dimensions: return "Enter even pixel dimensions between 16 and 8192."
             case .bitrate: return "Enter a bitrate between 0.5 and 500 Mbps."
             }
@@ -66,8 +77,15 @@ struct ExportDraft {
         } else {
             bitrate = .auto(.best)
         }
+        var target: ExportSizeTarget?
+        if capEnabled && codec.hasBitrate {
+            guard let mb = Double(capMB.replacingOccurrences(of: ",", with: ".")),
+                  mb.isFinite, mb >= 0.000001, mb * 1_000_000 < Double(Int64.max) else { throw InputError.size }
+            target = .megabytes(mb, lowerResolutionIfNeeded: lowerResolution)
+        }
         return ExportSettings(codec: codec, resolution: size, frameRate: frameRate, bitrate: bitrate,
                               keyframeInterval: keyframeInterval, audio: audio, range: range,
-                              fileType: needsMOV ? .mov : fileType)
+                              fileType: needsMOV ? .mov : fileType, loudnessTarget: audio == .none ? nil : loudness,
+                              dynamicRange: dynamicRange, sizeTarget: target)
     }
 }

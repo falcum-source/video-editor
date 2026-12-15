@@ -1,6 +1,6 @@
 import Foundation
 
-/// Version 1 uses one file and one bidirectional stream. Only a contiguous prefix is resumable.
+/// One file in the offer. Only a contiguous prefix is resumable.
 public struct TransferPlan: Sendable {
     public static let defaultChunkSize = 4 << 20
     public static let defaultStreams = 1
@@ -10,8 +10,14 @@ public struct TransferPlan: Sendable {
     public enum Failure: Error { case invalid, integrity }
 
     public init(_ offer: TransferOffer) throws {
+        guard offer.files.count == 1 else { throw Failure.invalid }
+        try self.init(offer, index: 0)
+    }
+
+    fileprivate init(_ offer: TransferOffer, index: Int) throws {
+        let info = offer.files[index]
         guard UUID(uuidString: offer.transfer)?.uuidString.lowercased() == offer.transfer,
-              offer.files.count == 1, let info = offer.files.first, info.i == 0,
+              info.i == index,
               (0...(1 << 40)).contains(info.size), offer.chunkSize == Self.defaultChunkSize,
               offer.streams == 1, !info.name.isEmpty, !info.name.hasPrefix("."),
               info.name.utf8.count <= 200,
@@ -25,7 +31,7 @@ public struct TransferPlan: Sendable {
     public func chunk(_ index: Int) throws -> TransferChunk {
         guard (0..<count).contains(index) else { throw Failure.invalid }
         let offset = index * Self.defaultChunkSize
-        return TransferChunk(f: 0, c: index, offset: Int64(offset),
+        return TransferChunk(f: file.i, c: index, offset: Int64(offset),
                              length: min(Self.defaultChunkSize, Int(file.size) - offset))
     }
 
@@ -34,7 +40,7 @@ public struct TransferPlan: Sendable {
         if n == 0 { return [] }
         var bits = [UInt8](repeating: 0, count: (count + 7) / 8)
         for i in 0..<n { bits[i / 8] |= 1 << (i % 8) }
-        return [TransferHave(i: 0, chunks: Data(bits).base64EncodedString())]
+        return [TransferHave(i: file.i, chunks: Data(bits).base64EncodedString())]
     }
 
     public func resume(_ have: [TransferHave]) throws -> Int {
@@ -51,5 +57,44 @@ public struct TransferPlan: Sendable {
         let bytes = TransferHashing.sha256(hash + sender + receiver)
         let number = bytes.prefix(4).reduce(UInt32.zero) { ($0 << 8) | UInt32($1) }
         return String(format: "%06u", number % 1_000_000)
+    }
+}
+
+/// Peers advertising batch1 can transfer several files with one confirmation and a single final commit.
+public struct TransferBatch: Sendable {
+    public static let feature = "batch1"
+    public static let limit = 64
+    public let plans: [TransferPlan]
+    public let total: Int64
+
+    public init(_ offer: TransferOffer, supportsBatch: Bool) throws {
+        guard (1...(supportsBatch ? Self.limit : 1)).contains(offer.files.count) else {
+            throw TransferPlan.Failure.invalid
+        }
+        let items = try offer.files.indices.map { try TransferPlan(offer, index: $0) }
+        let bytes = items.reduce(Int64.zero) { $0 + $1.file.size }
+        guard bytes <= 1 << 40 else { throw TransferPlan.Failure.invalid }
+        var names = Set<String>()
+        for item in items {
+            let name = item.file.name.uppercased()
+            let stem = String(name.prefix { $0 != "." }).trimmingCharacters(in: .whitespaces)
+            let reserved = ["CON", "PRN", "AUX", "NUL"].contains(stem)
+                || (stem.count == 4 && (stem.hasPrefix("COM") || stem.hasPrefix("LPT"))
+                    && "123456789¹²³".contains(stem.last!))
+            guard !reserved, !name.hasSuffix("."), !name.hasSuffix(" "), names.insert(name).inserted else {
+                throw TransferPlan.Failure.invalid
+            }
+        }
+        plans = items
+        total = bytes
+    }
+
+    public func resume(_ have: [TransferHave]) throws -> [Int] {
+        var starts = [Int](repeating: 0, count: plans.count)
+        for entry in have {
+            guard plans.indices.contains(entry.i), starts[entry.i] == 0 else { throw TransferPlan.Failure.invalid }
+            starts[entry.i] = try plans[entry.i].resume([entry])
+        }
+        return starts
     }
 }

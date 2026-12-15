@@ -11,11 +11,10 @@ use crate::render::place::Rect;
 use editor_core::{Time, TransitionDirection, TransitionKind as K};
 use std::sync::Arc;
 
-/// Effects drawn on the processor even when the card draws the rest: their random numbers come from `sin` of
-/// large numbers per pixel, which graphics cards don't work out exactly as the processor does, so the card's
-/// picture would be a different (equally random) noise. A layer with one of these has its own effects, colour and
-/// masks drawn on the processor, then goes on on the card.
-pub const CPU_ONLY: [EffectKind; 1] = [EffectKind::Vhs];
+/// Effects drawn on the processor even when the card draws the rest (none now; the mechanism stays for effects
+/// the card can't draw alike). A layer with one of these has its own effects, colour and masks drawn on the
+/// processor, then goes on on the card.
+pub const CPU_ONLY: [EffectKind; 0] = [];
 
 pub fn needs_cpu(effects: &[Effect]) -> bool { effects.iter().any(|e| e.enabled && CPU_ONLY.contains(&e.kind)) }
 
@@ -178,8 +177,14 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time) -> Tex {
     let (w, h) = (wu as f32, hu as f32);
     match effect.kind {
         EffectKind::MotionBlur | EffectKind::RemoveBackground => t,
-        // Drawn on the processor (`CPU_ONLY`); never reaches here.
-        EffectKind::Vhs => t,
+        EffectKind::Vhs => {
+            let seed = crate::render::effects::vhs_seed(st);
+            let t = e.then("vhs", t, Params::new().f(0, v("amount") as f32).f(1, v("scanlines") as f32).f(2, v("lines") as f32)
+                .f(3, px("bleed")).f(4, v("noise") as f32).u(5, seed));
+            // A little softness, as tape had.
+            let soft = 0.8 * ps * v("amount") as f32;
+            if soft >= 0.3 { let out = gaussian(e, t, soft); e.release(t); out } else { t }
+        }
         EffectKind::GaussianBlur => {
             let r = px("radius");
             if r >= 0.3 { let out = gaussian(e, t, r); e.release(t); out } else { t }
@@ -324,6 +329,20 @@ fn outline(e: &mut Engine, t: Tex, width: f32, glow: f32, intensity: f32, colour
     e.release(t);
     e.release(under);
     out
+}
+
+// MARK: HDR (render/hdr.rs)
+
+/// An HDR file's picture read as what it is (`HdrSource::apply`), before anything else; consumes `t`.
+pub fn hdr(e: &mut Engine, t: Tex, h: &crate::render::hdr::HdrSource) -> Tex {
+    use editor_core::hdr::TransferFunction;
+    let transfer = match h.transfer { TransferFunction::Sdr => 0, TransferFunction::Pq => 1, TransferFunction::Hlg => 2 };
+    let mut p = Params::new().u(0, transfer).b(1, h.mapping.is_some())
+        .f(2, h.mapping.map_or(1.0, |m| m.drawn().knee() as f32));
+    for (r, row) in h.to_709.iter().enumerate() {
+        for (k, v) in row.iter().enumerate() { p = p.f(4 + r * 4 + k, *v); }
+    }
+    e.then("hdr_in", t, p)
 }
 
 // MARK: Colour (render/color.rs, render::adjust)

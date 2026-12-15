@@ -227,7 +227,7 @@ impl Project {
     /// Changes how a clip group plays its media (`change`, on each clip that plays a piece of a file), keeping the
     /// same piece of the media: the length follows. Linked clips keep one length (the shortest any of them can
     /// have). Later clips make room when it gets longer.
-    fn retime(&mut self, clip_id: Id, change: impl Fn(&mut Clip)) -> EditResult<Clip> {
+    pub(crate) fn retime(&mut self, clip_id: Id, change: impl Fn(&mut Clip)) -> EditResult<Clip> {
         let group = self.timed_group(clip_id)?;
         let frame = self.frame();
         let mut changed: Vec<Option<Clip>> = vec![];

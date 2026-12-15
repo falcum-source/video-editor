@@ -4,7 +4,7 @@
 use super::{icons, theme, widgets};
 use crate::editor::looks::{self, EffectKind};
 use crate::editor::Editor;
-use editor_core::{Time, TrackKind, Transition, TransitionKind};
+use editor_core::{TrackKind, Transition, TransitionKind};
 use egui::{Align2, Color32, FontId, Rect, Sense};
 
 const BLUE: Color32 = Color32::from_rgb(140, 200, 255);
@@ -15,11 +15,16 @@ const CARD_HEIGHT: f32 = theme::ROW + 8.0;
 /// The narrowest a card in two columns may be.
 const MIN_CARD: f32 = 150.0;
 
-/// Each effect's icon and colour, in the order of `looks::EFFECT_KINDS`.
-const LOOKS: [(&str, Color32); 9] = [
-    (icons::WIND, BLUE), (icons::DROPLET, PURPLE), (icons::SLASH, GREEN), (icons::TRIANGLE, BLUE),
-    (icons::APERTURE, PURPLE), (icons::SPARKLES, GREEN), (icons::SQUARE_USER, BLUE), (icons::DOTS, PURPLE), (icons::GRID, GREEN),
-];
+/// Each effect's icon and colour, in the order of `looks::EFFECT_KINDS`. The icon font is a small subset, so the
+/// newer effects share the older glyphs; the card's name tells them apart.
+const LOOKS: [(&str, Color32); looks::EFFECT_COUNT] = {
+    const ICONS: [&str; 9] = [icons::WIND, icons::DROPLET, icons::SLASH, icons::TRIANGLE, icons::APERTURE, icons::SPARKLES, icons::SQUARE_USER, icons::DOTS, icons::GRID];
+    const COLOURS: [Color32; 3] = [BLUE, PURPLE, GREEN];
+    let mut out = [(icons::WIND, BLUE); looks::EFFECT_COUNT];
+    let mut i = 0;
+    while i < looks::EFFECT_COUNT { out[i] = (ICONS[i % 9], COLOURS[i % 3]); i += 1; }
+    out
+};
 
 /// Gives true when an effect was put on the selected clip, so Effect Controls can be shown.
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
@@ -95,7 +100,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             ui.add_space(gap - ui.spacing().item_spacing.y);
         }
         if let (Some(kind), Some(clip)) = (chosen, target) {
-            let duration = clip.transition_in.map(|t| t.duration).unwrap_or(Time::seconds(1.0));
+            let rate = editor.project().settings.frame_rate;
+            let duration = clip.transition_in.map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
             editor.set_transition(clip.id, Some(Transition::new(kind, duration)));
         }
         if target.is_none() {

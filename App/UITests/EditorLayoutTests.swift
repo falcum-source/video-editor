@@ -68,18 +68,26 @@ final class EditorLayoutTests: XCTestCase {
             selected.name = landscape ? "Selected clip landscape" : "Selected clip portrait"
             selected.lifetime = .keepAlways
             add(selected)
+            let tabs = [docked ? "Project" : "Timeline", "Effects", "Effect Controls"]
+            let frames = tabs.map { app.buttons[$0].frame }
+            let playFrame = play.frame
             for name in ["Effects", "Effect Controls"] {
-                if docked && name == "Effect Controls" {
-                    XCTAssertTrue(app.buttons["Combine effects tabs"].exists)
-                } else {
-                    XCTAssertTrue(app.buttons[name].isHittable)
-                    app.buttons[name].tap()
-                }
+                XCTAssertTrue(app.buttons[name].isHittable)
+                app.buttons[name].tap()
                 let motion = app.buttons.matching(NSPredicate(
                     format: "label == 'Open motion controls' OR label == 'Zoom in'"
                 )).firstMatch
                 let expected = name == "Effects" ? motion : app.buttons["Motion settings"]
                 XCTAssertTrue(expected.waitForExistence(timeout: 4))
+                XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
+                XCTAssertEqual(play.frame.minX, playFrame.minX, accuracy: 1)
+                XCTAssertEqual(play.frame.minY, playFrame.minY, accuracy: 1)
+                for (title, old) in zip(tabs, frames) {
+                    let tab = app.buttons[title]
+                    XCTAssertEqual(tab.frame.minX, old.minX, accuracy: 1)
+                    XCTAssertEqual(tab.frame.width, old.width, accuracy: 1)
+                    XCTAssertEqual(tab.isSelected, title == name)
+                }
                 let panel = XCTAttachment(screenshot: app.screenshot())
                 panel.name = name + (landscape ? " landscape" : " portrait")
                 panel.lifetime = .keepAlways

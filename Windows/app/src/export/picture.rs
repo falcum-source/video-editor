@@ -3,6 +3,7 @@
 //! export, the renderer's float picture straight into P010 (`to_p010`), never through 8 bits. Placing, looks and
 //! mixing are the renderer's (src/render), on linear-light pictures.
 
+use editor_core::hdr::ProjectDynamicRange;
 use crate::render::color::encode_255;
 use crate::render::Image;
 use rayon::prelude::*;
@@ -15,11 +16,14 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// For an HDR video's frame read in 10 bits (export/p010.rs): the same picture as RGBA, 16 bits a channel, in
+    /// the file's own coding, which the renderer reads instead of `bgra`.
+    pub deep: Option<Vec<u16>>,
 }
 
 impl Picture {
     pub fn new(width: u32, height: u32) -> Picture {
-        Picture { width, height, bgra: vec![0; width as usize * height as usize * 4] }
+        Picture { width, height, bgra: vec![0; width as usize * height as usize * 4], deep: None }
     }
 
     #[cfg(test)]
@@ -41,6 +45,7 @@ pub fn reorient<'a>(width: usize, height: usize, orientation: u16, opaque: bool,
     if out.width as usize != ow || out.height as usize != oh || out.bgra.len() != ow * oh * 4 {
         *out = Picture::new(ow as u32, oh as u32);
     }
+    out.deep = None;
     let (w1, h1) = (width.saturating_sub(1), height.saturating_sub(1));
     for y in 0..height {
         let src = &row(y)[..width * 4];
@@ -137,6 +142,34 @@ pub fn to_p010(canvas: &Image, out: &mut Vec<u16>) {
     });
 }
 
+/// The finished frame as P010 for an HDR file: the renderer's light (reference white 1, brighter above) as BT.2020
+/// PQ or HLG values (render/hdr.rs `encode`), in BT.2020's Y′CbCr, video range. Laid out as `to_p010`.
+pub fn to_p010_hdr(canvas: &Image, out: &mut Vec<u16>, range: ProjectDynamicRange) {
+    let (w, h) = (canvas.width, canvas.height);
+    out.resize(w * h * 3 / 2, 0);
+    if w == 0 || h < 2 { return; }
+    let (luma, chroma) = out.split_at_mut(w * h);
+    luma.par_chunks_mut(2 * w).zip(chroma.par_chunks_mut(w)).enumerate().for_each(|(pair, (y_rows, uv_row))| {
+        let top = pair * 2;
+        let rows = &canvas.px[top * w..(top + 2) * w];
+        for x in (0..w).step_by(2) {
+            let mut sum = [0.0f32; 3];
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                // Premultiplied linear light is the colour over black already.
+                let p = rows[dy * w + x + dx];
+                let c = crate::render::hdr::encode([p[0], p[1], p[2]], range);
+                y_rows[dy * w + x + dx] = ten_bit(64.0 + 876.0 * luma_2020(c));
+                for k in 0..3 { sum[k] += c[k] / 4.0; }
+            }
+            let y = luma_2020(sum);
+            uv_row[x] = ten_bit(512.0 + 896.0 * (sum[2] - y) / 1.8814);
+            uv_row[x + 1] = ten_bit(512.0 + 896.0 * (sum[0] - y) / 1.4746);
+        }
+    });
+}
+
+fn luma_2020(c: [f32; 3]) -> f32 { 0.2627 * c[0] + 0.6780 * c[1] + 0.0593 * c[2] }
+
 /// A linear premultiplied pixel as stored red, green, blue (Rec. 709's curve, 0…1) over black, as
 /// `Image::write_bgra_premultiplied` makes them but without rounding to 8 bits.
 fn encoded(p: [f32; 4]) -> [f32; 3] {
@@ -160,6 +193,29 @@ pub fn p010_to_nv12(p010: &[u16], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_frames_are_bt2020_pq_or_hlg() {
+        // Reference white (1) is 203 nits: PQ ≈ 0.58, HLG 0.75; brighter light goes higher; no colour in grey.
+        let level = |v: f32, range| {
+            let img = Image { width: 2, height: 2, px: vec![[v, v, v, 1.0]; 4] };
+            let mut out = vec![];
+            to_p010_hdr(&img, &mut out, range);
+            assert_eq!(out.len(), 6);
+            assert!(out[4..].iter().all(|&c| (c >> 6) == 512), "{:?}", &out[4..]);
+            (out[0] >> 6) as f32
+        };
+        let white_pq = level(1.0, ProjectDynamicRange::Pq);
+        assert!((white_pq - (64.0 + 876.0 * 0.5807)).abs() < 2.0, "{white_pq}");
+        assert!(level(4.0, ProjectDynamicRange::Pq) > white_pq + 100.0);
+        assert!((level(1.0, ProjectDynamicRange::Hlg) - (64.0 + 876.0 * 0.75)).abs() < 8.0);
+        assert_eq!(level(0.0, ProjectDynamicRange::Pq), 64.0);
+        // Pure red sits further from grey in BT.2020's terms than its Rec. 709 self would: it is less saturated.
+        let img = Image { width: 2, height: 2, px: vec![[1.0, 0.0, 0.0, 1.0]; 4] };
+        let mut out = vec![];
+        to_p010_hdr(&img, &mut out, ProjectDynamicRange::Pq);
+        assert!((out[5] >> 6) > 512 && (out[4] >> 6) < 512);
+    }
 
     fn solid(w: u32, h: u32, bgra: [u8; 4]) -> Picture {
         let mut p = Picture::new(w, h);

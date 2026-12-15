@@ -129,6 +129,9 @@ pub struct TitleWord {
     pub duration: Time,
     #[serde(default)]
     pub emphasis: bool,
+    /// Who says it (an index into the transcript's speakers); None when not known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub speaker: Option<i64>,
 }
 
 fn d_font() -> String { "HelveticaNeue-Bold".into() }

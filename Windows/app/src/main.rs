@@ -1,6 +1,7 @@
 //! Destinova Studio for Windows.
 //!
 //! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
+//! `DestinovaStudio.exe --benchmark [project folder]` times the graphics card against the processor (src/benchmark.rs).
 //! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
@@ -11,10 +12,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
+mod archive;
+mod autosave;
+mod benchmark;
 mod editor;
 mod export;
 mod import_project;
 mod media;
+mod prefs;
 mod render;
 mod render_cache;
 mod scopes;
@@ -82,6 +87,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 
 fn main() {
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
+    if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -91,8 +97,15 @@ fn main() {
     };
     let exit_code = Arc::new(AtomicI32::new(0));
     let screenshot_mode = args.screenshot.is_some();
-    // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots).
-    update::startup(!screenshot_mode);
+    // The build's screenshots show the defaults, whatever this PC's preferences say.
+    if screenshot_mode {
+        prefs::use_defaults();
+        // The demo isn't the person's project: no backup copies, and no crash note to find next time.
+        autosave::turn_off();
+    }
+    // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
+    // and not when the preferences say not to).
+    update::startup(!screenshot_mode && prefs::get().check_updates);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Destinova Studio")

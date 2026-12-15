@@ -4,6 +4,10 @@ import SwiftUI
 struct ProjectBinBrowser<Grid: View>: View {
     @ObservedObject var model: EditorModel
     @ViewBuilder let grid: () -> Grid
+    @State private var multicam = false
+    @State private var search = false
+    @State private var newBin = false
+    @State private var name = ""
     @State private var browsing = false
     @State private var folder: UUID?
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
@@ -27,39 +31,70 @@ struct ProjectBinBrowser<Grid: View>: View {
                         .truncationMode(.middle)
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 0)
+                    Button { search = true } label: {
+                        Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Find project media")
+                    if smart == nil {
+                        Button { name = ""; newBin = true } label: {
+                            Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
+                        }.accessibilityLabel("New bin")
+                    }
                 }
                 BinList(model: model, folder: current) { folder = $0 }
                     .id(current)
             } else {
                 let shots = model.panel.subclips.count
                 let summary = shots == 1 ? "1 subclip" : "\(shots) subclips"
-                Button { browsing = true } label: {
-                    HStack(spacing: 6) {
-                        Label("Bins", systemImage: "folder")
-                        Spacer(minLength: 0)
-                        if shots > 0 {
-                            ViewThatFits(in: .horizontal) {
-                                Text(summary).fixedSize()
-                                Text("\(shots)")
+                HStack(spacing: 0) {
+                    Button { browsing = true } label: {
+                        HStack(spacing: 6) {
+                            Label("Bins", systemImage: "folder")
+                            Spacer(minLength: 0)
+                            if shots > 0 {
+                                ViewThatFits(in: .horizontal) {
+                                    Text(summary).fixedSize()
+                                    Text("\(shots)")
+                                }
+                                .foregroundStyle(.secondary)
                             }
-                            .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption2.bold())
                         }
-                        Image(systemName: "chevron.right").font(.caption2.bold())
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .foregroundStyle(sky)
+                    .accessibilityLabel("Bins")
+                    .accessibilityValue(summary)
+                    Button {
+                        model.player.pause()
+                        multicam = true
+                    } label: {
+                        Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Create multicam")
+                    .disabled(!model.isOpen || model.isDragging)
+                    .sheet(isPresented: $multicam) {
+                        MulticamSetup(model: model, progress: model.audioAnalysis)
+                            .presentationDetents([.height(430), .large])
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(sky)
-                .accessibilityLabel("Bins")
-                .accessibilityValue(summary)
                 grid()
             }
         }
         .tint(sky)
+        .alert("New bin", isPresented: $newBin) {
+            TextField("Bin name", text: $name)
+            Button("Create") { if let id = model.addBin(name: name, in: folder) { folder = id } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $search) {
+            MediaSearch(model: model, folder: folder) { id in folder = id }
+                .presentationDetents([.medium, .large])
+        }
     }
 }
 
@@ -91,6 +126,10 @@ private struct BinList: View {
     let folder: UUID?
     let open: (UUID) -> Void
     @State private var page: BinPage?
+    @State private var editing: PanelItem?
+    @State private var renameID: UUID?
+    @State private var rename = ""
+    @State private var removing: UUID?
 
     var body: some View {
         ScrollView {
@@ -104,7 +143,12 @@ private struct BinList: View {
                     }
                     ForEach(page.items) { item in
                         if let source = page.media[item.mediaID] {
-                            row(item, source: source)
+                            HStack(spacing: 0) {
+                                row(item, source: source)
+                                Button { editing = item } label: {
+                                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                                }.accessibilityLabel("Manage " + item.name)
+                            }
                         }
                     }
                     if page.bins.isEmpty && page.smart.isEmpty && page.items.isEmpty {
@@ -117,6 +161,20 @@ private struct BinList: View {
             .padding(.horizontal, 6)
         }
         .disabled(!model.isOpen || model.isDragging)
+        .sheet(item: $editing) { item in
+            MediaInspector(model: model, item: item).presentationDetents([.medium, .large])
+        }
+        .alert("Rename bin", isPresented: Binding(get: { renameID != nil },
+            set: { if !$0 { renameID = nil } }), presenting: renameID) { id in
+            TextField("Name", text: $rename)
+            Button("Save") { model.renamePanelItem(id, to: rename) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Remove bin?", isPresented: Binding(get: { removing != nil },
+            set: { if !$0 { removing = nil } }), presenting: removing) { id in
+            Button("Remove bin", role: .destructive) { model.removeBin(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Media stays in the project. Contents move up one level.") }
         .task(id: model.isDragging ? nil : model.rootProject) {
             guard !model.isDragging else { return }
             let project = model.rootProject
@@ -143,6 +201,11 @@ private struct BinList: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open bin \(name)")
+        .contextMenu {
+            Button("Rename", systemImage: "pencil") { rename = name; renameID = id }
+            BinDestinationMenu(model: model, id: id)
+            Button("Remove bin", systemImage: "trash", role: .destructive) { removing = id }
+        }
     }
 
     private func row(_ item: PanelItem, source: MediaItem) -> some View {
@@ -156,7 +219,15 @@ private struct BinList: View {
                 BinThumbnail(model: model, source: source, range: item.sourceRange)
                     .id(item.sourceRange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name).font(.caption.weight(.medium)).truncationMode(.middle)
+                    HStack(spacing: 3) {
+                        if let label = item.label {
+                            let rgb = label.rgb
+                            Circle().fill(Color(red: rgb.red, green: rgb.green, blue: rgb.blue)).frame(width: 7, height: 7)
+                        }
+                        if item.flag == .favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
+                        if item.flag == .reject { Image(systemName: "xmark.circle").foregroundStyle(.orange) }
+                        Text(item.name).font(.caption.weight(.medium)).truncationMode(.middle)
+                    }
                     ViewThatFits(in: .horizontal) {
                         if item.duration > .zero {
                             Text("\(kind) · \(duration)").fixedSize()
@@ -183,7 +254,7 @@ private struct BinList: View {
     }
 }
 
-private struct BinThumbnail: View {
+struct BinThumbnail: View {
     let model: EditorModel
     let source: MediaItem
     let range: EditorCore.TimeRange?

@@ -1,0 +1,114 @@
+import EditorCore
+import SwiftUI
+
+struct ExportQueueScreen: View {
+    @ObservedObject var runner: ExportQueueRunner
+    @State private var stopping: ExportQueueItem?
+    @State private var clearing = false
+
+    var body: some View {
+        List {
+            Section {
+                if let warning = runner.persistenceWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                if runner.queue.isPaused || runner.queue.items.contains(where: { $0.status.isPending }) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(runner.queue.isPaused ? "Queue paused" : "Batch progress").font(.headline)
+                            Spacer()
+                            Text(runner.overallProgress, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                        }
+                        ProgressView(value: runner.overallProgress).tint(Studio.sky)
+                        Button {
+                            if runner.queue.isPaused { runner.resume() } else { runner.pause() }
+                        } label: {
+                            Label(runner.queue.isPaused ? "Resume queue" : "Pause after current export",
+                                  systemImage: runner.queue.isPaused ? "play.fill" : "pause.fill")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                if runner.queue.items.isEmpty {
+                    ContentUnavailableView("No exports queued", systemImage: "tray",
+                        description: Text("Choose Add to queue in video export settings."))
+                }
+            } footer: {
+                Text("Queued videos use the timeline as it was when added. Keep the project and its media available. Finished files appear in Files under Exports.")
+            }
+
+            ForEach(runner.queue.items) { item in
+                row(item)
+                    .moveDisabled(item.status != .waiting)
+            }
+            .onMove { offsets, destination in
+                runner.move(fromOffsets: offsets, toOffset: destination)
+            }
+
+            if runner.queue.items.contains(where: { $0.status.isDone }) {
+                Button("Clear history") { clearing = true }
+                    .frame(minHeight: 44)
+                    .confirmationDialog("Clear completed, failed and cancelled jobs? Files will stay in Exports.",
+                                        isPresented: $clearing, titleVisibility: .visible) {
+                        Button("Clear history", role: .destructive) { runner.removeDone() }
+                    }
+            }
+        }
+        .navigationTitle("Export queue")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { if runner.queue.waiting.count > 1 { EditButton() } }
+        .onAppear { runner.startIfNeeded() }
+        .alert("Cancel this export?", isPresented: Binding(get: { stopping != nil },
+            set: { if !$0 { stopping = nil } }), presenting: stopping) { item in
+            Button("Cancel export", role: .destructive) { runner.cancel(item.id) }
+            Button("Keep export", role: .cancel) {}
+        } message: { item in Text(item.projectName + " · " + item.title) }
+    }
+
+    private func row(_ item: ExportQueueItem) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.projectName).font(.headline).lineLimit(1)
+                    Text(item.title).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if item.status.isPending {
+                    Button { stopping = item } label: {
+                        Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Cancel export of " + item.projectName)
+                } else {
+                    Menu {
+                        Button("Queue again", systemImage: "arrow.clockwise") { runner.retry(item.id) }
+                        Button("Remove from list", systemImage: "minus.circle") { runner.remove(item.id) }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Options for " + item.projectName)
+                }
+            }
+            switch item.status {
+            case .waiting: Label("Waiting", systemImage: "clock")
+            case .running:
+                ProgressView(value: item.progress) {
+                    Text(item.pass > 1 ? "Adjusting file size" : "Exporting")
+                } currentValueLabel: {
+                    Text(item.progress, format: .percent.precision(.fractionLength(0)))
+                }
+            case .failed(let reason):
+                Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            case .cancelled: Label("Cancelled", systemImage: "stop.circle")
+            case .finished(let name):
+                if let url = runner.fileURL(for: item) {
+                    ShareLink(item: url) {
+                        Label(name, systemImage: "square.and.arrow.up").frame(minHeight: 44)
+                    }
+                } else {
+                    Label("File no longer in Exports", systemImage: "questionmark.folder")
+                }
+            }
+        }
+        .font(.footnote)
+        .buttonStyle(.borderless)
+    }
+}

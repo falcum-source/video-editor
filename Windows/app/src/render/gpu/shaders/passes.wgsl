@@ -365,6 +365,43 @@ fn rgb_apart(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(r.r, g.g, b.b, max(max(g.a, r.a), b.a)));
 }
 
+// The VHS look (`effects::vhs`). 0: amount, 1: scan lines, 2: lines, 3: colour bleed, 4: noise, 5: seed.
+@compute @workgroup_size(8, 8)
+fn vhs(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let sz = dst_size();
+    let h = f32(sz.y);
+    let q = ci(id, h);
+    var px = q.x;
+    let py = q.y;
+    let ix = id.x;
+    let iy = u32(sz.y) - 1u - id.y;
+    let amount = pf(0u);
+    let scan = pf(1u);
+    let lines = pf(2u);
+    let bleed = pf(3u);
+    let noise = pf(4u);
+    let seed = pu(5u);
+    let v = py / max(h, 1.0);
+    let bc = f32(seed) * 0.0137;
+    let band_centre = bc - floor(bc);
+    let in_band = 1.0 - smoothstep1(0.0, 0.06, abs(v - band_centre));
+    px += (hash3(iy / 2u, 3u, seed) - 0.5) * (1.5 + 18.0 * in_band) * amount;
+    let c = sample_ci(A, px, py);
+    let r = sample_ci(A, px + bleed, py);
+    let b = sample_ci(A, px - bleed, py);
+    var colour = vec3<f32>(r.r, c.g, b.b);
+    let grey = colour.r * 0.299 + colour.g * 0.587 + colour.b * 0.114;
+    let washed = (vec3<f32>(grey) + (colour - vec3<f32>(grey)) * 0.75) * vec3<f32>(1.04, 1.0, 0.94);
+    colour += (washed - colour) * amount;
+    let line_length = max(h / max(lines, 1.0), 1.0);
+    let wave = 0.5 + 0.5 * cos(6.2831855 * py / line_length);
+    let n = (hash3(ix, iy, seed) - 0.5) * noise * 0.35 + in_band * noise * 0.25 * hash3(iy, ix, seed + 1u);
+    let a = max(max(c.a, r.a), b.a);
+    let o = clamp(colour * (1.0 - scan * 0.45 * wave) + vec3<f32>(n * c.a), vec3<f32>(0.0), vec3<f32>(a));
+    put(id, vec4<f32>(o, a));
+}
+
 // The flash effect's kernel. 0: strength.
 @compute @workgroup_size(8, 8)
 fn flash(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -515,6 +552,64 @@ fn outline_over(@builtin(global_invocation_id) id: vec3<u32>) {
     let m = pi(0u);
     let u = textureLoad(B, vec2<i32>(i32(id.x) + m, i32(id.y) + m), 0);
     put(id, s + u * (1.0 - s.a));
+}
+
+// MARK: HDR (render/hdr.rs, editor_core::hdr)
+
+fn pq_decode_value(e: f32) -> f32 {
+    let m1 = 2610.0 / 16384.0;
+    let m2 = 2523.0 / 4096.0 * 128.0;
+    let c1 = 3424.0 / 4096.0;
+    let c2 = 2413.0 / 4096.0 * 32.0;
+    let c3 = 2392.0 / 4096.0 * 32.0;
+    let p = pow(clamp(e, 0.0, 1.0), 1.0 / m2);
+    return 10000.0 * pow(max(p - c1, 0.0) / (c2 - c3 * p), 1.0 / m1);
+}
+
+fn hlg_inverse_oetf(v: f32) -> f32 {
+    let a = 0.17883277;
+    let b = 1.0 - 4.0 * a;
+    let c = 0.5 - a * log(4.0 * a);
+    let x = max(v, 0.0);
+    if (x <= 0.5) { return x * x / 3.0; }
+    return (exp((x - c) / a) + b) / 12.0;
+}
+
+// `HdrToneMapping::curve`: the same below the knee, then rolled off towards 1.
+fn tone_curve(x: f32, k: f32) -> f32 {
+    if (x <= k) { return x; }
+    if (k >= 1.0) { return 1.0; }
+    return k + (1.0 - k) * (1.0 - exp(-(x - k) / (1.0 - k)));
+}
+
+// An HDR file's picture, read as Rec. 709 by the input pass, read again as what it is (`HdrSource::apply`).
+// 0: transfer (0 SDR, 1 PQ, 2 HLG), 1: tone-mapped, 2: the knee, 4–6, 8–10, 12–14: the matrix into Rec. 709.
+@compute @workgroup_size(8, 8)
+fn hdr_in(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let code = clamp(to_display3(s.rgb / a), vec3<f32>(0.0), vec3<f32>(1.0));
+    var l: vec3<f32>;
+    switch (pu(0u)) {
+        case 1u: {
+            l = vec3<f32>(pq_decode_value(code.r), pq_decode_value(code.g), pq_decode_value(code.b)) / 203.0;
+        }
+        case 2u: {
+            let e = vec3<f32>(hlg_inverse_oetf(code.r), hlg_inverse_oetf(code.g), hlg_inverse_oetf(code.b));
+            let ys = 0.2627 * e.r + 0.6780 * e.g + 0.0593 * e.b;
+            l = e * (1000.0 * pow(max(ys, 0.0), 0.2) / 203.0);
+        }
+        default: { l = to_linear3(code); }
+    }
+    var rgb = max(vec3<f32>(dot(vec3<f32>(pf(4u), pf(5u), pf(6u)), l), dot(vec3<f32>(pf(8u), pf(9u), pf(10u)), l),
+                            dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), l)), vec3<f32>(0.0));
+    if (pu(1u) != 0u) {
+        let m = max(max(rgb.r, rgb.g), rgb.b);
+        if (m > 0.0) { rgb = rgb * (tone_curve(m, pf(2u)) / m); }
+    }
+    put(id, vec4<f32>(rgb * a, a));
 }
 
 // MARK: Colour (render/color.rs)

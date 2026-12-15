@@ -14,3 +14,15 @@ Notes for when it starts:
   normalising. An assistant would call these through a small, documented set of actions with undo.
 - Signing in has to use each provider's own sign-in. Never ask for or store a user's password, and keep their keys
   in the Keychain.
+
+## Depth scanning and depth of field on iPhone, iPad and Windows
+
+Let the editor scan a shot for depth, tap a subject to focus and adjust how much nearer and farther objects blur.
+Keep edges stable as the subject or camera moves. Allow focus changes over time.
+
+Keep scanning as lightweight as possible on both platforms. When work starts, coordinate the effect parameters
+and depth map format on issue #8. Try embedded camera depth first. For ordinary footage, test low-resolution
+depth estimation on sampled frames and reuse the result between frames where motion allows. Invalidate at cuts.
+Cache maps within a memory budget, pause analysis when playback needs the resources and do no scanning for
+clips without the effect. Compare dropped frames, memory, battery and export quality against the same shot
+without the effect before choosing defaults.

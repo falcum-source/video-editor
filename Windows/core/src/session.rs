@@ -6,8 +6,11 @@ use crate::easing::Easing;
 use crate::keyframes::ClipProperty;
 use crate::masks::{BlendMode, Mask, MaskParameter, MaskShape};
 use crate::model::*;
-use crate::time::Time;
+use crate::bins::{MediaFlag, MediaLabel};
+use crate::graphics::{GraphicParameter, ShapeKind};
+use crate::time::{Time, TimeRange};
 use crate::title::TitleContent;
+use crate::{ClipClipboard, GraphicContent, MediaFilter, MediaSort};
 use crate::{EditError, EffectPreset, History, MulticamSync, PlaceMode, SourceEditMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -73,6 +76,36 @@ struct Request {
     exclusive: Option<bool>,
     decibels: Option<f64>,
     effect_preset: Option<String>,
+
+    // Groups, the clipboard, bins, transcript edits, scene cuts and graphics.
+    video_tracks: Option<i64>,
+    audio_tracks: Option<i64>,
+    #[serde(rename = "itemIDs")]
+    item_ids: Option<Vec<Id>>,
+    #[serde(rename = "itemID")]
+    item_id: Option<Id>,
+    #[serde(rename = "binID")]
+    bin_id: Option<Id>,
+    #[serde(rename = "parentID")]
+    parent_id: Option<Id>,
+    bin_name: Option<String>,
+    label: Option<MediaLabel>,
+    rating: Option<i64>,
+    flag: Option<MediaFlag>,
+    notes: Option<String>,
+    filter: Option<MediaFilter>,
+    sort: Option<MediaSort>,
+    range: Option<TimeRange>,
+    ranges: Option<Vec<TimeRange>>,
+    names: Option<Vec<String>>,
+    shape_kind: Option<ShapeKind>,
+    graphic: Option<GraphicContent>,
+    #[serde(rename = "shapeID")]
+    shape_id: Option<Id>,
+    shape_parameter: Option<GraphicParameter>,
+    alignment: Option<String>,
+    linked_sound: Option<bool>,
+    attributes: Option<crate::ClipAttributes>,
     // A clip's look: effects, keyframes, masks, titles and colour.
     #[serde(rename = "effectID")]
     effect_id: Option<Id>,
@@ -94,15 +127,23 @@ struct Request {
     lut: Option<LutReference>,
     grade: Option<ColorGrade>,
     color_match: Option<ColorMatch>,
+    // Project settings (settings_change.rs).
+    width: Option<i64>,
+    height: Option<i64>,
+    frame_rate: Option<crate::time::FrameRate>,
 }
 
 pub struct Session {
     history: History,
     /// The nested sequence being edited (`openSequence`): edits work on its tracks, as in the iPad app.
     open: Option<Id>,
+    /// What `copy` and `cut` put aside, for `paste`.
+    clipboard: Option<ClipClipboard>,
 }
 
-impl Default for Session { fn default() -> Self { Session { history: History::new(Project::new("Untitled")), open: None } } }
+impl Default for Session {
+    fn default() -> Self { Session { history: History::new(Project::new("Untitled")), open: None, clipboard: None } }
+}
 
 const MISSING: &str = "A value the request needs is missing.";
 
@@ -124,6 +165,29 @@ fn perform<T>(h: &mut History, open: Option<Id>, name: &str, change: impl FnOnce
         root.absorb(inside);
         Ok(result)
     })
+}
+
+/// `perform` for edits with errors of their own (bins, graphics).
+fn perform_any<T, E: From<EditError> + std::fmt::Display>(h: &mut History, open: Option<Id>, name: &str,
+    change: impl FnOnce(&mut Project) -> Result<T, E>) -> Result<T, String> {
+    let result = match open {
+        None => h.perform(name, change),
+        Some(open) => h.perform(name, |root| {
+            let mut inside = root.focused(open).ok_or(EditError::NoSuchSequence)?;
+            let result = change(&mut inside)?;
+            root.absorb(inside);
+            Ok(result)
+        }),
+    };
+    result.map_err(|e: E| e.to_string())
+}
+
+fn source_edit_mode(name: Option<&str>) -> Result<SourceEditMode, String> {
+    match name {
+        None | Some("insert") => Ok(SourceEditMode::Insert),
+        Some("overwrite") => Ok(SourceEditMode::Overwrite),
+        Some(other) => Err(format!("Unknown request: mode {other}")),
+    }
 }
 
 fn place_mode(name: Option<&str>) -> Result<PlaceMode, String> {
@@ -160,7 +224,11 @@ impl Session {
         let h = &mut self.history;
         match r.op.as_str() {
             "state" => {}
-            "new" => { self.history = History::new(Project::new(r.name.as_deref().unwrap_or("Untitled"))); self.open = None; }
+            "new" => {
+                self.history = History::new(Project::new(r.name.as_deref().unwrap_or("Untitled")));
+                self.open = None;
+                self.clipboard = None;
+            }
             "open" => { self.history = History::new(Project::decode(&need(r.file)?)?); self.open = None; }
             "save" => { out["file"] = json!(h.project().encode()); changes = false; }
             "addMedia" => {
@@ -522,6 +590,14 @@ impl Session {
                 edit(perform(h, open, name, |p| p.set_color_match(r.color_match.as_ref(), c)))?;
             }
 
+            // Project settings and links (settings_change.rs).
+            "changeSettings" => {
+                let size = r.width.zip(r.height);
+                // On the whole project even while a nested sequence is open: every timeline moves to the new frames.
+                edit(h.perform("Project settings", |p| p.change_settings(size, r.frame_rate)))?;
+            }
+            "link" => { let ids = need(r.clip_ids)?; edit(perform(h, open, "Link", |p| p.link(&ids)))?; }
+
             // The mixer (mixer.rs).
             "setTrackVolume" => {
                 let (t, v) = (need(r.track_id)?, need(r.volume)?);
@@ -541,6 +617,210 @@ impl Session {
             "changeClipGain" => {
                 let (c, db) = (need(r.clip_id)?, need(r.decibels)?);
                 edit(perform(h, open, "Clip gain", |p| p.change_clip_gain(c, db)))?;
+            }
+
+            // Groups and several clips at once (groups.rs).
+            "group" => {
+                let ids = need(r.clip_ids)?;
+                out["itemID"] = json!(edit(perform(h, open, "Group", |p| p.group(&ids)))?);
+            }
+            "ungroup" => { let ids = need(r.clip_ids)?; edit(perform(h, open, "Ungroup", |p| p.ungroup(&ids)))?; }
+            "moveClips" => {
+                let (ids, by, mode) = (need(r.clip_ids)?, need(r.offset)?, place_mode(r.mode.as_deref())?);
+                let (v, a) = (r.video_tracks.unwrap_or(0), r.audio_tracks.unwrap_or(0));
+                out["clipIDs"] = json!(edit(perform(h, open, "Move", |p| p.move_clips(&ids, by, v, a, mode)))?);
+            }
+            "removeClips" => {
+                let (ids, ripple) = (need(r.clip_ids)?, r.ripple.unwrap_or(false));
+                edit(perform(h, open, if ripple { "Ripple delete" } else { "Delete" }, |p| p.remove_clips(&ids, ripple)))?;
+            }
+            "moveGrouped" => {
+                let (c, t, s, mode) = (need(r.clip_id)?, need(r.track_id)?, need(r.start)?, place_mode(r.mode.as_deref())?);
+                out["clipID"] = json!(edit(perform(h, open, "Move", |p| p.move_grouped(c, t, s, mode)))?.id);
+            }
+            "trimGroupStart" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(perform(h, open, "Trim", |p| p.trim_group_start(c, t)))?; }
+            "trimGroupEnd" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(perform(h, open, "Trim", |p| p.trim_group_end(c, t)))?; }
+
+            // The clipboard (clipboard.rs): `copy` and `cut` keep the clips for `paste`.
+            "copy" => {
+                self.clipboard = Some(edit(view(h, open).copy_clips(&need(r.clip_ids)?))?);
+                changes = false;
+            }
+            "cut" => {
+                let (ids, ripple) = (need(r.clip_ids)?, r.ripple.unwrap_or(false));
+                let board = edit(view(h, open).copy_clips(&ids))?;
+                edit(perform(h, open, "Cut", |p| p.remove_clips(&ids, ripple)))?;
+                self.clipboard = Some(board);
+            }
+            "paste" => {
+                let board = self.clipboard.clone().ok_or(EditError::NothingToPaste.to_string())?;
+                let mode = place_mode(Some(r.mode.as_deref().unwrap_or("overwrite")))?;
+                let time = need(r.time)?;
+                let name = if mode == PlaceMode::Ripple { "Paste insert" } else { "Paste" };
+                out["clipIDs"] = json!(edit(perform(h, open, name, |p| p.paste(&board, time, r.video_track_id, r.audio_track_id, mode)))?);
+            }
+            "duplicateClips" => {
+                let (ids, start) = (need(r.clip_ids)?, need(r.start)?);
+                let mode = place_mode(Some(r.mode.as_deref().unwrap_or("overwrite")))?;
+                let (v, a) = (r.video_tracks.unwrap_or(0), r.audio_tracks.unwrap_or(0));
+                out["clipIDs"] = json!(edit(perform(h, open, "Duplicate", |p| p.duplicate_clips(&ids, start, v, a, mode)))?);
+            }
+
+            "pasteAttributes" => {
+                let board = self.clipboard.clone().ok_or(EditError::NothingToPaste.to_string())?;
+                let (ids, a) = (need(r.clip_ids)?, need(r.attributes)?);
+                edit(perform(h, open, "Paste attributes", |p| p.paste_attributes(a, &board, &ids)))?;
+            }
+            "removeAttributes" => {
+                let (ids, a) = (need(r.clip_ids)?, need(r.attributes)?);
+                edit(perform(h, open, "Remove attributes", |p| p.remove_attributes(a, &ids)))?;
+            }
+
+            // The Project panel (bins.rs): the whole project's, so never inside the open nested sequence.
+            "addBin" => {
+                let name = r.name.unwrap_or_default();
+                out["itemID"] = json!(perform_any(h, None, "New bin", |p| p.add_bin(&name, r.parent_id))?);
+            }
+            "moveBin" => { let b = need(r.bin_id)?; perform_any(h, None, "Move bin", |p| p.move_bin(b, r.parent_id))?; }
+            "removeBin" => { let b = need(r.bin_id)?; perform_any(h, None, "Delete bin", |p| p.remove_bin(b))?; }
+            "moveToBin" => { let ids = need(r.item_ids)?; perform_any(h, None, "Move to bin", |p| p.move_to_bin(&ids, r.bin_id))?; }
+            "renamePanelItem" => {
+                let (id, name) = (need(r.item_id)?, need(r.name)?);
+                perform_any(h, None, "Rename", |p| p.rename_panel_item(id, &name))?;
+            }
+            "setLabel" => { let ids = need(r.item_ids)?; perform_any(h, None, "Label", |p| p.set_label(r.label, &ids))?; }
+            "setRating" => {
+                let (ids, stars) = (need(r.item_ids)?, need(r.rating)?);
+                perform_any(h, None, "Rating", |p| p.set_rating(stars, &ids))?;
+            }
+            "setFlag" => { let (ids, flag) = (need(r.item_ids)?, need(r.flag)?); perform_any(h, None, "Flag", |p| p.set_flag(flag, &ids))?; }
+            "setNotes" => { let (id, notes) = (need(r.item_id)?, need(r.notes)?); perform_any(h, None, "Notes", |p| p.set_notes(&notes, id))?; }
+            "makeSubclip" => {
+                let id = need(r.item_id)?;
+                let name = r.name.unwrap_or_default();
+                out["itemID"] = json!(perform_any(h, None, "Make subclip", |p| p.make_subclip(id, r.range, &name, r.bin_id, None))?);
+            }
+            "makeSubclips" => {
+                let (id, ranges, names) = (need(r.media_id)?, need(r.ranges)?, r.names.unwrap_or_default());
+                let (bin, subclips) = perform_any(h, None, "Make subclips", |p| p.make_subclips(id, &ranges, &names, r.bin_name.as_deref(), None))?;
+                out["itemID"] = json!(bin);
+                out["itemIDs"] = json!(subclips);
+            }
+            "setSubclipRange" => {
+                let (id, range) = (need(r.item_id)?, need(r.range)?);
+                perform_any(h, None, "Subclip range", |p| p.set_subclip_range(id, range))?;
+            }
+            "removePanelItems" => {
+                let ids = need(r.item_ids)?;
+                let gone = perform_any(h, None, "Remove from project", |p| p.remove_panel_items(&ids))?;
+                out["itemIDs"] = json!(gone.iter().map(|m| m.id).collect::<Vec<_>>());
+            }
+            "addSmartBin" => {
+                let filter = need(r.filter)?;
+                let name = r.name.unwrap_or_default();
+                let sort = r.sort.unwrap_or_default();
+                out["itemID"] = json!(perform_any(h, None, "New smart bin", |p| p.add_smart_bin(&name, filter, sort, r.parent_id))?);
+            }
+            "updateSmartBin" => {
+                let (b, filter) = (need(r.bin_id)?, need(r.filter)?);
+                perform_any(h, None, "Smart bin", |p| p.update_smart_bin(b, filter, r.sort))?;
+            }
+            "removeUnusedMedia" => {
+                let gone = h.perform("Remove unused media", |p| Ok::<_, EditError>(p.remove_unused_media())).unwrap_or_default();
+                out["itemIDs"] = json!(gone.iter().map(|m| m.id).collect::<Vec<_>>());
+            }
+            "insertItem" => {
+                let (id, t, time, mode) = (need(r.item_id)?, need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
+                out["clipID"] = json!(perform_any(h, open, "Add clip", |p| p.insert_item(id, t, time, mode, true))?.id);
+            }
+            "sourceEditItem" => {
+                let id = need(r.item_id)?;
+                let mode = source_edit_mode(r.mode.as_deref())?;
+                let fit = r.fit_to_fill.unwrap_or(false);
+                let playhead = r.time.unwrap_or(Time::ZERO);
+                let placed = perform_any(h, open, if fit { "Fit to fill" } else { mode.title() }, |p| {
+                    p.source_edit_item(id, r.range, mode, playhead, r.video_track_id, r.audio_track_id, fit)
+                })?;
+                if let Some(first) = placed.first() { out["clipID"] = json!(first.id); }
+            }
+
+            // Text-based editing, silence removal and scene cuts (transcript.rs).
+            "extractRanges" | "liftRanges" | "removeSilences" => {
+                let ranges = need(r.ranges)?;
+                let ts = r.track_ids;
+                let cuts = match r.op.as_str() {
+                    "extractRanges" => edit(perform(h, open, "Delete words", |p| p.extract_ranges(&ranges, ts.as_deref())))?,
+                    "liftRanges" => edit(perform(h, open, "Lift words", |p| p.lift_ranges(&ranges, ts.as_deref())))?,
+                    _ => edit(perform(h, open, "Remove silence", |p| p.remove_silences(&ranges, ts.as_deref())))?,
+                };
+                out["ranges"] = json!(cuts);
+            }
+            "insertSourceRange" => {
+                let (m, range, mode) = (need(r.media_id)?, need(r.range)?, source_edit_mode(r.mode.as_deref())?);
+                let playhead = r.time.unwrap_or(Time::ZERO);
+                let placed = edit(perform(h, open, mode.title(), |p| {
+                    p.insert_source_range(m, range, mode, playhead, r.video_track_id, r.audio_track_id)
+                }))?;
+                if let Some(first) = placed.first() { out["clipID"] = json!(first.id); }
+            }
+            "splitAtSceneCuts" => {
+                let (c, cuts) = (need(r.clip_id)?, need(r.times)?);
+                out["clipIDs"] = json!(edit(perform(h, open, "Split at scene cuts", |p| p.split_at_scene_cuts(c, &cuts)))?);
+            }
+            "addSceneMarkers" => {
+                let (c, cuts) = (need(r.clip_id)?, need(r.times)?);
+                let color = r.color.unwrap_or(MarkerColor::Orange);
+                edit(perform(h, open, "Scene markers", |p| p.add_scene_markers(c, &cuts, color)))?;
+            }
+
+            // Replace with clip (replace.rs).
+            "replaceClipMedia" => {
+                let (c, m) = (need(r.clip_id)?, need(r.media_id)?);
+                let alignment = match r.alignment.as_deref() {
+                    None | Some("sourceIn") => crate::ReplaceAlignment::SourceIn,
+                    Some("sameSourceTime") => crate::ReplaceAlignment::SameSourceTime,
+                    Some("match") => crate::ReplaceAlignment::Match { source_time: need(r.source_start)?, timeline_time: need(r.time)? },
+                    Some(other) => return Err(format!("Unknown request: alignment {other}")),
+                };
+                let linked = r.linked_sound.unwrap_or(true);
+                out["clipIDs"] = json!(edit(perform(h, open, "Replace with clip", |p| p.replace_clip_media(c, m, alignment, linked)))?);
+            }
+            "replaceMediaEverywhere" => {
+                let ids = need(r.media_ids)?;
+                if ids.len() != 2 { return Err(MISSING.into()); }
+                let report = edit(perform(h, open, "Replace media", |p| p.replace_media_everywhere(ids[0], ids[1])))?;
+                out["clipIDs"] = json!(report.replaced);
+                out["itemIDs"] = json!(report.skipped);
+            }
+
+            // Graphics (graphics.rs).
+            "insertGraphic" => {
+                let (t, time, mode) = (need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
+                let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape_kind)?, Some(crate::graphics::Rgba::WHITE)) };
+                let duration = r.duration.unwrap_or(Project::STILL_DURATION);
+                out["clipID"] = json!(edit(perform(h, open, "Add graphic", |p| {
+                    p.insert_graphic(&content, None, r.name.as_deref(), t, time, duration, mode)
+                }))?.id);
+            }
+            "setGraphic" => {
+                let c = need(r.clip_id)?;
+                perform_any(h, open, "Edit graphic", |p| p.set_graphic(c, r.graphic.as_ref()))?;
+            }
+            "setShapeParameter" => {
+                let (c, s, k, v) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.value)?);
+                perform_any(h, open, "Shape", |p| p.set_shape_parameter(k, s, c, v, r.time))?;
+            }
+            "setShapeKeyframing" => {
+                let (c, s, k, on, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.on)?, need(r.time)?);
+                perform_any(h, open, "Keyframes", |p| p.set_shape_keyframing(on, k, s, c, time))?;
+            }
+            "setShapeKeyframeEasing" => {
+                let (c, s, k, e, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.easing)?, need(r.time)?);
+                perform_any(h, open, "Keyframe easing", |p| p.set_shape_keyframe_easing(e, k, s, c, time))?;
+            }
+            "removeShapeKeyframe" => {
+                let (c, s, k, time) = (need(r.clip_id)?, need(r.shape_id)?, need(r.shape_parameter)?, need(r.time)?);
+                perform_any(h, open, "Remove keyframe", |p| p.remove_shape_keyframe(k, s, c, time))?;
             }
 
             "beginDrag" => h.begin_drag(),

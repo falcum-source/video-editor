@@ -121,8 +121,9 @@ jobs:
           7z e -y -bso0 "$dir/dml.zip" -o"$dir" bin/x64-win/DirectML.dll
           ls -l "$dir"
           # Windows looks for DirectML.dll beside the program first; Windows' own copy is older.
-          cargo test --locked --release -p cutout --features onnx --test runtime --no-run
-          cp "$dir/DirectML.dll" target/release/deps/
+          exe=$(cargo test --locked --release -p cutout --features onnx --test runtime --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "runtime") | .executable')
+          cp "$dir/DirectML.dll" "$(dirname "$(cygpath -u "$exe")")/"
           CUTOUT_ORT="$dir/onnxruntime.dll" CUTOUT_EXPECT_DIRECTML=1 \
             cargo test --locked --release -p cutout --features onnx --test runtime -- --nocapture
       - name: Build the app
@@ -306,8 +307,9 @@ jobs:
             range="-n 20 $GITHUB_SHA"
             intro="Latest changes:"
           fi
-          # The first line of each commit message, newest first, without duplicates.
-          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++' | head -n 40 | sed 's/^/- /')
+          # The first line of each commit message, newest first, without duplicates, at most 40. (awk counts
+          # rather than `head`, which would stop reading early and fail the step under pipefail.)
+          changes=$(git log --no-merges --format='%s' $range | awk '!seen[$0]++ && n++ < 40' | sed 's/^/- /')
           {
             echo "Destinova Studio for Windows, build $BUILD."
             echo

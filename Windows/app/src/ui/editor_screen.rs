@@ -30,7 +30,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LeftTab { Project, Effects }
+enum LeftTab { Project, Effects, Markers }
 
 /// What a file dialog running on its own thread gives back.
 enum Picked {
@@ -51,6 +51,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     left_tab: LeftTab,
+    markers_panel: super::markers_panel::MarkersPanel,
     layout: Layout,
     /// The layout as last written to disk.
     saved_layout: Layout,
@@ -77,6 +78,8 @@ pub struct EditorScreen {
     angles: super::multicam::MulticamViewer,
     multicam_view: bool,
     multicam_dialog: super::multicam::MulticamDialog,
+    /// Edit → Preferences.
+    preferences: super::preferences::PreferencesWindow,
     /// Rendered stretches of the timeline: the bar, the files the preview plays, the Render commands.
     render_cache: super::render_cache_ui::CacheUi,
 }
@@ -89,10 +92,11 @@ impl EditorScreen {
         let layout = loaded.unwrap_or_default();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project,
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), left_tab: LeftTab::Project, markers_panel: Default::default(),
             layout, saved_layout: layout, fresh_layout, generation: 0, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(),
             mixer: Default::default(), mixer_tab: false, angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
+            preferences: Default::default(),
             render_cache: Default::default(),
         }
     }
@@ -116,6 +120,7 @@ impl EditorScreen {
         // DESTINOVA_DEMO_SCENE sets up a screen for a screenshot (demo_scene.rs).
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.left_tab = LeftTab::Effects; }
+        if scene.name == "markers" { self.left_tab = LeftTab::Markers; self.layout.left_open = true; }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         if self.analysis.tab.is_some() { self.layout.right_open = true; }
@@ -157,7 +162,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || blocked;
+        let busy = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -203,27 +208,33 @@ impl EditorScreen {
             .show_separator_line(true)
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(8, 0)))
             .show(ctx, |ui| self.status(ui));
-        let sequence = egui::TopBottomPanel::bottom(egui::Id::new(("editor-sequence", gen)))
+        let seq_id = egui::Id::new(("editor-sequence", gen));
+        hold_panel_size(ctx, seq_id, self.layout.timeline_height);
+        egui::TopBottomPanel::bottom(seq_id)
             .resizable(true)
             .show_separator_line(true)
             .default_height(self.layout.timeline_height)
             .height_range(ranges.timeline.clone())
             .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 0 }))
             .show(ctx, |ui| self.sequence(ui, ctx, frames, waveforms));
-        self.layout.timeline_height = sequence.response.rect.height();
+        self.layout.timeline_height = dragged_size(ctx, seq_id, screen.max.y - theme::STATUS_HEIGHT, Edge::Bottom, &ranges.timeline).unwrap_or(self.layout.timeline_height);
 
         if self.layout.left_open {
-            let left = egui::SidePanel::left(egui::Id::new(("editor-left", gen)))
+            let id = egui::Id::new(("editor-left", gen));
+            hold_panel_size(ctx, id, self.layout.left_width);
+            egui::SidePanel::left(id)
                 .resizable(true)
                 .show_separator_line(true)
                 .default_width(self.layout.left_width)
                 .width_range(ranges.left.clone())
                 .frame(widgets::panel_frame(Margin::ZERO).inner_margin(Margin { left: pad, right: pad, top: 0, bottom: 4 }))
                 .show(ctx, |ui| self.left_panel(ui, ctx));
-            self.layout.left_width = left.response.rect.width();
+            self.layout.left_width = dragged_size(ctx, id, screen.min.x, Edge::Left, &ranges.left).unwrap_or(self.layout.left_width);
         }
         if self.layout.right_open {
-            let right = egui::SidePanel::right(egui::Id::new(("editor-right", gen)))
+            let id = egui::Id::new(("editor-right", gen));
+            hold_panel_size(ctx, id, self.layout.right_width);
+            egui::SidePanel::right(id)
                 .resizable(true)
                 .show_separator_line(true)
                 .default_width(self.layout.right_width)
@@ -258,7 +269,7 @@ impl EditorScreen {
                         self.inspector.ui(ui, &mut self.editor, |ui, editor| analysis.clip_cards(ui, editor));
                     }
                 });
-            self.layout.right_width = right.response.rect.width();
+            self.layout.right_width = dragged_size(ctx, id, screen.max.x, Edge::Right, &ranges.right).unwrap_or(self.layout.right_width);
         }
         let title = format!("Program: {}", self.editor.project().name);
         egui::CentralPanel::default()
@@ -306,6 +317,15 @@ impl EditorScreen {
 
         self.export.ui(ctx, &mut self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
+        match self.preferences.ui(ctx) {
+            // Snapping, lengths and the renderer are read where they are used; proxies' mode is the panel's.
+            Some(super::preferences::Outcome::Applied { proxy_mode, .. }) => self.analysis.proxies.set_mode(proxy_mode),
+            Some(super::preferences::Outcome::CleanCache) => {
+                let message = self.render_cache.delete_all();
+                self.editor.show_message(message);
+            }
+            None => {}
+        }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
@@ -347,20 +367,28 @@ impl EditorScreen {
         });
     }
 
+    /// Keeps the picture on the preview as the project's thumbnail for the start page.
+    pub fn save_thumbnail(&self) {
+        let Some(frame) = self.preview.shown_frame() else { return };
+        if !frame.rgba.is_empty() { super::recent::save_thumbnail(&self.editor.folder, frame.width, frame.height, &frame.rgba); }
+    }
+
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1 };
-        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects")], active, |ui| {
+        let active = match self.left_tab { LeftTab::Project => 0, LeftTab::Effects => 1, LeftTab::Markers => 2 };
+        let (clicked, close) = widgets::panel_header(ui, &[("", "Project"), ("", "Effects"), ("", "Markers")], active, |ui| {
             widgets::icon_button(ui, icons::CLOSE, "Close this panel (View menu brings it back)", true).clicked()
         });
         match clicked {
             Some(0) => self.left_tab = LeftTab::Project,
-            Some(_) => self.left_tab = LeftTab::Effects,
+            Some(1) => self.left_tab = LeftTab::Effects,
+            Some(_) => self.left_tab = LeftTab::Markers,
             None => {}
         }
         if close { self.layout.left_open = false; }
         match self.left_tab {
             LeftTab::Project => if self.bin.ui(ui, &mut self.editor) { self.ask_for_media(ctx); },
             LeftTab::Effects => if effects::ui(ui, &mut self.editor) { self.layout.right_open = true; },
+            LeftTab::Markers => self.markers_panel.ui(ui, &mut self.editor),
         }
     }
 
@@ -545,6 +573,7 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMixer, self.layout.right_open && self.mixer_tab);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         for tool in Tool::ALL { s.checked.insert(tool.action(), self.timeline.tool == tool); }
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
@@ -562,6 +591,9 @@ impl EditorScreen {
             OpenProject => self.ask_for_project(ctx),
             Save => {
                 let wrote = e.save_now();
+                if let Some(f) = self.preview.shown_frame().filter(|f| !f.rgba.is_empty()) {
+                    super::recent::save_thumbnail(&e.folder, f.width, f.height, &f.rgba);
+                }
                 e.show_message(if wrote { "Saved." } else { "Everything is saved: Destinova Studio saves each change as you make it." });
             }
             Import => self.ask_for_media(ctx),
@@ -618,8 +650,9 @@ impl EditorScreen {
                 let kind = if a == AddTransition { TrackKind::Video } else { TrackKind::Audio };
                 if let Some(id) = self.nearest_cut(kind) {
                     let e = &mut self.editor;
-                    // Premiere's default: one second, cross dissolve for pictures and a crossfade for sound.
-                    let length = e.project().settings.frame_rate.snap(Time::seconds(1.0)).max(e.project().frame());
+                    // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
+                    // as Premiere).
+                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
                     e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
                     e.selection = Some(id);
                 }
@@ -677,6 +710,12 @@ impl EditorScreen {
                 if !showing { self.color.active = false; }
             }
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            Preferences => self.preferences.open(),
+            ToggleSnap => {
+                let mut p = crate::prefs::get();
+                p.snap = !p.snap;
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
             ResetLayout => {
                 let screen = ctx.content_rect();
                 self.layout = Layout { preview_quality: self.layout.preview_quality, ..Layout::for_window(screen.width(), screen.height()) };
@@ -859,5 +898,68 @@ impl EditorScreen {
             None => "Drop to import into the project".to_string(),
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), egui::Color32::WHITE);
+    }
+}
+
+/// Which side of the window a panel is fastened to.
+#[derive(Clone, Copy)]
+enum Edge { Left, Right, Bottom }
+
+/// egui remembers a panel's size as the size its contents took, so contents wider than the panel (a row of buttons,
+/// a long name) pushed it back out after its splitter was let go: the panel "snapped back". The size in `Layout` is
+/// written over egui's memory before each frame instead, so it is the only one that counts.
+fn hold_panel_size(ctx: &egui::Context, id: egui::Id, size: f32) {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size, size));
+    ctx.data_mut(|d| d.insert_persisted(id, egui::containers::panel::PanelState { rect }));
+}
+
+/// While a panel's splitter is dragged: the size it is dragged to, measured from the window's edge the panel is
+/// fastened to (`fixed`, x or y), inside `range`. `None` when it isn't being dragged.
+fn dragged_size(ctx: &egui::Context, id: egui::Id, fixed: f32, edge: Edge, range: &std::ops::RangeInclusive<f32>) -> Option<f32> {
+    let r = ctx.read_response(id.with("__resize")).filter(|r| r.dragged())?;
+    let p = r.interact_pointer_pos()?;
+    let size = match edge {
+        Edge::Left => p.x - fixed,
+        Edge::Right => fixed - p.x,
+        Edge::Bottom => fixed - p.y,
+    };
+    Some(size.clamp(*range.start(), *range.end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws a left panel holding a row 500 points wide, as the editor does, with a pointer at `pointer` (pressed or
+    /// not); gives back the width the layout keeps.
+    fn frame(ctx: &egui::Context, width: &mut f32, pointer: egui::Pos2, down: bool, was_down: &mut bool) {
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))), ..Default::default() };
+        input.events.push(egui::Event::PointerMoved(pointer));
+        if down != *was_down {
+            input.events.push(egui::Event::PointerButton { pos: pointer, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() });
+            *was_down = down;
+        }
+        let range = 180.0..=600.0;
+        let _ = ctx.run(input, |ctx| {
+            let id = egui::Id::new("left");
+            hold_panel_size(ctx, id, *width);
+            egui::SidePanel::left(id).resizable(true).default_width(*width).width_range(range.clone())
+                .show(ctx, |ui| { ui.add_sized([500.0, 20.0], egui::Label::new("wide")); });
+            *width = dragged_size(ctx, id, 0.0, Edge::Left, &range).unwrap_or(*width);
+        });
+    }
+
+    #[test]
+    fn a_dragged_splitter_stays_where_it_is_let_go() {
+        let ctx = egui::Context::default();
+        let (mut width, mut down) = (300.0_f32, false);
+        // Settle, then grab the splitter at x = 300 and drag it to 220, narrower than the panel's contents.
+        for _ in 0..3 { frame(&ctx, &mut width, egui::pos2(800.0, 400.0), false, &mut down); }
+        frame(&ctx, &mut width, egui::pos2(300.0, 400.0), false, &mut down);
+        frame(&ctx, &mut width, egui::pos2(300.0, 400.0), true, &mut down);
+        for x in [280.0, 250.0, 220.0, 220.0] { frame(&ctx, &mut width, egui::pos2(x, 400.0), true, &mut down); }
+        frame(&ctx, &mut width, egui::pos2(220.0, 400.0), false, &mut down);
+        for _ in 0..5 { frame(&ctx, &mut width, egui::pos2(800.0, 400.0), false, &mut down); }
+        assert!((width - 220.0).abs() < 1.0, "the panel went back to {width}");
     }
 }

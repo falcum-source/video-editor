@@ -32,6 +32,14 @@ struct RenderSettings: View {
                 VStack(alignment: .leading, spacing: 10) {
                     heading("Preview")
                     renderActions
+                    NavigationLink {
+                        ProxySettings(model: model)
+                    } label: {
+                        Label("Proxies and storage", systemImage: "externaldrive")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .overlay(alignment: .trailing) { Image(systemName: "chevron.right") }
+                    }
+                    .accessibilityLabel("Proxies and storage")
                     heading("On this device")
                     preferences
                     storage

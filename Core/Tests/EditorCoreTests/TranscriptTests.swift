@@ -10,6 +10,13 @@ func everySecond(_ media: UUID, _ words: [String]? = nil) -> Transcript {
 }
 
 final class TranscriptTests: XCTestCase {
+    func testManuallyClearedSpeakerSurvivesReopening() throws {
+        var t = everySecond(UUID())
+        XCTAssertNil(Transcript.decode(try t.encoded())?.words[0].speakerCleared)
+        t.words[0].speakerCleared = true
+        XCTAssertEqual(Transcript.decode(try t.encoded())?.words[0].speakerCleared, true)
+    }
+
     // MARK: Mapping
 
     func testWordsFollowTheClipsSourceRange() throws {

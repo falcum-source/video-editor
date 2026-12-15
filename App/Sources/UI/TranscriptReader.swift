@@ -18,7 +18,7 @@ struct TranscriptReader: UIViewRepresentable {
         view.isSelectable = true
         view.keyboardDismissMode = .onDrag
         view.accessibilityLabel = "Transcript words"
-        view.accessibilityHint = "Select words to edit. Tap a timeline word to seek."
+        view.accessibilityHint = "Tap a timecode to select its paragraph. Tap a timeline word to seek."
         view.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = context.coordinator
@@ -100,11 +100,11 @@ struct TranscriptReader: UIViewRepresentable {
             guard let view = gesture.view as? UITextView,
                   let range = view.characterRange(at: gesture.location(in: view)) else { return }
             let offset = view.offset(from: view.beginningOfDocument, to: range.start)
-            guard let word = reader.document.selection(NSRange(location: offset, length: 1)) else { return }
-            reader.selection = word
+            guard let run = reader.document.tapSelection(at: offset) else { return }
+            reader.selection = run
             if !reader.document.timeline.isEmpty {
                 reader.model.player.pause()
-                reader.model.editorSeek(reader.document.words[word.lowerBound].start)
+                reader.model.editorSeek(reader.document.words[run.lowerBound].start)
             }
         }
 

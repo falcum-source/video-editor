@@ -29,6 +29,7 @@ pub mod blend;
 pub mod blur;
 pub mod color;
 pub mod effects;
+pub mod hdr;
 pub mod gpu;
 pub mod image;
 pub mod keyframes;
@@ -58,16 +59,19 @@ pub fn pixel_scale(src: (f64, f64), frame: (f64, f64), fit: FitMode, original: f
 /// Whether a look leaves a picture as it is (steps 1–3).
 #[allow(dead_code)] // for the preview, which isn't hooked up yet
 pub fn changes_nothing(look: &ClipLook) -> bool {
-    !look.effects.iter().any(|e| e.enabled) && look.color.is_identity() && look.masks.is_empty()
+    !look.effects.iter().any(|e| e.enabled) && look.color.is_identity() && look.masks.is_empty() && look.hdr.is_none()
 }
 
 /// Steps 1–3 on a clip's own picture: effects, colour and grade, redaction, masks. `source_time`: where in the
 /// clip's media the frame is (`clip.source_time(t)`), which effects' and masks' keyframes are read at.
 pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale: f32, luts: &LutLibrary) {
     if img.is_empty() { return; }
+    if let Some(h) = &look.hdr { h.apply(img); }
     let ctx = effects::EffectContext { pixel_scale, source_time };
     effects::apply_all(&look.effects, img, &ctx);
-    adjust(img, &look.color, source_time, luts);
+    // An HDR clip drawn for HDR keeps its light above white through the grade (hdr_math::grade_keeping_highlights).
+    let keep_highlights = look.hdr.is_some_and(|h| h.mapping.is_none());
+    adjust_keeping(img, &look.color, source_time, luts, keep_highlights);
     if look.masks.iter().any(|m| m.mode != look::MaskMode::Cut) {
         masks::redact(img, &look.masks, pixel_scale, source_time);
     }
@@ -76,6 +80,12 @@ pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale:
 
 /// A clip's colour (`Compositor.adjust`): the basic correction in linear light, then the grade on display values.
 pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, luts: &LutLibrary) {
+    adjust_keeping(img, c, source_time, luts, false)
+}
+
+/// `adjust`; with `keep_highlights` (an HDR picture drawn for HDR), the grade, made for 0…1, works on the light up
+/// to white and what is above it is added back unchanged, as the iPad's `grade_keeping_highlights`.
+pub fn adjust_keeping(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, luts: &LutLibrary, keep_highlights: bool) {
     if c.is_identity() { return; }
     let basic = Basic::new(c);
     let grade = GradeOps::new(c, source_time, luts);
@@ -83,8 +93,11 @@ pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, lut
     img.map_colour(|mut rgb| {
         if let Some(b) = &basic { rgb = b.apply(rgb); }
         if let Some(g) = &grade {
-            let shown = g.apply(rgb.map(to_display_fast));
+            let above = if keep_highlights { rgb.map(|v| (v - 1.0).max(0.0)) } else { [0.0; 3] };
+            let base = if keep_highlights { rgb.map(|v| v.min(1.0)) } else { rgb };
+            let shown = g.apply(base.map(to_display_fast));
             rgb = shown.map(to_linear_fast);
+            for k in 0..3 { rgb[k] += above[k]; }
         }
         rgb
     });
@@ -99,7 +112,14 @@ pub fn adjust(img: &mut Image, c: &look::ColorAdjustment, source_time: Time, lut
 #[allow(dead_code)] // the preview's hook; the preview isn't hooked up yet
 pub fn process_rgba(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, time: Time, frame: (u32, u32), original: f64,
                     luts: &LutLibrary) -> bool {
-    let look = ClipLook::read(clip);
+    process_rgba_hdr(rgba, width, height, clip, None, time, frame, original, luts)
+}
+
+/// `process_rgba` for a clip of an HDR file, read as `hdr` says (render/hdr.rs).
+#[allow(clippy::too_many_arguments)]
+pub fn process_rgba_hdr(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, hdr: Option<hdr::HdrSource>, time: Time,
+                        frame: (u32, u32), original: f64, luts: &LutLibrary) -> bool {
+    let look = ClipLook { hdr, ..ClipLook::read(clip) };
     if changes_nothing(&look) || width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize { return false; }
     let (w, h) = (width as usize, height as usize);
     let mut img = Image::from_rgba(w, h, rgba);
@@ -161,6 +181,20 @@ mod tests {
         assert!((pixel_scale((3840.0, 2160.0), (1920.0, 1080.0), FitMode::Fit, 0.0) - 2.0).abs() < 1e-6);
         assert!((pixel_scale((1280.0, 720.0), (1280.0, 720.0), FitMode::Fit, 0.0) - 720.0 / 1080.0).abs() < 1e-6);
         assert_eq!(pixel_scale((0.0, 10.0), (100.0, 100.0), FitMode::Fit, 0.0), 1.0);
+    }
+
+    #[test]
+    fn hdr_highlights_pass_through_the_grade() {
+        let mut clip = Clip::new(Default::default(), Time::ZERO, Time::seconds(1.0));
+        clip.color = json!({"lut": {"id": "builtin.blackAndWhite", "name": "B&W", "intensity": 1}});
+        let look = ClipLook::read(&clip);
+        let luts = LutLibrary::new(None);
+        let mut kept = Image { width: 1, height: 1, px: vec![[3.0, 0.5, 0.2, 1.0]] };
+        adjust_keeping(&mut kept, &look.color, Time::ZERO, &luts, true);
+        let mut plain = Image { width: 1, height: 1, px: vec![[1.0, 0.5, 0.2, 1.0]] };
+        adjust_keeping(&mut plain, &look.color, Time::ZERO, &luts, false);
+        // The part up to white is graded as an SDR picture is; the 2 above it stays, on red only.
+        for k in 0..3 { assert!((kept.px[0][k] - plain.px[0][k] - if k == 0 { 2.0 } else { 0.0 }).abs() < 1e-4, "{:?} {:?}", kept.px, plain.px); }
     }
 
     #[test]

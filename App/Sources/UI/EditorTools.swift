@@ -15,13 +15,21 @@ struct EditorTools: View {
     @State private var showExport = false
     @State private var showTitle = false
     @State private var showTemplates = false
+    @State private var soundReview = false
 
     var body: some View {
         GeometryReader { area in
-            ScrollView(.horizontal, showsIndicators: false) {
-                // Reserve a full touch target for each tool, including voice-over.
-                tools(wide: area.size.width >= 740, inline: area.size.width >= 980)
-                    .frame(minWidth: area.size.width, minHeight: area.size.height)
+            let nested = !model.timelinePath.isEmpty
+            let pathWidth = nested ? min(260, max(44, area.size.width * 0.30)) : 0
+            let width = max(0, area.size.width - pathWidth)
+            HStack(spacing: 0) {
+                if nested {
+                    SequencePath(model: model, width: pathWidth)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tools(wide: width >= 740, inline: width >= 980)
+                        .frame(minWidth: width, minHeight: area.size.height)
+                }
             }
         }
         .background(Studio.card)
@@ -44,6 +52,12 @@ struct EditorTools: View {
                     model.player.pause()
                     showTemplates = true
                 }
+                Button("Adjustment layer", systemImage: "square.3.layers.3d") {
+                    model.player.pause()
+                    model.addAdjustmentLayer()
+                }
+                .disabled(model.isRecordingVoiceOver || model.exporter.isExporting)
+                .accessibilityHint("Effects and colour apply to the tracks underneath.")
                 Divider()
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                                select: model.setDefaultFit)
@@ -100,6 +114,21 @@ struct EditorTools: View {
             .accessibilityHint("Opens recording controls at the playhead.")
             .disabled(model.isImporting)
 
+            Button {
+                model.player.pause()
+                soundReview = true
+            } label: {
+                tool("Sound", "waveform", wide: wide)
+            }
+            .accessibilityLabel("Silences and sync by sound")
+            .accessibilityIdentifier("audio.review")
+            .disabled(model.project.isEmpty || model.isRecordingVoiceOver || model.isDragging)
+            .popover(isPresented: $soundReview) {
+                TimelineSoundReview(model: model, progress: model.audioAnalysis)
+                    .frame(idealWidth: 360, idealHeight: 450)
+                    .presentationCompactAdaptation(.sheet)
+            }
+
             if wide { Spacer(minLength: 0) }
             Button {
                 model.player.pause()
@@ -150,5 +179,47 @@ struct EditorTools: View {
         .padding(.horizontal, wide ? 10 : 2)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
+    }
+}
+
+/// Keep a way out visible even when the tool strip has scrolled to its last button.
+private struct SequencePath: View {
+    @ObservedObject var model: EditorModel
+    let width: CGFloat
+
+    var body: some View {
+        let names = model.timelineNames
+        let current = names.last ?? "Sequence"
+        Menu {
+            ForEach(names.indices.dropLast(), id: \.self) { index in
+                Button(names[index], systemImage: index == 0 ? "film" : "square.stack.3d.up") {
+                    model.player.pause()
+                    while model.timelinePath.count > index {
+                        guard model.closeSequence() else { break }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.backward")
+                if width >= 180 {
+                    Text(names.dropLast().last ?? "Main").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.forward").font(.caption2)
+                }
+                if width >= 80 { Text(current).fontWeight(.semibold) }
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: width, height: 44)
+            .background(Studio.sky.opacity(0.10))
+        }
+        .tint(Studio.sky)
+        .accessibilityLabel("Sequence path")
+        .accessibilityIdentifier("sequence.path")
+        .accessibilityValue(names.joined(separator: " › "))
+        .accessibilityHint("Choose a parent timeline to return to its saved playhead.")
+        .disabled(!model.isOpen || model.isDragging || model.isRecordingVoiceOver ||
+                  model.isImporting || model.exporter.isExporting)
     }
 }

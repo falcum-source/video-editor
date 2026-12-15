@@ -37,6 +37,31 @@ final class CaptionEngineTests: XCTestCase {
         }
     }
 
+    func testSparseTranscriptAndRepeatedLastLine() throws {
+        var p = Project(name: "Gameplay")
+        let item = MediaItem(name: "Recording", kind: .audio, fileName: "voice.m4a",
+                             duration: Time(seconds: 56), hasAudio: true)
+        p.media.append(item)
+        let audio = try XCTUnwrap(p.audioTracks.first)
+        _ = try p.insert(media: item.id, inTrack: audio.id, at: .zero)
+        let word = TranscriptWord(text: "Finally!", start: Time(seconds: 54), duration: Time(seconds: 1))
+        let file = Transcript(mediaID: item.id, locale: "en", words: [word])
+        XCTAssertNotNil(CaptionGenerationReview.warning(in: p, transcripts: [item.id: file]))
+        let line = TimedCaption(text: "Finally!", range: word.range)
+        let id = try p.addCaptions(timed: [line])
+        let repeated = TimedCaption(text: "finally", range: TimeRange(start: Time(seconds: 54.1), duration: word.duration))
+        XCTAssertEqual(CaptionGenerationReview.duplicate([repeated], in: p)?.id, id)
+        let different = TimedCaption(text: "Earlier", range: word.range)
+        XCTAssertNil(CaptionGenerationReview.duplicate([different], in: p))
+        var track = try XCTUnwrap(p.track(id))
+        XCTAssertTrue(CaptionGenerationReview.canHide(track))
+        track.locked = true
+        XCTAssertFalse(CaptionGenerationReview.canHide(track))
+        track.locked = false
+        track.clips[0].title = nil
+        XCTAssertFalse(CaptionGenerationReview.canHide(track))
+    }
+
     func testCaptionsFromTheTranscriptCutAgainAndBleeps() async throws {
         let model = try await openDemo()
         await MainActor.run {
@@ -50,6 +75,11 @@ final class CaptionEngineTests: XCTestCase {
             style.cleanup.profanity = .mask
             XCTAssertTrue(model.captionsFromTranscript(style: style))
             XCTAssertEqual(model.undoName, "Add captions")
+            let beforeRetry = model.project
+            XCTAssertFalse(model.captionsFromTranscript(style: style))
+            XCTAssertEqual(model.project, beforeRetry)
+            XCTAssertTrue(model.message?.contains("already exist") == true)
+            model.message = nil
             guard let track = model.project.captionTracks.first else { XCTFail("no captions track"); return }
             XCTAssertTrue(track.clips.contains { $0.title?.text.contains("s***") == true })
             XCTAssertTrue(track.clips.contains { $0.title?.color == CaptionSpeakerStyle.palette[1] })
@@ -73,6 +103,48 @@ final class CaptionEngineTests: XCTestCase {
             model.undo()
             XCTAssertEqual(model.project.track(track.id)?.clips.count, track.clips.count)
         }
+    }
+
+    @MainActor
+    func testSpeakerExportIsOptInAndMatchesThePreview() throws {
+        var project = Project(name: "Interview")
+        let words = [
+            TranscribedWord(text: "Hello", start: .zero, duration: Time(seconds: 1), speaker: 0),
+            TranscribedWord(text: "Hi", start: Time(seconds: 3), duration: Time(seconds: 1), speaker: 63),
+            TranscribedWord(text: "End", start: Time(seconds: 6), duration: Time(seconds: 1))
+        ]
+        let lines = Project.timedCaptionLines(words, frameRate: project.settings.frameRate)
+        let id = try project.addCaptions(timed: lines)
+        let track = try XCTUnwrap(project.track(id))
+        let model = EditorModel(project: project, store: ProjectStore(root: root))
+        defer { model.close() }
+        XCTAssertTrue(model.hasSubtitleSpeakers(on: track, range: .whole))
+        let last = try XCTUnwrap(track.clips.last)
+        XCTAssertFalse(model.hasSubtitleSpeakers(on: track, range: .clip(last.id)))
+        XCTAssertFalse(model.subtitleText(format: .webVTT, track: id).contains("<v "))
+        let generic = model.subtitleText(format: .webVTT, track: id, speakerVoices: true)
+        XCTAssertTrue(generic.contains("<v Speaker 1>Hello"), generic)
+        XCTAssertTrue(generic.contains("<v Speaker 64>Hi"), generic)
+        XCTAssertEqual(generic.components(separatedBy: "<v ").count, 3)
+
+        for name in ["Speaker 1", " Ana & Jo\rLee ", "Ana & Jo\rLee"] {
+            try model.transcripts.save(Transcript(mediaID: UUID(), locale: "en-US", words: [], speakers: [name]))
+        }
+        let first = try XCTUnwrap(track.clips.first)
+        let range = ExportRange.clip(first.id)
+        let text = model.subtitleText(format: .webVTT, track: id, range: range, speakerVoices: true)
+        XCTAssertTrue(text.contains("<v Ana &amp; Jo Lee>Hello"), text)
+        XCTAssertFalse(text.contains("Speaker 64"))
+        let url = try model.exportSubtitles(format: .webVTT, track: id, range: range, speakerVoices: true)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
+        for format in [SubtitleFormat.srt, .plainText] {
+            XCTAssertEqual(model.subtitleText(format: format, track: id, speakerVoices: true),
+                           model.subtitleText(format: format, track: id))
+        }
+
+        try model.transcripts.save(Transcript(mediaID: UUID(), locale: "en-US", words: [], speakers: ["Bo"]))
+        XCTAssertEqual(model.captionSpeakerNames[0], "Speaker 1")
+        XCTAssertEqual(model.subtitleText(format: .webVTT, track: id, speakerVoices: true), generic)
     }
 
     func testSpeakerLabels() async throws {

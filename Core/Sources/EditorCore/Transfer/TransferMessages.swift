@@ -55,7 +55,7 @@ public struct TransferHello: Codable, Equatable, Sendable {
     public var role: TransferConnectionRole?
     /// Data connections only: the transfer they carry.
     public var transfer: String?
-    /// Optional features, for later versions. None in version 1.
+    /// Negotiated features, including batch1 for multi-file offers.
     public var features: [String]
 
     public init(name: String, id: String, platform: String, app: String, role: TransferConnectionRole? = nil,
@@ -119,7 +119,7 @@ public struct TransferOffer: Codable, Equatable, Sendable {
         self.streams = streams
     }
 
-    public var totalBytes: Int64? { try? TransferPlan(self).file.size }
+    public var totalBytes: Int64? { try? TransferBatch(self, supportsBatch: true).total }
 }
 
 /// The chunks the receiver already has of one file (when resuming).

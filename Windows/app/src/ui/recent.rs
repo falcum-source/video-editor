@@ -73,6 +73,40 @@ pub fn paint_card(painter: &egui::Painter, rect: Rect, folder: &Path, name: &str
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, initials(name), egui::FontId::proportional(14.0), Color32::from_white_alpha(230));
 }
 
+/// The picture kept in a project's folder for its card (small, as PNG: the app has no JPEG codec).
+pub const THUMBNAIL_FILE: &str = "thumbnail.png";
+const THUMBNAIL_WIDTH: usize = 160;
+
+/// Keeps a small copy of a picture (`rgba`, `width` × `height`) as the project's thumbnail. Failing is not worth
+/// telling anyone: the card then shows the initials.
+pub fn save_thumbnail(folder: &Path, width: u32, height: u32, rgba: &[u8]) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 { return; }
+    let (tw, th) = (THUMBNAIL_WIDTH.min(w), (THUMBNAIL_WIDTH.min(w) * h / w).max(1));
+    // Each small pixel is the average of the block of the big picture it covers.
+    let mut out = Vec::with_capacity(tw * th * 4);
+    for y in 0..th {
+        let (y0, y1) = (y * h / th, ((y + 1) * h / th).max(y * h / th + 1).min(h));
+        for x in 0..tw {
+            let (x0, x1) = (x * w / tw, ((x + 1) * w / tw).max(x * w / tw + 1).min(w));
+            let mut sum = [0u32; 4];
+            for yy in y0..y1 { for xx in x0..x1 { for c in 0..4 { sum[c] += rgba[(yy * w + xx) * 4 + c] as u32; } } }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            out.extend(sum.iter().map(|s| (s / n) as u8));
+        }
+    }
+    let Some(image) = image::RgbaImage::from_raw(tw as u32, th as u32, out) else { return };
+    let file = folder.join(THUMBNAIL_FILE);
+    let temp = folder.join(format!("{THUMBNAIL_FILE}.tmp"));
+    if image.save_with_format(&temp, image::ImageFormat::Png).is_ok() { let _ = std::fs::rename(&temp, &file); }
+}
+
+/// The project's thumbnail, if it has a readable one.
+pub fn load_thumbnail(folder: &Path) -> Option<egui::ColorImage> {
+    let image = image::open(folder.join(THUMBNAIL_FILE)).ok()?.to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
+}
+
 /// Opens Explorer on the project's folder with its project file selected.
 #[cfg(windows)]
 pub fn show_in_explorer(folder: &Path) {
@@ -108,6 +142,22 @@ mod tests {
         let mut back = back;
         back.restore_all();
         assert!(!back.is_removed(&a));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_thumbnail_is_kept_small_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("recent-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_thumbnail(&dir).is_none());
+        let (w, h) = (640usize, 360usize);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| if (i % w) < w / 2 { [200, 0, 0, 255] } else { [0, 0, 200, 255] }).collect();
+        save_thumbnail(&dir, w as u32, h as u32, &rgba);
+        let t = load_thumbnail(&dir).expect("saved");
+        assert_eq!(t.size, [160, 90]);
+        assert!(t.pixels[0].r() > 150 && t.pixels[159].b() > 150, "left red, right blue");
+        // Garbage in: nothing written, no panic.
+        save_thumbnail(&dir, 0, 0, &[]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

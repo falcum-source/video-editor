@@ -51,20 +51,36 @@ extension EditorModel {
 
     /// Disk space this project takes: its media, its proxies, its caches (waveforms) and the rest (project file,
     /// picture). Reads the disk: ask for it when a screen shows it, not on every frame.
-    var storageUsed: StorageUse {
-        let folder = store.folder(project.id)
-        let media = MediaManager.size(of: library.folder)
-        let caches = MediaManager.size(of: EditorModel.waveformFolder(folder))
-        let all = MediaManager.size(of: folder)
-        return StorageUse(media: media, proxies: mediaManager.proxyBytes(), caches: caches,
-                          other: max(0, all - media - caches))
+    var storageUsed: StorageUse { storageQuery()() }
+
+    /// Snapshot only paths and IDs on the main thread. A large project's file walk can
+    /// take longer than a frame, and the media list may change during that walk.
+    private func storageQuery() -> @Sendable () -> StorageUse {
+        let folder = store.folder(rootProject.id)
+        let mediaFolder = library.folder
+        let waveformFolder = EditorModel.waveformFolder(folder)
+        let proxyFolder = mediaManager.cacheFolder
+        let ids = Set(rootProject.media.map(\.id))
+        return {
+            let media = MediaManager.size(of: mediaFolder)
+            let caches = MediaManager.size(of: waveformFolder)
+            let all = MediaManager.size(of: folder)
+            let proxies = MediaManager.proxyBytes(in: proxyFolder, ids: ids)
+            return StorageUse(media: media, proxies: proxies, caches: caches, other: max(0, all - media - caches))
+        }
+    }
+
+    @MainActor
+    func measureStorage() async -> StorageUse {
+        let query = storageQuery()
+        return await Task.detached(priority: .utility) { query() }.value
     }
 
     /// Removes what can be made again: this project's proxies and waveforms. Proxies come back when the project
     /// is next opened (where `proxyMode` wants them) or with `makeProxies`; waveforms when they are next drawn.
     func clearCaches() {
         mediaManager.deleteProxies()
-        try? FileManager.default.removeItem(at: EditorModel.waveformFolder(store.folder(project.id)))
+        try? FileManager.default.removeItem(at: EditorModel.waveformFolder(store.folder(rootProject.id)))
     }
 
     static func waveformFolder(_ projectFolder: URL) -> URL {

@@ -10,14 +10,7 @@ final class TranscriptPanelTests: XCTestCase {
         device.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
         defer { device.orientation = original }
 
-        let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
-        app.launch()
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: app.buttons["editor.play"])
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
-        app.buttons["Layout"].tap()
-        app.buttons["Transcript"].tap()
+        let app = openTranscript(["-demo"])
         XCTAssertTrue(app.buttons["Transcribe"].waitForExistence(timeout: 5))
         let guidance = app.staticTexts["Select words, then choose Assign speaker in Word options to label the voices."]
         XCTAssertTrue(guidance.waitForExistence(timeout: 5))
@@ -36,6 +29,61 @@ final class TranscriptPanelTests: XCTestCase {
         capture(app, "Review filler words and pauses")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Transcribe"].waitForExistence(timeout: 5))
+    }
+
+    #if DEBUG
+    @MainActor
+    func testCorrectSpeakerForSelectedParagraph() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        defer { device.orientation = original }
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let options = app.buttons["Word options"]
+        func selectParagraph(_ count: Int) {
+            let search = app.textFields["Find words"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            search.tap()
+            search.typeText("hear\n")
+            XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 5))
+            options.tap()
+            app.buttons["Select paragraph"].tap()
+            XCTAssertTrue(app.staticTexts["\(count) selected"].waitForExistence(timeout: 5))
+        }
+
+        selectParagraph(4)
+        for action in ["Cancel", "Assign"] {
+            options.tap()
+            app.buttons["Assign speaker"].tap()
+            XCTAssertTrue(app.buttons["Speaker 1"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Speaker 2"].exists)
+            if action == "Cancel" { capture(app, "Choose a numbered speaker") }
+            app.buttons["Speaker 2"].tap()
+            let alert = app.alerts["Assign Speaker 2?"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            alert.buttons[action].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            if action == "Cancel" { XCTAssertTrue(app.staticTexts["4 selected"].exists) }
+        }
+        // The corrected first paragraph now belongs to the same speaker as the reply.
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        selectParagraph(7)
+        capture(app, "Corrected speaker paragraph")
+    }
+    #endif
+
+    @MainActor
+    private func openTranscript(_ arguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = arguments
+        app.launch()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                              object: app.buttons["editor.play"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        app.buttons["Layout"].tap()
+        app.buttons["Transcript"].tap()
+        return app
     }
 
     @MainActor

@@ -229,6 +229,7 @@ impl Project {
             clip.title = self.tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == media_id)
                 .and_then(|c| c.title.clone())
                 .or_else(|| Some(crate::title::default_title(&item.name)));
+            clip.graphic = self.placed_graphic(media_id);
         }
         let mut items: Vec<(Clip, usize)> = vec![];
         if let Some(v) = v {

@@ -140,7 +140,7 @@ fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
             out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
-                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![] }, card: Some(card.clone()) },
+                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![], deep: None }, card: Some(card.clone()) },
                 None => Pic { picture: to_picture(f), card: None },
             }));
         }
@@ -156,7 +156,7 @@ pub fn to_picture(f: &Frame) -> Picture {
         let m = |c: u8| if a == 255 { c } else { ((c as u32 * a + 127) / 255) as u8 };
         *d = [m(s[2]), m(s[1]), m(s[0]), s[3]];
     }
-    Picture { width: f.width, height: f.height, bgra }
+    Picture { width: f.width, height: f.height, bgra, deep: None }
 }
 
 /// The nearest picture there is of a file to a media time.
@@ -273,9 +273,9 @@ pub fn cards_on() -> bool { CARDS.load(std::sync::atomic::Ordering::Relaxed) }
 
 /// Lets the decoders leave their pictures on the window's graphics card, where the card renderer draws them with
 /// no copy, when that can work: the window's device is Direct3D 12 with NV12 textures, the card renderer starts on
-/// it, and DESTINOVA_RENDERER=cpu doesn't ask for the processor. Call once, after `set_render_state`. True if on.
+/// it, and the processor isn't asked for (Preferences, or DESTINOVA_RENDERER=cpu). Call once, after `set_render_state`. True if on.
 pub fn enable_cards(frames: &crate::media::FrameServer) -> bool {
-    if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) { return false; }
+    if crate::prefs::renderer_is_processor() { return false; }
     let Some(state) = RENDER_STATE.get() else { return false };
     if state.adapter.get_info().backend != wgpu::Backend::Dx12
         || !state.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return false; }
@@ -296,11 +296,11 @@ enum Gpu {
 }
 
 impl Gpu {
-    /// The window's device, else one of its own, else none (also with DESTINOVA_RENDERER=cpu); and, when it isn't
-    /// the window's device, why not, in words for the readout.
+    /// The window's device, else one of its own, else none (also when the processor is asked for:
+    /// `prefs::renderer_is_processor`); and, when it isn't the window's device, why not, in words for the readout.
     fn new() -> (Gpu, Option<String>) {
-        if std::env::var("DESTINOVA_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")) {
-            return (Gpu::None, Some("DESTINOVA_RENDERER=cpu".into()));
+        if crate::prefs::renderer_is_processor() {
+            return (Gpu::None, Some("the processor is chosen (Preferences or DESTINOVA_RENDERER=cpu)".into()));
         }
         let shared = match RENDER_STATE.get() {
             Some(state) => match crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {

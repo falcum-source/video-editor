@@ -440,9 +440,12 @@ impl Timeline {
                 let Some(clip) = project.clip(id).cloned() else { return Drag::Nothing };
                 let Some((t, _)) = project.locate(id) else { return Drag::Nothing };
                 let track = project.tracks[t].clone();
-                let points = project.snap_points(Some(id), &extra);
+                // Snapping off (Preferences, or Sequence → Snap): nothing to snap to.
+                let snap = crate::prefs::get().snap;
+                let points = if snap { project.snap_points(Some(id), &extra) } else { vec![] };
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
-                let before = track.clips.iter().find(|c| c.end() == clip.start).map(|c| (c.id, project.snap_points(Some(c.id), &extra)));
+                let before = track.clips.iter().find(|c| c.end() == clip.start)
+                    .map(|c| (c.id, if snap { project.snap_points(Some(c.id), &extra) } else { vec![] }));
                 // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
                 if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
                 multi_select::keep_or_select(editor, id);
@@ -523,8 +526,9 @@ impl Timeline {
                     let _ = editor.drag_update(|p| multi_select::move_group(p, &ids, delta));
                     return;
                 }
-                if editor.drag_update(|p| p.move_clip(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
-                    let _ = editor.drag_update(|p| p.move_clip(clip, *home, start, PlaceMode::NearestFree));
+                // A grouped clip takes its group along.
+                if editor.drag_update(|p| p.move_grouped(clip, target, start, PlaceMode::NearestFree)).is_err() && target != *home {
+                    let _ = editor.drag_update(|p| p.move_grouped(clip, *home, start, PlaceMode::NearestFree));
                 }
             }
             Drag::Trim { clip, part, ripple, points } => {
@@ -534,9 +538,10 @@ impl Timeline {
                 let (clip, ripple) = (*clip, *ripple);
                 let _ = match (*part, ripple) {
                     (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
-                    (Part::Start, false) => editor.drag_update(|p| p.trim_start(clip, t).map(|_| ())),
+                    // A group's outer edges trim together.
+                    (Part::Start, false) => editor.drag_update(|p| p.trim_group_start(clip, t).map(|_| ())),
                     (_, true) => editor.drag_update(|p| p.ripple_trim_end(clip, t).map(|_| ())),
-                    (_, false) => editor.drag_update(|p| p.trim_end(clip, t, false).map(|_| ())),
+                    (_, false) => editor.drag_update(|p| p.trim_group_end(clip, t).map(|_| ())),
                 };
             }
             Drag::Roll { left, points } => {
@@ -713,12 +718,16 @@ impl Timeline {
                 let can_transition = p.can_have_transition(id) && !locked;
                 let plays_own_sound = p.plays_own_sound(&clip);
                 multi_select::keep_or_select(editor, id);
+                let grouped = editor.project().is_grouped(id);
+                let several = editor.project().selection_closure(&editor.selected_ids()).len() > editor.project().linked_clips(id).len();
                 if widgets::menu_item(ui, "Split here", "", can_split) { editor.edit("Split", |p| p.split(id, at)); }
                 if item(ui, Action::Split, !locked) { self.asks.push(Action::Split); }
                 ui.separator();
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
+                if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();
                 if item(ui, Action::Speed, !locked) { self.asks.push(Action::Speed); }
                 if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }
@@ -726,7 +735,7 @@ impl Timeline {
                 if item(ui, Action::RemoveSilences, true) { self.asks.push(Action::RemoveSilences); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
                     let rate = editor.project().settings.frame_rate;
-                    let length = rate.snap(Time::seconds(1.0)).max(rate.frame());
+                    let length = crate::prefs::transition_length(rate);
                     editor.set_transition(id, Some(editor_core::Transition::new(editor_core::TransitionKind::CrossDissolve, length)));
                 }
                 ui.separator();
