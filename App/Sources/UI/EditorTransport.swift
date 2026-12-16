@@ -2,15 +2,6 @@ import Combine
 import EditorCore
 import SwiftUI
 
-extension TransportLayout {
-    // Half the panel on either side of the seven centred playback targets.
-    // The history side (at most four buttons) is always the smaller one.
-    var fitsInlineClock: Bool {
-        let side = (width - 7 * 44) / 2
-        return side >= 200 + 44 + (multicam ? 44 : 0) + 16
-    }
-}
-
 struct EditorTransport: View {
     @ObservedObject var model: EditorModel
     let player: PlayerEngine
@@ -23,7 +14,7 @@ struct EditorTransport: View {
         GeometryReader { area in
             let layout = TransportLayout(width: area.size.width, markers: !points.isEmpty,
                                          multicam: model.project.nested.contains { $0.multicam != nil })
-            let expanded = layout.fitsNavigation && typeSize <= .large && UIDevice.current.userInterfaceIdiom == .pad
+            let expanded = layout.navigation != .compact && typeSize <= .large && UIDevice.current.userInterfaceIdiom == .pad
             TransportButtons(model: model, playing: playing, markers: markers, layout: layout, expanded: expanded,
                              compact: PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize) {
                 clockAndRange(expanded: expanded, inline: expanded && layout.fitsInlineClock)
@@ -176,7 +167,8 @@ private struct TransportButtons<Clock: View>: View {
     }
 
     private var navigation: some View {
-        HStack(spacing: 0) {
+        let mode = layout.navigation
+        return HStack(spacing: 0) {
             clock()
             if layout.multicam { MulticamSwitch(model: model) }
             Spacer(minLength: 0)
@@ -191,11 +183,11 @@ private struct TransportButtons<Clock: View>: View {
         .overlay {
             HStack(spacing: 0) {
                 start
-                edit(forward: false)
-                step(forward: false)
+                if mode == .edits { edit(forward: false) }
+                if mode.showsSteps { step(forward: false) }
                 play
-                step(forward: true)
-                edit(forward: true)
+                if mode.showsSteps { step(forward: true) }
+                if mode == .edits { edit(forward: true) }
                 control("Go to end", "forward.end") {
                     player.pause()
                     model.editorSeek(model.project.duration)
