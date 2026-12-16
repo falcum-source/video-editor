@@ -32,7 +32,17 @@ struct EditorView: View {
     @State private var inspectorTool: InspectorTool?
     @State private var activeMask: UUID?
     @State private var showRenderSettings = false
-    @State private var tab = Tab.project
+    // Remember navigation only after the user deliberately applies an iPad
+    // workspace. Seed each editor once so another window cannot switch its tab.
+    @AppStorage("workspace.appliedTab") private var appliedTab: String?
+    @State private var sessionTab: Tab?
+    private var tab: Tab {
+        get { sessionTab ?? Tab.restored(appliedTab, from: savedPanels) }
+        nonmutating set {
+            sessionTab = newValue
+            if appliedTab != nil { appliedTab = newValue.rawValue }
+        }
+    }
     @State private var showVersions = false
     @State private var showMixer = false
     @State private var cut: TransitionCut?
@@ -43,8 +53,17 @@ struct EditorView: View {
     @AppStorage("workspace.explicitLandscapeSplit") private var requestedLandscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
-    @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
-    @AppStorage("workspace.browserPercent") private var browserPercent = 42
+    @AppStorage("workspace.monitorPercent") private var storedMonitorPercent = 50
+    @AppStorage("workspace.browserPercent") private var storedBrowserPercent = 42
+
+    private var monitorPercent: Int { WorkspaceConfiguration.restoredMonitor(storedMonitorPercent) }
+    private var browserPercent: Int { WorkspaceConfiguration.restoredBrowser(storedBrowserPercent) }
+    private var monitorSize: Binding<Int> {
+        Binding(get: { monitorPercent }, set: { storedMonitorPercent = $0 })
+    }
+    private var browserSize: Binding<Int> {
+        Binding(get: { browserPercent }, set: { storedBrowserPercent = $0 })
+    }
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
     @State private var sourceSession = WorkspaceSourceSession()
@@ -141,7 +160,7 @@ struct EditorView: View {
                 if !model.isDragging && !showVoiceOver {
                     PanelDividers(layout: canvas, panels: nil, phoneColumns: sideBySide,
                                   left: docked && (separate || !browserRight), right: docked && (separate || browserRight),
-                                  monitorPercent: $monitorPercent, browserPercent: $browserPercent)
+                                  monitorPercent: monitorSize, browserPercent: browserSize)
                 }
             }
 
@@ -216,6 +235,7 @@ struct EditorView: View {
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
+        .onAppear { if sessionTab == nil { sessionTab = tab } }
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
@@ -317,9 +337,10 @@ struct EditorView: View {
         requestedLandscapeSplit = layout.separate
         browserRight = layout.browserRight
         timelineFirst = layout.timelineFirst
-        monitorPercent = layout.monitorPercent
-        browserPercent = layout.browserPercent
-        tab = layout.tab
+        storedMonitorPercent = layout.monitorPercent
+        storedBrowserPercent = layout.browserPercent
+        appliedTab = layout.tab.rawValue
+        sessionTab = layout.tab
         if let panels = layout.panels { arrangement = panels }
         else { dockData = Data() }
         showWorkspaces = false
@@ -360,8 +381,8 @@ struct EditorView: View {
 
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
-                              browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
+        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: monitorSize,
+                              browserPercent: browserSize, resizingEnabled: !model.isDragging && !showVoiceOver,
                               restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
@@ -408,7 +429,8 @@ struct EditorView: View {
 
     private func restorePanels() {
         dockData = Data()
-        tab = .project
+        appliedTab = nil
+        sessionTab = .project
     }
 
     private func restoreLayout() {
@@ -416,8 +438,8 @@ struct EditorView: View {
         setSplit(false)
         timelineFirst = false
         browserRight = false
-        monitorPercent = 50
-        browserPercent = 42
+        storedMonitorPercent = 50
+        storedBrowserPercent = 42
     }
 
     private var resolution: String {
@@ -855,7 +877,7 @@ struct EditorView: View {
             if viewport == .rows && showBrowser {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: nil)
             }
-            Picker("Preview size", selection: $monitorPercent) {
+            Picker("Preview size", selection: monitorSize) {
                 if ![40, 50, 60].contains(monitorPercent) {
                     Text("\(monitorPercent)%").tag(monitorPercent)
                 }
@@ -874,7 +896,7 @@ struct EditorView: View {
                     if savedPanels.custom != nil { arrangement.move(.project, to: right ? .right : .left, swap: true) }
                 }))
                 let separate = landscapeSplit || savedPanels.custom != nil
-                Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                Picker(separate ? "Side panel size" : "Browser width", selection: browserSize) {
                     if ![36, 42, 48].contains(browserPercent) {
                         Text(separate ? "Custom" : "\(browserPercent)%").tag(browserPercent)
                     }

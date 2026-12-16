@@ -3,6 +3,54 @@ import XCTest
 
 final class WorkspacePresetUITests: XCTestCase {
     @MainActor
+    func testAppliedEffectsWorkspaceKeepsItsTabAcrossRotationAndRelaunch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = previous }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        app.buttons["Layout"].tap()
+        app.buttons["Workspaces"].tap()
+        let preset = app.buttons["workspace.Effects"]
+        XCTAssertTrue(preset.waitForHittable())
+        preset.tap()
+        let combine = app.buttons["Combine effects tabs"]
+        let effects = app.buttons["Effects"]
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        let initial = combine.frame
+
+        device.orientation = .portrait
+        XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertTrue(home.isHittable)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertEqual(combine.frame, initial)
+        XCTAssertTrue(effects.isSelected)
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if !red.isSelected { red.tap() }
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertTrue(app.buttons["effect.add.motionBlur"].waitForHittable())
+        XCTAssertTrue(home.isHittable)
+        restoreEditorLayout(app)
+    }
+
+    @MainActor
     func testWideToolTabsKeepTheProgramAndTimelineInPlace() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false
