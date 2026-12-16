@@ -262,11 +262,10 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-/// A group of tools in a toolbar sitting in a shallow dark tray, like a segmented control.
+/// A group of tools in a toolbar: side by side, close together, with no tray around them (as in Premiere), so it
+/// never grows taller than the toolbar row; the chosen tool shows by its own highlight.
 pub fn tool_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(*theme::SUNKEN).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS + 1)
-        .inner_margin(egui::Margin::same(1))
-        .show(ui, |ui| ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 1.0; add(ui) }).inner).inner
+    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 2.0; add(ui) }).inner
 }
 
 /// A thin upright line between groups of tools in a toolbar.
