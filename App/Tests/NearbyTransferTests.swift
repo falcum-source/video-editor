@@ -269,6 +269,42 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertTrue(transfer.status.contains("Saved in Files"))
     }
 
+    func testReviewRejectsHiddenNamesLineSeparatorsAndWindowsDevices() throws {
+        func checked(_ name: String) throws -> TransferBatch {
+            let file = TransferFileInfo(i: 0, name: name, size: 1, kind: .video, modified: 0)
+            let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: [file])
+            return try NearbyLink.checkedBatch(offer, supportsBatch: false)
+        }
+        for name in ["clip\u{2028}other.mov", "clip\u{2029}other.mov", ".\u{0301}hidden",
+                     "conin$", "ConOut$.mov", "AUX.\u{0301}mov", "com1.\u{0301}mov"] {
+            XCTAssertThrowsError(try checked(name), name)
+        }
+        for name in ["Concert.mov", "Cafe\u{0301}.mov", "COM10.mov", "CONOUT$2.mov"] {
+            XCTAssertEqual(try checked(name).plans.first?.file.name, name)
+        }
+    }
+
+    @MainActor
+    func testCodeConfirmationCannotAlsoAcceptTheFileOffer() async throws {
+        let transfer = NearbyTransfer()
+        transfer.busy = true
+        defer { transfer.stop() }
+        let pairing = Task { try await transfer.ask("Compare codes", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let first = try XCTUnwrap(transfer.question)
+        transfer.confirm(first.id)
+        try await pairing.value
+
+        let review = Task { try await transfer.ask("Receive clip.mov?", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let second = try XCTUnwrap(transfer.question)
+        transfer.confirm(first.id)
+        XCTAssertEqual(transfer.question?.id, second.id)
+        transfer.confirm(second.id)
+        try await review.value
+        XCTAssertNil(transfer.question)
+    }
+
     @MainActor
     func testUnansweredPromptExpiresAndCannotBeConfirmedLater() async throws {
         let transfer = NearbyTransfer()
@@ -280,7 +316,7 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertFalse(transfer.busy)
         XCTAssertNil(transfer.question)
         let message = transfer.status
-        transfer.confirm()
+        transfer.confirm(UUID())
         XCTAssertEqual(transfer.status, message)
         XCTAssertTrue(message.contains("timed out"))
     }

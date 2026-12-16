@@ -7,7 +7,11 @@ import EditorCore
 final class NearbyTransfer: ObservableObject {
     @Published var status = "Connect both devices to the same Wi-Fi network."
     @Published var peers: [NWEndpoint] = []
-    @Published var question: String?
+    struct Prompt: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+    @Published private(set) var question: Prompt?
     @Published var progress: Double?
     @Published var received: [URL] = []
     @Published var busy = false
@@ -60,7 +64,7 @@ final class NearbyTransfer: ObservableObject {
     func ask(_ prompt: String, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { reply in
-            question = prompt
+            question = Prompt(text: prompt)
             answer = reply
             // An orderly peer close may only be observable on the next read. Expire
             // before the peer's five-minute read deadline even if no state update arrives.
@@ -72,8 +76,9 @@ final class NearbyTransfer: ObservableObject {
         }
     }
 
-    func confirm() {
-        guard answer != nil else { return }
+    // A delayed tap on the code must never approve the incoming file list.
+    func confirm(_ id: UUID) {
+        guard question?.id == id, answer != nil else { return }
         promptTimeout?.cancel()
         promptTimeout = nil
         question = nil
