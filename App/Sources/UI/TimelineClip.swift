@@ -9,6 +9,7 @@ final class TimelineClip: UIControl {
     private var compound = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
+    private var thumbnails: [AnyCancellable] = []
     private var bars: [CGRect] = []
     private var drawing: TimelineClipDrawing {
         TimelineClipDrawing(size: bounds.size, audioOnly: audioOnly, hasSound: hasSound)
@@ -128,6 +129,7 @@ final class TimelineClip: UIControl {
     // A project refresh can change streams without changing the clip ID or its frame.
     private func invalidateMedia() {
         request = UUID()
+        thumbnails.removeAll(keepingCapacity: true)
         waitingForSound = nil
         peakTask?.cancel()
         peakTask = nil
@@ -153,6 +155,11 @@ final class TimelineClip: UIControl {
     }
 
     func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, slice: TimelineMediaSlice, hasSound: Bool) {
+        // A scroll can replace only the visible slice of the same recording.
+        // Subscribe to the new range before releasing the last listener for
+        // shared samples or an active full-file waveform read.
+        let previous = (waitingForSound, thumbnails)
+        defer { withExtendedLifetime(previous) {} }
         invalidateMedia()
         let token = request
         cutTime = clip.start
@@ -200,11 +207,13 @@ final class TimelineClip: UIControl {
         let layout = drawing
         if !audioOnly, item.kind == .video || item.kind == .image {
             Self.thumbnailRuns(in: slice, count: layout.tileCount, still: item.kind == .image) { sample, tiles in
-                model.timelineThumbnail(for: item, at: sample.time, exact: sample.exact) { [weak self] image in
+                guard let frame = model.thumbnails.frame(for: item, at: sample.time, exact: sample.exact) else { return }
+                let ticket = model.visibleThumbnail(frame) { [weak self] image in
                     guard let self, self.request == token, let image else { return }
                     for index in tiles { self.images[index] = image }
                     self.setNeedsDisplay(self.drawing.tiles(tiles).integral)
                 }
+                if let ticket { thumbnails.append(ticket) }
             }
         }
         // Never show the first stream while the selected one is unavailable.

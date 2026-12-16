@@ -473,23 +473,16 @@ struct BinThumbnail: View {
     let model: EditorModel
     let source: MediaItem
     let range: EditorCore.TimeRange?
-    @State private var thumbnail: UIImage?
 
     var body: some View {
+        let middle = range.map { $0.start + $0.duration.scaled(by: 0.5) } ?? .zero
         Color.black
             .frame(width: 44, height: 30)
             .overlay {
-                if let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFit()
-                } else {
-                    Image(systemName: source.kind == .audio ? "waveform" : "film")
-                        .foregroundStyle(.tint)
-                }
-            }
-            .task(id: model.isOpen) {
-                guard model.isOpen, thumbnail == nil, source.kind == .video || source.kind == .image else { return }
-                let middle = range.map { $0.start + $0.duration.scaled(by: 0.5) } ?? .zero
-                model.timelineThumbnail(for: source, at: middle) { thumbnail = $0 }
+                // A short subclip can fit entirely between two ordinary
+                // half-second samples. Show its own picture at the midpoint.
+                ProjectPicture(model: model, item: source, time: middle, placeholder: "film", exact: range != nil)
+                    .foregroundStyle(.tint)
             }
     }
 }

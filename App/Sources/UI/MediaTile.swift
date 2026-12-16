@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 
@@ -5,7 +6,6 @@ struct MediaTile: View {
     @ObservedObject var model: EditorModel
     let item: MediaItem
     let compact: Bool
-    @State private var thumbnail: UIImage?
 
     var body: some View {
         Group {
@@ -31,10 +31,6 @@ struct MediaTile: View {
         }
         .contentShape(Rectangle())
         .help(item.name)
-        .task(id: model.isOpen) {
-            guard model.isOpen, item.kind != .audio, item.kind != .title, item.kind != .sequence, thumbnail == nil else { return }
-            model.timelineThumbnail(for: item, at: .zero) { thumbnail = $0 }
-        }
     }
 
     private var name: some View {
@@ -65,12 +61,46 @@ struct MediaTile: View {
                     Image(systemName: "textformat").foregroundStyle(.purple)
                 } else if item.kind == .sequence {
                     Image(systemName: "rectangle.stack").foregroundStyle(Studio.sky)
-                } else if let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFit()
                 } else {
-                    Image(systemName: item.kind == .audio ? "waveform" : "photo.on.rectangle")
+                    ProjectPicture(model: model, item: item, time: .zero, placeholder: "photo.on.rectangle")
                         .foregroundStyle(Color.accentColor)
                 }
+            }
+    }
+}
+
+/// Grid and bin rows can keep their view identity through relink, Undo
+/// and subclip edits. Bind the picture to the actual requested sample.
+struct ProjectPicture: View {
+    let model: EditorModel
+    let item: MediaItem
+    let time: Time
+    let placeholder: String
+    var exact = false
+    @State private var displayed: (ThumbnailCache.Frame, UIImage)?
+    @State private var pending: AnyCancellable?
+
+    var body: some View {
+        let frame = model.isOpen ? model.thumbnails.frame(for: item, at: time, exact: exact) : nil
+        Color.clear
+            .overlay {
+                if let displayed, displayed.0 == frame {
+                    Image(uiImage: displayed.1).resizable().scaledToFit()
+                } else {
+                    Image(systemName: item.kind == .audio ? "waveform" : placeholder)
+                }
+            }
+            .task(id: frame) {
+                pending = nil
+                displayed = nil
+                guard let frame, !Task.isCancelled else { return }
+                pending = model.visibleThumbnail(frame) { [picture = $displayed] image in
+                    picture.wrappedValue = image.map { (frame, $0) }
+                }
+            }
+            .onDisappear {
+                pending = nil
+                displayed = nil
             }
     }
 }
