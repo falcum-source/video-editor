@@ -46,6 +46,21 @@ final class ProjectBinTests: XCTestCase {
         media.name = "Project media list and timeline usage"
         media.lifetime = .keepAlways
         add(media)
+        if UIDevice.current.userInterfaceIdiom == .pad && app.frame.width >= 584 {
+            let name = app.buttons["project.column.name"]
+            XCTAssertTrue(name.waitForHittable())
+            for field in ["name", "duration", "usage", "resolution", "frameRate"] {
+                assertMinimumTouchTarget(app.buttons["project.column." + field])
+            }
+            let blue = app.buttons["Add Blue at playhead"]
+            name.tap()
+            XCTAssertTrue(blue.waitForHittable())
+            XCTAssertTrue(red.waitForHittable())
+            XCTAssertEqual(name.value as? String, "Ascending")
+            XCTAssertLessThan(blue.frame.minY, red.frame.minY)
+            XCTAssertEqual(search.frame, bar)
+            XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+        }
         grid.tap()
         XCTAssertTrue(list.waitForHittable())
         XCTAssertEqual(search.frame, bar)

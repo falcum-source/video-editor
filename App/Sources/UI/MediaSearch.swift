@@ -5,6 +5,7 @@ struct MediaSearch: View {
     @ObservedObject var model: EditorModel
     let folder: UUID?
     var initialText: String?
+    var initialOptions = ProjectListOptions()
     let open: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var filter = MediaFilter()
@@ -133,7 +134,8 @@ struct MediaSearch: View {
             guard !initialized else { return }
             initialized = true
             if let initialText {
-                filter.text = initialText
+                filter = initialOptions.filter(query: initialText)
+                sort = initialOptions.sort ?? MediaSort()
                 showFilters = true
             }
             if let folder, let smart = model.panel.smartBin(folder) {

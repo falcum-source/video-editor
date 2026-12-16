@@ -18,3 +18,42 @@ struct ProjectMediaIndex: Sendable {
         return Project.sorted(matches, by: sort)
     }
 }
+
+/// Inline list options. Nil sort preserves the grid's original import order
+/// (not file timestamps), or the existing alphabetical search order.
+struct ProjectListOptions: Equatable, Sendable {
+    static let keys: [MediaSortKey] = [.name, .duration, .usage, .resolution, .frameRate]
+    var sort: MediaSort?
+    var category: MediaCategory?
+    var usage: UsageFilter = .any
+
+    var filtered: Bool { category != nil || usage != .any }
+    var filterTitle: String {
+        let uses = usage == .any ? nil : (usage == .used ? "Used" : "Unused")
+        return [category?.title, uses].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    func order(searching: Bool) -> MediaSort? { sort ?? (searching ? MediaSort() : nil) }
+
+    mutating func choose(_ key: MediaSortKey, searching: Bool) {
+        let current = order(searching: searching)
+        let ascending = current?.key == key ? current?.ascending == false : key == .name
+        sort = MediaSort(key, ascending: ascending)
+    }
+
+    func filter(query: String?) -> MediaFilter {
+        var filter = MediaFilter(text: query ?? "", usage: usage)
+        if let category { filter.categories = [category] }
+        filter.includeSubclips = query != nil
+        return filter
+    }
+
+    func items(in index: ProjectMediaIndex, query: String?) -> [PanelItem] {
+        let filter = filter(query: query)
+        if let sort = order(searching: query != nil) {
+            return index.results(matching: filter, sortedBy: sort)
+        }
+        if !filtered { return index.items.filter { !$0.isSubclip } }
+        return index.items.filter { filter.matches($0, inScope: true) }
+    }
+}

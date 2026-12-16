@@ -14,6 +14,7 @@ struct ProjectBinBrowser<Grid: View>: View {
     @Binding var finding: Bool
     @ViewBuilder let grid: () -> Grid
     @SceneStorage("project.media.list") private var listMode = false
+    @State private var options = ProjectListOptions()
     @State private var multicam = false
     @State private var search = false
     @State private var query = ""
@@ -60,7 +61,7 @@ struct ProjectBinBrowser<Grid: View>: View {
                     }
                 }
                 .padding(.leading, leadingInset)
-                BinList(model: model, folder: current) { folder = $0 }
+                BinList(model: model, folder: current, options: .constant(ProjectListOptions())) { folder = $0 }
                     .id(current)
             } else {
                 Group {
@@ -69,16 +70,15 @@ struct ProjectBinBrowser<Grid: View>: View {
                 }
                 .padding(.leading, leadingInset)
                 Divider()
-                if finding {
-                    BinList(model: model, folder: nil, allMedia: true, query: query) { _ in }
+                if finding || (listMode && !model.project.media.isEmpty) {
+                    BinList(model: model, folder: nil, allMedia: true,
+                            query: finding ? query : nil, options: $options) { _ in }
                 } else if model.project.media.isEmpty {
                     ScrollView {
                         ProjectFilesButton(model: model)
                             .frame(maxWidth: 216)
                             .padding(.horizontal, 6)
                     }
-                } else if listMode {
-                    BinList(model: model, folder: nil, allMedia: true) { _ in }
                 } else {
                     grid()
                 }
@@ -98,7 +98,8 @@ struct ProjectBinBrowser<Grid: View>: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $search) {
-            MediaSearch(model: model, folder: browsing ? folder : nil, initialText: finding ? query : nil) { id in
+            MediaSearch(model: model, folder: browsing ? folder : nil, initialText: finding ? query : nil,
+                        initialOptions: options) { id in
                 endSearch()
                 folder = id
                 browsing = true
@@ -129,6 +130,9 @@ struct ProjectBinBrowser<Grid: View>: View {
                 }
                 .accessibilityLabel("Bins")
                 .accessibilityValue(summary)
+                if listMode && area.size.width >= 264 {
+                    listMenu()
+                }
                 if area.size.width >= 220 && !model.project.media.isEmpty {
                     ProjectFilesButton(model: model, compact: true)
                 }
@@ -138,23 +142,29 @@ struct ProjectBinBrowser<Grid: View>: View {
                 .accessibilityLabel("Find project media")
                 .help("Find project media")
                 if area.size.width >= 176 {
-                    Button { listMode.toggle() } label: {
+                    Button { switchView() } label: {
                         Image(systemName: symbol).frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(viewTitle)
                     .help(viewTitle)
-                    Button(action: openMulticam) {
-                        Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
+                    if listMode && area.size.width < 264 {
+                        listMenu(multicam: true)
+                    } else {
+                        Button(action: openMulticam) {
+                            Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Create multicam")
+                        .disabled(!model.isOpen || model.isDragging)
                     }
-                    .accessibilityLabel("Create multicam")
-                    .disabled(!model.isOpen || model.isDragging)
                 } else {
                     Menu {
-                        Button(viewTitle, systemImage: symbol) { listMode.toggle() }
+                        if listMode { Menu("Sort and filter list") { optionsContent } }
+                        Button(viewTitle, systemImage: symbol) { switchView() }
                         Button("Create multicam", systemImage: "rectangle.split.2x2", action: openMulticam)
                             .disabled(!model.isOpen || model.isDragging)
                     } label: {
-                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        Image(systemName: options.filtered ? "line.3.horizontal.decrease.circle.fill" : "ellipsis")
+                            .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Project media options")
                 }
@@ -165,7 +175,63 @@ struct ProjectBinBrowser<Grid: View>: View {
         .frame(height: 44)
     }
 
+    private func switchView() {
+        listMode.toggle()
+        if !listMode { options = ProjectListOptions() }
+    }
+
+    private func listMenu(multicam: Bool = false) -> some View {
+        Menu {
+            optionsContent
+            if multicam {
+                Divider()
+                Button("Create multicam", systemImage: "rectangle.split.2x2", action: openMulticam)
+                    .disabled(!model.isOpen || model.isDragging)
+            }
+        } label: {
+            Image(systemName: options.filtered ? "line.3.horizontal.decrease.circle.fill" : "arrow.up.arrow.down")
+                .frame(width: 44, height: 44)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Sort and filter list")
+        .accessibilityValue(options.sort.map { $0.key.title + ($0.ascending ? ", ascending" : ", descending") }
+            ?? (finding ? "Name, ascending" : "Import order"))
+        .accessibilityIdentifier("project.list.options")
+        .help(multicam ? "Sort, filter and create multicam" : "Sort and filter list")
+    }
+
+    @ViewBuilder private var optionsContent: some View {
+        let sort = options.order(searching: finding)
+        Menu {
+            Picker("Kind", selection: $options.category) {
+                Text("All kinds").tag(nil as MediaCategory?)
+                ForEach(MediaCategory.allCases) { kind in Text(kind.title).tag(Optional(kind)) }
+            }
+            Picker("Usage", selection: $options.usage) {
+                Text("Any usage").tag(UsageFilter.any)
+                Text("Used").tag(UsageFilter.used)
+                Text("Unused").tag(UsageFilter.unused)
+            }
+        } label: {
+            Label(options.filtered ? options.filterTitle : "Filter list", systemImage: "line.3.horizontal.decrease.circle")
+        }
+        Section("Sort by") {
+            ForEach(ProjectListOptions.keys, id: \.self) { key in
+                Button {
+                    options.choose(key, searching: finding)
+                } label: {
+                    if sort?.key == key {
+                        Label(key.title, systemImage: sort?.ascending == true ? "arrow.up" : "arrow.down")
+                    } else { Text(key.title) }
+                }
+                .accessibilityIdentifier("project.sort." + key.rawValue)
+            }
+        }
+        Button("Reset list", systemImage: "arrow.counterclockwise") { options = ProjectListOptions() }
+    }
+
     private func endSearch() {
+        if !listMode { options = ProjectListOptions() }
         typing = false
         finding = false
         query = ""
@@ -195,7 +261,8 @@ struct ProjectBinBrowser<Grid: View>: View {
                     .background(Color.black.opacity(0.28))
                     .contentShape(Rectangle())
                     .simultaneousGesture(TapGesture().onEnded { typing = true })
-                if area.size.width >= 228 {
+                if area.size.width >= 272 {
+                    listMenu()
                     Button {
                         query = ""
                         typing = true
@@ -219,8 +286,10 @@ struct ProjectBinBrowser<Grid: View>: View {
                             query = ""
                             typing = true
                         }.disabled(query.isEmpty)
+                        Menu("Sort and filter list") { optionsContent }
                     } label: {
-                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        Image(systemName: options.filtered ? "line.3.horizontal.decrease.circle.fill" : "ellipsis")
+                            .frame(width: 44, height: 44)
                     }
                     .menuOrder(.fixed)
                     .accessibilityLabel("Search options")
@@ -256,26 +325,22 @@ private struct BinPage: Sendable {
     let items: [PanelItem]
     let media: [UUID: MediaItem]
 
+    let options: ProjectListOptions
     let searchIndex: ProjectMediaIndex?
     let query: String?
 
-    init(project: Project, folder: UUID?, allMedia: Bool, query: String?, previous: ProjectMediaIndex?) {
+    init(project: Project, folder: UUID?, allMedia: Bool, query: String?, previous: BinPage?,
+         options: ProjectListOptions = ProjectListOptions()) {
+        self.options = options
         self.project = project
         self.query = query
-        let index = query.map { _ in
-            if let previous, previous.project == project { return previous }
-            return ProjectMediaIndex(project)
-        }
+        let cache = previous?.project == project ? previous : nil
+        let index = (allMedia || query != nil) ? (cache?.searchIndex ?? ProjectMediaIndex(project)) : nil
         searchIndex = index
-        if let query, let index {
+        if let index {
             bins = []
             smart = []
-            items = index.results(matching: MediaFilter(text: query), sortedBy: MediaSort())
-        } else if allMedia {
-            // Same sources and import order as the grid, including filed media.
-            bins = []
-            smart = []
-            items = project.panelItems().filter { !$0.isSubclip }
+            items = options.items(in: index, query: query)
         } else if let folder, project.panel.smartBin(folder) != nil {
             bins = []
             smart = []
@@ -286,7 +351,7 @@ private struct BinPage: Sendable {
             smart = contents.smartBins
             items = contents.items
         }
-        media = Dictionary(project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        media = cache?.media ?? Dictionary(project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }
 
@@ -295,9 +360,13 @@ private struct BinList: View {
     let folder: UUID?
     var allMedia = false
     var query: String?
+    @Binding var options: ProjectListOptions
+    @Environment(\.openInSource) private var openSource
+    @Environment(\.dynamicTypeSize) private var typeSize
     private struct Request: Equatable {
         let project: Project
         let query: String?
+        let options: ProjectListOptions
     }
     let open: (UUID) -> Void
     @State private var page: BinPage?
@@ -308,17 +377,31 @@ private struct BinList: View {
 
     var body: some View {
         GeometryReader { area in
-            listing(width: area.size.width)
+            listing(size: area.size)
         }
     }
 
-    private func listing(width: CGFloat) -> some View {
+    private func listing(size: CGSize) -> some View {
+        let width = size.width
+        let columns = ProjectListColumns(size: size, source: openSource != nil,
+                                         largeText: !allMedia || typeSize > .xLarge)
+        let detailed = !columns.fields.isEmpty
         let showThumbnail = width >= 240
         // Preserve a full add/drag target next to Source and Manage at 132 pt.
         let margin = min(6, max(0, (width - 132) / 2))
         return ScrollView {
             LazyVStack(spacing: 0) {
-                if let page, page.query == query {
+                if options.filtered && size.height >= 180 {
+                    Button { options.category = nil; options.usage = .any } label: {
+                        HStack {
+                            Text(options.filterTitle)
+                            Image(systemName: "xmark")
+                        }
+                        .font(.caption).frame(minHeight: 44)
+                    }
+                    .accessibilityHint("Clear list filters")
+                }
+                if let page, page.query == query, page.options == options {
                     ForEach(page.bins) { bin in
                         folderButton(bin.name, id: bin.id, symbol: "folder.fill")
                     }
@@ -328,8 +411,12 @@ private struct BinList: View {
                     ForEach(page.items) { item in
                         if let source = page.media[item.mediaID] {
                             HStack(spacing: 0) {
-                                row(item, source: source, showThumbnail: showThumbnail)
-                                SourceOpenButton(id: item.id, media: source, name: item.name)
+                                row(item, source: source, showThumbnail: showThumbnail, columns: columns)
+                                if detailed && openSource != nil && source.kind != .video && source.kind != .audio {
+                                    Color.clear.frame(width: 44, height: 44)
+                                } else {
+                                    SourceOpenButton(id: item.id, media: source, name: item.name)
+                                }
                                 Button { editing = item } label: {
                                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
                                 }.accessibilityLabel("Manage " + item.name)
@@ -338,7 +425,7 @@ private struct BinList: View {
                         }
                     }
                     if page.bins.isEmpty && page.smart.isEmpty && page.items.isEmpty {
-                        Text(query != nil ? "No matching media" : allMedia ? "No project media" : "No items in this bin")
+                        Text(query != nil || options.filtered ? "No matching media" : allMedia ? "No project media" : "No items in this bin")
                             .font(.footnote).foregroundStyle(.secondary).padding(.vertical)
                     }
                 } else {
@@ -346,6 +433,9 @@ private struct BinList: View {
                 }
             }
             .padding(.horizontal, margin)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if detailed { header(columns).padding(.horizontal, margin) }
         }
         .scrollDismissesKeyboard(.immediately)
         .disabled(!model.isOpen || model.isDragging || page?.project != model.rootProject)
@@ -364,17 +454,17 @@ private struct BinList: View {
             Button("Remove bin", role: .destructive) { model.removeBin(id) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Media stays in the project. Contents move up one level.") }
-        .task(id: model.isDragging ? nil : Request(project: model.rootProject, query: query)) {
+        .task(id: model.isDragging ? nil : Request(project: model.rootProject, query: query, options: options)) {
             guard !model.isDragging else { return }
             let project = model.rootProject
-            if page?.project == project && page?.query == query { return }
-            if query?.isEmpty == false {
+            if page?.project == project && page?.query == query && page?.options == options { return }
+            if query?.isEmpty == false && page?.query != query {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled else { return }
             }
-            let previous = page?.searchIndex
-            let result = await Task.detached(priority: .userInitiated) { [folder, allMedia, query] in
-                BinPage(project: project, folder: folder, allMedia: allMedia, query: query, previous: previous)
+            let previous = page
+            let result = await Task.detached(priority: .userInitiated) { [folder, allMedia, query, options] in
+                BinPage(project: project, folder: folder, allMedia: allMedia, query: query, previous: previous, options: options)
             }.value
             guard !Task.isCancelled else { return }
             page = result
@@ -403,11 +493,60 @@ private struct BinList: View {
         }
     }
 
-    private func row(_ item: PanelItem, source: MediaItem, showThumbnail: Bool) -> some View {
+    private func header(_ columns: ProjectListColumns) -> some View {
+        HStack(spacing: 0) {
+            sortHeader(.name)
+            ForEach(columns.fields, id: \.self) { key in
+                sortHeader(key).frame(width: ProjectListColumns.width(key))
+            }
+            Color.clear.frame(width: columns.actions, height: 44)
+        }
+        .background(WorkspaceStrip.surface)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func sortHeader(_ key: MediaSortKey) -> some View {
+        let order = options.order(searching: query != nil)
+        let active = order?.key == key
+        let ascending = order?.ascending == true
+        return Button {
+            options.choose(key, searching: query != nil)
+        } label: {
+            HStack(spacing: 3) {
+                Text(ProjectListColumns.label(key))
+                if active { Image(systemName: ascending ? "arrow.up" : "arrow.down").font(.system(size: 10)) }
+            }
+            .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(active ? Studio.sky : Studio.muted)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if active { Rectangle().fill(Studio.sky).frame(height: 2) }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sort by " + key.title)
+        .accessibilityValue(active ? (ascending ? "Ascending" : "Descending") : "Unsorted")
+        .accessibilityIdentifier("project.column." + key.rawValue)
+    }
+
+    private func row(_ item: PanelItem, source: MediaItem, showThumbnail: Bool, columns: ProjectListColumns) -> some View {
         let kind = item.isSubclip ? "Subclip" : item.category.title
         let duration = model.rootProject.settings.frameRate.timecode(item.duration)
         let usage = item.usageCount == 0 ? "Unused" : item.usageCount == 1 ? "1 use" : "\(item.usageCount) uses"
-        let details = [item.duration > .zero ? "\(kind), \(duration)" : kind, usage, item.label?.title,
+        let resolution = ProjectListColumns.value(.resolution, item: item, duration: duration)
+        let fps = ProjectListColumns.value(.frameRate, item: item, duration: duration)
+        let extra: String? = {
+            guard let key = options.sort?.key, !columns.fields.contains(key) else { return nil }
+            switch key {
+            case .frameRate: return fps == "—" ? "—" : fps + " fps"
+            case .resolution: return resolution
+            case .duration: return ProjectListColumns.value(.duration, item: item, duration: duration)
+            default: return nil
+            }
+        }()
+        let details = [item.duration > .zero ? "\(kind), \(duration)" : kind, usage,
+                       resolution == "—" ? nil : resolution, fps == "—" ? nil : fps + " fps", item.label?.title,
                        item.flag == .none ? nil : item.flag.title].compactMap { $0 }.joined(separator: ", ")
         return Button {
             guard !model.isDragging else { return }
@@ -420,43 +559,57 @@ private struct BinList: View {
                 model.placeItem(item.id)
             }
         } label: {
-            HStack(spacing: 6) {
-                if showThumbnail {
-                    BinThumbnail(model: model, source: source, range: item.sourceRange)
-                        .id(item.sourceRange)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 3) {
-                        if let label = item.label {
-                            let rgb = label.rgb
-                            Circle().fill(Color(red: rgb.red, green: rgb.green, blue: rgb.blue)).frame(width: 7, height: 7)
-                        }
-                        if item.flag == .favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
-                        if item.flag == .reject { Image(systemName: "xmark.circle").foregroundStyle(.orange) }
-                        Text(item.name).font(.caption.weight(.medium))
-                            .lineLimit(showThumbnail ? 1 : 2).truncationMode(.middle)
+            HStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    if showThumbnail {
+                        BinThumbnail(model: model, source: source, range: item.sourceRange)
+                            .id(item.sourceRange)
                     }
-                    ViewThatFits(in: .horizontal) {
-                        if item.duration > .zero {
-                            Text("\(kind) · \(duration) · \(usage)").fixedSize()
-                            Text("\(duration) · \(usage)").fixedSize()
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 3) {
+                            if let label = item.label {
+                                let rgb = label.rgb
+                                Circle().fill(Color(red: rgb.red, green: rgb.green, blue: rgb.blue)).frame(width: 7, height: 7)
+                            }
+                            if item.flag == .favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
+                            if item.flag == .reject { Image(systemName: "xmark.circle").foregroundStyle(.orange) }
+                            Text(item.name).font(.caption.weight(.medium))
+                                .lineLimit(showThumbnail ? 1 : 2).truncationMode(.middle)
                         }
-                        Text("\(kind) · \(usage)").fixedSize()
-                        Text(usage)
+                        ViewThatFits(in: .horizontal) {
+                            if let extra {
+                                Text(extra)
+                            } else if !columns.fields.isEmpty {
+                                Text(kind)
+                            } else if item.duration > .zero {
+                                Text("\(kind) · \(duration) · \(usage)").fixedSize()
+                                Text("\(duration) · \(usage)").fixedSize()
+                            }
+                            Text("\(kind) · \(usage)").fixedSize()
+                            Text(usage)
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(item.isSubclip ? Color.mint : Color.secondary)
                     }
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(item.isSubclip ? Color.mint : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if showThumbnail {
+                        Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus")
+                            .foregroundStyle(.tint).font(.caption)
+                    }
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if showThumbnail {
-                    Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus")
-                        .foregroundStyle(.tint).font(.caption)
+                .padding(.horizontal, showThumbnail ? 6 : 1)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                ForEach(columns.fields, id: \.self) { key in
+                    Text(key == .resolution ? resolution : key == .frameRate ? fps :
+                         ProjectListColumns.value(key, item: item, duration: duration))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Studio.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width: ProjectListColumns.width(key))
                 }
             }
-            .padding(.horizontal, showThumbnail ? 6 : 1)
-            .frame(maxWidth: .infinity, minHeight: 46)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
