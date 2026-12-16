@@ -152,7 +152,7 @@ final class TimelineClip: UIControl {
         setNeedsDisplay(drawing.waveform)
     }
 
-    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange, hasSound: Bool) {
+    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, slice: TimelineMediaSlice, hasSound: Bool) {
         invalidateMedia()
         let token = request
         cutTime = clip.start
@@ -199,7 +199,7 @@ final class TimelineClip: UIControl {
 
         let layout = drawing
         if !audioOnly, item.kind == .video || item.kind == .image {
-            Self.thumbnailRuns(in: range, count: layout.tileCount, still: item.kind == .image) { sample, tiles in
+            Self.thumbnailRuns(in: slice, count: layout.tileCount, still: item.kind == .image) { sample, tiles in
                 model.timelineThumbnail(for: item, at: sample) { [weak self] image in
                     guard let self, self.request == token, let image else { return }
                     for index in tiles { self.images[index] = image }
@@ -213,7 +213,7 @@ final class TimelineClip: UIControl {
             guard let self, let waveform, self.request == token else { return }
             self.peakTask = Task.detached(priority: .utility) { [weak self] in
                 guard !Task.isCancelled else { return }
-                let rects = layout.bars(waveform, in: range)
+                let rects = layout.bars(waveform, in: slice)
                 guard !Task.isCancelled else { return }
                 await self?.showPeaks(rects, token: token)
             }
@@ -223,7 +223,7 @@ final class TimelineClip: UIControl {
 
     // A still has one cached picture. At high zoom several consecutive video tiles also
     // share one sample. Ask once per run so each picture needs just one callback.
-    private static func thumbnailRuns(in range: TimeRange, count: Int, still: Bool,
+    private static func thumbnailRuns(in slice: TimelineMediaSlice, count: Int, still: Bool,
                                       visit: (Time, Range<Int>) -> Void) {
         if still {
             visit(.zero, 0..<count)
@@ -231,7 +231,7 @@ final class TimelineClip: UIControl {
         }
         let step = ThumbnailCache.step.flicks
         func sample(_ index: Int) -> Time {
-            let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
+            let source = slice.sample(index, of: count)
             return Time(flicks: source.flicks / step * step)
         }
         var first = 0

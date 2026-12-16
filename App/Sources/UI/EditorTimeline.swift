@@ -579,9 +579,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 view.grouped = clip.groupID.map(activeGroups.contains) ?? false
                 view.showKeyframes(clip, scale: scale, left: start, selected: selectedIDs.contains(clip.id))
                 if zoomStart == nil {
-                    let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
-                                          end: clip.sourceTime(at: min(clip.end, scale.time(end))))
-                    view.display(clip, item: item, track: row, model: model, range: range,
+                    let slice = TimelineMediaSlice(clip: clip, left: start, right: end, scale: scale)
+                    view.display(clip, item: item, track: row, model: model, slice: slice,
                                  hasSound: sound.playsOwnSound(clip, on: row.kind, item: item))
                 }
             }
