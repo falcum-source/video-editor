@@ -1916,7 +1916,7 @@ fn random_projects_export_and_import_the_same_files_in_rust_and_swift() {
         let mut rust = Session::default();
         let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((24000, 1001))][rng.below(4)];
         rust.handle(&json!({"op": "new", "name": "Exchange <&> \"one\""}).to_string());
-        rust.handle(&json!({"op": "addMedia", "media": media(rate, rng.chance(50)), "time": rng.time(5)}).to_string());
+        rust.handle(&json!({"op": "addMedia", "media": media(rate, rng.chance(50), (rng.below(4), rng.below(4))), "time": rng.time(5)}).to_string());
         let mut dragging = false;
         let mut log = vec![];
         let steps = rng.below(60);
