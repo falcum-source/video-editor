@@ -76,12 +76,15 @@ impl BuiltIn {
         let mut d = DockState::new(vec![Program]);
         let s = d.main_surface_mut();
         match self {
-            // The editor as it always was: Project and Effects at the left, the program monitor in the middle, Effect
-            // Controls and its neighbours at the right, the timeline the whole width along the bottom.
+            // The editor as it always was: the media at the left (Project and Library above, Effects, Templates and
+            // History below), the monitors in the middle, Effect Controls and its neighbours at the right (the
+            // sound and words ones below), the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers, Templates, Library, History]);
-                let [program, _] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies, Transcript]);
+                let [monitors, left] = s.split_left(top, 0.17, vec![Project, Library, Markers]);
+                s.split_below(left, 0.55, vec![Effects, Templates, History]);
+                let [program, right] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer]);
+                s.split_below(right, 0.62, vec![Captions, Transcript, Proxies]);
                 // As Premiere: the Source monitor left of the Program monitor.
                 s.split_left(program, 0.5, vec![Source]);
             }
@@ -131,11 +134,17 @@ impl Workspace {
 pub struct Workspaces {
     pub list: Vec<Workspace>,
     pub current: usize,
+    /// Which version of the built-in arrangements the file has: older ones are brought up to date when read.
+    #[serde(default)]
+    pub layouts: u32,
 }
+
+/// The built-in arrangements' version, raised whenever one of them changes (2: the left and right stacks split).
+const LAYOUTS: u32 = 2;
 
 impl Default for Workspaces {
     fn default() -> Self {
-        Workspaces { list: BuiltIn::ALL.iter().map(|b| Workspace::new(b.name(), b.layout())).collect(), current: 0 }
+        Workspaces { list: BuiltIn::ALL.iter().map(|b| Workspace::new(b.name(), b.layout())).collect(), current: 0, layouts: LAYOUTS }
     }
 }
 
@@ -249,6 +258,14 @@ impl Workspaces {
         let mut w: Workspaces = serde_json::from_str(text).ok()?;
         if w.list.is_empty() { return None; }
         w.current = w.current.min(w.list.len() - 1);
+        // The built-in workspaces' arrangements changed since the file was written: theirs replace the old ones (the
+        // workspaces saved under new names are kept as they are).
+        if w.layouts < LAYOUTS {
+            for b in BuiltIn::ALL {
+                if let Some(x) = w.list.iter_mut().find(|x| x.name == b.name()) { *x = Workspace::new(b.name(), b.layout()); }
+            }
+            w.layouts = LAYOUTS;
+        }
         // Workspaces added to the app since the file was written.
         for b in BuiltIn::ALL {
             if !w.list.iter().any(|x| x.name == b.name()) { w.list.push(Workspace::new(b.name(), b.layout())); }
@@ -405,8 +422,30 @@ mod tests {
         assert_eq!(back.names(), w.names());
         // A damaged file, or one without the built-ins, still gives every workspace.
         assert!(Workspaces::from_json("{oops").is_none());
-        let only_mine = serde_json::to_string(&Workspaces { list: vec![back.list[4].clone()], current: 3 }).unwrap();
+        let only_mine = serde_json::to_string(&Workspaces { list: vec![back.list[4].clone()], current: 3, layouts: LAYOUTS }).unwrap();
         let w = Workspaces::from_json(&only_mine).unwrap();
         assert_eq!((w.current, w.list.len()), (0, 5));
+    }
+
+    #[test]
+    fn editing_keeps_its_stacks_short_and_old_files_get_the_new_arrangement() {
+        let d = BuiltIn::Editing.layout();
+        let leaf_of = |p: Panel| d.find_tab(&p).map(|(s, n, _)| (s, n)).unwrap();
+        // Project and Effects, Effect Controls and Captions are in different places now.
+        assert_ne!(leaf_of(Panel::Project), leaf_of(Panel::Effects));
+        assert_ne!(leaf_of(Panel::EffectControls), leaf_of(Panel::Captions));
+        for (_, leaf) in d.iter_leaves() { assert!(leaf.tabs.len() <= 3, "{:?}", leaf.tabs); }
+        // A file from before (no version): the built-ins are brought up to date, a saved one of the person's kept.
+        let mut old = Workspaces::default();
+        old.list[0].saved = DockState::new(vec![Panel::Program, Panel::Project, Panel::Effects]);
+        old.list[0].live = old.list[0].saved.clone();
+        old.save_as("Mine");
+        let mut json: serde_json::Value = serde_json::from_str(&old.to_json()).unwrap();
+        json.as_object_mut().unwrap().remove("layouts");
+        let back = Workspaces::from_json(&json.to_string()).unwrap();
+        assert_eq!(back.layouts, LAYOUTS);
+        assert_ne!(back.list[0].live.find_tab(&Panel::Project).map(|x| x.1), back.list[0].live.find_tab(&Panel::Effects).map(|x| x.1));
+        let mine = back.list.iter().find(|w| w.name == "Mine").unwrap();
+        assert_eq!(mine.live.find_tab(&Panel::Project).map(|x| x.1), mine.live.find_tab(&Panel::Effects).map(|x| x.1));
     }
 }

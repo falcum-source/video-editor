@@ -284,6 +284,12 @@ impl FileCheck {
 }
 
 /// "30 fps", "29.97 fps".
+/// "29.97", "30": a frame rate as a bare number, for a narrow column.
+pub fn rate_number(rate: editor_core::FrameRate) -> String {
+    let fps = rate.per_second();
+    if (fps - fps.round()).abs() < 0.001 { format!("{fps:.0}") } else { format!("{fps:.2}") }
+}
+
 pub fn rate_text(rate: editor_core::FrameRate) -> String {
     let fps = rate.per_second();
     if (fps - fps.round()).abs() < 0.001 { format!("{fps:.0} fps") } else { format!("{fps:.2} fps") }
