@@ -491,7 +491,7 @@ final class ExportQueueRunner: ObservableObject {
                     continue
                 }
                 runningWork = nil
-                guard let published = Self.publishedIdentity(identity, handle: handle, at: destination) else {
+                guard let published = identity.publishedIdentity(handle: handle, at: destination) else {
                     throw ExportError.failed("The saved movie moved or changed. Check Files › Exports before queuing again.")
                 }
                 bindings[id]?.published = published.renderToken
@@ -627,14 +627,6 @@ final class ExportQueueRunner: ObservableObject {
         let code = errno
         if code == ENOENT { return true }
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
-    }
-
-    /// The descriptor follows the inode. A writer in Files can edit that
-    /// same inode immediately after the move, before we read its new ctime.
-    static func publishedIdentity(_ before: MediaFileIdentity, handle: FileHandle, at destination: URL) -> MediaFileIdentity? {
-        guard let after = MediaFileIdentity.readOnWorker(handle), before.matchesAfterRename(after),
-              MediaFileIdentity.readOnWorker(destination) == after else { return nil }
-        return after
     }
 
     /// False if another file won the race. The caller still owns the render.

@@ -636,12 +636,12 @@ final class ExportQueueRecoveryTests: XCTestCase {
         defer { try? handle.close() }
         let before = try XCTUnwrap(MediaFileIdentity.readOnWorker(handle))
         XCTAssertTrue(try ExportQueueRunner.publish(file, to: destination))
-        XCTAssertNotNil(ExportQueueRunner.publishedIdentity(before, handle: handle, at: destination))
+        XCTAssertNotNil(before.publishedIdentity(handle: handle, at: destination))
         let other = try FileHandle(forWritingTo: destination)
         try other.write(contentsOf: Data([4, 5, 6, 7]))
         try other.close()
         XCTAssertEqual(MediaFileIdentity.readOnWorker(handle), MediaFileIdentity.readOnWorker(destination))
-        XCTAssertNil(ExportQueueRunner.publishedIdentity(before, handle: handle, at: destination))
+        XCTAssertNil(before.publishedIdentity(handle: handle, at: destination))
         XCTAssertEqual(try Data(contentsOf: destination), Data([4, 5, 6, 7]))
     }
 

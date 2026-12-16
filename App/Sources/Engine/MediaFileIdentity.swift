@@ -29,10 +29,18 @@ struct MediaFileIdentity: Hashable, Sendable {
     }
 
     /// A same-volume rename can update ctime. Only use this across the
-    /// publication of a private draft, never to approve a changed recording.
+    /// publication of a private file, never to approve a changed recording.
     func matchesAfterRename(_ published: Self) -> Bool {
         device == published.device && inode == published.inode && size == published.size
             && modifiedSeconds == published.modifiedSeconds && modifiedNanos == published.modifiedNanos
+    }
+
+    /// The descriptor follows the inode. A writer in Files can edit that
+    /// same inode immediately after the move, before we read its new ctime.
+    func publishedIdentity(handle: FileHandle, at destination: URL) -> MediaFileIdentity? {
+        guard let after = Self.readOnWorker(handle), matchesAfterRename(after),
+              Self.readOnWorker(destination) == after else { return nil }
+        return after
     }
 
     var byteCount: Int64 { Int64(size) }

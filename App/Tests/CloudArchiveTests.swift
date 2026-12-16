@@ -63,6 +63,20 @@ final class CloudArchiveTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sharing), second)
     }
 
+    func testPreparedArchiveCannotPublishASymlinkToAnUnrelatedFile() async throws {
+        let other = source.appendingPathComponent("Original.mov")
+        let bytes = Data([1, 2])
+        try bytes.write(to: other)
+        let link = source.appendingPathComponent(target.lastPathComponent)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+        do {
+            _ = try await CloudArchives.save(link, in: folder)
+            XCTFail("Copied a file outside the prepared archive")
+        } catch ArchiveFailure.archiveChanged {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertEqual(try Data(contentsOf: other), bytes)
+    }
+
     func testUndownloadedArchiveAlsoReservesItsName() async throws {
         try await assertDuplicate(at: folder.appendingPathComponent(".Trip.destinova.icloud"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
