@@ -3,13 +3,23 @@ import Foundation
 enum EditorPane: String, Codable, CaseIterable {
     case project = "Project", effects = "Effects", controls = "Effect Controls"
     case program = "Program", sequence = "Sequence"
+    case colour = "Colour", mixer = "Audio Track Mixer", captions = "Captions", transcript = "Transcript"
+
+    // Workspaces saved before the optional tools existed must not open four
+    // floating windows. Only the original five panes are required.
+    static let required: [Self] = [.project, .effects, .controls, .program, .sequence]
+    static let tools: [Self] = [.colour, .mixer, .captions, .transcript]
 }
 
 enum PanelDock: String, Codable, CaseIterable {
     case left = "Left", innerLeft = "Inner left", centre = "Centre", innerRight = "Inner right", right = "Right"
     case middle = "Middle row", bottom = "Bottom"
+    // A fourth column can have its own lower panel even when the first
+    // column already has two panes. It never forms a sixth column.
+    case lower = "Lower pane"
 
     static let columns: [PanelDock] = [.left, .innerLeft, .centre, .innerRight, .right]
+    static let slots = columns + [PanelDock.lower]
 }
 
 struct PanelArrangement: Codable, Equatable {
@@ -38,10 +48,67 @@ struct PanelArrangement: Codable, Equatable {
     private var floatingFrame: CGRect?
 
     var windows: [EditorPane] {
-        stackingOrder ?? EditorPane.allCases.filter { dock(of: $0) == nil }
+        stackingOrder ?? EditorPane.required.filter { dock(of: $0) == nil }
     }
 
     var floating: Bool { dock(of: .controls) == nil }
+
+    var destinations: [PanelDock] {
+        PanelDock.allCases.filter { $0 != .lower || active(.lower) != nil }
+    }
+
+    var hasTools: Bool {
+        groups.values.contains(where: { !$0.allSatisfy(EditorPane.required.contains) }) ||
+            windows.contains(where: EditorPane.tools.contains)
+    }
+
+    func isVisible(_ pane: EditorPane) -> Bool {
+        if let source = dock(of: pane) { return active(source) == pane }
+        return windows.contains(pane)
+    }
+
+    /// Opening a panel from Layout reuses its group, even after the whole
+    /// stack has been moved. A closed tool rejoins its sibling when possible.
+    mutating func showTool(_ pane: EditorPane) {
+        guard EditorPane.tools.contains(pane) else { return }
+        if dock(of: pane) != nil || windows.contains(pane) {
+            reveal(pane)
+            return
+        }
+        let partner: EditorPane
+        switch pane {
+        case .colour: partner = .mixer
+        case .mixer: partner = .colour
+        case .captions: partner = .transcript
+        case .transcript: partner = .captions
+        default: return
+        }
+        move(pane, to: dock(of: partner) ?? .right)
+    }
+
+    /// Keep a full-width tab hit target. Overflow is reachable from the
+    /// adjacent panel menu, without a scroll gesture competing with a drag.
+    func visibleTabs(_ dock: PanelDock, width: CGFloat) -> [EditorPane] {
+        let items = groups[dock] ?? []
+        let capacity = max(1, Int(max(0, width - 44) / 44))
+        guard items.count > capacity, let chosen = active(dock) else { return items }
+        let first = items.prefix(capacity)
+        if first.contains(chosen) { return Array(first) }
+        return Array(first.dropLast()) + [chosen]
+    }
+
+    mutating func closeTool(_ pane: EditorPane) {
+        guard EditorPane.tools.contains(pane) else { return }
+        if let source = dock(of: pane) {
+            groups[source]?.removeAll { $0 == pane }
+            if selected[source] == pane { selected[source] = nil }
+            removeEmptyStacks()
+        } else {
+            stackingOrder = windows.filter { $0 != pane }
+        }
+        origins?[pane] = nil
+        forgetStack(pane)
+    }
 
     func dock(of pane: EditorPane) -> PanelDock? {
         PanelDock.allCases.first { groups[$0]?.contains(pane) == true }
@@ -65,7 +132,9 @@ struct PanelArrangement: Codable, Equatable {
         }
     }
 
-    mutating func move(_ pane: EditorPane, to target: PanelDock, swap: Bool = false) {
+    mutating func move(_ pane: EditorPane, to requested: PanelDock, swap: Bool = false) {
+        // A floating lower pane may have outlived its former stack.
+        let target: PanelDock = requested == .lower && active(.lower) == nil ? .right : requested
         let source = dock(of: pane)
         if source != target {
             if let source {
@@ -135,7 +204,7 @@ struct PanelArrangement: Codable, Equatable {
             copy.forgetStack(pane)
         }
         copy.removeEmptyStacks()
-        guard let lower = PanelDock.columns.first(where: { copy.active($0) == nil }) else { return nil }
+        guard let lower = PanelDock.slots.first(where: { copy.active($0) == nil }) else { return nil }
         if copy.lowerDocks == nil { copy.lowerDocks = [:] }
         copy.lowerDocks?[upper] = lower
         copy.groups[lower] = [pane]
@@ -166,12 +235,13 @@ struct PanelArrangement: Codable, Equatable {
         case 3: slots = [.left, .innerLeft, .centre, .right]
         default: slots = PanelDock.columns
         }
-        guard slots.indices.contains(index), remaining.flatMap({ $0 }).count < PanelDock.columns.count else {
+        guard remaining.count < PanelDock.columns.count, slots.indices.contains(index),
+              remaining.flatMap({ $0 }).count < PanelDock.slots.count else {
             return nil
         }
         let previous = self
         groups[source]?.removeAll { $0 == pane }
-        for dock in PanelDock.columns {
+        for dock in PanelDock.slots {
             groups[dock] = nil
             selected[dock] = nil
         }
@@ -180,7 +250,7 @@ struct PanelArrangement: Codable, Equatable {
         let target = slots[index]
         groups[target] = [pane]
         selected[target] = pane
-        var spare = PanelDock.columns.filter { !slots.contains($0) }.makeIterator()
+        var spare = PanelDock.slots.filter { !slots.contains($0) }.makeIterator()
         for (stack, top) in zip(remaining, slots.filter({ $0 != target })) {
             var destinations = [top]
             if stack.count == 2, let lower = spare.next() {
@@ -226,7 +296,7 @@ struct PanelArrangement: Codable, Equatable {
         // Restore a temporarily floating half only if the other half stayed
         // put. Never evict tabs that have since been moved into these slots.
         if let saved = stackReturns?[pane], columns.contains(saved.upper), lowerDocks?[saved.upper] == nil,
-           PanelDock.columns.contains(saved.lower), active(saved.lower) == nil, groups[saved.upper] == saved.otherTabs {
+           PanelDock.slots.contains(saved.lower), active(saved.lower) == nil, groups[saved.upper] == saved.otherTabs {
             if saved.first {
                 groups[saved.lower] = groups[saved.upper]
                 selected[saved.lower] = selected[saved.upper]
@@ -326,15 +396,17 @@ extension PanelArrangement {
     var containsEachPanelOnce: Bool {
         if let pairs = lowerDocks {
             let slots = Array(pairs.keys) + Array(pairs.values)
-            guard Set(slots).count == slots.count,
-                  slots.allSatisfy({ PanelDock.columns.contains($0) && active($0) != nil }) else { return false }
+            guard Set(slots).count == slots.count, !pairs.keys.contains(.lower),
+                  slots.allSatisfy({ PanelDock.slots.contains($0) && active($0) != nil }) else { return false }
         }
         if let stackPercents, stackPercents.contains(where: {
             lowerDocks?[$0.key] == nil || !(30...70).contains($0.value)
         }) { return false }
         // Before stackingOrder, only Effect Controls could be absent from the docks.
         if stackingOrder == nil && windows.contains(where: { $0 != .controls }) { return false }
+        if active(.lower) != nil && lowerDocks?.values.contains(.lower) != true { return false }
         let panes = groups.values.flatMap { $0 } + windows
-        return panes.count == EditorPane.allCases.count && Set(panes) == Set(EditorPane.allCases)
+        let unique = Set(panes)
+        return unique.count == panes.count && unique.isSuperset(of: EditorPane.required)
     }
 }

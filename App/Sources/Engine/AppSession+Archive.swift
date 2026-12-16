@@ -44,20 +44,12 @@ extension AppSession {
             try Task.checkCancellation()
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            var coordinationError: NSError?
-            var outcome: Result<ArchiveImport, Error> = .failure(ArchiveFailure.notAnArchive)
-            // Coordinated, so a file in iCloud Drive or another app's folder is whole while it is read.
-            NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readable in
-                outcome = Result {
-                    try Task.checkCancellation()
-                    try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
-                    return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
-                        Task { @MainActor in progress(value) }
-                    }
+            return try await ArchiveFileAccess.withFile(at: url, mode: .read) { readable in
+                try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
+                return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
+                    Task { @MainActor in progress(value) }
                 }
             }
-            if let coordinationError { throw coordinationError }
-            return try outcome.get()
         }
         let result = try await withTaskCancellationHandler {
             try await worker.value
@@ -100,6 +92,12 @@ extension AppSession {
 
     /// The archives in the iCloud Drive folder, newest first.
     func cloudArchives() async -> [CloudArchives.Item] { await CloudArchives.list() }
+
+    /// The picker needs to distinguish an unconfigured drive, an empty
+    /// folder and a read error so it can offer the correct recovery action.
+    func availableCloudArchives() async throws -> [CloudArchives.Item]? {
+        try await CloudArchives.availableItems()
+    }
 
     /// Downloads an archive of the iCloud Drive folder if needed and opens it as a new project.
     @MainActor

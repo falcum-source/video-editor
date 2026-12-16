@@ -8,6 +8,108 @@ final class WorkspacePresetTests: XCTestCase {
         CGSize(width: 1366, height: 930)
     ]
 
+    func testWideToolsShareColumnsAndNeverMoveProgramOnTabChanges() throws {
+        let wide = WorkspacePreset.wide.layout
+        let original = try XCTUnwrap(wide.panels)
+        XCTAssertTrue(wide.isValid)
+        XCTAssertTrue(original.windows.isEmpty)
+        XCTAssertEqual(original.columns, [.left, .innerLeft, .centre, .right])
+        XCTAssertEqual(original.column(.right), [.right, .lower])
+        XCTAssertEqual(original.groups[.lower], [.captions, .transcript])
+        XCTAssertEqual(original.groups[.right], [.colour, .mixer])
+        for size in sizes + [CGSize(width: 1920, height: 980)] {
+            var panels = original
+            let canvas = PanelLayout(size: size, rowFraction: 0.6, sideFraction: 40.0 / 168, timelineFirst: false)
+            let first = canvas.frames(panels)
+            let program = try XCTUnwrap(first[.centre])
+            let grading = try XCTUnwrap(first[.right])
+            let captions = try XCTUnwrap(first[.lower])
+            XCTAssertGreaterThanOrEqual(program.width, 286 - 0.01)
+            XCTAssertGreaterThanOrEqual(grading.width, 3 * 44)
+            XCTAssertGreaterThanOrEqual(captions.height, 89 - 0.01)
+            XCTAssertEqual(grading.minX, program.maxX + 3, accuracy: 0.01)
+            XCTAssertEqual(grading.maxX, size.width, accuracy: 0.01)
+            XCTAssertEqual(captions.minY, grading.maxY + 3, accuracy: 0.01)
+            XCTAssertEqual(captions.maxY, program.maxY, accuracy: 0.01)
+            for pane in [EditorPane.mixer, .transcript, .effects, .colour, .captions, .controls] {
+                panels.reveal(pane)
+                XCTAssertTrue(panels.isVisible(pane))
+                XCTAssertEqual(canvas.frames(panels), first)
+            }
+            for percent in stride(from: 30, through: 70, by: 2) {
+                panels.setStackPercent(percent, for: .right)
+                let frames = canvas.frames(panels)
+                for (dock, rect) in first where dock != .right && dock != .lower {
+                    XCTAssertEqual(frames[dock], rect)
+                }
+                panels.setStackPercent(100 - percent, for: .left)
+                let moved = canvas.frames(panels)
+                XCTAssertEqual(moved[.right], frames[.right])
+                XCTAssertEqual(moved[.lower], frames[.lower])
+                XCTAssertEqual(moved[.centre], first[.centre])
+                panels.setStackPercent(original.stackPercent(.left), for: .left)
+            }
+        }
+    }
+
+    func testOptionalPanelsNeverAppearInOldWorkspacesAndReturnToSiblingTabs() throws {
+        let data = Data(#"{"groups":["Left",["Project","Effects"],"Centre",["Program"],"Right",["Effect Controls"],"Bottom",["Sequence"]],"selected":[]}"#.utf8)
+        let legacy = try XCTUnwrap(SavedPanelReader().read(data).custom)
+        XCTAssertFalse(legacy.hasTools)
+        XCTAssertTrue(legacy.windows.isEmpty)
+        XCTAssertFalse(legacy.destinations.contains(.lower))
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        panels.closeTool(.program)
+        XCTAssertTrue(panels.isVisible(.program))
+        panels.closeTool(.captions)
+        XCTAssertTrue(panels.isVisible(.transcript))
+        panels.showTool(.captions)
+        XCTAssertTrue(panels.isVisible(.captions))
+        XCTAssertEqual(panels.dock(of: .captions), .lower)
+        panels.float(.colour)
+        panels.float(.captions)
+        panels.showTool(.colour)
+        XCTAssertEqual(panels.windows, [.captions, .colour])
+        panels.closeTool(.captions)
+        panels.closeTool(.colour)
+        XCTAssertTrue(panels.windows.isEmpty)
+        panels.closeTool(.mixer)
+        XCTAssertEqual(panels.dock(of: .transcript), .right)
+        XCTAssertFalse(panels.destinations.contains(.lower))
+        panels.closeTool(.transcript)
+        XCTAssertFalse(panels.hasTools)
+        XCTAssertTrue(panels.containsEachPanelOnce)
+        XCTAssertEqual(SavedPanelReader().read(try JSONEncoder().encode(panels)).custom, panels)
+    }
+
+    func testNarrowTabGroupsProtectTheirMenuAndCurrentSelection() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        for pane in EditorPane.allCases { panels.move(pane, to: .left) }
+        for pane in EditorPane.allCases {
+            panels.reveal(pane)
+            for width in [88, 132, 160, 219, 220, 320, 420, 470] {
+                let tabs = panels.visibleTabs(.left, width: CGFloat(width))
+                XCTAssertTrue(tabs.contains(pane))
+                XCTAssertEqual(Set(tabs).count, tabs.count)
+                XCTAssertEqual(tabs.count, min(EditorPane.allCases.count, width / 44 - 1))
+            }
+        }
+    }
+
+    func testWideDragNeverDiscardsTabsWhenAllSixSlotsAreInUse() throws {
+        let panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        for pane in EditorPane.allCases {
+            for boundary in 0...panels.columns.count {
+                var next = panels
+                if next.insertColumn(pane, at: boundary) == nil { XCTAssertEqual(next, panels) }
+                XCTAssertTrue(next.containsEachPanelOnce)
+                XCTAssertEqual(Set(next.groups.values.flatMap { $0 }), Set(EditorPane.allCases))
+            }
+        }
+        let orphan = Data(#"{"groups":["Left",["Project","Effects"],"Centre",["Program"],"Right",["Effect Controls"],"Bottom",["Sequence"],"Lower pane",["Captions"]],"selected":[]}"#.utf8)
+        XCTAssertTrue(SavedPanelReader().read(orphan).corrupt)
+    }
+
     func testStudioKeepsTheBrowserStackBesideControlsAndProgram() throws {
         for size in sizes {
             let layout = WorkspacePreset.studio.layout
@@ -174,12 +276,14 @@ final class WorkspacePresetTests: XCTestCase {
         }
         for step in 0..<1500 {
             let pane = pick(EditorPane.allCases)
-            switch pick(Array(0..<8)) {
+            switch pick(Array(0..<10)) {
             case 0, 1: panels.stack(pane, below: pick(PanelDock.columns))
             case 2: panels.float(pane)
             case 3: panels.dock(pane)
             case 4: _ = panels.insertColumn(pane, at: pick(Array(0...panels.columns.count)))
             case 5: panels.reveal(pane)
+            case 6: panels.closeTool(pane)
+            case 7: panels.showTool(pane)
             default: panels.move(pane, to: pick(PanelDock.allCases), swap: pick([true, false]))
             }
             guard panels.containsEachPanelOnce else { return XCTFail("Missing panel after move \(step)") }

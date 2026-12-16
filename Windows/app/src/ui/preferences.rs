@@ -274,7 +274,7 @@ impl PreferencesWindow {
                 for s in prefs::InterfaceStyle::ALL { ui.selectable_value(&mut d.interface_style, s, s.title()); }
             });
         });
-        hint(ui, "Dark: neutral greys, as in Premiere. Midnight blue: navy panels with rounded corners.");
+        hint(ui, "Dark: neutral greys, as in Premiere. Midnight blue: navy panels.");
         row(ui, "Interface size", |ui| {
             // In steps of 10 %, from 90 % to 150 %.
             let mut percent = (d.ui_scale * 100.0).round() as i64;

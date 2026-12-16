@@ -84,20 +84,24 @@ extension EditorModel {
         for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
             guard let item = root.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
             let source = library.url(item)
-            let urls = ReversedMedia.urls(for: item, mediaFolder: library.folder)
+            guard let entry = library.entry(id), let revision = entry.fileIdentity,
+                  entry.length == item.duration, entry.asset.url.standardizedFileURL == source.standardizedFileURL else { continue }
+            let urls = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: library.folder)
             let progress = reverseProgress
             progress.begin(id)
             progress.jobs[id] = Task { @MainActor [weak self] in
                 defer {
                     progress.end(id)
                     // Relinking or Undo can replace the source while its copy is being written.
-                    if let self, self.rootProject.mediaItem(id)?.fileName != item.fileName {
+                    if let self, self.rootProject.mediaItem(id)?.fileName != item.fileName ||
+                        self.rootProject.mediaItem(id)?.duration != item.duration ||
+                        self.library.entry(id)?.fileIdentity != revision {
                         self.prepareReversedMedia()
                     }
                 }
                 do {
                     let copy = try await Task.detached(priority: .utility) {
-                        try await EditorModel.makeReversedCopy(of: item, source: source, urls: urls) { value in
+                        try await EditorModel.makeReversedCopy(of: item, source: source, revision: revision, urls: urls) { value in
                             Task { @MainActor in progress.report(id, value) }
                         }
                     }.value
@@ -124,8 +128,10 @@ extension EditorModel {
     }
 
     /// Opens a file's reversed copies, making them first if they aren't in the project's folder yet.
-    private static func makeReversedCopy(of item: MediaItem, source: URL, urls: (video: URL, audio: URL),
+    private static func makeReversedCopy(of item: MediaItem, source: URL, revision: MediaFileIdentity,
+                                         urls: (video: URL, audio: URL),
                                          progress: @escaping (Double) -> Void) async throws -> ReversedMedia.Copy {
+        guard MediaFileIdentity.readOnWorker(source) == revision else { throw CocoaError(.fileReadUnknown) }
         let files = FileManager.default
         try files.createDirectory(at: urls.video.deletingLastPathComponent(), withIntermediateDirectories: true)
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -182,6 +188,9 @@ extension EditorModel {
         made.audioStreams = reversedStreams
         made.sourceTrackIDs = ids
         made.hold = await PictureHold.load(reversedVideo)
+        guard MediaFileIdentity.readOnWorker(source) == revision else { throw CocoaError(.fileReadUnknown) }
+        made.sourceRevision = revision
+        made.sourceLength = item.duration
         return made
     }
 }

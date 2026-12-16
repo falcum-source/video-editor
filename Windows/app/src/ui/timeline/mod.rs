@@ -1087,6 +1087,11 @@ impl Timeline {
                 if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }
                 if item(ui, Action::SplitAtScenes, !locked) { self.asks.push(Action::SplitAtScenes); }
                 if item(ui, Action::RemoveSilences, true) { self.asks.push(Action::RemoveSilences); }
+                // Cutting out the subject (the Clip menu has it too); greyed with the reason when it can't run.
+                let blocked = super::subject_masker::SubjectMasker::cutout_blocked(editor, Some(clip.id));
+                let r = ui.add_enabled_ui(blocked.is_none(), |ui| item(ui, Action::PrepareRemoveBackground, blocked.is_none()));
+                if r.inner { self.asks.push(Action::PrepareRemoveBackground); }
+                if let Some(why) = blocked { r.response.on_disabled_hover_text(why); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
                     let rate = editor.project().settings.frame_rate;
                     let length = crate::prefs::transition_length(rate);
@@ -1234,7 +1239,7 @@ impl Timeline {
             // Targeting: Lift, Extract, Paste, Match frame and the Up / Down cut jumps use the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
-            let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
+            let b = badge(&mut child, &track.name, targeted.then_some(colour));
             let tip = if targeted { format!("{}: targeted. Paste, Lift, Extract, Match frame and the Up / Down cut jumps use it. Click to leave it out", track.name) }
                 else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
@@ -1342,12 +1347,14 @@ fn same_kind(p: &Project, kind: TrackKind) -> Vec<Id> { p.tracks.iter().filter(|
 fn patch_chip(ui: &mut egui::Ui, source: &str, label: &str, on: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), Sense::click());
     let p = ui.painter();
+    // Patched: the source's name in an outline. Not patched: nothing until the pointer is over it, so an unused
+    // column doesn't fill every track with empty boxes.
     if on {
-        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.85));
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), egui::Color32::WHITE);
-    } else {
-        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if r.hovered() { theme::TEXT_DIM } else { theme::LINE }), egui::StrokeKind::Inside);
-        if r.hovered() { p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), *theme::TEXT_DIM); }
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), theme::ACCENT);
+    } else if r.hovered() {
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, theme::LINE_STRONG), egui::StrokeKind::Inside);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), *theme::TEXT_DIM);
     }
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
     r.on_hover_text(label)
@@ -1378,16 +1385,20 @@ fn header_button(ui: &mut egui::Ui, glyph: Glyph, label: &str, on: bool, lit: eg
     r.on_hover_text(label)
 }
 
-/// A track's name on a small coloured badge, in monospace ("V1", "A2").
-fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response {
+/// A track's name on a small badge ("V1", "A2"): filled with the track's colour while targeted, a plain grey chip
+/// when not.
+fn badge(ui: &mut egui::Ui, name: &str, colour: Option<egui::Color32>) -> egui::Response {
     let font = theme::bold(11.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
+    let ink = if colour.is_some() { egui::Color32::WHITE } else { *theme::TEXT_DIM };
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
     let size = egui::vec2((galley.size().x + 12.0).max(28.0), 19.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    widgets::gradient_rect(ui.painter(), rect, 4.0, colour.lerp_to_gamma(egui::Color32::WHITE, 0.12), colour.lerp_to_gamma(egui::Color32::BLACK, 0.12));
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+    let fill = colour.unwrap_or(*theme::RAISED);
+    let fill = if r.hovered() { fill.lerp_to_gamma(egui::Color32::WHITE, 0.08) } else { fill };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     r
 }

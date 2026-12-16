@@ -19,7 +19,8 @@ final class RenderUnitJob: @unchecked Sendable {
     /// `built`: the project built for export (`CompositionBuilder.build` with no resolver).
     init(unit: RenderUnit, built: BuiltTimeline, settings: RenderCacheSettings, frameRate: FrameRate, store: RenderCacheStore) throws {
         guard let video = RenderUnitJob.videoSettings(width: settings.width, height: settings.height,
-                                                       frameRate: frameRate, color: built.color),
+                                                       frameRate: frameRate, hevc: built.color.isHDR || RenderUnitJob.canWriteHEVC,
+                                                       color: built.color),
               let composition = built.videoComposition.mutableCopy() as? AVMutableVideoComposition else {
             throw Failure.nothingToRender
         }
@@ -86,11 +87,33 @@ final class RenderUnitJob: @unchecked Sendable {
         ]
     }
 
-    /// Whether this device writes HEVC (asked once, of a throwaway writer).
-    static let canWriteHEVC: Bool = {
+    /// Called on the cache build queue, before assembling all the source
+    /// tracks. Probe exactly the same profile and tags as the cache writer.
+    static func supportsMain10(_ format: HDRCacheFormat) -> Bool? {
+        guard let settings = videoSettings(width: format.width, height: format.height,
+                                           frameRate: format.frameRate, hevc: true,
+                                           color: .hdr(format.range.transfer)) else { return false }
+        return accepts(settings)
+    }
+
+    /// A framework can accept settings and still report a missing encoder
+    /// at startWriting. Busy hardware, disk errors and reader failures stay local.
+    static func missingEncoder(_ error: Error) -> Bool {
+        guard let failure = error as? ExportRenderer.Failure, case .writing(let cause) = failure,
+              let ns = cause as NSError?, ns.domain == AVFoundationErrorDomain else { return false }
+        return ns.code == AVError.Code.encoderNotFound.rawValue
+    }
+
+    private static func accepts(_ settings: [String: Any]) -> Bool? {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("hevc-check-\(UUID().uuidString).mov")
-        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
-        guard let settings = videoSettings(width: 640, height: 360, frameRate: .fps30, hevc: true) else { return false }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return nil }
         return writer.canApply(outputSettings: settings, forMediaType: .video)
+    }
+
+    /// Baseline HEVC support for SDR cache files and proxy generation.
+    static let canWriteHEVC: Bool = {
+        guard let settings = videoSettings(width: 640, height: 360, frameRate: .fps30, hevc: true) else { return false }
+        return accepts(settings) ?? false
     }()
 }

@@ -344,11 +344,11 @@ fn touches_edge(rect: egui::Rect, area: egui::Rect, edge: f32) -> bool {
 pub fn style(egui_style: &egui::Style) -> Style {
     let mut s = Style::from_egui(egui_style);
     // The panels float as rounded cards on the window's background, with a gap between them (the splitters).
-    s.dock_area_padding = Some(egui::Margin { left: 6, right: 6, top: 3, bottom: 3 });
+    s.dock_area_padding = Some(egui::Margin { left: 4, right: 4, top: 2, bottom: 2 });
     s.main_surface_border_stroke = egui::Stroke::NONE;
     s.main_surface_border_rounding = egui::CornerRadius::ZERO;
 
-    s.separator.width = 6.0;
+    s.separator.width = 4.0;
     s.separator.extra_interact_width = 2.0;
     s.separator.extra = 120.0;
     s.separator.color_idle = *theme::BG;
@@ -364,18 +364,18 @@ pub fn style(egui_style: &egui::Style) -> Style {
     s.tab_bar.fill_tab_bar = false;
     // Tabs that don't fit scroll with the wheel; no bar under them (it read as a stray line).
     s.tab_bar.show_scroll_bar_on_overflow = false;
-    s.tab_bar.inner_margin = egui::Margin { left: 4, right: 4, top: 4, bottom: 0 };
+    s.tab_bar.inner_margin = egui::Margin { left: 2, right: 4, top: 0, bottom: 0 };
 
-    // The chosen tab joins the body below it (same fill, rounded top, a hairline round it); the others are words
-    // on the strip, with a soft shade on hover.
+    // A short strip, as Premiere's: the chosen tab is the body's colour with white words (no box round it), the
+    // others grey words on the strip, a soft shade on hover.
     let tab = |bg, text, outline| egui_dock::TabInteractionStyle {
-        bg_fill: bg, text_color: text, outline_color: outline, corner_radius: egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 },
+        bg_fill: bg, text_color: text, outline_color: outline, corner_radius: egui::CornerRadius::ZERO,
     };
-    s.tab.active = tab(*theme::PANEL, egui::Color32::WHITE, *theme::LINE);
+    s.tab.active = tab(*theme::PANEL, egui::Color32::WHITE, egui::Color32::TRANSPARENT);
     s.tab.inactive = tab(*theme::SURFACE, *theme::TEXT_DIM, egui::Color32::TRANSPARENT);
     s.tab.hovered = tab(*theme::RAISED, *theme::TEXT, egui::Color32::TRANSPARENT);
     // The panel the person works in, as Premiere marks it: its tab's name in the accent colour.
-    s.tab.focused = tab(*theme::PANEL, theme::ACCENT, *theme::LINE);
+    s.tab.focused = tab(*theme::PANEL, theme::ACCENT, egui::Color32::TRANSPARENT);
     s.tab.active_with_kb_focus = s.tab.active.clone();
     s.tab.inactive_with_kb_focus = s.tab.inactive.clone();
     s.tab.focused_with_kb_focus = s.tab.focused.clone();

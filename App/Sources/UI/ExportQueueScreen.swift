@@ -116,7 +116,7 @@ struct ExportQueueScreen: View {
                         Label(name, systemImage: "square.and.arrow.up").frame(minHeight: 44)
                     }
                 } else {
-                    Label("File no longer in Exports", systemImage: "questionmark.folder")
+                    Label("File moved or unverified", systemImage: "questionmark.folder")
                 }
             }
         }

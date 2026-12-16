@@ -58,12 +58,14 @@ struct WorkspaceConfiguration: Codable, Equatable {
 }
 
 enum WorkspacePreset: String, CaseIterable {
-    case editing = "Editing", studio = "Studio", effects = "Effects", review = "Review"
+    case editing = "Editing", studio = "Studio", wide = "Studio Wide"
+    case effects = "Effects", review = "Review"
 
     var caption: String {
         switch self {
         case .editing: "Browser tabs beside Program"
         case .studio: "Project above Effects, controls beside them"
+        case .wide: "Add colour, mixer, captions and transcript on the right"
         case .effects: "Effects and controls on opposite sides"
         case .review: "Full-width picture with tools below"
         }
@@ -77,6 +79,19 @@ enum WorkspacePreset: String, CaseIterable {
             panels.move(.controls, to: .innerLeft)
             panels.stack(.effects, below: .left)
             return WorkspaceConfiguration(panels: panels, monitorPercent: 58, browserPercent: 40)
+        case .wide:
+            var panels = PanelArrangement()
+            panels.move(.controls, to: .innerLeft)
+            panels.stack(.effects, below: .left)
+            panels.move(.colour, to: .right)
+            panels.move(.mixer, to: .right)
+            panels.reveal(.colour)
+            if let lower = panels.stack(.captions, below: .right) {
+                panels.move(.transcript, to: lower)
+                panels.reveal(.captions)
+                panels.setStackPercent(58, for: .right)
+            }
+            return WorkspaceConfiguration(panels: panels, monitorPercent: 60, browserPercent: 40)
         case .effects:
             return WorkspaceConfiguration(tab: .effects, separate: true, monitorPercent: 56, browserPercent: 40)
         case .review:

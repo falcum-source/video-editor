@@ -1,11 +1,11 @@
-//! Clip → Prepare Remove background, in two steps:
+//! Clip → Remove background (cutout)… (also in a clip's right-click menu and Effect Controls), in two steps:
 //! 1. Picking: on the program monitor, click the subject (green dots); Alt-click what isn't it (red dots); click a
 //!    dot again to take it away. The frame under the playhead is the one the clicks are on.
 //! 2. Find subject: the cutout models (SAM 2.1 + BEN2, analysis/subject_masks.rs) find it there and follow it to
 //!    both ends of the clip; the result is saved with the project as a cutout and named on the clip's Remove
 //!    background, as one undo step. The preview and export then read it. A small window shows the progress with a
 //!    Cancel button.
-//! 3. Checking (Prepare Remove background on a clip that already has a cutout): the program monitor shows what is
+//! 3. Checking (Remove background on a clip that already has a cutout): the program monitor shows what is
 //!    cut away tinted red, and a strip along its bottom shows the clip's frames (green found, amber unsure, red
 //!    lost, blue corrected; click or drag it to scrub). "Correct here" goes back to picking on the frame under the
 //!    playhead; Track from here finds the subject afresh there and follows it on to the clip's end (through any
@@ -84,6 +84,30 @@ impl SubjectMasker {
         let p = editor.project();
         p.clip(clip).is_some_and(|c| masks::remove_background_effect(c).is_some()
             && p.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Video))
+    }
+
+    /// Why "Remove background (cutout)" can't run on the clip now, in words for a tooltip; None when it can (a
+    /// video clip on an unlocked track: the effect is put on it first if it hasn't got one).
+    pub fn cutout_blocked(editor: &Editor, clip: Option<Id>) -> Option<&'static str> {
+        let p = editor.project();
+        let Some(c) = clip.and_then(|id| p.clip(id)) else { return Some("Select a video clip on the timeline first") };
+        if !p.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Video) {
+            return Some("Only a video clip can be cut out (not a picture, title or sound)");
+        }
+        let Some((t, _)) = p.locate(c.id) else { return Some("Select a video clip on the timeline first") };
+        if p.tracks[t].kind != editor_core::TrackKind::Video { return Some("Only a clip on a video track can be cut out"); }
+        if p.tracks[t].locked { return Some("The clip's track is locked"); }
+        None
+    }
+
+    /// "Remove background (cutout)…": puts a Remove background effect on the selected video clip if it has none,
+    /// then starts picking its subject (or looks over the cutout it has).
+    pub fn cut_out(&mut self, editor: &mut Editor) {
+        let Some(id) = editor.selection else { return };
+        if Self::cutout_blocked(editor, Some(id)).is_some() { return; }
+        let has_effect = editor.project().clip(id).is_some_and(|c| masks::remove_background_effect(c).is_some());
+        if !has_effect && !editor.edit("Remove background", |p| p.add_effect("removeBackground", id).map(|_| ())) { return; }
+        self.start(editor);
     }
 
     /// Starts picking the subject of the selected clip on the program monitor.
@@ -456,5 +480,34 @@ mod tests {
         assert_eq!(img.pixels[0].a(), 0);
         assert!(img.pixels[3].a() > 100 && img.pixels[3].r() > 100);
         assert_eq!(flag_colour(FrameFlags(FrameFlags::LOST | FrameFlags::CORRECTED)), Color32::from_rgb(220, 70, 70));
+    }
+
+    /// "Remove background (cutout)…" is offered for a video clip only, says why otherwise, and puts the effect on
+    /// a clip that hasn't got it before picking starts.
+    #[test]
+    fn cutout_is_offered_for_video_clips_and_adds_its_effect() {
+        let project = crate::store::demo_project().unwrap();
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), Arc::new(|| {}));
+        let p = editor.project().clone();
+        let kind_of = |c: &editor_core::Clip| p.media_item(c.media_id).map(|m| m.kind);
+        let clips: Vec<&editor_core::Clip> = p.tracks.iter().flat_map(|t| t.clips.iter()).collect();
+        let video = clips.iter().find(|c| kind_of(c) == Some(MediaKind::Video) && p.locate(c.id).is_some_and(|(t, _)| p.tracks[t].kind == editor_core::TrackKind::Video)).unwrap().id;
+        let other = clips.iter().find(|c| kind_of(c) != Some(MediaKind::Video)).unwrap().id;
+
+        assert_eq!(SubjectMasker::cutout_blocked(&editor, None), Some("Select a video clip on the timeline first"));
+        assert!(SubjectMasker::cutout_blocked(&editor, Some(other)).is_some());
+        assert_eq!(SubjectMasker::cutout_blocked(&editor, Some(video)), None);
+
+        let mut masker = SubjectMasker::default();
+        editor.selection = Some(video);
+        assert!(!SubjectMasker::can_prepare(&editor, video));
+        masker.cut_out(&mut editor);
+        assert!(SubjectMasker::can_prepare(&editor, video), "the clip has a Remove background now");
+        assert!(masker.is_running(), "picking the subject has started");
+
+        // A locked track: not offered, and the reason says so.
+        let t = editor.project().locate(video).unwrap().0;
+        editor.edit("Lock", |p| { p.tracks[t].locked = true; Ok(()) });
+        assert_eq!(SubjectMasker::cutout_blocked(&editor, Some(video)), Some("The clip's track is locked"));
     }
 }

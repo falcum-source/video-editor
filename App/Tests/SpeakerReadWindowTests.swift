@@ -30,6 +30,20 @@ final class SpeakerReadWindowTests: XCTestCase {
         XCTAssertEqual(plan.flatMap(\.indices), Array(words.indices))
     }
 
+    func testDecodedSilenceAndUndecodedGapsAreDifferentEvidence() {
+        var pcm = [Float](repeating: 0, count: 12)
+        var decoded = IndexSet()
+        for offset in [-1, 3, 8, 14] {
+            decoded.insert(integersIn: SpeakerReadWindow.place([0, 0, 0, 0], at: offset, into: &pcm))
+        }
+        XCTAssertTrue(decoded.contains(integersIn: 0..<7))
+        XCTAssertTrue(decoded.contains(integersIn: 8..<12))
+        XCTAssertFalse(decoded.contains(integersIn: 6..<9))
+        XCTAssertEqual(pcm, Array(repeating: 0, count: 12))
+        decoded.insert(integersIn: SpeakerReadWindow.place([0], at: 7, into: &pcm))
+        XCTAssertTrue(decoded.contains(integersIn: 0..<12))
+    }
+
     func testLateBuffersAndPrerollStayAtTheirSourceTimes() {
         var pcm = [Float](repeating: 0, count: 8)
         SpeakerReadWindow.place([1, 2, 3], at: -1, into: &pcm)

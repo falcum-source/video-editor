@@ -117,6 +117,10 @@ enum ProjectArchiver {
             let wanted = project.usedMediaRanges(handle: options.handle)
             let used = project.usedMediaRanges(handle: .zero)
             var streams: [UUID: [MediaAudioStream]] = [:]
+            // Reserve even offline originals. A generated trim must never
+            // silently replace another recording when this project reopens.
+            // The export session chooses the extension after probing the file.
+            var reserved = Set(project.media.map { ($0.fileName as NSString).deletingPathExtension.uppercased() })
             var done = 0
             for (id, range) in wanted.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
                 try Task.checkCancellation()
@@ -124,8 +128,15 @@ enum ProjectArchiver {
                 guard let item = project.mediaItem(id), !item.fileName.isEmpty else { continue }
                 guard let source = try await recording(item.fileName) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
+                let stem = id.uuidString + "-trim"
+                var name = stem
+                var suffix = 2
+                while !reserved.insert(name.uppercased()).inserted {
+                    name = "\(stem)-\(suffix)"
+                    suffix += 1
+                }
                 if let cut = try await MediaTrimmer.trim(source, item: item, range: range, mustReach: reach,
-                                                         into: scratch, baseName: id.uuidString + "-trim") {
+                                                         into: scratch, baseName: name) {
                     trims[id] = MediaTrim(range: TimeRange(start: range.start, duration: cut.duration),
                                           fileName: cut.url.lastPathComponent)
                     trimmedFiles[id] = cut.url
@@ -152,7 +163,7 @@ enum ProjectArchiver {
         // 2. The media files, with their manifest entries.
         var mediaFiles: [(path: String, url: URL)] = []
         var manifestMedia: [ArchivedMedia] = []
-        var included: Set<String> = []
+        var included: [String: URL] = [:]
         for item in archived.media where item.hasFile {
             try Task.checkCancellation()
             var entry = ArchivedMedia(mediaID: item.id, fileName: "",
@@ -171,8 +182,14 @@ enum ProjectArchiver {
                 continue
             }
             let path = ProjectArchive.mediaPath(item.fileName)
-            guard included.insert(path).inserted else { continue }
             entry.fileName = item.fileName
+            if let previous = included[path] {
+                // Multiple media IDs can refer to the same physical file. List
+                // every reference, but store and count its bytes only once.
+                guard previous == file else { throw ArchiveFailure.damaged }
+                continue
+            }
+            included[path] = file
             entry.byteCount = byteCount(of: file)
             mediaFiles.append((path, file))
         }
@@ -278,7 +295,9 @@ enum ProjectArchiver {
                                   trims: [UUID: MediaTrim]) throws -> [SideFile] {
         let files = FileManager.default
         let kept = Set(archived.media.map(\.id))
-        let validHighlights = Set(kept.subtracting(trims.keys).map(HighlightLibrary.fileName))
+        let unchanged = kept.subtracting(trims.keys)
+        let validHighlights = Set(unchanged.map(HighlightLibrary.fileName))
+        let validScenes = Set(unchanged.map(SceneLibrary.fileName))
         var out: [SideFile] = []
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
@@ -331,6 +350,11 @@ enum ProjectArchiver {
                       url.lastPathComponent.hasPrefix("highlights-") {
                 // Per-second signals belong to the old file. Recompute after import.
                 guard validHighlights.contains(url.lastPathComponent) else { continue }
+            } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "json",
+                      url.lastPathComponent.hasPrefix("scenes-") {
+                // A signal for the original file can appear to cover a cut file
+                // while all its samples still refer to the old start time.
+                guard validScenes.contains(url.lastPathComponent) else { continue }
             } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "motion",
                       let data = try? Data(contentsOf: url), let analysis = try? MotionAnalysis.decode(data) {
                 guard kept.contains(analysis.mediaID) else { continue }

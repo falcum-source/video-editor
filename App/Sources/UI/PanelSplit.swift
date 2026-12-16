@@ -66,7 +66,8 @@ struct PanelSplit: Equatable {
             let frames = candidate.frames(panels)
             guard let row = candidate.columnFrame(first, in: panels, frames: frames) else { return nil }
             if isSide {
-                guard columns.count <= 3, columns.contains(.centre),
+                guard columns.count <= 3 || (columns.count == 4 && panels.hasTools),
+                      columns.contains(.centre),
                       let center = candidate.columnFrame(.centre, in: panels, frames: frames),
                       reversed ? columns.last != .centre : first != .centre else { return nil }
                 return CGPoint(x: reversed ? center.maxX + 1.5 : center.minX - 1.5, y: center.midY)

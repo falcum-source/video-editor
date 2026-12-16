@@ -207,8 +207,9 @@ extension EditorModel {
         guard !Task.isCancelled, !isDragging, ownsSavedSource() else { return false }
         do { try ClipboardMedia.validate(board) }
         catch { message = "The copied clips have invalid media references."; return false }
-        let at = time ?? player.time
-        var transfer: ClipboardMedia?
+        let playhead = player.time
+        let at = time ?? playhead
+        var transfer: PendingPaste?
         let destination = rootProject, path = timelinePath
         let importing = board.sourceProject != destination.id
         if importing {
@@ -216,20 +217,21 @@ extension EditorModel {
                 message = "Wait for the current import to finish before pasting clips."
                 return false
             }
+            player.pause()
             imports += 1
         }
         defer { if importing { imports -= 1 } }
         if importing {
             do {
                 let result = try await bringFiles(of: board, into: destination)
-                guard !Task.isCancelled, !isDragging, timelinePath == path,
+                guard !Task.isCancelled, !isDragging, !player.isPlaying, player.time == playhead, timelinePath == path,
                       rootProject == destination, ownsSavedSource() else {
-                    result.discard()
+                    result.media.discard()
                     if !Task.isCancelled { message = "The timeline changed during paste. Try again." }
                     return false
                 }
                 transfer = result
-                board = result.board
+                board = result.media.board
             } catch {
                 if !Task.isCancelled { message = "Couldn’t copy the pasted media. " + error.localizedDescription }
                 return false
@@ -238,15 +240,24 @@ extension EditorModel {
         var pasted: [UUID] = []
         var failure: Error?
         let done = edit(insert ? "Paste insert" : "Paste") { p in
-            do { pasted = try p.paste(board, at: at, videoTrack: videoTrack, audioTrack: audioTrack,
-                                      mode: insert ? .ripple : .overwrite) } catch { failure = error; throw error }
+            do {
+                pasted = try p.paste(board, at: at, videoTrack: videoTrack, audioTrack: audioTrack,
+                                     mode: insert ? .ripple : .overwrite)
+                if let transfer {
+                    try transcripts.followRelinkHistory(from: destination, to: p)
+                    // No suspension or throwing work between publication and the
+                    // history change. A rejected paste must never cache deleted files.
+                    for (id, entry) in transfer.playback { library.install(entry, for: id) }
+                    library.recordPhotos(transfer.photos)
+                }
+            } catch { failure = error; throw error }
         }
         guard done else {
-            transfer?.discard()
+            transfer?.media.discard()
             message = EditorModel.clipboardMessage(failure)
             return false
         }
-        if let count = transfer?.missing, count > 0 {
+        if let count = transfer?.media.missing, count > 0 {
             message = count == 1 ? "One file of the pasted clips couldn't be found: relink it."
                 : "\(count) files of the pasted clips couldn't be found: relink them."
         }
@@ -255,11 +266,17 @@ extension EditorModel {
         return true
     }
 
+    private struct PendingPaste {
+        let media: ClipboardMedia
+        var playback: [(UUID, MediaLibrary.Loaded?)] = []
+        var photos: [(String, MediaFileIdentity?)] = []
+    }
+
     /// For a paste into another project: copies the files the clips need from the project they were copied from
     /// into this one (media, imported looks, stabilisation analyses), off the main thread, and opens the media. A
     /// media file that can't be found comes in unlinked, to relink.
     @MainActor
-    private func bringFiles(of board: ClipClipboard, into destination: Project) async throws -> ClipboardMedia {
+    private func bringFiles(of board: ClipClipboard, into destination: Project) async throws -> PendingPaste {
         let sourceFolder = store.folder(board.sourceProject)
         let sourceMedia = store.mediaFolder(board.sourceProject)
         let targetFolder = store.folder(rootProject.id)
@@ -291,8 +308,17 @@ extension EditorModel {
             worker.cancel()
         }
         if !analyses.isEmpty { StabilizationLibrary.shared.register(folder: targetFolder.appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true)) }
-        if !Task.isCancelled { await library.open(result.added) }
-        return result
+        var pending = PendingPaste(media: result)
+        for item in result.added {
+            if Task.isCancelled { break }
+            if item.kind == .image && item.animation?.isAnimated != true {
+                pending.photos.append((item.fileName, await MediaFileIdentity.read(library.url(item))))
+            } else if item.kind == .video || item.kind == .audio {
+                let entry = await library.prepare(item)
+                pending.playback.append((item.id, entry.canPlay(item) ? entry : nil))
+            }
+        }
+        return pending
     }
 
     static func clipboardMessage(_ error: Error?) -> String {

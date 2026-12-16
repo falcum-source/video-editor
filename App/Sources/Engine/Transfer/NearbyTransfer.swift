@@ -46,7 +46,16 @@ final class NearbyTransfer: ObservableObject {
             }
     }
 
+    // Dismissing the sheet ends discovery, prompts and unfinished data transfers.
+    // After done, publish the outcome to this window even if its sheet is closed.
+    // Keep the connection alive for complete unless Cancel or background stops it.
+    func sheetDismissed() {
+        if !finalizing { stop() }
+    }
+
     func stop() {
+        // A delayed Cancel must not replace a receipt with a suggestion to retry.
+        guard busy else { return }
         // Once done may be in flight, close the socket but keep the task alive to report
         // the actual publication result. Do not start a second session in the meantime.
         if finalizing {
@@ -229,12 +238,14 @@ final class NearbyTransfer: ObservableObject {
                     finishReceiving(result)
                     return
                 }
-                stop("\(count) sent.", drain: true)
+                finishSending(confirmed: true)
             } catch NearbyError.unconfirmed {
-                if !Task.isCancelled { stop("No final confirmation. Check the receiving device before retrying.") }
+                if !Task.isCancelled { finishSending(confirmed: false) }
             } catch let error where (error as? CocoaError)?.code == .fileWriteOutOfSpace
                 || (error as? POSIXError)?.code == .ENOSPC {
                 if !Task.isCancelled { stop("Not enough storage. Free space, then retry the same files in the same order.") }
+            } catch NearbyError.sourceChanged {
+                if !Task.isCancelled { stop("A file changed or is unavailable. Check the files and select them again.") }
             } catch NearbyError.singleOnly {
                 if !Task.isCancelled { stop("This device only accepts one file per transfer.") }
             } catch {
@@ -249,10 +260,17 @@ final class NearbyTransfer: ObservableObject {
         status = files == nil ? "Saving files…" : "Waiting for final confirmation…"
     }
 
+    func finishSending(confirmed: Bool) {
+        stop(confirmed ? "\(count) sent." : "No final confirmation. Check the receiving device before retrying.",
+             drain: confirmed)
+    }
+
     func finishReceiving(_ result: NearbyLink.Receipt) {
         received = result.files
-        stop(result.confirmed ? "Saved in Files under Destinova Studio."
-             : "Saved in Files. The sender may not have received confirmation.", drain: result.confirmed)
+        let folder = result.files.first?.deletingLastPathComponent().lastPathComponent
+        let location = folder.map { " in Destinova Studio/\($0)" } ?? " under Destinova Studio"
+        let warning = result.confirmed ? "" : " The sender may not have received confirmation."
+        stop("Saved in Files\(location).\(warning)", drain: result.confirmed)
     }
 
     private func review(_ batch: TransferBatch) async throws {

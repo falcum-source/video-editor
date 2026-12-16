@@ -174,6 +174,35 @@ final class ProxyEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    @MainActor
+    func testOpenedProxyIsDetachedOnlyUntilAReplacementIsInstalled() async throws {
+        let source = root.appendingPathComponent("source.mov")
+        try await SampleMedia.makeVideo(at: source, width: 320, height: 180, seconds: 1, color: SampleMedia.demoRed)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let item = try await library.importFile(at: source)
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let proxy = cache.appendingPathComponent(MediaDerivativeKey.proxy(item, revision: revision))
+        try FileManager.default.copyItem(at: source, to: proxy)
+        let manager = MediaManager(library: library, projectFolder: root, cacheFolder: cache)
+        manager.projectOpened([item])
+        let deadline = Date().addingTimeInterval(5)
+        while manager.status(item.id) != .ready, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(manager.status(item.id), .ready)
+        let resolver = manager.previewResolver(.always)
+        XCTAssertEqual(resolver.entry(item.id)?.asset.url.lastPathComponent, proxy.lastPathComponent)
+        library.install(nil, for: item.id)
+        XCTAssertEqual(resolver.entry(item.id)?.asset.url.lastPathComponent, proxy.lastPathComponent)
+        try Data(contentsOf: source).write(to: library.url(item), options: .atomic)
+        let replacement = await library.prepare(item)
+        XCTAssertNotEqual(revision, replacement.fileIdentity)
+        library.install(replacement, for: item.id)
+        XCTAssertTrue(resolver.entry(item.id)?.asset === replacement.asset)
+        XCTAssertTrue(manager.previewResolver(.always).entry(item.id)?.asset === replacement.asset)
+        XCTAssertEqual(manager.status(item.id), .none)
+    }
+
     func testResolverPrefersTheProxy() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
         let project = try await SampleMedia.makeDemoProject(in: store)

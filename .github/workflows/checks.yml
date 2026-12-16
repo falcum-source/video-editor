@@ -35,19 +35,25 @@ jobs:
         id: host
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          # Apple silicon is faster, but a capacity cancellation can leave every
-          # Mac job without a single step. Use Intel after such a run and then
-          # try Apple silicon again. Ignore pending pushes replaced by newer ones.
+          # A capacity cancellation can leave a Mac job without a single
+          # step. Keep a working fallback long enough to verify a fix on
+          # the same host, then try Apple silicon again. Ignore superseded runs.
           mac=macos-26
           actions="repos/$GITHUB_REPOSITORY/actions"
           previous=$(gh api "$actions/workflows/checks.yml/runs?event=push&branch=main&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].id // empty' || true)
-          if [[ -n "$previous" ]] && gh api "$actions/runs/$previous/jobs" | jq -e '
-            [.jobs[] | select(any(.labels[]; startswith("macos-")))] |
-            length > 0 and all(.[]; .conclusion == "cancelled" and (.steps | length) == 0
-                                      and (.labels | index("macos-15-intel") == null))' >/dev/null; then
-            mac=macos-15-intel
-          fi
+            --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0:3][].id' || true)
+          for run in $previous; do
+            outcome=$(gh api "$actions/runs/$run/jobs" | jq -r '
+              [.jobs[] | select(any(.labels[]; startswith("macos-")))] |
+              if length == 0 then "retry"
+              elif all(.[]; .conclusion == "cancelled" and (.steps | length) == 0
+                       and (.labels | index("macos-15-intel") == null)) then "busy"
+              elif all(.[]; .conclusion == "failure" and (.steps | length) > 0
+                       and (.labels | index("macos-15-intel") != null)) then "fallback"
+              else "retry" end' || true)
+            if [[ "$outcome" == busy ]]; then mac=macos-15-intel; break; fi
+            if [[ "$outcome" != fallback ]]; then break; fi
+          done
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
   app:
     name: App build and simulator tests (Mac)

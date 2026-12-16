@@ -71,6 +71,44 @@ struct RecognitionLanguage: Identifiable, Hashable {
     var locale: Locale { Locale(identifier: id) }
 }
 
+/// Shared by the language pickers and recognition started by a command.
+/// Foundation infers default scripts even for bare language codes. Keep a
+/// requested script or regional writing system (zh-TW), but leave "zh" open.
+struct SpeechLocalePreference {
+    private let key: String
+    private let language: Locale.Language
+    private let requestedScript: Locale.Script?
+
+    init(_ id: String) {
+        key = Self.key(id)
+        language = Locale.Language(identifier: id)
+        let specified = Locale.Language.Components(identifier: id)
+        requestedScript = specified.script ?? (specified.region == nil ? nil : language.script)
+    }
+
+    private static func key(_ id: String) -> String {
+        id.replacingOccurrences(of: "_", with: "-").lowercased()
+    }
+
+    /// Exact, matching region, then other compatible variants.
+    func rank(_ id: String) -> Int? {
+        if Self.key(id) == key { return 0 }
+        let candidate = Locale.Language(identifier: id)
+        guard let base = language.languageCode, candidate.languageCode == base,
+              requestedScript == nil || candidate.script == requestedScript else { return nil }
+        return language.region != nil && candidate.region == language.region ? 1 : 2
+    }
+
+    func candidates(_ supported: [Locale]) -> [Locale] {
+        let preferred = ["en-gb", "en-us", "nl-nl", "fr-fr", "de-de", "es-es", "pt-pt", "it-it"]
+        return supported.compactMap { locale -> (Locale, Int, Int, String)? in
+            guard let priority = rank(locale.identifier) else { return nil }
+            let id = Self.key(locale.identifier)
+            return (locale, priority, preferred.firstIndex(of: id) ?? preferred.count, id)
+        }.sorted { ($0.1, $0.2, $0.3) < ($1.1, $1.2, $1.3) }.map { $0.0 }
+    }
+}
+
 /// Listens to a timeline's sound with Apple's speech recogniser and gives back every word with its time on the
 /// timeline. The sound is mixed down piece by piece (as the timeline plays it, volumes and fades included) into
 /// temporary WAV files, each checked for speech-like sound first (SpeechPresence.swift). Cancel with the calling
@@ -145,12 +183,7 @@ enum TimelineTranscriber {
     /// The supported language closest to a locale: itself, else the same language in another region ("nl-BE"
     /// when only "nl-NL" is there), else nil.
     static func closestLanguage(to locale: Locale) -> Locale? {
-        let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
-        let supported = SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
-        if supported.contains(id) { return Locale(identifier: id) }
-        let base = id.split(separator: "-").first.map(String.init) ?? id
-        return supported.sorted().first { $0.split(separator: "-").first.map(String.init) == base }
-            .map { Locale(identifier: $0) }
+        SpeechLocalePreference(locale.identifier).candidates(Array(SFSpeechRecognizer.supportedLocales())).first
     }
 
     /// Asks for speech recognition the first time. True when allowed.
@@ -168,25 +201,17 @@ enum TimelineTranscriber {
     /// The recogniser for a language, and the language it is for: the one asked for where it is offered, else the
     /// same language in another region ("en-BE" isn't offered: British English is), nil when none is.
     static func makeRecognizer(for locale: Locale) -> (SFSpeechRecognizer, Locale)? {
-        func key(_ l: Locale) -> String { l.identifier.replacingOccurrences(of: "_", with: "-").lowercased() }
-        let supported = SFSpeechRecognizer.supportedLocales()
-        let wanted = key(locale)
-        if supported.contains(where: { key($0) == wanted }), let exact = SFSpeechRecognizer(locale: locale) {
-            return (exact, locale)
+        let preference = SpeechLocalePreference(locale.identifier)
+        let offered = preference.candidates(Array(SFSpeechRecognizer.supportedLocales()))
+        // Some unlisted regional aliases still work. Check the recognizer's
+        // actual locale too, since the system can substitute another variant.
+        for candidate in offered + [locale] {
+            if let recognizer = SFSpeechRecognizer(locale: candidate),
+               preference.rank(recognizer.locale.identifier) != nil {
+                return (recognizer, recognizer.locale)
+            }
         }
-        let language = String(wanted.split(separator: "-").first ?? "")
-        let same = supported.filter { key($0).split(separator: "-").first.map(String.init) == language }
-            .sorted { key($0) < key($1) }
-        // A neighbour's English, Dutch, French or German before the rest.
-        let preferred = ["en-gb", "en-us", "nl-nl", "fr-fr", "de-de", "es-es", "pt-pt", "it-it"]
-        let ordered = same.sorted { a, b in
-            (preferred.firstIndex(of: key(a)) ?? preferred.count) < (preferred.firstIndex(of: key(b)) ?? preferred.count)
-        }
-        for other in ordered {
-            if let r = SFSpeechRecognizer(locale: other) { return (r, other) }
-        }
-        // Not in the list, but the system makes one all the same.
-        return SFSpeechRecognizer(locale: locale).map { ($0, locale) }
+        return nil
     }
 
     /// The language's name for messages ("English (Belgium)").

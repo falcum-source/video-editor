@@ -345,7 +345,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let image = CIImage(color: .black).cropped(to: frame)
         // One plain clip: only sized to the frame, and over black only where it doesn't cover it.
         if let layer = Compositor.plainLayer(instruction, at: time) {
-            guard let picture = self.picture(for: layer, request: request, fitting: size, at: time, context: context) else {
+            guard let picture = self.picture(for: layer, preview: !instruction.finalQuality, request: request,
+                                             fitting: size, at: time, context: context) else {
                 return image
             }
             let placed = Compositor.place(picture, in: size, layer.clip.transform(at: time), original: layer.original)
@@ -415,7 +416,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                        at: time, asked: asked, context: ciContext) else { return nil }
                 found = drawn
             default:
-                found = self.picture(for: layer, request: request, fitting: size, at: time, context: ciContext)
+                found = self.picture(for: layer, preview: !instruction.finalQuality, request: request,
+                                     fitting: size, at: time, context: ciContext)
             }
             guard var picture = found else { continue }
             // Effects and their keyframes run on the media's own time.
@@ -540,7 +542,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         requests.cancel()
     }
 
-    private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
+    private func picture(for layer: FrameLayer, preview: Bool, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
                          at time: Time, context: CIContext) -> CIImage? {
         switch layer.source {
         case .track(let id, let orientation):
@@ -560,9 +562,10 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             return image
         case .title(let content):
             // Its animation runs on the clip's own clock (see `TitleContent.layout`).
-            let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
-                                       wordClockOffset: layer.clip.sourceStart)
-            return TitleRenderer.shared.image(content, size: size, state: state)
+            return TitleRenderer.shared.image(content, size: size, preview: preview) {
+                content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
+                               wordClockOffset: layer.clip.sourceStart)
+            }
         case .animated(let url, let animation):
             let frame = animation.frameIndex(at: layer.clip.sourceTime(at: time))
             return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2)
@@ -574,8 +577,10 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                        clipProgress: progress)
             if let title {
                 let words = graphic.words(title, atClipTime: clipTime, clipDuration: clip.duration)
-                let state = words.layout(at: clipTime, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
-                if let drawn = TitleRenderer.shared.image(words, size: size, state: state) {
+                let drawn = TitleRenderer.shared.image(words, size: size, preview: preview && graphic.counter == nil) {
+                    words.layout(at: clipTime, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
+                }
+                if let drawn {
                     picture = drawn.composited(over: picture).cropped(to: CGRect(origin: .zero, size: size))
                 }
             }

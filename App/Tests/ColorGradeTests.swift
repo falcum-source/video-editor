@@ -78,8 +78,8 @@ final class ColorGradeTests: XCTestCase {
         try store.save(project)
 
         // The proxy deliberately differs in colour, so even an upscaled proxy is caught.
-        let size = try XCTUnwrap(library.url(item).resourceValues(forKeys: [.fileSizeKey]).fileSize)
-        let name = ProxyCacheKey.fileName(mediaID: item.id, fileName: item.fileName, byteCount: Int64(size))
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let name = MediaDerivativeKey.proxy(item, revision: revision)
         let folder = MediaManager.sharedCacheFolder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let proxy = folder.appendingPathComponent(name)

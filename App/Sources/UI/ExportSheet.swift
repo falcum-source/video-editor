@@ -147,12 +147,12 @@ struct ExportSheet: View {
         let chapters = !model.rootProject.chapters(range: range).isEmpty
         let supportsSubtitles = !tracks.isEmpty && model.canEmbedSubtitles(file)
         let supportsChapters = chapters && model.canEmbedChapters(file)
-        if !captions.isEmpty || supportsSubtitles || supportsChapters {
+        if !captions.isEmpty || supportsSubtitles || supportsChapters || embedSubtitles || embedChapters {
             Section("In the video file") {
                 if !captions.isEmpty {
                     Toggle("Burn in captions", isOn: $burnIn)
                 }
-                if supportsSubtitles {
+                if supportsSubtitles || embedSubtitles {
                     Toggle("Embed switchable subtitles", isOn: $embedSubtitles)
                     if embedSubtitles {
                         Picker("Subtitle track", selection: Binding(get: { activeTrack }, set: { subtitleTrack = $0 })) {
@@ -170,7 +170,7 @@ struct ExportSheet: View {
                         }
                     }
                 }
-                if supportsChapters {
+                if supportsChapters || embedChapters {
                     Toggle("Embed marker chapters", isOn: $embedChapters)
                 }
             }
@@ -306,15 +306,21 @@ struct ExportSheet: View {
         Result {
             var settings = try draft.settings(range: range)
             settings.includeCaptions = burnIn
-            if embedSubtitles, model.canEmbedSubtitles(settings.fileType), !model.subtitleTracks.isEmpty {
+            if embedSubtitles {
+                guard model.canEmbedSubtitles(settings.fileType) else { throw ExportTextTrack.Role.subtitles.unavailable }
                 guard let trackID = activeTrack else {
                     throw ExportError.failed("Choose a subtitle track or turn off switchable subtitles.")
                 }
                 settings.embedSubtitles = true
                 settings.subtitleTrackID = trackID
             }
-            settings.embedChapters = embedChapters && !model.rootProject.chapters(range: range).isEmpty
-                && model.canEmbedChapters(settings.fileType)
+            if embedChapters {
+                guard !model.rootProject.chapters(range: range).isEmpty else {
+                    throw ExportError.failed("Choose a range with markers or turn off Embed marker chapters.")
+                }
+                guard model.canEmbedChapters(settings.fileType) else { throw ExportTextTrack.Role.chapters.unavailable }
+                settings.embedChapters = true
+            }
             return (settings, try settings.resolved(for: model.rootProject))
         }
     }

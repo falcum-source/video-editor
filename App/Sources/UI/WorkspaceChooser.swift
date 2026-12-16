@@ -40,6 +40,7 @@ struct WorkspaceChooser: View {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Close workspaces")
+                .keyboardShortcut(naming ? nil : .cancelAction)
             }
             .background { WorkspaceStrip() }
             ScrollView {
@@ -102,12 +103,14 @@ struct WorkspaceChooser: View {
         .font(.footnote)
         .buttonStyle(.plain)
         .tint(Studio.sky)
-        .frame(maxWidth: 384, maxHeight: naming ? 220 : (previous == nil && saved?.entries.isEmpty == true ? 332 : 466))
+        .frame(maxWidth: 384, maxHeight: naming ? 220 : (previous == nil && saved?.entries.isEmpty == true ? 402 : 526))
         .background(WorkspaceStrip.surface)
         .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape, close)
+        .accessibilityAction(.escape) {
+            if naming { cancelNaming() } else { close() }
+        }
         .alert(item: $request, content: confirm)
     }
 
@@ -139,6 +142,7 @@ struct WorkspaceChooser: View {
     private var nameEditor: some View {
         VStack(spacing: 8) {
             TextField("Workspace name", text: $name)
+                .autocorrectionDisabled()
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 44)
@@ -148,7 +152,9 @@ struct WorkspaceChooser: View {
                 .onSubmit(save)
                 .accessibilityIdentifier("workspace.name")
             HStack {
-                Button("Cancel") { naming = false; issue = nil }.frame(minWidth: 60, minHeight: 44)
+                Button("Cancel", action: cancelNaming)
+                    .frame(minWidth: 60, minHeight: 44)
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save", action: save).fontWeight(.semibold).foregroundStyle(Studio.sky)
                     .frame(minWidth: 60, minHeight: 44)
@@ -157,6 +163,11 @@ struct WorkspaceChooser: View {
         }
         .padding(12)
         .onAppear { editing = true }
+    }
+
+    private func cancelNaming() {
+        naming = false
+        issue = nil
     }
 
     private func beginNaming(_ entry: NamedWorkspace?) {
