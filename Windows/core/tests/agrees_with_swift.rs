@@ -202,6 +202,8 @@ fn mask(rng: &mut Rng) -> Value {
     m
 }
 
+const COLOR_PARAMETERS: [&str; 16] = ["exposure", "contrast", "saturation", "temperature", "tint", "highlights", "shadows",
+    "whites", "blacks", "vibrance", "fadedFilm", "sharpen", "vignetteAmount", "vignetteMidpoint", "vignetteRoundness", "vignetteFeather"];
 const MASK_PARAMETERS: [&str; 8] = ["centerX", "centerY", "width", "height", "rotation", "feather", "roundness", "opacity"];
 const CLIP_PROPERTIES: [&str; 6] = ["opacity", "volume", "scale", "x", "y", "rotation"];
 
@@ -427,7 +429,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(115) {
+    match rng.below(123) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -765,6 +767,19 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if rng.chance(40) { r["time"] = json!(rng.time(30)); }
             (r, vec![("clipID", if rng.chance(80) { Target::Sound(rng.below(8)) } else { clip })])
         }
+        // Colour keyframes, and what the colour is at a time.
+        115..=118 => {
+            let mut request = match rng.below(9) {
+                0..=2 => json!({"op": "setColorValue", "value": around(rng, -3.0, 3.0)}),
+                3 | 4 => json!({"op": "setColorKeyframing", "on": rng.chance(70)}),
+                5 => json!({"op": "setColorKeyframeEasing", "easing": easing(rng)}),
+                6 => json!({"op": "removeColorKeyframe"}),
+                _ => json!({"op": "colorAt"}),
+            };
+            request["parameter"] = json!(if rng.chance(2) { "future" } else { rng.pick(&COLOR_PARAMETERS) });
+            if request["op"] != "setColorValue" || rng.chance(75) { at(rng, &mut request); }
+            (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })])
+        }
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             // Now and then its colour too (values out of range on purpose), and new words for a title.
@@ -773,6 +788,17 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if rng.chance(40) {
                 request["color"] = json!({"exposure": around(rng, -3.0, 3.0), "contrast": around(rng, 0.0, 2.0),
                     "saturation": around(rng, 0.0, 2.0), "temperature": around(rng, -1.0, 1.0), "tint": around(rng, -1.0, 1.0)});
+                if rng.chance(30) {
+                    // Keyframes out of order, out of range, on one time twice, and for a number from a newer version.
+                    let mut all = json!({});
+                    for _ in 0..1 + rng.below(3) {
+                        let name = if rng.chance(10) { "future" } else { rng.pick(&COLOR_PARAMETERS) };
+                        let keys: Vec<Value> = (0..rng.below(4)).map(|_| json!({"time": rng.time(1) * 3, "value": rng.unit() * 8.0 - 4.0,
+                            "easing": easing(rng)})).collect();
+                        all[name] = json!(keys);
+                    }
+                    request["color"]["keyframes"] = all;
+                }
             }
             if rng.chance(20) { request["title"] = title_content(rng); }
             (request, vec![("clip", clip)])
@@ -846,7 +872,7 @@ fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let shares = |rng: &mut Rng| -> Value { json!((0..1 + rng.below(3)).map(|_| rng.unit() * 1.1 - 0.05).collect::<Vec<_>>()) };
     // A keyframed number to edit in the graph: a clip setting, an effect's or a mask's, or the look's intensity.
     let keyframed = |rng: &mut Rng, request: &mut Value| -> Vec<(&'static str, Target)> {
-        match rng.below(10) {
+        match rng.below(12) {
             0..=4 => {
                 request["keyframedKind"] = json!("clip");
                 request["property"] = json!(rng.pick(&["x", "x", "y", "y", "opacity", "scale", "rotation", "volume"]));
@@ -858,7 +884,12 @@ fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
                 request["parameter"] = json!(rng.pick(&MASK_PARAMETERS));
                 vec![("mask", Target::Mask(rng.below(20)))]
             }
-            _ => { request["keyframedKind"] = json!("lutIntensity"); vec![("clipID", Target::WithLook(rng.below(6)))] }
+            9 => { request["keyframedKind"] = json!("lutIntensity"); vec![("clipID", Target::WithLook(rng.below(6)))] }
+            _ => {
+                request["keyframedKind"] = json!("color");
+                request["parameter"] = json!(rng.pick(&COLOR_PARAMETERS));
+                vec![("clipID", Target::Clip(rng.below(4)))]
+            }
         }
     };
     let clip = if rng.chance(80) { Target::WithPath(rng.below(4)) } else { Target::Clip(rng.below(4)) };
@@ -1350,6 +1381,7 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             "clip" => json!({"kind": "clip", "property": request["property"]}),
             "effect" => json!({"kind": "effect", "id": request["effectID"], "parameter": request["key"]}),
             "mask" => json!({"kind": "mask", "id": request["maskID"], "parameter": request["parameter"]}),
+            "color" => json!({"kind": "color", "parameter": request["parameter"]}),
             _ => json!({"kind": "lutIntensity"}),
         };
     }
