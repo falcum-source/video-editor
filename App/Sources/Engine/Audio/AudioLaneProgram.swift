@@ -74,22 +74,26 @@ struct AudioLaneProgram: Sendable {
             return low
         }
 
-        private func sameRecording(as next: Piece) -> Bool {
+        private func sameRecording(as next: Piece, allowGainChange: Bool = false) -> Bool {
             let b = next.clip
             guard range.end == next.range.start, range == clip.range, next.range == b.range,
                   stream == next.stream, clip.mediaID == b.mediaID, clip.audioStreamIndex == b.audioStreamIndex,
+                  clip.isEnabled, b.isEnabled, !clip.muted, !b.muted,
                   !clip.isRemapped, !b.isRemapped, clip.speed == 1, b.speed == 1, clip.sourceRange.end == b.sourceStart,
                   clip.fadeOut == .zero, b.fadeIn == .zero, b.transitionIn == nil,
-                  clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty else { return false }
-            return true
+            if clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost { return true }
+            // Both the volume ramp and any gain above unity precede the repair.
+            // Keep each piece's gain, but don't lose a window of speech at the edit.
+            return allowGainChange && clip.volume > 0 && b.volume > 0 && boost > 0 && next.boost > 0
+                && clip.keyframes.volume.isEmpty && b.keyframes.volume.isEmpty
         }
 
         // A strength edit still needs two settings, but dropping the shared
         // analysis window would cut off the last consonant on the left.
         func continuousRepairs(into next: Piece) -> Int {
             guard let first = effects.first, first.kind == .enhanceVoice || first.kind == .denoise,
-                  sameRecording(as: next) else { return 0 }
+                  sameRecording(as: next, allowGainChange: true) else { return 0 }
             var count = 0
             for (a, b) in zip(effects, next.effects) {
                 guard a.kind == .enhanceVoice || a.kind == .denoise, a.kind == b.kind,
