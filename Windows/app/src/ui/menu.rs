@@ -73,7 +73,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
-                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(VoiceOver), Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
