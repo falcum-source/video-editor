@@ -84,7 +84,7 @@ extension EditorModel {
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
         let report = audioAnalysis.reporter()
-        guard let signal = await analysisAudio.signal(for: item, stream: request.stream, cancel: flag,
+        guard let signal = await analysisAudio.signal(for: item, stream: request.stream, mix: .music, cancel: flag,
                                                       progress: { report(0.4 * $0) }) else {
             if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
             return nil

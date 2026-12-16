@@ -9,11 +9,11 @@ actor MediaReadWorker {
     private let queue = DispatchSerialQueue(label: "editor.media.read", qos: .utility)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    func signal(_ asset: AVURLAsset, id: CMPersistentTrackID, length: Time, cancel: AnalysisCancelFlag,
+    func signal(_ asset: AVURLAsset, id: CMPersistentTrackID, length: Time, mix: AnalysisMix, cancel: AnalysisCancelFlag,
                 progress: @Sendable (Double) -> Void) async -> AnalysisSignal? {
         guard !cancel.isCancelled, let track = try? await asset.loadTrack(withTrackID: id),
               track.mediaType == .audio else { return nil }
-        return AnalysisAudioReader.read(asset, track: track, length: length, cancel: cancel, progress: progress)
+        return AnalysisAudioReader.read(asset, track: track, length: length, mix: mix, cancel: cancel, progress: progress)
     }
 
     func timing(_ asset: AVURLAsset, id: CMPersistentTrackID) async -> FrameRate? {

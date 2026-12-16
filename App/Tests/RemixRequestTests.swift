@@ -33,6 +33,57 @@ final class RemixRequestTests: XCTestCase {
         return (p, clip)
     }
 
+    func testOppositeStereoPolarityKeepsTheIntroEndingAndRemixTiming() throws {
+        let song = Self.song()
+        let (p, clip) = timeline()
+        for whole in [true, false] {
+            var stereo: [Float] = []
+            for (i, sample) in song.samples.enumerated() {
+                let t = Double(i) / song.sampleRate
+                stereo.append(sample)
+                stereo.append(whole ? -sample : (t < 4 || t >= 20 ? -0.999 * sample : sample))
+            }
+            func read(_ size: Int) -> AnalysisSignal {
+                var mix = MusicAnalysisMix(rate: song.sampleRate)
+                var mono: [Float] = []
+                for start in stride(from: 0, to: song.samples.count, by: size) {
+                    let end = min(start + size, song.samples.count)
+                    mix.append(stereo, frames: start..<end, to: &mono)
+                }
+                mix.finish(&mono)
+                return AnalysisSignal(sampleRate: song.sampleRate, samples: mono)
+            }
+            let music = read(1024)
+            XCTAssertEqual(music, read(311))
+            if whole { XCTAssertEqual(music, song) }
+            for length in [12.1, 36.1] {
+                let request = try RemixRequest(p, clipID: clip.id, target: .duration(Time(seconds: length)))
+                let (plan, grid) = try request.plan(music, settings: .init(), budget: 256e6,
+                                                   progress: { _ in }, cancelled: { false })
+                XCTAssertEqual(grid.bpm, 120, accuracy: 3)
+                XCTAssertEqual(plan.songRange, TimeRange(start: .zero, duration: song.duration))
+                XCTAssertEqual(plan.duration.seconds, length, accuracy: plan.beat.seconds)
+                XCTAssertEqual(plan.extends, length > 24)
+                XCTAssertTrue(plan.withinTolerance)
+            }
+        }
+    }
+
+    func testStereoAnalysisPreservesGapsAndTheUsableChannel() {
+        var mix = MusicAnalysisMix(rate: AnalysisSignal.standardRate)
+        var mono: [Float] = []
+        mix.append([1, 1, 0.25, -0.25, 0.5, -0.5], frames: 1..<3, to: &mono)
+        mono += [0, 0, 0] // late timestamp on the next buffer
+        mix.append([0.75, -0.75], frames: 0..<1, to: &mono)
+        mix.finish(&mono)
+        XCTAssertEqual(mono, [0.25, 0.5, 0, 0, 0, 0.75])
+        var ordinary: [Float] = []
+        mix = MusicAnalysisMix(rate: AnalysisSignal.standardRate)
+        mix.append([1, 0.5, -1, 0, 0.25, .nan, .infinity, -0.5, .nan, .nan], frames: 0..<5, to: &ordinary)
+        mix.finish(&ordinary)
+        XCTAssertEqual(ordinary, [0.75, -0.5, 0.25, -0.5, 0])
+    }
+
     func testCutAndLoopUseMusicBeatsAndKeepOtherTracksIntact() throws {
         let signal = Self.song()
         for (rate, seconds, fade) in [(FrameRate.ntsc24, 12.1, MusicRemixCrossfade.short), (.ntsc30, 36.1, .beat)] {
