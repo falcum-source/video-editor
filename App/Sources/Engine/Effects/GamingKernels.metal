@@ -143,6 +143,17 @@ float4 letterbox(sample_t s, float2 band, float opacity, destination dest) {
     return mix(s, float4(0.0, 0.0, 0.0, 1.0), opacity);
 }
 
+// Smooth coverage inward from the nearest edge, as in the desktop renderer.
+// The half-pixel offset gives subpixel precision on animated hard edges. Unlike
+// an inset and blur, a wide feather can never collapse a narrow kept rectangle.
+float4 cropCoverage(sample_t s, float4 bounds, float feather, destination dest) {
+    float2 p = dest.coord();
+    float2 distanceToEdge = min(p - bounds.xy, bounds.zw - p);
+    float d = min(distanceToEdge.x, distanceToEdge.y);
+    float t = clamp((d + 0.5) / max(feather, 1.0), 0.0, 1.0);
+    return s * (t * t * (3.0 - 2.0 * t));
+}
+
 // A colour where the picture is (its coverage), for an outline: `colour` is premultiplied-ready (alpha 1).
 float4 tintCoverage(sample_t s, float4 colour) {
     return colour * s.a;

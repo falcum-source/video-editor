@@ -33,6 +33,7 @@ final class GamingFXTests: XCTestCase {
         XCTAssertNotNil(GamingEffectRenderer.invertKernel)
         XCTAssertNotNil(GamingEffectRenderer.flashKernel)
         XCTAssertNotNil(GamingEffectRenderer.letterboxKernel)
+        XCTAssertNotNil(GamingEffectRenderer.cropKernel)
         XCTAssertNotNil(GamingEffectRenderer.tintKernel)
     }
 
@@ -116,6 +117,81 @@ final class GamingFXTests: XCTestCase {
             XCTAssertEqual(model.project.clip(clip.id)?.effects.count, before)
             XCTAssertNil(model.project.clip(clip.id)?.speedRamp)
             model.close()
+        }
+    }
+}
+
+extension GamingFXTests {
+    private var cropInput: CIImage {
+        CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5))
+            .cropped(to: CGRect(x: -20, y: 10, width: 100, height: 50))
+    }
+
+    private func cropPixel(_ image: CIImage, _ x: Int, _ y: Int) -> SIMD4<Float> {
+        var rgba = SIMD4<Float>.zero
+        context.render(image, toBitmap: &rgba, rowBytes: 16, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: nil)
+        return rgba
+    }
+
+    func testCropKeepsExtentAndRevealsLowerLayerWhenSidesOverlap() {
+        let input = cropInput
+        let c = EffectRenderer.Context(pixelScale: 1, sourceTime: .zero)
+        var crop = Effect(kind: .crop)
+        crop.parameters["feather"]?.value = 0.5
+        XCTAssertTrue(EffectRenderer.apply([crop], to: input, c) === input)
+        crop.parameters["feather"]?.value = 0
+        crop.parameters["left"]?.value = 0.25
+        crop.parameters["right"]?.value = 0.2
+        crop.parameters["top"]?.value = 0.2
+        crop.parameters["bottom"]?.value = 0.1
+        let kept = EffectRenderer.apply([crop], to: input, c)
+        XCTAssertEqual(kept.extent, input.extent)
+        for (x, y) in [(4, 30), (60, 30), (20, 14), (20, 50)] {
+            XCTAssertEqual(cropPixel(kept, x, y), .zero)
+        }
+        for (x, y) in [(5, 15), (59, 49)] {
+            XCTAssertEqual(cropPixel(kept, x, y).w, 0.5, accuracy: 0.002)
+        }
+        crop.parameters["right"]?.value = 0.9
+        let empty = EffectRenderer.apply([crop], to: input, c)
+        XCTAssertEqual(empty.extent, input.extent)
+        XCTAssertEqual(cropPixel(empty, 30, 30), .zero)
+        let underneath = CIImage(color: .white).cropped(to: input.extent)
+        XCTAssertEqual(cropPixel(empty.composited(over: underneath), 30, 30).y, 1, accuracy: 0.002)
+    }
+
+    func testLargeCropFeatherOnNarrowStripRetainsPremultipliedColour() {
+        var crop = Effect(kind: .crop)
+        crop.parameters["left"]?.value = 0.45
+        crop.parameters["right"]?.value = 0.45
+        crop.parameters["feather"]?.value = 0.5
+        let c = EffectRenderer.Context(pixelScale: 1, sourceTime: .zero)
+        let output = EffectRenderer.apply([crop], to: cropInput, c)
+        // A 10-pixel strip with 25 pixels of feather. At x=29.5, t=(4.5+0.5)/25.
+        let centre = cropPixel(output, 29, 34)
+        XCTAssertEqual(centre.w, 0.052, accuracy: 0.002)
+        XCTAssertEqual(centre.x, centre.w, accuracy: 0.002)
+        XCTAssertLessThan(cropPixel(output, 26, 34).w, centre.w)
+        XCTAssertEqual(cropPixel(output, 24, 34), .zero)
+    }
+
+    func testKeyframedCropWipeMatchesPreviewAndExportAtFractionalEdge() {
+        var crop = Effect(kind: .crop)
+        crop.parameters["left"]?.keyframes = [
+            Keyframe(time: .zero, value: 0.25), Keyframe(time: Time(seconds: 1), value: 0.5),
+        ]
+        let layer = FrameLayer(source: .still(URL(fileURLWithPath: "/photo.png")),
+                               clip: Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 2), effects: [crop]))
+        XCTAssertTrue(layer.containsTweening)
+        for (time, expected) in [(0.0, 0.5), (0.5, 0.25), (1.0, 0.0)] {
+            for finalQuality in [false, true] {
+                let c = EffectRenderer.Context(pixelScale: finalQuality ? 1 : 0.5, sourceTime: Time(seconds: time),
+                                               finalQuality: finalQuality)
+                let output = EffectRenderer.apply([crop], to: cropInput, c)
+                XCTAssertEqual(output.extent, cropInput.extent)
+                XCTAssertEqual(cropPixel(output, 17, 30).w, Float(expected), accuracy: 0.002)
+            }
         }
     }
 }
