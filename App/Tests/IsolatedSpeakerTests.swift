@@ -99,6 +99,46 @@ final class IsolatedSpeakerTests: XCTestCase {
         XCTAssertTrue(reopened.isolatedSpeakers.isEmpty)
     }
 
+    func testConfirmationRetiresOnlyItsMicAndUndoRestoresOnlyCurrentEvidence() throws {
+        let store = TranscriptStore(folder: root)
+        let after = file(true)
+        try store.saveDetected([id: after], streams: [id: [0, 2]], chosen: [id], inferred: true)
+        let offers = IsolatedSpeaker.offers(before: file(false), after: after, microphones: mics,
+                                              route: route, split: false, identity: try identity())
+        store.isolatedSpeakers = [id: offers]
+        let host = try XCTUnwrap(offers[0]), guest = try XCTUnwrap(offers[1])
+        let first = try XCTUnwrap(store.confirmSpeaker(0, in: id, words: [1]))
+        XCTAssertNil(store.isolatedSpeakers[id]?[0])
+        XCTAssertEqual(store.isolatedSpeakers[id]?[1]?.id, guest.id)
+        XCTAssertTrue(store.undoConfirmation(first))
+        XCTAssertEqual(store.isolatedSpeakers[id]?[0]?.id, host.id)
+        XCTAssertEqual(store.isolatedSpeakers[id]?[1]?.id, guest.id)
+        let second = try XCTUnwrap(store.confirmSpeaker(0, in: id, words: [2]))
+        try store.nameIsolatedSpeaker(guest, name: "Guest")
+        XCTAssertFalse(store.undoConfirmation(second))
+        XCTAssertNil(store.isolatedSpeakers[id]?[0])
+        XCTAssertEqual(store.all[id]?.speakers, ["Speaker 1", "Guest"])
+        XCTAssertEqual(store.all[id]?.words, after.words)
+        XCTAssertEqual(store.confirmedMicrophones[id], [0, 2])
+    }
+
+    func testRelinkCannotRestoreAnOfferForTheOldMicrophone() throws {
+        let store = TranscriptStore(folder: root)
+        let after = file(true)
+        try store.saveDetected([id: after], streams: [id: [0, 2]], chosen: [id], inferred: true)
+        let offers = IsolatedSpeaker.offers(before: file(false), after: after, microphones: mics,
+                                            route: route, split: false, identity: try identity())
+        store.isolatedSpeakers = [id: offers]
+        let guest = try XCTUnwrap(offers[1])
+        let confirmation = try XCTUnwrap(store.confirmSpeaker(0, in: id, words: [0]))
+        try store.archiveForRelink(id, from: "original.mov", restoring: "next.mov")
+        XCTAssertNil(store.isolatedSpeakers[id])
+        XCTAssertFalse(store.undoConfirmation(confirmation))
+        try store.saveDetected([id: after], streams: [id: [0, 2]], chosen: [id], inferred: true)
+        XCTAssertThrowsError(try store.nameIsolatedSpeaker(guest, name: "Wrong guest"))
+        XCTAssertEqual(store.all[id], after)
+    }
+
     func testAnotherWindowChangingTheSameIDWins() throws {
         let store = TranscriptStore(folder: root)
         let after = file(true)

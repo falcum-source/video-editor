@@ -99,13 +99,12 @@ final class TranscriptStore: ObservableObject {
     // Session only. Older files contain no evidence of how a number was assigned.
     // Keep source-word indices for the live scan, never voice features or audio.
     @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {
-        didSet {
-            reviewRevision = UUID()
-            if !isolatedSpeakers.isEmpty { isolatedSpeakers.removeAll() }
-        }
+        didSet { reviewRevision = UUID() }
     }
     private var reviewRevision = UUID()
-    @Published var isolatedSpeakers: [UUID: [Int: IsolatedSpeaker]] = [:]
+    @Published var isolatedSpeakers: [UUID: [Int: IsolatedSpeaker]] = [:] {
+        didSet { reviewRevision = UUID() }
+    }
 
     /// Saving a name changes no group membership. Keep the other offers
     /// from this same scan available, including the opposite stereo side.
@@ -131,6 +130,7 @@ final class TranscriptStore: ObservableObject {
         fileprivate let revision: UUID
         fileprivate let mediaID: UUID
         fileprivate let words: Set<Int>
+        fileprivate let offer: IsolatedSpeaker?
     }
 
     func confirmSpeaker(_ speaker: Int, in id: UUID, words: Set<Int>) -> Confirmation? {
@@ -139,13 +139,18 @@ final class TranscriptStore: ObservableObject {
               words.allSatisfy({ Guess(file, at: $0)?.speaker == speaker }) else { return nil }
         pending.subtract(words)
         inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
-        return Confirmation(revision: reviewRevision, mediaID: id, words: words)
+        let offer = isolatedSpeakers[id]?[speaker]
+        if offer != nil { isolatedSpeakers[id]?[speaker] = nil }
+        return Confirmation(revision: reviewRevision, mediaID: id, words: words, offer: offer)
     }
 
     /// Any newer review, transcript save or recording swap invalidates this token.
     func undoConfirmation(_ confirmation: Confirmation) -> Bool {
         guard reviewRevision == confirmation.revision else { return false }
         inferredSpeakerWords[confirmation.mediaID, default: []].formUnion(confirmation.words)
+        if let offer = confirmation.offer {
+            isolatedSpeakers[offer.mediaID, default: [:]][offer.speaker] = offer
+        }
         return true
     }
 
@@ -168,6 +173,7 @@ final class TranscriptStore: ObservableObject {
     private func updateGuesses(_ file: Transcript, streams: [Int]?, inferred: Bool,
                                edited: Set<Int> = []) {
         let id = file.mediaID, old = all[id]
+        if isolatedSpeakers[id] != nil { isolatedSpeakers[id] = nil }
         var kept: Set<Int> = []
         if streams == routes[id], let prior = inferredSpeakerWords[id] {
             for i in prior where !edited.contains(i) {
@@ -496,6 +502,7 @@ final class TranscriptStore: ObservableObject {
         }
         var active = all
         for (id, _, to) in changes {
+            isolatedSpeakers[id] = nil
             let next = rebound[id]?.record ?? incoming[id]?.1
             // The optimiser keeps the same audio. Other sources must never
             // inherit marks, including when Undo restores an old recording.
@@ -523,6 +530,7 @@ final class TranscriptStore: ObservableObject {
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         confirmed.remove(mediaID)
+        isolatedSpeakers[mediaID] = nil
         inferredSpeakerWords[mediaID] = nil
         routes[mediaID] = nil
         all[mediaID] = nil
