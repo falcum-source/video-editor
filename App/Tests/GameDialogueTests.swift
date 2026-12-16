@@ -52,6 +52,21 @@ final class GameDialogueTests: XCTestCase {
         ])), 5)
     }
 
+    func testTheSharedDialoguePresetAppearsOnceAndOldCyanStillGlows() {
+        let dialogue = CaptionStyle.presets.filter { GameDialogue.matches($0.style.title) }
+        XCTAssertEqual(dialogue, [CaptionStyle.gameDialogue])
+        XCTAssertEqual(GameDialogue.palette, CaptionStyle.speakerOutlines)
+        var legacy = GameDialogue.title(for: 1)
+        legacy.animation.inStyle = .wordPop
+        legacy.extrude = nil
+        legacy.glow = nil
+        legacy.outline = RGBA(25 / 255, 200 / 255, 230 / 255)
+        legacy.shadowOffsetX = 0.05
+        legacy.shadowOffsetY = 0.05
+        legacy.shadowRadius = 0
+        XCTAssertTrue(GameDialogue.glows(legacy))
+    }
+
     func testSharedStyleAndSavedTitlesUseTheSameSpeakerInk() throws {
         let reopened = try JSONDecoder().decode(CaptionStyle.self, from: JSONEncoder().encode(style))
         XCTAssertTrue(reopened.followSpeaker)
@@ -69,7 +84,10 @@ final class GameDialogueTests: XCTestCase {
             XCTAssertEqual(title.animation.inStyle, .wordSnap)
             XCTAssertEqual(title.extrude, shared.extrude)
             XCTAssertEqual(title.glow, shared.glow)
-            XCTAssertEqual(title.shadow, RGBA(0, 0, 0, 0.5))
+            XCTAssertEqual(title.shadow, shared.shadow)
+            XCTAssertEqual(title.shadowRadius, shared.shadowRadius)
+            XCTAssertEqual(title.glowRadius, shared.glowRadius)
+            XCTAssertEqual(GameDialogue.title(for: i).shadow, shared.shadow)
             XCTAssertEqual(title.glow != nil, i == 1)
             XCTAssertEqual(title.extrudeOffsetX, 0.05)
             XCTAssertEqual(title.extrudeOffsetY, 0.05)
@@ -160,7 +178,7 @@ final class GameDialogueTests: XCTestCase {
 
     func testOtherCaptionPresetsAndOrdinaryWordPopRemainUnchanged() {
         let words = [word("How", 0.2), word("are", 0.4), word("you?", 0.55)]
-        for preset in CaptionStyle.presets {
+        for preset in CaptionStyle.presets where preset.id != GameDialogue.preset.id {
             XCTAssertFalse(GameDialogue.matches(preset.style.title))
             XCTAssertEqual(GameDialogue.lines(words, style: preset.style, frameRate: .ntsc30),
                            Project.timedCaptionLines(words, style: preset.style, frameRate: .ntsc30))

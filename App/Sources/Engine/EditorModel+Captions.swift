@@ -211,7 +211,7 @@ extension EditorModel {
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's
     /// `style` to `generateCaptions(style:)` or `restyleCaptions(trackID:style:)`.
-    static var captionPresets: [CaptionPreset] { CaptionStyle.presets + [GameDialogue.preset] }
+    static var captionPresets: [CaptionPreset] { CaptionStyle.presets }
 
     /// Gives every caption on a track another look at once (one undo step, "Caption style"): the style's `title`
     /// look and `verticalPosition`; the words and their timing stay. False, with `message`, when the track has no
