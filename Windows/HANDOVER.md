@@ -37,7 +37,7 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: waveforms per sound track, track names if cheap, censor Reverse/Custom sounds.
+- win-parity: Essential Sound panel (tag clips Dialogue/Music/SFX/Ambience; per-type simple controls built on existing effects: loudness auto-match, repair, clarity, ducking, reverb), using existing core rules.
 - win-screens: fill MediaDetails.video_codec in the Windows import probe; then timeline display options (thumbnails: none/head/filmstrip; waveform: rectified/log; track height presets S/M/L).
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: timeline navigation polish (check what exists): zoom to sequence (\\), previous/next edit (Up/Down), nudge clips Alt+arrows, close gaps, J/K/L shuttle steps, timeline scroll follows playhead options (page / smooth / none).
