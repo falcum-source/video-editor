@@ -164,6 +164,13 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// before streams existed), `Clip.allAudioStreams` all of them mixed.
     public var audioStream: Int? = nil
     public var censors: [WordCensor]? = nil
+    /// Switched off (Premiere's Disable Clip, Shift+E): it stays where it is, with its length, but isn't drawn, heard
+    /// or exported (ClipAppearance.swift).
+    public var isEnabled: Bool = true
+    /// A name of its own to show on the timeline instead of its media's name; nil: the media's.
+    public var name: String? = nil
+    /// A colour to tell clips apart on the timeline (Premiere's label); nil: none.
+    public var label: ClipLabel? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -194,6 +201,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case toneMapping
         case groupID
         case audioStream, censors
+        case isEnabled = "enabled", name, label
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,6 +238,10 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         audioStream = try c.decodeIfPresent(Int.self, forKey: .audioStream)
         censors = try c.decodeIfPresent([WordCensor].self, forKey: .censors)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        // A label this version doesn't know is dropped rather than making the project unreadable.
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)).flatMap(ClipLabel.init(rawValue:))
     }
 
     public var end: Time { start + duration }
@@ -261,6 +273,10 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
     public var volume: Double = 1
     public var pan: Double = 0
     public var solo: Bool = false
+    /// Sync lock (as Premiere's): a ripple edit on other tracks (insert, ripple delete, extract, ripple trim, close
+    /// gaps) moves this track's later clips too, so it stays in sync. Off unless turned on; older files: off, and
+    /// it is only written when on, so a project that never uses it saves as before.
+    public var syncLocked: Bool = false
 
     public init(id: UUID = UUID(), kind: TrackKind, name: String, clips: [Clip] = [], muted: Bool = false,
                 hidden: Bool = false, locked: Bool = false) {
@@ -268,7 +284,7 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
         self.muted = muted; self.hidden = hidden; self.locked = locked
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, name, clips, muted, hidden, locked, volume, pan, solo }
+    private enum CodingKeys: String, CodingKey { case id, kind, name, clips, muted, hidden, locked, volume, pan, solo, syncLocked }
 
     // Tracks saved before the mixer open at full volume, centred, not soloed.
     public init(from decoder: Decoder) throws {
@@ -283,6 +299,22 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
         volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
         pan = try c.decodeIfPresent(Double.self, forKey: .pan) ?? 0
         solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
+        syncLocked = try c.decodeIfPresent(Bool.self, forKey: .syncLocked) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(name, forKey: .name)
+        try c.encode(clips, forKey: .clips)
+        try c.encode(muted, forKey: .muted)
+        try c.encode(hidden, forKey: .hidden)
+        try c.encode(locked, forKey: .locked)
+        try c.encode(volume, forKey: .volume)
+        try c.encode(pan, forKey: .pan)
+        try c.encode(solo, forKey: .solo)
+        if syncLocked { try c.encode(syncLocked, forKey: .syncLocked) }
     }
 
     public var end: Time { clips.last?.end ?? .zero }

@@ -120,18 +120,42 @@ final class PasteMediaTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testPNGKeepsItsTransparency() async throws {
         let model = try await openDemo()
+        defer { model.close(); model.versionKeeper.flush() }
         pasteboard.setItems([[UTType.png.identifier: try encode([picture(64, red: 1, hole: true)], as: .png)]])
 
         let ids = await model.pasteMedia(from: pasteboard)
-        let url = try await MainActor.run { () throws -> URL in
-            defer { model.close(); model.versionKeeper.flush() }
-            let item = try XCTUnwrap(ids.first.flatMap { model.project.mediaItem($0) })
-            XCTAssertEqual(item.name, "Pasted picture 1")
-            XCTAssertEqual((item.fileName as NSString).pathExtension, "png")
-            return model.library.url(item)
+        let item = try XCTUnwrap(ids.first.flatMap { model.project.mediaItem($0) }, model.message ?? "PNG was not imported")
+        XCTAssertEqual(item.name, "Pasted picture 1")
+        XCTAssertEqual((item.fileName as NSString).pathExtension, "png")
+        try assertTransparentCorner(model.library.url(item))
+    }
+
+    @MainActor
+    func testPNGProviderFailureUsesOnlyTheUnchangedSinglePaste() async throws {
+        let png = try encode([picture(64, red: 1, hole: true)], as: .png)
+        let type = UTType.png.identifier
+        pasteboard.setItems([[type: png]])
+        let fallback = MediaTransfer.PasteboardPNG(pasteboard)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: type, visibility: .all) { done in
+            done(nil, NSError(domain: "NSItemProviderErrorDomain", code: -1000))
+            return nil
         }
+        let file = try await MediaTransfer.load(provider, pngFallback: fallback, name: { _ in "Recovered" })
+        defer { file.remove() }
+        XCTAssertEqual(file.url.pathExtension, "png")
+        try assertTransparentCorner(file.url)
+
+        pasteboard.setItems([[type: try encode([picture(64, red: 0.2)], as: .png)]])
+        XCTAssertNil(fallback.read(), "A later copy must not replace the picture being pasted")
+        pasteboard.setItems([[type: png], [type: png]])
+        XCTAssertNil(MediaTransfer.PasteboardPNG(pasteboard).read(), "Never duplicate the first picture of a batch")
+    }
+
+    private func assertTransparentCorner(_ url: URL) throws {
         let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
         let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         XCTAssertEqual(props[kCGImagePropertyHasAlpha] as? Bool, true)

@@ -186,7 +186,7 @@ extension Project {
     public func transcribedClips(audibleOnly: Bool = false) -> [(clip: Clip, trackID: UUID)] {
         var out: [(clip: Clip, trackID: UUID)] = []
         for track in tracks where !(audibleOnly && track.muted) {
-            for clip in track.clips where !clip.muted {
+            for clip in track.clips where clip.isEnabled && !clip.muted {
                 guard hasSound(clip) else { continue }
                 if track.kind == .video, !playsOwnSound(clip) { continue }
                 out.append((clip, track.id))

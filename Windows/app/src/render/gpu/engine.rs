@@ -89,6 +89,8 @@ pub struct Engine {
     /// The NV12 pass's output, kept for the next frame of the same size (the queue runs in order, so the next
     /// frame's pass writes it only after this one's copy has read it).
     nv12_words: Option<wgpu::Buffer>,
+    /// The preview's shortcuts (`GpuRenderer::shrink_before_effects`): large blurs on a smaller picture.
+    pub fast: bool,
     /// Read-back buffers no longer waited on, for reuse.
     staging: Vec<wgpu::Buffer>,
     ops: Vec<Op>,
@@ -98,12 +100,23 @@ pub struct Engine {
     data_buf: Option<wgpu::Buffer>,
 }
 
+/// Bytes of working pictures kept idle between frames at most (in use ones aside): what a few 4K layers need.
+const IDLE_BUDGET: u64 = 512 << 20;
+
+fn slot_bytes(s: &Slot) -> u64 {
+    let per = match s.format {
+        wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16,
+        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm | wgpu::TextureFormat::R16Unorm => 2, _ => 4,
+    };
+    s.size.0 as u64 * s.size.1 as u64 * per
+}
+
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 53] = [
+const ENTRIES: [&str; 54] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "crop", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 
@@ -175,7 +188,7 @@ impl Engine {
         let mut engine = Engine {
             device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
             pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
-            dummy_words, nv12_words: None, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
+            dummy_words, nv12_words: None, fast: false, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
         // The passes every frame uses, made now so a card that can't run them is found out here.
         for entry in ["in_rgba8", "copy", "colour", "place", "blend", "fill", "finish"] { engine.pipeline(entry); }
@@ -455,6 +468,22 @@ impl Engine {
             let keep = if used.contains(&(slot.size, slot.format)) { 30 } else { 3 };
             if slot.idle > keep { *s = None; }
         }
+        self.keep_within(IDLE_BUDGET);
+    }
+
+    /// Lets go of pictures not in use, the longest unused first, until those kept idle take at most `budget` bytes
+    /// (many 4K layers would otherwise keep a frame's worth of pictures each for a second).
+    pub fn keep_within(&mut self, budget: u64) {
+        let idle = |s: &Slot| !s.in_use && !s.held && !s.borrowed;
+        let mut over = self.slots.iter().flatten().filter(|s| idle(s)).map(slot_bytes).sum::<u64>().saturating_sub(budget);
+        if over == 0 { return; }
+        let mut order: Vec<(u32, usize)> = self.slots.iter().enumerate()
+            .filter_map(|(i, s)| s.as_ref().filter(|s| idle(s)).map(|s| (s.idle, i))).collect();
+        order.sort_by_key(|o| std::cmp::Reverse(o.0));
+        for (_, i) in order {
+            if over == 0 { break; }
+            if let Some(s) = self.slots[i].take() { over = over.saturating_sub(slot_bytes(&s)); }
+        }
     }
 
     /// Lets go of every picture not in use, for when no frames are coming (the preview paused, an export finished).
@@ -466,12 +495,8 @@ impl Engine {
 
     /// Bytes of working pictures held (in use or kept for reuse), and how many.
     pub fn pool_bytes(&self) -> (u64, usize) {
-        let per = |f: wgpu::TextureFormat| match f {
-            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
-            wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
-        };
         let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();
-        (live.iter().map(|s| s.size.0 as u64 * s.size.1 as u64 * per(s.format)).sum(), live.len())
+        (live.iter().map(|s| slot_bytes(s)).sum(), live.len())
     }
 
     /// Every pass's pipeline made now (each is compiled the first time it is used otherwise). Gives how long it took.

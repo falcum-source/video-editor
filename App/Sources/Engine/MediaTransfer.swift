@@ -136,9 +136,31 @@ enum MediaTransfer {
 
     // MARK: Loading
 
+    /// Only an explicit clipboard paste may retry the original PNG. Drops and
+    /// paste controls supply their own providers and never read the clipboard.
+    @MainActor
+    struct PasteboardPNG {
+        private let board: UIPasteboard
+        private let change: Int
+
+        init(_ board: UIPasteboard) {
+            self.board = board
+            change = board.changeCount
+        }
+
+        func read() -> Data? {
+            guard board.changeCount == change, board.numberOfItems == 1 else { return nil }
+            let type = UTType.png.identifier
+            guard board.contains(pasteboardTypes: [type]) else { return nil }
+            let data = board.data(forPasteboardType: type) ?? board.image?.pngData()
+            guard board.changeCount == change, let data, !data.isEmpty else { return nil }
+            return data
+        }
+    }
+
     /// Copies an item's media to a temporary file. `name` is the name to give it when the item has none of its
     /// own (its `suggestedName` or file name wins when there is one). `progress` gets 0…1 during downloads.
-    static func load(_ provider: NSItemProvider, name: (Kind) -> String,
+    static func load(_ provider: NSItemProvider, pngFallback: PasteboardPNG? = nil, name: (Kind) -> String,
                      progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> File {
         let sources = sources(for: provider)
         guard !sources.isEmpty else { throw Failure.unsupported(types: provider.registeredTypeIdentifiers) }
@@ -147,7 +169,7 @@ enum MediaTransfer {
             do {
                 switch source {
                 case .bytes(let type):
-                    let file = try await copyBytes(provider, type: type)
+                    let file = try await copyBytes(provider, type: type, pngFallback: pngFallback)
                     return try finish(file, type: type, own: ownName(provider), name: name)
                 case .fileURL:
                     let url = try await loadURL(provider)
@@ -200,7 +222,7 @@ enum MediaTransfer {
     /// The item's bytes in a type. Read as a file: the system writes data-only items to one too, and a large video
     /// isn't held in memory. The file is gone when the callback returns, so it is copied inside it. Falls back to
     /// the data for an item that only gives that.
-    private static func copyBytes(_ provider: NSItemProvider, type: UTType) async throws -> URL {
+    private static func copyBytes(_ provider: NSItemProvider, type: UTType, pngFallback: PasteboardPNG?) async throws -> URL {
         let folder = try newFolder()
         let target = folder.appendingPathComponent("item." + fileExtension(for: type))
         do {
@@ -220,18 +242,30 @@ enum MediaTransfer {
             }
             return target
         } catch {
-            let data: Data = try await withCheckedThrowingContinuation { done in
-                _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
-                    if let data { done.resume(returning: data) } else { done.resume(throwing: error ?? Failure.noFile) }
-                }
-            }
             do {
+                let data = try await loadBytes(provider, type: type, pngFallback: pngFallback)
                 try data.write(to: target)
+                return target
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
             }
-            return target
+        }
+    }
+
+    private static func loadBytes(_ provider: NSItemProvider, type: UTType, pngFallback: PasteboardPNG?) async throws -> Data {
+        do {
+            return try await withCheckedThrowingContinuation { done in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+                    if let data, !data.isEmpty { done.resume(returning: data) }
+                    else { done.resume(throwing: error ?? Failure.noFile) }
+                }
+            }
+        } catch {
+            // UIPasteboard can advertise public.png but fail to vend both
+            // provider representations. Preserve alpha via the original paste.
+            guard type == .png, let data = await pngFallback?.read() else { throw error }
+            return data
         }
     }
 

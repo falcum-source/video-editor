@@ -150,7 +150,8 @@ pub fn find_models() -> Option<ModelFiles> {
 pub fn missing_models_message() -> String {
     let folder = model_folders().last().map(|p| p.display().to_string()).unwrap_or_else(|| "Models".into());
     format!("Remove background needs its models (SAM 2.1 and BEN2, about 480 MB) and ONNX Runtime in {folder}. \
-             Put the sam2 folder, BEN2_Base.onnx and {} there, then try again.", runtime_name())
+             Put the sam2 folder, BEN2_Base.onnx and {} there{}, then try again.", runtime_name(),
+            if super::model_download::OFFERED { " (Clip > Get the cutout models… downloads all but SAM 2.1)" } else { "" })
 }
 
 /// The stacked SAM 2.1 + BEN2 backend, loaded once.
@@ -237,14 +238,14 @@ impl CutoutFrames for ClipFrames {
     }
 }
 
-/// The job's request for a clip: the subject is the one under `click` (fractions of the picture) on the clip's first
-/// frame, followed forwards to its end.
-pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, click: (f32, f32)) -> JobRequest {
+/// The job's request for a clip: the subject chosen by `include` points (and not `exclude` ones, fractions of the
+/// picture) on frame `start`, followed from there to both ends of the clip.
+pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, start: usize, include: &[(f32, f32)], exclude: &[(f32, f32)]) -> JobRequest {
     JobRequest {
         key: JobKey { media_id, source_revision: source.revision.clone(), correction_revision: 1 },
-        start: 0,
-        prompt: Prompt { include: vec![click], exclude: vec![], corrected: None },
-        propagation: Propagation::Forward,
+        start: start.min(frame_count.saturating_sub(1)),
+        prompt: Prompt { include: include.to_vec(), exclude: exclude.to_vec(), corrected: None },
+        propagation: if start == 0 { Propagation::Forward } else { Propagation::Both },
         first: 0,
         last: frame_count.saturating_sub(1),
         precision: Precision::Bits8,
@@ -255,10 +256,24 @@ pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, click:
     }
 }
 
+/// The frame of a clip's frame list shown at a media time.
+pub fn frame_index(frames: &[(Time, Time)], t: Time) -> usize {
+    frames.partition_point(|f| f.0 <= t).saturating_sub(1)
+}
+
+/// Where a point of the frame (fractions of its width and height) falls in a clip's picture (fractions of the
+/// picture as shown), with the clip placed by `transform`; None outside the picture.
+pub fn picture_point(frame: (f64, f64), picture: (f64, f64), transform: &editor_core::ClipTransform, original: f64, at: (f32, f32)) -> Option<(f32, f32)> {
+    let place = crate::export::plan::placement(picture, frame, transform, original).inverse()?;
+    let (x, y) = place.apply(at.0 as f64 * frame.0, at.1 as f64 * frame.1);
+    let (u, v) = (x / picture.0, y / picture.1);
+    ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some((u as f32, v as f32))
+}
+
 /// Saves a finished job as a new cutout in the project folder; gives its id. Nothing is saved for a job that found
 /// nothing.
 #[allow(clippy::too_many_arguments)]
-pub fn save(project_folder: &Path, media_id: Id, source: SourceIdentity, size: (u32, u32), click: (f32, f32),
+pub fn save(project_folder: &Path, media_id: Id, source: SourceIdentity, size: (u32, u32), seeds: Vec<SubjectSeed>,
             backend_name: &str, backend_version: &str, result: &JobResult) -> Result<Id, String> {
     match &result.stop {
         Stop::Cancelled => return Err("Cancelled.".into()),
@@ -275,7 +290,7 @@ pub fn save(project_folder: &Path, media_id: Id, source: SourceIdentity, size: (
         mapping: PixelMapping { source_width: size.0, source_height: size.1, orientation: 0, space: "displayedSource".into() },
         width: size.0, height: size.1, bits_per_sample: 8, correction_revision: 1, frames: cutout::asset::frames_name(1),
         covered_start: first, covered_end: last,
-        seeds: vec![SubjectSeed { time: first, x: click.0 as f64, y: click.1 as f64 }],
+        seeds,
         strokes: vec![],
         generator: Generator { name: backend_name.into(), version: backend_version.into(), platform: "windows".into() },
         extra: Default::default(),
@@ -320,6 +335,21 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_frame_is_found_on_the_picture() {
+        let fit = editor_core::ClipTransform::default();
+        // A 4:3 picture fitted in a 16:9 frame: bars left and right.
+        assert_eq!(picture_point((1920.0, 1080.0), (640.0, 480.0), &fit, 0.0, (0.5, 0.5)), Some((0.5, 0.5)));
+        assert!(picture_point((1920.0, 1080.0), (640.0, 480.0), &fit, 0.0, (0.05, 0.5)).is_none());
+        let p = picture_point((1920.0, 1080.0), (640.0, 480.0), &fit, 0.0, (0.25, 0.25)).unwrap();
+        // The picture is 1440 wide from x = 240: a quarter of the frame (480) is a sixth into it.
+        assert!((p.0 - 1.0 / 6.0).abs() < 1e-6 && (p.1 - 0.25).abs() < 1e-6, "{p:?}");
+        // Moved right by a quarter of the frame.
+        let moved = editor_core::ClipTransform { x: 0.25, ..fit };
+        let q = picture_point((1920.0, 1080.0), (640.0, 480.0), &moved, 0.0, (0.75, 0.5)).unwrap();
+        assert!((q.0 - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn frames_are_found_by_time_forwards_and_back() {
         let mut frames = ClipFrames::from_source(Box::new(VecSource::new(pictures(10))), TimeRange::new(Time::seconds(2.0 / 30.0), Time::seconds(5.0 / 30.0)));
         assert_eq!(frames.frames().len(), 5);
@@ -341,9 +371,13 @@ mod tests {
         let list = frames.frames();
         let backend = SuppliedMattes::new(8, 4, list.iter().map(|f| half(f.0)));
         let media = Id::new();
-        let req = request(media, &source, list.len(), (0.25, 0.5));
+        let req = request(media, &source, list.len(), 2, &[(0.25, 0.5)], &[]);
+        assert_eq!(req.propagation, Propagation::Both);
+        assert_eq!(frame_index(&list, Time::seconds(2.5 / 30.0)), 2);
         let result = cutout::job::run(&backend, &mut frames, &list, &req, &Default::default(), &Default::default());
-        let id = save(&folder, media, source, (8, 4), (0.25, 0.5), backend.name(), backend.version(), &result).unwrap();
+        assert_eq!(result.frames.len(), list.len(), "{:?}", result.stop);
+        let seeds = vec![SubjectSeed { time: list[2].0, x: 0.25, y: 0.5 }];
+        let id = save(&folder, media, source, (8, 4), seeds, backend.name(), backend.version(), &result).unwrap();
 
         // The effect names it, and the renderer finds its frames.
         let mut p = Project::new("Cutout");

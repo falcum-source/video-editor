@@ -37,6 +37,9 @@ use windows_impl as imp;
 /// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
 #[cfg(windows)]
 pub(crate) use windows_impl::CardShare;
+/// This app's use of the graphics card's own memory and the share Windows lets it have, in bytes.
+#[cfg(windows)]
+pub(crate) use windows_impl::video_memory;
 /// The part of a decoded picture to show (for `CardShare::share`).
 #[cfg(windows)]
 pub(crate) use maths::Crop;
@@ -145,6 +148,15 @@ impl FrameServer {
     /// until they are next opened. `None` goes back to pictures in memory.
     #[allow(dead_code)] // for the Program monitor's GPU path
     pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool { self.inner.send_to_card(device) }
+
+    /// The memory preview pictures may take now (set from the computer's free memory, and the card's when pictures
+    /// stay there), in bytes.
+    #[allow(dead_code)]
+    pub fn budget(&self) -> usize { self.inner.budget() }
+
+    /// As `send_to_card(Some(device))`, saying why not when the pictures can't stay on it (for the self-test).
+    #[allow(dead_code)]
+    pub fn send_to_card_or_why(&self, device: &wgpu::Device) -> Result<(), String> { self.inner.send_to_card_or_why(device) }
 
     /// A small picture for the timeline (about `width` pixels wide). Lower priority than `frame`.
     pub fn thumbnail(&self, path: &Path, t: Time, width: u32) -> Option<Arc<Frame>> { self.inner.thumbnail(path, t, width) }

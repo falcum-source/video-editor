@@ -165,7 +165,7 @@ impl ProjectImport {
                 let mut cancel = false;
                 let modal = egui::Modal::new(egui::Id::new("edl-rate")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
                     ui.set_width(340.0);
-                    ui.label(RichText::new("Import EDL").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+                    super::widgets::dialog_title(ui, "Import EDL", true);
                     ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).color(theme::TEXT_DIM));
                     ui.add_space(6.0);
                     ui.label("An EDL doesn't say its frame rate. Which was it cut at?");
@@ -200,7 +200,7 @@ impl ProjectImport {
                 let mut close = false;
                 let modal = egui::Modal::new(egui::Id::new("project-import-report")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
                     ui.set_width(460.0);
-                    ui.label(RichText::new(title).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+                    super::widgets::dialog_title(ui, &title, true);
                     ui.add_space(4.0);
                     if notes.is_empty() { ui.label(RichText::new("Everything came across.").color(theme::TEXT_DIM)); }
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {

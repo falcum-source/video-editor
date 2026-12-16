@@ -19,6 +19,10 @@ screens. The owner is not a programmer: explain things to them in plain words.
   the two. If a screen or engine job needs a new rule, write `NEEDS CORE: <name, arguments, what it does>` at the
   top of your pull request and build against a stub marked `// NEEDS CORE`.
 - `.github/` (the builds).
+- Dec 16: commit 62c4c86c changed `Core/` (switched-off clips in `playedTransitions`, `expandedTracks`,
+  `transcribedClips`) and 4cfbc2a changed `.github/workflows/checks.yml`. Both were fine, and Claude made the same
+  Core change in the Windows rules (c8d85d7), but next time ask with `NEEDS CORE` / at the top of the pull request
+  instead: a Core change without the Windows copy breaks the Windows check.
 
 ## How to work
 - Work on branches `chatgpt/<topic>`, push often (every 20–30 minutes), one pull request per job, to `main`.
@@ -40,6 +44,24 @@ on Windows. A first Core Image version is in `GamingEffectRenderer.swift` (a whi
 blurred for the feather, `CISourceInCompositing` to cut the picture with it; what is cut turns see-through). Check
 that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
 browser and stack (it needs no screen of its own: the stack lists its five sliders).
+
+## New clip fields: enabled, name, label
+`Clip.isEnabled` (saved as `enabled`, default true), `Clip.name` and `Clip.label` (`ClipLabel`: red, orange, yellow,
+green, teal, blue, purple, pink) are in `Core/` (`ClipAppearance.swift`) and on Windows. Edits on `Project`:
+`setClipEnabled(_:to:)` (the whole link group), `renameClip(_:to:)`, `setClipLabel(_:to:)`; one undo step each.
+What the engine already does: `RenderPlan.videoSegments` leaves a switched-off clip out of the picture and
+`flattenedForPlayback()` mutes it, so the preview and export follow it without App changes. What the interface should
+add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
+menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
+
+## New track setting: sync lock
+`Track.syncLocked` (off by default; written to the file only when on) is in `Core/` and on Windows. When it is
+on, a ripple edit on other tracks (ripple insert, ripple delete, extract, ripple trim, a speed change that
+ripples) moves that track's later clips by the same amount, as Premiere's sync lock does. A locked track never
+moves. If a clip on a sync-locked track sits across the stretch being closed, the edit is refused with
+`EditError.syncLockedClipInTheWay` ("A clip on a sync-locked track is in the way."). The engine needs nothing
+new for it (the rules are in `Project.rippleShift`). Interface side: a sync-lock toggle on each track header
+(Windows uses the `refresh-cw` icon, between lock and hide/mute), and a message for the new error.
 
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
@@ -76,6 +98,16 @@ What `AudioLaneProgram` / `AudioEffectsTap` must do:
 4. A test in `App/Tests` that a lane with a volume keyframe ramp from 1 to 0 gets quieter across the stretch.
 
 The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
+
+## Waiting in `Core/` for the iPad engine: Lumetri curves and secondary
+`Core/Sources/EditorCore/ColorGrade.swift` has four more curves: `hueVsHue`, `hueVsLuma` (`HueCurve`),
+`lumaVsSaturation` and `saturationVsSaturation` (`LevelCurve`). The HSL secondary also has new fields:
+`maskPreview` (colour on grey, colour on black, white on black), `blur` (soften the key in the picture), and
+`contrast`, `temperature` and `tint` inside the range. Its eyedropper is `secondary.picked(from:)`. The compositor
+should draw them as `ColorCurves.apply` and `HSLSecondary.apply` do (those are the reference, number for number). It
+should blur the secondary's mask by `blur` × 2 % of the frame's height before mixing. The inspector needs the four
+curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
+these and look the same.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

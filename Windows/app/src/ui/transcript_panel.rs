@@ -100,8 +100,7 @@ impl TranscriptPanel {
         self.job.progress_ui(ui);
         if self.words.is_empty() {
             if missing.is_empty() {
-                ui.add_space(16.0);
-                ui.vertical_centered(|ui| { ui.label(RichText::new("No speech on the timeline.").color(theme::TEXT_DIM)); });
+                super::widgets::empty_state(ui, super::icons::TYPE, "No speech on the timeline", "Clips with talking in them show their words here, to edit by text.");
             }
             self.cuts.clear();
             return;

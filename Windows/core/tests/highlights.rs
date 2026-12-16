@@ -372,3 +372,12 @@ fn assemble_highlights_in_a_new_sequence() {
     let outside = [Highlight { range: range(700.0, 710.0), peak: s(705.0), score: 1.0, cues: vec![], keywords: vec![] }];
     assert_eq!(p.assemble_highlights(&outside, media, None, Time::ZERO), Err(HighlightError::NoHighlights));
 }
+
+#[test]
+fn settings_without_a_count_have_no_limit_as_in_swift() {
+    // Swift's decoder reads a missing optional as nil, whatever the default in the code.
+    let s: HighlightSettings = serde_json::from_str(r#"{"padBefore":0,"padAfter":0,"minLength":7056000000,
+        "maxLength":21168000000,"mergeGap":0}"#).unwrap();
+    assert_eq!(s.max_count, None);
+    assert_eq!(HighlightSettings::default().max_count, Some(10));
+}

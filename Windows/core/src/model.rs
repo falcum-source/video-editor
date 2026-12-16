@@ -190,6 +190,15 @@ pub struct Clip {
     /// `Clip::ALL_AUDIO_STREAMS` all of them mixed.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub audio_stream: Option<i64>,
+    /// Switched off (Premiere's Disable Clip): in place and the same length, but not drawn, heard or exported.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Its own name for the timeline; None: its media's.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// A label colour (`ClipLabel`'s raw name); None: none. One this version doesn't know reads as none.
+    #[serde(skip_serializing_if = "Option::is_none", default, deserialize_with = "known_label")]
+    pub label: Option<String>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -204,6 +213,7 @@ impl Clip {
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
             speed_ramp: None, reversed: false, freeze: false, slow_motion_quality: SlowMotionQuality::FrameSampling,
             multicam_angle: None, stabilization: None, graphic: None, group_id: None, audio_stream: None,
+            enabled: true, name: None, label: None,
             extra: Default::default(),
         }
     }
@@ -355,6 +365,10 @@ pub struct Track {
     pub pan: f64,
     #[serde(default)]
     pub solo: bool,
+    /// Sync lock (as Premiere's): a ripple edit on other tracks moves this track's later clips too (edits.rs
+    /// `ripple_shift`). Older files: off; only written when on, so a project that never uses it saves as before.
+    #[serde(rename = "syncLocked", default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_locked: bool,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -363,7 +377,7 @@ pub struct Track {
 impl Track {
     pub fn new(kind: TrackKind, name: String) -> Track {
         Track { id: Id::new(), kind, name, clips: vec![], muted: false, hidden: false, locked: false, volume: 1.0, pan: 0.0,
-                solo: false, extra: Default::default() }
+                solo: false, sync_locked: false, extra: Default::default() }
     }
     pub fn end(&self) -> Time { self.clips.last().map(|c| c.end()).unwrap_or(Time::ZERO) }
     pub fn clip_at(&self, t: Time) -> Option<&Clip> { self.clips.iter().find(|c| c.range().contains(t)) }
@@ -518,4 +532,11 @@ impl Project {
         }
         serde_json::from_str(text).map_err(|e| format!("The project file is damaged: {e}"))
     }
+}
+
+fn yes() -> bool { true }
+
+fn known_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| v.as_str().map(str::to_string)).filter(|s| crate::clip_appearance::CLIP_LABELS.contains(&s.as_str())))
 }

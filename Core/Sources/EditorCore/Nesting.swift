@@ -372,6 +372,7 @@ extension Project {
     /// tracks left out are hidden and muted. Its clips' ids are derived from the compound clip's, the same each
     /// time, so they match the layers of `RenderPlan.videoSegments`.
     public func expandedTracks(of compound: Clip, on track: Track, among timeline: [Track]) -> [Track] {
+        guard compound.isEnabled else { return [] }
         let soundLinked = track.kind == .video && compound.linkID != nil && timeline.contains { t in
             t.kind == .audio && t.clips.contains { $0.linkID == compound.linkID && $0.mediaID == compound.mediaID }
         }
@@ -402,7 +403,9 @@ extension Project {
     /// the timeline's video and audio tracks: what the composition's media tracks are built from. Compound
     /// clips stay where they are (they have no media of their own). The picture is drawn from
     /// `RenderPlan.videoSegments`, whose compound layers hold the same clips.
-    public func flattenedForPlayback() -> Project {
+    public func flattenedForPlayback() -> Project { flattenedForPlaybackWithCompounds().silencingDisabledClips() }
+
+    private func flattenedForPlaybackWithCompounds() -> Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
         var hosts: [(child: UUID, host: UUID)] = []
