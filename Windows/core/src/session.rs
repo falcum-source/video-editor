@@ -117,6 +117,8 @@ struct Request {
     audio_stream: Option<i64>,
     #[serde(rename = "clipEnabled")]
     clip_enabled: Option<bool>,
+    #[serde(rename = "atStart")]
+    at_start: Option<bool>,
     #[serde(rename = "clipLabel")]
     clip_label: Option<String>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
@@ -358,6 +360,11 @@ impl Session {
                 out["clipID"] = json!(edit(perform(h, open, "Move", |p| p.move_clip(c, t, s, mode)))?.id);
             }
             "trimStart" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(perform(h, open, "Trim", |p| p.trim_start(c, t)))?; }
+            "trimEdgeAlone" => {
+                let (c, t) = (need(r.clip_id)?, need(r.time)?);
+                let at_start = r.at_start.unwrap_or(true);
+                edit(perform(h, open, "Split edit", |p| p.trim_edge_alone(c, at_start, t)))?;
+            }
             "trimEnd" => {
                 let (c, t) = (need(r.clip_id)?, need(r.time)?);
                 let ripple = r.ripple.unwrap_or(false);

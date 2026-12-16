@@ -1090,7 +1090,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(56) {
+    match rng.below(58) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1295,6 +1295,8 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip)])
         }
         55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
+        // Split edits: one edge of a linked clip alone.
+        56 | 57 => (json!({"op": "trimEdgeAlone", "atStart": rng.chance(50), "time": rng.time(30)}), vec![("clipID", clip)]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});

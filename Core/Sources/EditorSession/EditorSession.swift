@@ -171,6 +171,8 @@ public final class EditorSession {
         var audioStream: Int?
         /// `setClipEnabled`, `setClipLabel` (a `ClipLabel` name, none clears it); `renameClip` uses `name`.
         var clipEnabled: Bool?
+        /// `trimEdgeAlone`: the left edge (true) or the right.
+        var atStart: Bool?
         var clipLabel: String?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
         /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
@@ -388,6 +390,8 @@ public final class EditorSession {
             }
         case "trimStart":
             try perform("Trim") { _ = try $0.trimStart(try need(r.clipID), to: try need(r.time)) }
+        case "trimEdgeAlone":
+            try perform("Split edit") { _ = try $0.trimEdgeAlone(try need(r.clipID), atStart: r.atStart ?? true, to: try need(r.time)) }
         case "trimEnd":
             try perform("Trim") { _ = try $0.trimEnd(try need(r.clipID), to: try need(r.time), ripple: r.ripple ?? false) }
         case "split":

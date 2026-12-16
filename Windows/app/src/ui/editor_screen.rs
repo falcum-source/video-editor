@@ -1237,8 +1237,10 @@ impl EditorScreen {
                     let e = &mut self.editor;
                     // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
                     // as Premiere).
-                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
-                    e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
+                    let rate = e.project().settings.frame_rate;
+                    let (kind, length) = if a == AddTransition { (crate::prefs::default_transition(), crate::prefs::transition_length(rate)) }
+                        else { (TransitionKind::CrossDissolve, crate::prefs::audio_crossfade_length(rate)) };
+                    e.set_transition(id, Some(Transition::new(kind, length)));
                     e.selection = Some(id);
                 }
             }
