@@ -3221,6 +3221,25 @@ by commas. The pitch in Hz and linear level control bleeps. Level also controls 
 letter with a star. Only matching timed captions are updated.
 
 `Project.censorHits(_:cleanup:clipID:sourceStreams:)` uses the transcript mapping and caption dictionaries.
+When a cut splits a word, each clip containing any of its sound gets a separate hit. Review the whole
+sequence to catch both sides of the cut. A selected-clip review affects only that clip. Normal transcript
+editing still requires at least half the word. Reopen Auto censor on older projects to pick up short
+fragments that an earlier review may have missed. Existing edits remain in place.
+
+One recogniser segment can include several words with one audio range. Review covers that whole
+range once if any word matches. Custom and allowed phrases match consecutive words inside one
+recogniser segment only. They ignore standalone punctuation and never join separate segments, even
+when their times overlap. Adding “red flag” does not match “redflag”. Allowed spans take precedence,
+including when they overlap or cover only part of a longer phrase. Allowing “red flag” while hiding
+“red” leaves “red flag” readable in “red flag ***”. Audio still covers the entire reviewed segment.
+
+Only matching caption tokens get stars. For repeated spellings, the equal word slots in a generated
+title distinguish occurrences before or after cutting. When a title has been retimed and no longer
+matches those slots, overlapping matches are masked conservatively. An independent match on another
+recording still counts. Speaker numbers alone cannot identify the source of an existing caption.
+Repeated identical segments with the same source range produce a single choice per clip. Separate
+placements still have independent choices.
+
 Pass the same confirmed stream map to `censorStreams`, `previousCensors` and `autoCensor`. A confirmed route
 limits edits to the chosen tracks that the clip plays. An empty, repeated or out-of-range index list skips
 the entire route. Without confirmation, multi-stream files use likely voice tracks and skip uncertain layouts.

@@ -131,18 +131,89 @@ public struct CaptionCleanup: Hashable, Codable, Sendable {
 
     /// Whether a word, as said, is a swear word by the lists.
     public func isProfane(_ word: String) -> Bool {
-        let token = TranscriptSearch.token(word)
-        guard !token.isEmpty else { return false }
-        if allowedWords.contains(where: { TranscriptSearch.token($0) == token }) { return false }
-        for entry in CaptionCleanup.defaultProfanity + extraProfanity {
+        !ProfanityList(self).flaggedParts(in: word).isEmpty
+    }
+
+    /// Fold the dictionaries once per operation, even when a recording is
+    /// reused in hundreds of cuts. Only wildcard entries need a linear scan.
+    struct ProfanityList {
+        private var exact: Set<String> = []
+        private var prefixes: [String] = []
+        private var substrings: [String] = []
+        private var allowed: Set<String> = []
+        private var phrases: [String: [[String]]] = [:]
+        private var allowedPhrases: [String: [[String]]] = [:]
+        private static let builtIn = ProfanityList(CaptionCleanup.defaultProfanity)
+
+        private init(_ entries: [String]) {
+            for entry in entries { add(entry) }
+        }
+
+        init(_ rules: CaptionCleanup) {
+            self = Self.builtIn
+            // A phrase is never also the concatenation of its words.
+            for entry in rules.extraProfanity {
+                let tokens = entry.contains(where: \.isWhitespace) ? TranscriptSearch.tokens(entry) : []
+                if tokens.count > 1, let first = tokens.first {
+                    phrases[first, default: []].append(tokens)
+                } else {
+                    add(entry)
+                }
+            }
+            for entry in rules.allowedWords {
+                let tokens = TranscriptSearch.tokens(entry)
+                guard let first = tokens.first else { continue }
+                if tokens.count > 1 { allowedPhrases[first, default: []].append(tokens) }
+                else { allowed.insert(first) }
+            }
+        }
+
+        private mutating func add(_ entry: String) {
             let e = entry.trimmingCharacters(in: .whitespaces).lowercased()
             let anywhere = e.hasPrefix("*") && e.hasSuffix("*") && e.count > 2
             let prefix = !anywhere && e.hasSuffix("*")
             let core = TranscriptSearch.token(e)
-            guard !core.isEmpty else { continue }
-            if anywhere ? token.contains(core) : prefix ? token.hasPrefix(core) : token == core { return true }
+            guard !core.isEmpty else { return }
+            if anywhere { substrings.append(core) }
+            else if prefix { prefixes.append(core) }
+            else { exact.insert(core) }
         }
-        return false
+
+        func matches(_ token: String) -> Bool {
+            guard !token.isEmpty, !allowed.contains(token) else { return false }
+            return exact.contains(token) || prefixes.contains(where: token.hasPrefix)
+                || substrings.contains(where: { token.contains($0) })
+        }
+
+        /// A recognition segment can contain several words with one time
+        /// range. A phrase match must never override an allowed word.
+        func flaggedParts(in text: String) -> [Range<String.Index>] {
+            let parts = TitleContent.wordRanges(in: text)
+            guard parts.count > 1 else { return matches(TranscriptSearch.token(text)) ? parts : [] }
+            let tokens = parts.map { TranscriptSearch.token(String(text[$0])) }
+            // Ignore standalone punctuation when matching phrases, keeping
+            // the original positions for caption timing. Mark all contiguous
+            // occurrences, including overlapping ones, within this segment.
+            let positions = tokens.indices.filter { !tokens[$0].isEmpty }
+            let whole = positions.map { tokens[$0] }
+            func spans(_ entries: [String: [[String]]]) -> Set<Int> {
+                guard !entries.isEmpty else { return [] }
+                var covered = Set<Int>()
+                for i in whole.indices {
+                    guard let candidates = entries[whole[i]] else { continue }
+                    for candidate in candidates where whole[i...].starts(with: candidate) {
+                        covered.formUnion(positions[i..<(i + candidate.count)])
+                    }
+                }
+                return covered
+            }
+            let exempt = spans(allowedPhrases), phrase = spans(phrases)
+            return positions.compactMap { i in
+                let token = tokens[i]
+                guard !exempt.contains(i), !allowed.contains(token), phrase.contains(i) || matches(token) else { return nil }
+                return parts[i]
+            }
+        }
     }
 
     /// A swear word with its letters starred, punctuation kept: "Fuck!" → "F***!" (mask) or "****!" (hide).
@@ -286,6 +357,7 @@ extension Project {
         var out: [TranscribedWord] = []
         var capitaliseNext = false
         let phrases = cleanup.removeFillers ? cleanup.fillerPhrases : []
+        let list = CaptionCleanup.ProfanityList(cleanup)
         let tokens = words.map { TranscriptSearch.token($0.text) }
         var i = 0
         while i < words.count {
@@ -307,7 +379,12 @@ extension Project {
                 continue
             }
             var w = words[i]
-            if cleanup.profanity != .off, cleanup.isProfane(w.text) { w.text = cleanup.masked(w.text) }
+            if cleanup.profanity != .off {
+                let original = w.text
+                for part in list.flaggedParts(in: original).reversed() {
+                    w.text.replaceSubrange(part, with: cleanup.masked(String(original[part])))
+                }
+            }
             if capitaliseNext, let first = w.text.first, first.isLowercase {
                 w.text = first.uppercased() + w.text.dropFirst()
             }
@@ -320,9 +397,8 @@ extension Project {
 
     /// Where swear words are said (timeline stretches, not snapped), for bleeps: one per word, in time order.
     public static func profanityRanges(_ words: [TranscribedWord], cleanup: CaptionCleanup) -> [TimeRange] {
-        var check = cleanup
-        if check.profanity == .off { check.profanity = .mask }
-        return words.filter { check.isProfane($0.text) }.map { TimeRange(start: $0.start, duration: $0.duration) }
+        let list = CaptionCleanup.ProfanityList(cleanup)
+        return words.filter { !list.flaggedParts(in: $0.text).isEmpty }.map { TimeRange(start: $0.start, duration: $0.duration) }
             .sorted { $0.start < $1.start }
     }
 

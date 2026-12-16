@@ -193,10 +193,12 @@ extension Clip {
     /// when at least half of it (any of it, for a word of no length) is in the clip's piece of the file. None for a
     /// freeze frame.
     public func timelineWords(_ transcript: Transcript, trackID: UUID) -> [TimelineWord] {
-        timelineWords(transcript, trackID: trackID, blocks: nil)
+        timelineWords(transcript, trackID: trackID, blocks: nil, includeFragments: false)
     }
 
-    fileprivate func timelineWords(_ transcript: Transcript, trackID: UUID, blocks: TranscriptBlocks?) -> [TimelineWord] {
+    /// Censor review also needs a short syllable split onto a neighbouring clip.
+    fileprivate func timelineWords(_ transcript: Transcript, trackID: UUID, blocks: TranscriptBlocks?,
+                                   includeFragments: Bool) -> [TimelineWord] {
         guard !freeze, duration > .zero else { return [] }
         let piece = sourceRange
         var out: [TimelineWord] = []
@@ -206,7 +208,7 @@ extension Clip {
             if word.start >= piece.end { break }
             let from = max(word.start, piece.start), to = min(word.end, piece.end)
             if word.duration > .zero {
-                guard to > from, (to - from).flicks * 2 >= word.duration.flicks else { continue }
+                guard to > from, includeFragments || (to - from).flicks * 2 >= word.duration.flicks else { continue }
             } else {
                 guard piece.contains(word.start) else { continue }
             }
@@ -240,6 +242,10 @@ extension Project {
     /// Every transcribed word on the timeline, in the order heard (ties: the higher track first, as in the track
     /// list). `transcripts` by media id; clips of media without one give no words.
     public func timelineWords(_ transcripts: [UUID: Transcript], audibleOnly: Bool = false) -> [TimelineWord] {
+        timelineWords(transcripts, audibleOnly: audibleOnly, includeFragments: false)
+    }
+
+    func timelineWords(_ transcripts: [UUID: Transcript], audibleOnly: Bool, includeFragments: Bool) -> [TimelineWord] {
         var out: [TimelineWord] = []
         var seen = Set<UUID>()
         var indexes: [UUID: TranscriptBlocks] = [:]
@@ -249,7 +255,8 @@ extension Project {
             if transcript.words.count >= 128, !seen.insert(id).inserted, indexes[id] == nil {
                 indexes[id] = TranscriptBlocks(transcript.words)
             }
-            out += clip.timelineWords(transcript, trackID: trackID, blocks: indexes[id])
+            out += clip.timelineWords(transcript, trackID: trackID, blocks: indexes[id],
+                                      includeFragments: includeFragments)
         }
         let order = Dictionary(tracks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         out.sort { a, b in
