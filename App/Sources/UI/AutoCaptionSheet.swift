@@ -716,6 +716,11 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             Task { @MainActor in
+                guard CaptionInputs.match(model.project, checked.project) else {
+                    submitting = false
+                    error = "The timeline changed. Review the tracks again."
+                    return
+                }
                 let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
                                                          onDeviceOnly: localOnly, hiding: previous)
                 finish(added)
