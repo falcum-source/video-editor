@@ -1,0 +1,42 @@
+import EditorCore
+import Foundation
+
+/// Use one source selection for the queue's file checks and the renderer’s track checks.
+/// Both sides of a played transition can contribute outside their clip boundaries.
+enum ExportSources {
+    static func visit(_ project: Project, range: TimeRange, video: Bool, audio: Bool,
+                      _ body: (MediaItem, Clip, Bool, Bool) throws -> Void) rethrows {
+        let flat = project.flattenedForPlayback()
+        let partial = range.start > .zero || range.end < flat.duration
+        for (index, track) in flat.tracks.enumerated() {
+            let picture = video && track.kind == .video && !track.hidden
+            // A send may still feed the mix when the track's main output is muted.
+            let audible = audio && !flat.mixPaths(for: track).isEmpty
+            guard picture || audible else { continue }
+            // The compositor and audio mix extend both clips across the played window.
+            // A still or short export on either side of a cut can depend on both files.
+            var transitionClips = Set<UUID>()
+            if partial {
+                for transition in flat.playedTransitions(trackIndex: index) where transition.window.overlaps(range) {
+                    transitionClips.insert(transition.outgoing.id)
+                    transitionClips.insert(transition.incoming.id)
+                }
+            }
+            for clip in track.clips where clip.isEnabled && (clip.range.overlaps(range) || transitionClips.contains(clip.id)) {
+                guard let item = project.mediaItem(clip.mediaID), item.hasFile else { continue }
+                let needsPicture = picture && (item.kind == .video || item.kind == .image)
+                let needsSound = audible && !clip.muted && flat.playsOwnSound(clip)
+                    && (clip.volume > 0 || clip.keyframes.volume.contains { $0.value > 0 })
+                guard needsPicture || needsSound else { continue }
+                // Pictures hold the edge frame. Sound past either end of its file is
+                // silence, so an audio-only handle there needs no source.
+                if !needsPicture, !clip.range.overlaps(range) {
+                    let first = clip.timelineTime(atSource: clip.reversed ? item.duration : .zero)
+                    let last = clip.timelineTime(atSource: clip.reversed ? .zero : item.duration)
+                    guard TimeRange(start: first, end: last).overlaps(range) else { continue }
+                }
+                try body(item, clip, needsPicture, needsSound)
+            }
+        }
+    }
+}

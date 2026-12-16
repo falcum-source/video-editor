@@ -94,75 +94,46 @@ extension EditorModel {
     /// A snapshot keeps the edit decisions, but its source files can go offline before the queue reaches it.
     /// The preview can still play a gap. Do not silently publish that gap as the finished movie.
     func validateExportSources(_ project: Project, range: TimeRange, video: Bool, audio: Bool) throws {
-        let flat = project.flattenedForPlayback()
         let protectedAudio = project.censoredMediaIDs
         var checked = Set<UUID>()
-        let partial = range.start > .zero || range.end < flat.duration
-        for (index, track) in flat.tracks.enumerated() {
-            let picture = video && track.kind == .video && !track.hidden
-            // A send may still feed the mix when the track's main output is muted.
-            let audible = audio && !flat.mixPaths(for: track).isEmpty
-            guard picture || audible else { continue }
-            // The compositor and audio mix extend both clips across the played window.
-            // A still or short export on either side of a cut can depend on both files.
-            var transitionClips = Set<UUID>()
-            if partial {
-                for transition in flat.playedTransitions(trackIndex: index) where transition.window.overlaps(range) {
-                    transitionClips.insert(transition.outgoing.id)
-                    transitionClips.insert(transition.incoming.id)
+        try ExportSources.visit(project, range: range, video: video, audio: audio) { item, clip, needsPicture, needsSound in
+            let source = library.entry(item.id)
+            let streams = source?.streams.count ?? 0
+            let hasSound = clip.playsAllAudioStreams ? streams >= max(1, item.audioStreamCount) : clip.audioStreamIndex < streams
+            // Relink and undo preserve the media ID while its backing file changes. A previously
+            // opened track is not proof that the original requested by this snapshot is ready.
+            if !checked.contains(item.id) {
+                let url = library.url(item)
+                guard item.kind == .image || source?.asset.url.standardizedFileURL == url.standardizedFileURL else {
+                    throw ExportError.failed("“\(item.name)” is not open for this edit. Reopen the project and export again.")
                 }
-            }
-            for clip in track.clips where clip.isEnabled && (clip.range.overlaps(range) || transitionClips.contains(clip.id)) {
-                guard let item = project.mediaItem(clip.mediaID), item.hasFile else { continue }
-                let needsPicture = picture && (item.kind == .video || item.kind == .image)
-                let needsSound = audible && !clip.muted && flat.playsOwnSound(clip)
-                    && (clip.volume > 0 || clip.keyframes.volume.contains { $0.value > 0 })
-                guard needsPicture || needsSound else { continue }
-                // Pictures hold the edge frame. Sound past either end of its file is
-                // silence, so an audio-only handle there needs no source.
-                if !needsPicture, !clip.range.overlaps(range) {
-                    let first = clip.timelineTime(atSource: clip.reversed ? item.duration : .zero)
-                    let last = clip.timelineTime(atSource: clip.reversed ? .zero : item.duration)
-                    guard TimeRange(start: first, end: last).overlaps(range) else { continue }
-                }
-                let source = library.entry(item.id)
-                let streams = source?.streams.count ?? 0
-                let hasSound = clip.playsAllAudioStreams ? streams >= max(1, item.audioStreamCount) : clip.audioStreamIndex < streams
-                // Relink and undo preserve the media ID while its backing file changes. A previously
-                // opened track is not proof that the original requested by this snapshot is ready.
-                if !checked.contains(item.id) {
-                    let url = library.url(item)
-                    guard item.kind == .image || source?.asset.url.standardizedFileURL == url.standardizedFileURL else {
-                        throw ExportError.failed("“\(item.name)” is not open for this edit. Reopen the project and export again.")
-                    }
-                    guard !item.fileName.isEmpty, FileManager.default.isReadableFile(atPath: url.path) else {
-                        throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
-                    }
-                    checked.insert(item.id)
-                }
-                // A queued snapshot can reopen the same URL days later with the
-                // same stream count but a different microphone at this index.
-                if needsSound, exportOnly || protectedAudio.contains(item.id), let source,
-                   !item.matchesAudioTrackIDs(source.streams.lazy.map { Int($0.trackID) }) {
-                    if protectedAudio.contains(item.id) {
-                        throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
-                    }
-                    throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original file or check the tracks and queue a new export.")
-                }
-                // Missing reversed copies intentionally step through held pictures and
-                // omit audio in the preview. Never use that fallback for finished media.
-                if clip.reversed, !clip.freeze {
-                    let copy = library.reversed.entry(item.id)
-                    let selected = clip.audioStreams(of: streams)
-                    guard !needsPicture || copy?.video != nil,
-                          !needsSound || (!selected.isEmpty && selected.allSatisfy({ copy?.audio(stream: $0) != nil })) else {
-                        throw ExportError.failed("Couldn’t prepare “\(item.name)” for reverse playback. Try exporting again.")
-                    }
-                }
-                guard !needsPicture || item.kind == .image || source?.video != nil,
-                      !needsSound || hasSound else {
+                guard !item.fileName.isEmpty, FileManager.default.isReadableFile(atPath: url.path) else {
                     throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
                 }
+                checked.insert(item.id)
+            }
+            // A queued snapshot can reopen the same URL days later with the
+            // same stream count but a different microphone at this index.
+            if needsSound, exportOnly || protectedAudio.contains(item.id), let source,
+               !item.matchesAudioTrackIDs(source.streams.lazy.map { Int($0.trackID) }) {
+                if protectedAudio.contains(item.id) {
+                    throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
+                }
+                throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original file or check the tracks and queue a new export.")
+            }
+            // Missing reversed copies intentionally step through held pictures and
+            // omit audio in the preview. Never use that fallback for finished media.
+            if clip.reversed, !clip.freeze {
+                let copy = library.reversed.entry(item.id)
+                let selected = clip.audioStreams(of: streams)
+                guard !needsPicture || copy?.video != nil,
+                      !needsSound || (!selected.isEmpty && selected.allSatisfy({ copy?.audio(stream: $0) != nil })) else {
+                    throw ExportError.failed("Couldn’t prepare “\(item.name)” for reverse playback. Try exporting again.")
+                }
+            }
+            guard !needsPicture || item.kind == .image || source?.video != nil,
+                  !needsSound || hasSound else {
+                throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
             }
         }
     }
