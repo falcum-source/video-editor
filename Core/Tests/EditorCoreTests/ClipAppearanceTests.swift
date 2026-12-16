@@ -23,6 +23,27 @@ final class ClipAppearanceTests: XCTestCase {
         XCTAssertTrue(p.linkedClips(of: picture.id).allSatisfy(\.isEnabled))
     }
 
+    func testDisabledClipsDoNotFeedSpeechTransitionsOrNestedAudio() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let first = try p.insert(media: video, inTrack: v1, at: .zero)
+        let second = try p.insert(media: video, inTrack: v1, at: first.end)
+        try p.setTransition(second.id, Transition())
+        let track = try XCTUnwrap(p.locate(first.id)).track
+        XCTAssertEqual(p.playedTransitions(trackIndex: track).count, 1)
+        XCTAssertEqual(p.transcribedClips().count, 2)
+        try p.setClipEnabled(first.id, to: false)
+        XCTAssertTrue(p.playedTransitions(trackIndex: track).isEmpty)
+        XCTAssertEqual(p.transcribedClips().count, 1)
+        try p.setClipEnabled(first.id, to: true)
+        let compound = try p.nest(clipIDs: [first.id, second.id])
+        let count = p.tracks.count
+        XCTAssertGreaterThan(p.flattenedForPlayback().tracks.count, count)
+        try p.setClipEnabled(compound, to: false)
+        XCTAssertEqual(p.flattenedForPlayback().tracks.count, count)
+        try p.setClipEnabled(compound, to: true)
+        XCTAssertGreaterThan(p.flattenedForPlayback().tracks.count, count)
+    }
+
     func testNameAndLabel() throws {
         var (p, video, _, _, v1, _) = makeProject()
         let clip = try p.append(media: video, toTrack: v1)

@@ -14,6 +14,8 @@ final class TimelineClip: UIControl {
     private var waitingForSound: AnyCancellable?
     private var soundMuted = false
     private var title = ""
+    private var labelTint: UIColor?
+    private var disabledClip = false
     private let slopes = CAShapeLayer()
     private let transitions = CAShapeLayer()
     private(set) var cutTime = Time.zero
@@ -133,13 +135,18 @@ final class TimelineClip: UIControl {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
             title = (clip.playsAllAudioStreams ? "All audio tracks" : stream) + " · " + title
         }
+        if let name = clip.name { title = name }
+        labelTint = clip.label?.swatch
+        disabledClip = !clip.isEnabled
         accessibilityIdentifier = "editor.clip.\(clip.id)"
-        accessibilityLabel = "\(words ?? title), \(track.name)"
+        accessibilityLabel = "\(clip.name ?? words ?? title), \(track.name)"
         isAccessibilityElement = true
         compound = item.kind == .sequence
         linked = clip.linkID != nil
         let state: String? = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
-        accessibilityValue = soundMuted ? (state.map { $0 + ", muted" } ?? "Muted") : state
+        let status = soundMuted ? (state.map { $0 + ", muted" } ?? "Muted") : state
+        let details = [status, clip.label.map { $0.title + " label" }, disabledClip ? "Disabled" : nil].compactMap { $0 }
+        accessibilityValue = details.isEmpty ? nil : details.joined(separator: ", ")
         accessibilityHint = compound ? "Double tap the clip on the timeline or choose Open Nested Sequence in Clip actions." : nil
         isEnabled = !track.locked
         backgroundColor = audioOnly
@@ -148,7 +155,8 @@ final class TimelineClip: UIControl {
         if words != nil { backgroundColor = UIColor(red: 0.46, green: 0.26, blue: 0.56, alpha: 1) }
         if item.kind == .adjustment { backgroundColor = UIColor(red: 0.56, green: 0.21, blue: 0.36, alpha: 1) }
         if compound { backgroundColor = UIColor(red: 0.22, green: 0.26, blue: 0.54, alpha: 1) }
-        alpha = track.hidden || track.locked ? 0.55 : 1
+        // A disabled clip must still accept selection so it can be enabled again.
+        alpha = disabledClip ? 0.48 : (track.hidden || track.locked ? 0.55 : 1)
         layer.cornerRadius = 4
         layer.borderColor = UIColor(Studio.gold).cgColor
         clipsToBounds = true
@@ -234,10 +242,21 @@ final class TimelineClip: UIControl {
                                      attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                                                   .foregroundColor: UIColor.white], context: nil)
         }
-        var textStart: CGFloat = linked ? 23 : 5
+        var textStart: CGFloat = 5
+        if let labelTint {
+            labelTint.setFill()
+            UIRectFill(CGRect(x: 0, y: 0, width: 5, height: bounds.height))
+            textStart += 5
+        }
+        if disabledClip {
+            UIImage(systemName: "nosign")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))
+            textStart += 18
+        }
         if linked {
             UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: 4, y: 2, width: 16, height: 14))
+                .draw(in: CGRect(x: textStart, y: 2, width: 16, height: 14))
+            textStart += 18
         }
         if compound {
             UIImage(systemName: "square.stack.3d.up")?.withTintColor(.white, renderingMode: .alwaysOriginal)
