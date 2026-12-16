@@ -26,6 +26,7 @@ final class ProgramInspection {
 struct ProgramZoomMenu: View {
     let view: ProgramInspection
     var nested = false
+    var source = false
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
@@ -35,11 +36,12 @@ struct ProgramZoomMenu: View {
                 choice(nil)
                 ForEach(ProgramPosition.steps, id: \.self) { choice($0) }
             } footer: {
-                Text("Drag to pan. Pinch to zoom. Double-tap to fit and edit the clip. Zoom only changes the view.")
+                Text(source ? "Drag to pan. Pinch to zoom. Double-tap to fit the source."
+                     : "Drag to pan. Pinch to zoom. Double-tap to fit and edit the clip. Zoom only changes the view.")
             }
         } label: {
             if nested {
-                Label("Program zoom", systemImage: "plus.magnifyingglass")
+                Label(source ? "Source zoom" : "Program zoom", systemImage: "plus.magnifyingglass")
             } else {
                 Color.clear
                     .frame(width: 64, height: 44)
@@ -64,10 +66,11 @@ struct ProgramZoomMenu: View {
             }
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Program zoom")
+        .accessibilityLabel(source ? "Source zoom" : "Program zoom")
         .accessibilityValue(current)
-        .accessibilityHint("Inspect the sequence at a percentage of its pixel size. Choose Fit for clip handles.")
-        .help("Program zoom")
+        .accessibilityHint(source ? "Inspect the source at a percentage of its pixel size. Choose Fit to see the whole picture."
+                           : "Inspect the sequence at a percentage of its pixel size. Choose Fit for clip handles.")
+        .help(source ? "Source zoom" : "Program zoom")
     }
 
     private func choice(_ value: CGFloat?) -> some View {
@@ -78,7 +81,7 @@ struct ProgramZoomMenu: View {
             if value == view.zoom { Label(name, systemImage: "checkmark") }
             else { Text(verbatim: name) }
         }
-        .accessibilityIdentifier("program.zoom." + name)
+        .accessibilityIdentifier((source ? "source.zoom." : "program.zoom.") + name)
     }
 }
 
@@ -89,6 +92,7 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
     let view: ProgramInspection
     let pixels: CGSize
     let guides: Set<ProgramGuide>
+    var source = false
     @ViewBuilder let surface: () -> Surface
     @ViewBuilder let handles: () -> Handles
     @Environment(\.displayScale) private var displayScale
@@ -101,7 +105,7 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
                 surface()
                     .frame(width: frame.fit.width, height: frame.fit.height)
                     .background(Color.black)
-                    .accessibilityLabel("Video preview")
+                    .accessibilityLabel(source ? "Source preview" : "Video preview")
                     .scaleEffect(frame.scale)
                     .offset(frame.offset)
                 ProgramGuideOverlay(guides: guides, picture: frame.picture, pixels: pixels, platform: view.platform)
@@ -111,9 +115,9 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
                 } else {
                     ProgramHand(view: view, frame: frame)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Inspect picture")
+                        .accessibilityLabel(source ? "Inspect source picture" : "Inspect picture")
                         .accessibilityValue(view.position.title)
-                        .accessibilityHint("Double-tap to restore Fit and edit the clip.")
+                        .accessibilityHint(source ? "Double-tap to restore Fit." : "Double-tap to restore Fit and edit the clip.")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { view.choose(nil) }
                         .accessibilityAction(named: "Pan left") { pan(frame, x: 1, y: 0) }
@@ -125,7 +129,7 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
             .frame(width: area.size.width, height: area.size.height)
             .clipped()
         }
-        .padding(6)
+        .padding(source ? 0 : 6)
     }
 
     private func pan(_ frame: ProgramFraming, x: CGFloat, y: CGFloat) {
