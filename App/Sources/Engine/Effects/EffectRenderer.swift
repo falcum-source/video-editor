@@ -118,6 +118,9 @@ enum EffectRenderer {
                 kCIInputIntensityKey: intensity,
             ]).cropped(to: extent)
 
+        case .radiantGlow:
+            return RadiantGlowRenderer.draw(effect, on: image, at: c.sourceTime, pixelScale: c.pixelScale)
+
         case .chromaKey:
             guard let kernel = chromaKernel else { return image }
             return kernel.apply(extent: extent, arguments: [
