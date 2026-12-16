@@ -151,7 +151,7 @@ impl AnalysisPanels {
             "captions" => { self.captions.set_up_demo(editor); self.tab = Some(Tab::Captions); }
             "proxies" => self.tab = Some(Tab::Proxies),
             "transcript" => { self.tab = Some(Tab::Transcript); self.transcript.set_up_demo(editor); }
-            "detect-beats" | "detect-scenes" | "detect-silences" => self.detect.set_up_demo(editor, scene),
+            "detect-beats" | "detect-scenes" | "detect-silences" | "dlg-highlights" | "dlg-shots" | "dlg-facecam" => self.detect.set_up_demo(editor, scene),
             "analysis" => { self.stabilize.set_up_demo(editor); self.tracking.set_up_demo(editor); }
             _ => {}
         }

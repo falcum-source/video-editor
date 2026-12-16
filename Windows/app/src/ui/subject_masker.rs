@@ -385,13 +385,12 @@ impl SubjectMasker {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(RichText::new("The subject is followed through the clip once; then the preview and export draw it without waiting.")
-                    .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-                ui.add_space(6.0);
+                ui.set_width(480.0);
+                super::widgets::dialog_intro(ui, "The subject is followed through the clip once; then the preview and export draw it without waiting.");
+                super::widgets::dialog_heading(ui, "Progress");
                 let share = if total > 0 { done as f32 / total as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(share).text(format!("Frame {done} of {total}")));
-                if ui.button("Cancel").clicked() { cancel = true; }
+                if super::widgets::dialog_buttons(ui, |_| {}, "Cancel", None).cancel { cancel = true; }
             });
         // The title bar's close button does what Cancel does.
         if !x_open { cancel = true; }

@@ -38,7 +38,7 @@ impl Page {
 }
 
 /// The width of the names at the left of the settings, so the controls after them line up as in Effect Controls.
-const NAME_WIDTH: f32 = 150.0;
+const NAME_WIDTH: f32 = widgets::NAME_WIDTH;
 /// The sections' column at the left.
 const SIDEBAR_WIDTH: f32 = 168.0;
 /// The settings' side.
@@ -379,15 +379,7 @@ impl PreferencesWindow {
 }
 
 /// A group of settings on a page: its name in small grey capitals, a hairline after it.
-fn heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.label(widgets::spaced(&title.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
-        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
-        ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
-    });
-    ui.add_space(2.0);
-}
+fn heading(ui: &mut egui::Ui, title: &str) { widgets::dialog_heading(ui, title); }
 
 /// A section in the column at the left: its icon and name, a band of the accent with a bar at its left edge when
 /// it is the one shown, a grey band while hovered.
@@ -410,25 +402,10 @@ fn section_button(ui: &mut egui::Ui, page: Page, chosen: bool) -> egui::Response
 }
 
 /// One setting: its name in a fixed column at the left, its controls after it on the same line.
-fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(theme::ROW + 2.0);
-        widgets::row_name(ui, name, NAME_WIDTH);
-        add(ui);
-    });
-}
+fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) { widgets::dialog_row(ui, name, add); }
 
 /// A setting whose controls take more than one line (a folder and its buttons): the name stays on the first line.
-fn tall_row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal_top(|ui| {
-        widgets::row_name(ui, name, NAME_WIDTH);
-        ui.vertical(|ui| {
-            ui.add_space(4.0);
-            add(ui);
-        });
-    });
-    ui.add_space(4.0);
-}
+fn tall_row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) { widgets::dialog_tall_row(ui, name, add); }
 
 /// A folder's path, in a sunken field so it reads as a value.
 fn path_label(ui: &mut egui::Ui, path: &std::path::Path) {
@@ -439,10 +416,4 @@ fn path_label(ui: &mut egui::Ui, path: &std::path::Path) {
 }
 
 /// Small grey words under the settings, explaining them; lined up with the controls, under the names' column.
-fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.horizontal_top(|ui| {
-        ui.add_space(NAME_WIDTH + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).wrap());
-    });
-}
+fn hint(ui: &mut egui::Ui, text: &str) { widgets::dialog_hint(ui, text); }
