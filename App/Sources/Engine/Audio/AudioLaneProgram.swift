@@ -2,15 +2,15 @@ import Foundation
 import EditorCore
 
 private extension AudioEffect {
-    /// A permanently dry spectral effect would still delay the sound by a
-    /// whole FFT window and drop the end. Keep the delay for automation so
-    /// changing strength through zero never moves the audio clock.
+    /// Skip permanently dry processors, which can reserve delay lines
+    /// or introduce a whole FFT window of latency. Keep the processor for
+    /// automation so a change through zero never moves the audio clock.
     var needsProcessing: Bool {
         guard enabled else { return false }
         let key: String
         switch kind {
         case .enhanceVoice: key = "strength"
-        case .denoise: key = "amount"
+        case .denoise, .mood: key = "amount"
         default: return true
         }
         guard let setting = parameters[key] else { return true }
@@ -41,7 +41,7 @@ struct AudioLaneProgram: Sendable {
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
 
         /// Splitting renews effect IDs. A plain cut through one recording
-        /// must not restart the FFT or discard the previous window. Require
+        /// must not restart the FFT, pitch shifter or echoes. Require
         /// identical processing and a continuous source and sample clock.
         func continues(with next: Piece) -> Bool {
             let b = next.clip
@@ -52,7 +52,7 @@ struct AudioLaneProgram: Sendable {
                   clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty,
                   effects.count == next.effects.count,
-                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise }) else { return false }
+                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise || $0.kind == .mood }) else { return false }
             for (a, effect) in zip(effects, next.effects) {
                 var other = effect
                 other.id = a.id
@@ -167,6 +167,7 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
+    private var activePiece: Int?
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
     private var previousTouch: MixerMonitor.Value?
@@ -178,7 +179,27 @@ final class AudioLaneRenderer {
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
         self.format = format
-        chains = program.pieces.map { piece in piece.effects.map { AudioEffectUnit($0, format: format) } }
+        // A lane has only one active piece, even during crossfades (each
+        // side gets a lane). Reuse each mood's delay lines across cuts.
+        // Stacked instances, mixer inserts and other lanes stay independent.
+        var moods: [SoundMood: [SoundMoodAudioProcessor]] = [:]
+        chains = program.pieces.map { piece in
+            var seen: [SoundMood: Int] = [:]
+            return piece.effects.map { effect in
+                guard effect.kind == .mood else { return AudioEffectUnit(effect, format: format) }
+                let mood = effect.mood ?? .behindWall
+                let index = seen[mood, default: 0]
+                seen[mood] = index + 1
+                let processor: SoundMoodAudioProcessor
+                if let pool = moods[mood], index < pool.count {
+                    processor = pool[index]
+                } else {
+                    processor = SoundMoodAudioProcessor(format, mood: mood)
+                    moods[mood, default: []].append(processor)
+                }
+                return AudioEffectUnit(effect, format: format, sharedMood: processor)
+            }
+        }
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
@@ -193,7 +214,10 @@ final class AudioLaneRenderer {
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
         previousTouch = nil
-        for chain in chains { for unit in chain { unit.reset() } }
+        activePiece = nil
+        // Shared mood state resets once when entering a piece, including
+        // after a seek. Avoid clearing every echo buffer on every seek.
+        for chain in chains { for unit in chain where unit.kind != .mood { unit.reset() } }
         for chain in stageChains { for unit in chain { unit.reset() } }
     }
 
@@ -359,6 +383,10 @@ final class AudioLaneRenderer {
             }
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
+            if activePiece != p {
+                for unit in chains[p] where unit.kind == .mood { unit.reset() }
+                activePiece = p
+            }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
             i += n
         }
