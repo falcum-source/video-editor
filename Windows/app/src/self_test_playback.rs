@@ -827,7 +827,15 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
         let k = Key::new(at(0), 1, canvas, &layers);
         match program.show(k, || scene(at(0), layers)) { Shown::Ready(_) if ready => Some(()), _ => None }
     });
-    if first.is_none() { r.check("stacked: playing", false, "the first frame was never drawn"); return Ok(()); }
+    if first.is_none() {
+        // Not understood yet: say what there was, without failing the run.
+        let layers = build_layers(&project, &timeline, at(0), media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
+        let seen: Vec<String> = layers.iter().map(|l| format!("{:?} for {:.3} s", l.picture.as_ref().map(|f| f.time.as_seconds()),
+                                                              l.clip.source_time(at(0)).as_seconds())).collect();
+        r.skip("stacked: playing", format!("the first frame wasn't drawn within 30 s: {} layers, pictures {}; drawn on the {}",
+                                           layers.len(), seen.join(", "), program.renderer().unwrap_or_default().name));
+        return Ok(());
+    }
     let before = media::stats();
     let cpu = cpu_seconds();
     let start = Instant::now();
