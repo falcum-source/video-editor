@@ -273,20 +273,70 @@ enum FCPXMLImporter {
             return add(raw, video: asVideo, ctx)
         }
 
+        /// A component's gain is safe on the whole clip only when every active
+        /// component has the same constant gain. Never drop a timed mute.
+        static func commonGain(_ components: [XMLNode]) -> Double? {
+            var common: Double?
+            for component in components {
+                guard component.child("mute") == nil else { return nil }
+                var gain = 1.0
+                if let volume = component.child("adjust-volume") {
+                    guard volume.children.isEmpty, let db = decibels(volume["amount"]) else { return nil }
+                    gain = pow(10, db / 20)
+                    guard gain.isFinite else { return nil }
+                }
+                if let common, common != gain { return nil }
+                common = gain
+            }
+            return common ?? 1
+        }
+
         /// One component per source, described by consecutive, 1-based
         /// channel numbers. A stereo pair is one source, not two microphones.
         mutating func routeAudio(_ element: XMLNode, key: String, asset: XMLNode?,
-                                 raw: inout ImportBuilder.RawClip, label: String) {
-            let components = element.children("audio-channel-source")
+                                 raw: inout ImportBuilder.RawClip, label: String, audio: XMLNode? = nil) {
+            var components = element.children("audio-channel-source")
             let declared = asset?["audioSources"].flatMap(Int.init) ?? 1
             let total = asset?["audioChannels"].flatMap(Int.init)
-            let active = components.filter { $0["enabled"] != "0" && $0["active"] != "0" }
+            var active = components.filter { $0["enabled"] != "0" && $0["active"] != "0" }
             if !components.isEmpty && active.isEmpty {
                 raw.muted = true
                 return
             }
+            guard let gain = Self.commonGain(active), (gain * raw.volume).isFinite,
+                  gain == 1 || raw.keyframes.volume.isEmpty else {
+                raw.muted = true
+                builder.warn("The separate channel mutes or levels on \(label) can’t be represented. Its audio was muted.")
+                return
+            }
+            raw.volume *= gain
+
+            // A bare audio piece can carry its own channel selector. Its
+            // adjust-volume has already been read, unlike a component's.
+            if let audio {
+                if components.isEmpty, audio["srcCh"] != nil {
+                    components = [audio]
+                    active = components
+                } else if let channels = audio["srcCh"],
+                          channels != active.compactMap({ $0["srcCh"] }).joined(separator: ",") {
+                    raw.muted = true
+                    builder.warn("The channel selections on \(label) disagree. Its audio was muted.")
+                    return
+                }
+                if let id = audio["srcID"] {
+                    // Track identifiers alone need not be consecutive channel
+                    // numbers. Accept only an independently verifiable match.
+                    let selected = active.first?["srcCh"] ?? audio["srcCh"]
+                    guard (declared == 1 && id == "1") ||
+                            (declared == total && active.count <= 1 && selected == id) else {
+                        raw.muted = true
+                        builder.warn("The source track on \(label) is unclear. Its audio was muted.")
+                        return
+                    }
+                }
+            }
             guard declared > 1 else {
-                if active.count < components.count || (!components.isEmpty && total != nil &&
+                if active.count < components.count || (!components.isEmpty &&
                     Self.sourceWidths(components, declared: components.count, total: total) == nil) {
                     raw.muted = true
                     builder.warn("Individual channels of a single source on \(label) can’t be selected. Its audio was muted.")
@@ -294,6 +344,13 @@ enum FCPXMLImporter {
                 return
             }
             if components.isEmpty, builder.media(for: key)?.audioStreams != nil {
+                // An audio piece represents one source. Only a whole asset
+                // without any channel selection can play the default mix.
+                if audio != nil {
+                    raw.muted = true
+                    builder.warn("The source track on \(label) is unclear. Its audio was muted.")
+                    return
+                }
                 raw.audioStream = Clip.allAudioStreams
                 return
             }
@@ -374,7 +431,17 @@ enum FCPXMLImporter {
                 for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label, localStart: localStart) }
             }
             let isVideo = (el.name == "video" || (el.name == "clip" && el.child("video") != nil)) && a.video
-            if isVideo { raw.muted = raw.muted || !a.audio || el["srcEnable"] == "video" }
+            let pieces = el.name == "audio" ? [el] : el.children("audio").filter { $0["lane"] == nil }
+            if isVideo && (!a.audio || el.name == "video" || el["srcEnable"] == "video") {
+                raw.muted = true
+            } else if pieces.count > 1 || pieces.first.map({ $0["ref"] != ref }) == true {
+                raw.muted = true
+                builder.warn("The separate sound pieces on \(label) can’t be represented. Its audio was muted.")
+            } else if pieces.first?["enabled"] == "0" {
+                raw.muted = true
+            } else {
+                routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label, audio: pieces.first)
+            }
             return add(raw, video: isVideo, ctx)
         }
 

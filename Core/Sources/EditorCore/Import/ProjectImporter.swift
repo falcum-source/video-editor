@@ -78,21 +78,32 @@ public struct ImportedMedia: Identifiable, Hashable, Sendable {
     /// slash must not silently redirect relinking to a different basename.
     static func fileName(in path: String) -> String? {
         guard !path.isEmpty else { return nil }
-        let normalized = path.replacingOccurrences(of: "\\", with: "/")
-        let isURL = normalized.lowercased().hasPrefix("file:") ||
-            (normalized.contains("://") && normalized.firstIndex(of: ":") != normalized.index(after: normalized.startIndex))
-        let encoded: Bool
+        let drive = path.firstIndex(of: ":") == path.index(after: path.startIndex)
+        let posix = path.hasPrefix("/") && !path.hasPrefix("//")
+        let normalized = posix ? path : path.replacingOccurrences(of: "\\", with: "/")
         let raw: String
-        if isURL {
-            guard let components = URLComponents(string: normalized), components.scheme != nil else { return nil }
-            raw = components.percentEncodedPath
+        let encoded: Bool
+        let reference = normalized.prefix { $0 != "?" && $0 != "#" }
+        if !drive, !normalized.hasPrefix("/"), let colon = reference.firstIndex(of: ":"),
+           normalized.lowercased().hasPrefix("file:") || reference[colon...].hasPrefix("://") {
+            // Apple and Windows exporters sometimes mix spaces and escapes.
+            // URLComponents can re-escape existing % sequences in such paths.
+            var location = reference[reference.index(after: colon)...]
+            if location.hasPrefix("//") {
+                location = location.dropFirst(2).drop { $0 != "/" }
+            }
+            raw = String(location)
             encoded = true
-        } else {
-            // Absolute POSIX, Windows drive and UNC paths are literal. Relative
-            // XML references (Media/A%20B.mov) are URLs without a scheme.
+        } else if drive || normalized.hasPrefix("/") || path.contains("\\") {
+            // Absolute POSIX, Windows drive and UNC paths are literal.
             raw = normalized
-            encoded = !path.hasPrefix("/") && !path.contains("\\") &&
-                path.firstIndex(of: ":") != path.index(after: path.startIndex)
+            encoded = false
+        } else {
+            // Keep an ordinary filename like "Take #3?.mov" literal. A
+            // relative URL can carry a query or fragment after the filename.
+            raw = reference.contains("/") || !(String(reference) as NSString).pathExtension.isEmpty
+                ? String(reference) : normalized
+            encoded = true
         }
         guard let part = raw.split(separator: "/").last else { return nil }
         let leaf = String(part)
