@@ -89,6 +89,23 @@ final class WorkspacePresetUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
+        // A request from a docked tab must use the same compact toolbar
+        // presentation as a tap on Auto captions, preserving the workspace.
+        app.buttons["workspace.captions.open"].tap()
+        let track = app.buttons["captions.track"]
+        XCTAssertTrue(track.waitForHittable())
+        XCTAssertLessThanOrEqual(track.frame.width, 380)
+        let language = app.buttons["Spoken language"]
+        XCTAssertTrue(language.waitForHittable(timeout: 10))
+        language.tap()
+        let dismiss = app.buttons["Close auto captions"]
+        XCTAssertTrue(dismiss.waitForHittable())
+        assertMinimumTouchTarget(dismiss)
+        dismiss.tap()
+        XCTAssertTrue(app.buttons["Back to projects"].waitForHittable())
+        XCTAssertEqual(program.frame, before)
+        XCTAssertEqual(sequence.frame, timeline)
+
         let closes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'panel.close.'"))
         for (tab, selected) in [("Source", "Source panel menu"),
                                 ("Effect Controls", "Effect Controls panel menu"),
