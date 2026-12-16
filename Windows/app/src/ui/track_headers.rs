@@ -168,7 +168,7 @@ pub fn paint_meter(p: &egui::Painter, rect: egui::Rect, level: [f64; 2]) {
 /// "Track colour" in a track's right-click menu.
 pub fn label_menu(ui: &mut egui::Ui, editor: &mut crate::editor::Editor, track: &Track) {
     let now = label_of(track);
-    ui.menu_button("Track colour", |ui| {
+    super::widgets::submenu(ui, "Track colour", |ui| {
         for (i, (name, colour)) in LABELS.iter().enumerate() {
             let text = egui::RichText::new(format!("■  {name}")).color(*colour);
             if ui.add(egui::Button::new(text).selected(now == Some(i))).clicked() {

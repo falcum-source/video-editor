@@ -522,7 +522,7 @@ impl MediaBin {
     }
 
     fn sort_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Columns", |ui| {
+        widgets::submenu(ui, "Columns", |ui| {
             for c in Col::SHOWN {
                 let on = !self.hidden_columns().contains(&c);
                 if widgets::menu_check(ui, c.title(), "", on) { self.set_column(c, !on); }
@@ -552,25 +552,25 @@ impl MediaBin {
         }
         ui.separator();
         if widgets::menu_item(ui, "Properties…", "", !item.is_subclip) { self.info = Some(item.media_id); ui.close(); }
-        ui.menu_button("Label", |ui| {
+        widgets::submenu(ui, "Label", |ui| {
             if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
             for l in MediaLabel::ALL {
                 let text = RichText::new(format!("●  {}", l.title())).color(label_colour(*l));
                 if ui.add(egui::Button::new(text)).clicked() { change(editor, "Label", |p| p.set_label(Some(*l), &[id])); ui.close(); }
             }
         });
-        ui.menu_button("Rating", |ui| {
+        widgets::submenu(ui, "Rating", |ui| {
             for stars in 0..=5 {
                 let text = if stars == 0 { "No stars".to_string() } else { "★".repeat(stars as usize) };
                 if widgets::menu_check(ui, &text, "", item.rating == stars) { change(editor, "Rating", |p| p.set_rating(stars, &[id])); ui.close(); }
             }
         });
-        ui.menu_button("Flag", |ui| {
+        widgets::submenu(ui, "Flag", |ui| {
             for flag in MediaFlag::ALL {
                 if widgets::menu_check(ui, flag.title(), "", item.flag == *flag) { change(editor, "Flag", |p| p.set_flag(*flag, &[id])); ui.close(); }
             }
         });
-        ui.menu_button("Move to bin", |ui| {
+        widgets::submenu(ui, "Move to bin", |ui| {
             if widgets::menu_item(ui, "Top of the project", "", item.bin.is_some()) { change(editor, "Move to bin", |p| p.move_to_bin(&[id], None)); ui.close(); }
             for b in editor.project().panel().bins.clone() {
                 if widgets::menu_item(ui, &b.name, "", item.bin != Some(b.id)) { change(editor, "Move to bin", |p| p.move_to_bin(&[id], Some(b.id))); ui.close(); }
@@ -598,7 +598,7 @@ impl MediaBin {
                 ui.close();
             }
         } else {
-            ui.menu_button("Label", |ui| {
+            widgets::submenu(ui, "Label", |ui| {
                 if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
                 for l in MediaLabel::ALL {
                     let text = RichText::new(format!("●  {}", l.title())).color(label_colour(*l));
