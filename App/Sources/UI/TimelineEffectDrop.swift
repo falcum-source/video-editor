@@ -42,8 +42,8 @@ struct EffectDragSnapshot {
     let selection: UUID?
     var chosen: Set<UUID> = []
 
-    func matches(_ current: Project, path active: [UUID], selection selected: UUID?) -> Bool {
-        selection == selected && path == active && project == current
+    func matches(_ current: Project, path active: [UUID], selection selected: UUID?, chosen currentIDs: Set<UUID> = []) -> Bool {
+        selection == selected && chosen == currentIDs && path == active && project == current
     }
 
     private static let prefix = "com.destinovacall.editor.effect."

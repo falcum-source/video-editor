@@ -14,16 +14,14 @@ struct EffectSelection: Equatable {
     init?(project: Project, path: [UUID], primary: UUID?, chosen: Set<UUID>) {
         var ids = chosen
         if let primary { ids.insert(primary) }
-        if ids.count == 1, let id = ids.first, let only = project.clip(id), only.groupID == nil && only.linkID == nil {
-            return nil
-        }
         guard !ids.isEmpty else { return nil }
-        let selected = Set(project.selectionClosure(Array(ids)))
+        let selected = Self.ungrouped(ids, in: project) ?? Set(project.selectionClosure(Array(ids)))
+        guard selected.count > 1 else { return nil }
         var pictures = [Clip]()
         var unavailable = false
         for track in project.tracks where track.kind == .video {
-            for clip in track.clips where selected.contains(clip.id) {
-                pictures.append(clip)
+            for index in track.clips.indices where selected.contains(track.clips[index].id) {
+                pictures.append(track.clips[index])
                 if track.locked || track.hidden { unavailable = true }
             }
         }
@@ -37,6 +35,35 @@ struct EffectSelection: Equatable {
         self.chosen = chosen
         clips = pictures
         blocked = unavailable
+    }
+
+    /// A single linked recording is the common inspector case. Avoid
+    /// indexing every caption as a whole Clip during each live parameter
+    /// sample. A group on either side of a link needs Core's transitive walk.
+    private static func ungrouped(_ ids: Set<UUID>, in project: Project) -> Set<UUID>? {
+        var links = Set<UUID>()
+        if ids.count == 1, let id = ids.first {
+            guard let clip = project.clip(id), clip.groupID == nil else { return nil }
+            if let link = clip.linkID { links.insert(link) }
+        } else {
+            for track in project.tracks {
+                for index in track.clips.indices where ids.contains(track.clips[index].id) {
+                    if track.clips[index].groupID != nil { return nil }
+                    if let link = track.clips[index].linkID { links.insert(link) }
+                }
+            }
+        }
+        guard !links.isEmpty else { return ids }
+        var selected = ids
+        for track in project.tracks {
+            for index in track.clips.indices {
+                if let link = track.clips[index].linkID, links.contains(link) {
+                    if track.clips[index].groupID != nil { return nil }
+                    selected.insert(track.clips[index].id)
+                }
+            }
+        }
+        return selected
     }
 
     /// Match by kind and occurrence, independent of other intervening effects.
@@ -110,11 +137,19 @@ struct SharedEffect: Identifiable {
               current.projectID == selection.projectID else { throw EditError.trackLocked }
         if current != selection {
             // UIKit may send a second sample before SwiftUI hands the slider
-            // the updated value. Only accept a drag over the same effect IDs.
-            guard dragging, case .value = change,
-                  current.clips.map(\.id) == selection.clips.map(\.id),
-                  current.shared.first(where: { $0.id == id })?.effects.map(\.id) == effects.map(\.id)
+            // the updated value. Only that same parameter may differ.
+            guard dragging, case .value(let key, _, _) = change, current.clips.count == selection.clips.count
             else { throw EditError.noSuchClip }
+            for i in effects.indices {
+                let original = selection.clips[i]
+                var live = current.clips[i]
+                guard let slot = original.effects.firstIndex(where: { $0.id == effects[i].id }),
+                      live.effects.indices.contains(slot),
+                      live.effects[slot].parameters[key]?.isAnimated == effects[i].parameters[key]?.isAnimated
+                else { throw EditError.noSuchClip }
+                live.effects[slot].parameters[key] = effects[i].parameters[key]
+                guard live == original else { throw EditError.noSuchClip }
+            }
         }
         if case .value(let key, _, let time) = change,
            !editable(key, at: project.settings.frameRate.snap(time)) { throw EditError.outOfRange }

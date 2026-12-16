@@ -23,7 +23,7 @@ extension EffectTarget {
 
     func ready(_ model: EditorModel) -> Bool {
         model.isOpen && !model.retired && !model.isDragging && !model.isRecordingVoiceOver &&
-            (chosen == nil || chosen == model.selectedClipIDs) &&
+            (chosen == nil || chosen == model.selectedClipIDs) && (group != nil || model.selectedPictures == nil) &&
             accepts(model.project, path: model.timelinePath, selection: model.selection)
     }
 
@@ -84,8 +84,8 @@ extension EffectDragSnapshot {
     }
 
     func ready(_ model: EditorModel) -> Bool {
-        ProjectItemTransfer.ready(model) && chosen == model.selectedClipIDs &&
-            matches(model.rootProject, path: model.timelinePath, selection: model.selection)
+        ProjectItemTransfer.ready(model) &&
+            matches(model.rootProject, path: model.timelinePath, selection: model.selection, chosen: model.selectedClipIDs)
     }
 
     static func provider(_ kind: EffectKind, source: EffectTarget?, model: EditorModel, session: UUID) -> NSItemProvider {
@@ -112,12 +112,12 @@ extension EffectDragSnapshot {
 struct EffectDropTarget: ViewModifier {
     let model: EditorModel
     let controls: Bool
+    let group: EffectSelection?
     @Environment(\.effectDragSession) private var session
     @State private var hovering = false
 
     func body(content: Content) -> some View {
         if controls, let session, let clip = model.selectedClip {
-            let group = model.selectedPictures
             let target = EffectTarget(model: model, clip: group?.clips.first ?? clip, group: group)
             let type = target.dragType(session: session)
             content
