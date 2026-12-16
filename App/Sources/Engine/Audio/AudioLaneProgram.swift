@@ -244,6 +244,7 @@ final class AudioLaneRenderer {
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
     private var previousTouch: MixerMonitor.Value?
+    private var touchRamps: [TouchRamp?]
     /// Each stage's pan as left and right gains; nil when centred.
     private let stagePans: [(left: Float, right: Float)?]
     /// Pointers into the caller's channels, moved along for each stretch.
@@ -269,6 +270,7 @@ final class AudioLaneRenderer {
         stageChains = program.stages.map { stage in
             stage.effects.filter(\.needsProcessing).map { pool.independentUnit($0) }
         }
+        touchRamps = Array(repeating: nil, count: program.stages.count)
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
             let g = Mixer.panGains(stage.pan)
@@ -283,6 +285,7 @@ final class AudioLaneRenderer {
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
         previousTouch = nil
+        for i in touchRamps.indices { touchRamps[i] = nil }
         activePiece = nil
         // Reset clip effects only when their next piece actually plays.
         // Scrubbing a long edit should cost the same as seeking a single clip.
@@ -342,8 +345,8 @@ final class AudioLaneRenderer {
                 }
             }
             let stage = stages[s]
-            if let strip = stage.liveStrip, current?.strip == strip || previousTouch?.strip == strip {
-                renderTouch(stage, from: previousTouch?.strip == strip ? previousTouch : nil,
+            if let strip = stage.liveStrip, current?.strip == strip || previousTouch?.strip == strip || touchRamps[s] != nil {
+                renderTouch(stage, at: s, from: previousTouch?.strip == strip ? previousTouch : nil,
                             to: current?.strip == strip ? current : nil, channels: channels,
                             count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
             } else {
@@ -356,33 +359,64 @@ final class AudioLaneRenderer {
         }
     }
 
-    /// Existing automation still drives the untouched axis. Ramp the touched
-    /// axis over at most 2 ms, including the return to the stored curve on cancel.
-    private func renderTouch(_ stage: AudioLaneProgram.Stage, from old: MixerMonitor.Value?, to new: MixerMonitor.Value?,
+    /// The start of an unfinished Touch move. Static strips fade the final
+    /// channel levels. With automation, keep the share of the stored curve
+    /// separate so it can still move through a second Touch or cancellation.
+    private struct TouchRamp {
+        var elapsed = 0
+        var gain: Double
+        var pan: Double
+        var storedGain = 0.0, storedPan = 0.0
+        var left: Float = 0, right: Float = 0
+
+        init(_ value: MixerMonitor.Value?, _ stage: AudioLaneProgram.Stage) {
+            gain = value?.gain ?? Double(stage.gain)
+            pan = value?.pan ?? stage.pan
+            if stage.gainAutomation == nil, stage.panAutomation == nil {
+                let balance = Mixer.panGains(pan)
+                left = Float(gain) * Float(balance.left)
+                right = Float(gain) * Float(balance.right)
+            } else {
+                if value?.gain == nil { gain = 0; storedGain = 1 }
+                if value?.pan == nil { pan = 0; storedPan = 1 }
+            }
+        }
+
+        func level(channel: Int, count: Int) -> Float {
+            if count < 2 || channel > 1 { return Float(gain) }
+            return channel == 0 ? left : right
+        }
+
+        /// A new gesture arrived before the old one finished. Resume from
+        /// the level reached, including any previous return to automation.
+        mutating func interrupt(toward target: Self, length: Int) {
+            let t = Double(elapsed) / Double(length)
+            gain += (target.gain - gain) * t
+            pan += (target.pan - pan) * t
+            storedGain += (target.storedGain - storedGain) * t
+            storedPan += (target.storedPan - storedPan) * t
+            left += (target.left - left) * Float(t)
+            right += (target.right - right) * Float(t)
+            elapsed = 0
+        }
+    }
+
+    /// A 2 ms fade is measured in samples. Short or partial callbacks
+    /// continue the same move, including a return to the stored curve.
+    private func renderTouch(_ stage: AudioLaneProgram.Stage, at index: Int,
+                             from old: MixerMonitor.Value?, to new: MixerMonitor.Value?,
                              channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
                              start: Time, flicksPerSample: Double) {
-        let ramp = min(frames, max(1, Int(format.sampleRate * 0.002)))
-        // Most buffers hold one value. When neither axis follows a moving
-        // curve, only the first 2 ms of a change need individual samples.
-        if stage.gainAutomation == nil, stage.panAutomation == nil {
-            let oldGain = Float(old?.gain ?? Double(stage.gain))
-            let gain = Float(new?.gain ?? Double(stage.gain))
-            let oldPan = Mixer.panGains(old?.pan ?? stage.pan)
-            let pan = Mixer.panGains(new?.pan ?? stage.pan)
-            for c in 0..<count {
-                let a = oldGain * (count < 2 || c > 1 ? 1 : Float(c == 0 ? oldPan.left : oldPan.right))
-                let b = gain * (count < 2 || c > 1 ? 1 : Float(c == 0 ? pan.left : pan.right))
-                let n = a == b ? 0 : ramp
-                for i in 0..<n {
-                    channels[c][i] *= a + (b - a) * Float(i + 1) / Float(n)
+        let changed = old?.parameter != new?.parameter || old?.amount != new?.amount
+        if !changed, touchRamps[index] == nil, let new {
+            if stage.gainAutomation == nil, stage.panAutomation == nil {
+                let held = TouchRamp(new, stage)
+                for c in 0..<count {
+                    let level = held.level(channel: c, count: count)
+                    if level != 1 { VectorOps.scale(channels[c], level, frames) }
                 }
-                if b != 1, frames > n { VectorOps.scale(channels[c] + n, b, frames - n) }
+                return
             }
-            return
-        }
-        // A held Touch value has already finished its ramp. Leave the other
-        // axis on the normal automation path, including any in-block moves.
-        if let old, let new, old.parameter == new.parameter, old.amount == new.amount {
             let held = AudioLaneProgram.Stage(effects: [], gain: Float(new.gain ?? Double(stage.gain)),
                                               pan: new.pan ?? stage.pan,
                                               gainAutomation: new.gain == nil ? stage.gainAutomation : nil,
@@ -392,19 +426,39 @@ final class AudioLaneRenderer {
                         count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
             return
         }
+        let length = max(1, Int(format.sampleRate * 0.002))
+        var ramp = touchRamps[index] ?? TouchRamp(old, stage)
+        if changed, ramp.elapsed > 0 { ramp.interrupt(toward: TouchRamp(old, stage), length: length) }
+        let offset = ramp.elapsed
+        ramp.elapsed += frames
+        touchRamps[index] = ramp.elapsed < length ? ramp : nil
+
+        if stage.gainAutomation == nil, stage.panAutomation == nil {
+            let target = TouchRamp(new, stage)
+            for c in 0..<count {
+                let a = ramp.level(channel: c, count: count)
+                let b = target.level(channel: c, count: count)
+                let n = a == b ? 0 : min(frames, length - offset)
+                for i in 0..<n {
+                    channels[c][i] *= a + (b - a) * Float(offset + i + 1) / Float(length)
+                }
+                if b != 1, frames > n { VectorOps.scale(channels[c] + n, b, frames - n) }
+            }
+            return
+        }
         var gainCurve = stage.gainAutomation.map(MixCursor.init)
         var panCurve = stage.panAutomation.map(MixCursor.init)
         for i in 0..<frames {
             let t = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-            let fraction = min(1, Double(i + 1) / Double(ramp))
+            let fraction = min(1, Double(offset + i + 1) / Double(length))
             let storedGain = gainCurve?.value(at: t) ?? Double(stage.gain)
-            let a = old?.gain ?? storedGain
+            let a = ramp.gain + ramp.storedGain * storedGain
             let b = new?.gain ?? storedGain
             let gain = Float(a + (b - a) * fraction)
             for c in 0..<count { channels[c][i] *= gain }
             if count >= 2 {
                 let storedPan = panCurve?.value(at: t) ?? stage.pan
-                let fromPan = old?.pan ?? storedPan
+                let fromPan = ramp.pan + ramp.storedPan * storedPan
                 let toPan = new?.pan ?? storedPan
                 let pan = Mixer.panGains(fromPan + (toPan - fromPan) * fraction)
                 channels[0][i] *= Float(pan.left)

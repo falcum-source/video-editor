@@ -12,15 +12,78 @@ final class MixerMonitorTests: XCTestCase {
         return AudioLaneRenderer(lane, format: format)
     }
 
-    private func render(_ renderer: AudioLaneRenderer, at time: Time = .zero) -> ([Float], [Float]) {
-        var l = [Float](repeating: 1, count: 256), r = l
+    private func render(_ renderer: AudioLaneRenderer, at time: Time = .zero, frames: Int = 256) -> ([Float], [Float]) {
+        var l = [Float](repeating: 1, count: frames), r = l
         l.withUnsafeMutableBufferPointer { left in
             r.withUnsafeMutableBufferPointer { right in
-                renderer.render([left.baseAddress!, right.baseAddress!], count: 2, frames: 256, start: time,
-                                flicksPerSample: Double(Time.perSecond) / format.sampleRate)
+                renderer.render([left.baseAddress!, right.baseAddress!], count: 2, frames: frames, start: time,
+                                flicksPerSample: Double(Time.perSecond) / renderer.format.sampleRate)
             }
         }
         return (l, r)
+    }
+
+    func testTouchFadeSurvivesShortBuffersRapidRetargetsAndStripChanges() {
+        let strip = MixStrip.track(UUID())
+        for rate in [44_100, 48_000, 96_000] {
+            for automated in [false, true] {
+                func run(_ block: Int) -> [Float] {
+                    let bus = AudioMeterBus()
+                    let token = bus.monitor.begin()
+                    let curve = Animatable(value: 1, keyframes: [
+                        Keyframe(time: .zero, value: 1), Keyframe(time: Time(seconds: 0.02), value: 0.5)
+                    ])
+                    var lane = AudioLaneProgram()
+                    lane.meters = bus
+                    lane.stages = [.init(effects: [], gain: 1, pan: 0,
+                                         gainAutomation: automated ? curve : nil, liveStrip: strip),
+                                   .init(effects: [], gain: 1, pan: 0, liveStrip: .master)]
+                    let format = AudioFormat(sampleRate: Double(rate), channels: 2, maxFrames: 256)
+                    let renderer = AudioLaneRenderer(lane, format: format)
+                    var left: [Float] = [], right: [Float] = []
+                    func play(to end: Int) {
+                        while left.count < end {
+                            let at = Time(seconds: Double(left.count) / Double(rate))
+                            let value = render(renderer, at: at, frames: min(block, end - left.count))
+                            left += value.0
+                            right += value.1
+                        }
+                    }
+                    bus.monitor.set(0, strip: strip, parameter: .volume, token: token)
+                    play(to: 15)
+                    bus.monitor.set(1, strip: strip, parameter: .pan, token: token)
+                    play(to: 29)
+                    bus.monitor.set(0.25, strip: .master, parameter: .volume, token: token)
+                    play(to: 70)
+                    bus.monitor.end(token)
+                    play(to: 320)
+                    // Even the first 15-sample callback follows the full fade.
+                    XCTAssertEqual(left[0], 1 - 1 / Float(Int(Double(rate) * 0.002)), accuracy: 1e-6)
+                    return left + right
+                }
+                let whole = run(256)
+                for block in [1, 16, 63] {
+                    let split = run(block)
+                    let error = zip(split, whole).map { abs($0 - $1) }.max() ?? 1
+                    XCTAssertLessThan(error, 0.00001, "\(rate) Hz, \(block) frames")
+                }
+            }
+        }
+    }
+
+    func testSeekDiscardsUnfinishedReturnFromTouch() {
+        let bus = AudioMeterBus()
+        var lane = AudioLaneProgram()
+        lane.meters = bus
+        lane.stages = [.init(effects: [], gain: 1, pan: 0, liveStrip: .master)]
+        let renderer = AudioLaneRenderer(lane, format: format)
+        let token = bus.monitor.begin()
+        bus.monitor.set(0, strip: .master, parameter: .volume, token: token)
+        _ = render(renderer)
+        bus.monitor.end(token)
+        XCTAssertLessThan(render(renderer, frames: 8).0.last ?? 1, 0.1)
+        renderer.reset()
+        XCTAssertTrue(render(renderer).0.allSatisfy { $0 == 1 })
     }
 
     func testTouchChangesNextBufferAndCancelReturnsToSavedAutomation() throws {
