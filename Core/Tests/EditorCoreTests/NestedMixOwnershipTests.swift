@@ -107,6 +107,75 @@ final class NestedOwnAudioMixTests: XCTestCase {
     }
 }
 
+final class NestedSplitMixTests: XCTestCase {
+    func testReturningToRenamedLanesKeepsEachMicrophoneLevelAndPan() throws {
+        var f = try NestedMixFixture()
+        try f.project.setTrackVolume(f.game, to: 0.25)
+        try f.project.setTrackPan(f.game, to: 0.4)
+        try f.project.setTrackVolume(f.mic, to: 0)
+        let original = NestedMixFixture.voices(f.project, at: 3)
+        XCTAssertEqual(original.map(\.stream), [0])
+        let nested = try f.project.nest(clipIDs: [f.target])
+        XCTAssertEqual(NestedMixFixture.voices(f.project, at: 3), original)
+        for i in f.project.tracks.indices { f.project.tracks[i].name = "Channel" }
+        let data = try JSONEncoder().encode(f.project)
+        var reopened = try JSONDecoder().decode(Project.self, from: data)
+        try reopened.unnest(nested)
+        XCTAssertEqual(NestedMixFixture.voices(reopened, at: 3), original)
+        XCTAssertEqual(reopened.problems(), [])
+    }
+
+    func testMixedVideoAndSoundHaveIndependentControlsWithNoDoubleAttenuation() throws {
+        var f = try NestedMixFixture(ownSound: true)
+        let camera = try XCTUnwrap(f.project.clip(f.target))
+        let media = try XCTUnwrap(f.project.audioTracks[0].clips.first).mediaID
+        let field = try f.project.insert(media: media, inTrack: f.game, at: camera.start)
+        try f.project.setTrackVolume(f.video, to: 0)
+        try f.project.setTrackVolume(f.game, to: 0.35)
+        let before = NestedMixFixture.voices(f.project, at: 3)
+        XCTAssertEqual(before.map(\.gain), [0.35])
+        let id = try f.project.nest(clipIDs: [camera.id, field.id])
+        XCTAssertEqual(NestedMixFixture.voices(f.project, at: 3), before)
+        let repeated = try f.project.nest(clipIDs: [id])
+        XCTAssertEqual(NestedMixFixture.voices(f.project, at: 3), before)
+        _ = try f.project.unnest(repeated)
+        XCTAssertEqual(NestedMixFixture.voices(f.project, at: 3), before)
+        XCTAssertEqual(f.project.problems(), [])
+    }
+
+    func testIndependentMicFadersSurviveNesting() throws {
+        for mic in [0.0, 0.75] {
+            var f = try NestedMixFixture()
+            try f.project.setTrackVolume(f.game, to: 0.25)
+            try f.project.setTrackVolume(f.mic, to: mic)
+            try f.compare("A1 at 0.25, A2 at \(mic)")
+        }
+    }
+
+    func testSoloSurvivesWhenTheOtherSiblingIsMutedOrUnmuted() throws {
+        for game in [false, true] {
+            for mute in [false, true] {
+                var f = try NestedMixFixture()
+                try f.project.setTrackSolo(game ? f.game : f.mic, true)
+                try f.project.setTrackMuted(game ? f.mic : f.game, mute)
+                try f.compare("Solo on \(game ? "game" : "mic"), other muted \(mute)")
+            }
+        }
+    }
+
+    func testSoloInsideTheOpenSequenceMatchesMain() throws {
+        var f = try NestedMixFixture()
+        let id = try f.project.nest(clipIDs: [f.target])
+        let seq = try XCTUnwrap(f.project.clip(id)).mediaID
+        var opened = try XCTUnwrap(f.project.focused(on: seq))
+        try opened.setTrackSolo(opened.audioTracks[1].id, true)
+        f.project.absorb(opened)
+        let expected = NestedMixFixture.voices(opened, at: 1)
+        XCTAssertEqual(expected.map(\.stream), [1])
+        XCTAssertEqual(NestedMixFixture.voices(f.project, at: 3), expected)
+    }
+}
+
 final class NestedInstanceIsolationTests: XCTestCase {
     func testRepeatedHostKeepsOtherClipsAndItsOwnMuteState() throws {
         for own in [false, true] {
