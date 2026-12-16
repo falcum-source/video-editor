@@ -197,27 +197,25 @@ pub fn frame() -> egui::Frame {
     egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 })
 }
 
-/// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.
-pub fn app_mark(ui: &mut egui::Ui) {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+/// The app's mark at the left of the menu bar (a small tile with the film icon, and the name), which is also the
+/// way home: a click goes back to the project list (the project is already saved), as the iPad's Back to projects.
+/// File ▸ Close project and Ctrl+Shift+W do the same. Gives true when clicked.
+pub fn home_button(ui: &mut egui::Ui) -> bool {
+    let name = "Destinova Studio";
+    let font = theme::bold(theme::TEXT_SIZE + 0.5);
+    let name_width = ui.fonts_mut(|f| f.layout_no_wrap(name.into(), font.clone(), egui::Color32::WHITE).size().x);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(6.0 + 22.0 + 6.0 + name_width + 8.0, 26.0), egui::Sense::click());
+    let r = r.on_hover_text("Home: back to your projects (Ctrl+Shift+W). Everything is already saved.");
     let p = ui.painter();
-    p.rect_filled(rect, theme::RADIUS + 1, theme::ACCENT_DIM);
-    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Destinova Studio"));
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE));
-    ui.add_space(10.0);
-}
-
-/// "Projects" at the left of the menu bar: back to the project list (the project is already saved), as the iPad's
-/// Back to projects. File ▸ Close project and Ctrl+Shift+W do the same.
-pub fn projects_button(ui: &mut egui::Ui) -> bool {
-    let text = egui::RichText::new(format!("{}  Projects", crate::ui::icons::FOLDER)).size(theme::TEXT_SIZE);
-    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(0.0, 22.0)))
-        .on_hover_text("Back to your projects (Ctrl+Shift+W). Everything is already saved.");
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back to projects"));
-    ui.add_space(8.0);
+    if r.hovered() { p.rect_filled(rect, theme::RADIUS, *theme::HOVER); }
+    let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 6.0 + 11.0, rect.center().y), egui::vec2(22.0, 22.0));
+    p.rect_filled(tile, theme::RADIUS + 1, theme::ACCENT_DIM);
+    p.rect_stroke(tile, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
+    p.text(egui::pos2(tile.max.x + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, name, font, egui::Color32::WHITE);
+    if r.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home: back to projects"));
+    ui.add_space(6.0);
     r.clicked()
 }
 
