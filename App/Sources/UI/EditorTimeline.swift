@@ -266,8 +266,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             recycle(Set(visible.keys))
             headers.subviews.forEach { $0.removeFromSuperview() }
             windows.removeAll(keepingCapacity: true)
-            for track in rows {
-                headers.addSubview(header(track))
+            for (index, track) in rows.enumerated() {
+                headers.addSubview(header(at: index))
                 for transition in model.playedTransitions(onTrack: track.id) {
                     windows[transition.outgoing.id, default: []].append(transition.window)
                     windows[transition.incoming.id, default: []].append(transition.window)
@@ -278,37 +278,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         positionHandles()
     }
 
-    private func headerButton(_ title: String, symbol: String, color: UIColor) -> UIButton {
-        var style = UIButton.Configuration.plain()
-        style.image = UIImage(systemName: symbol)
-        style.imagePlacement = .top
-        style.imagePadding = 4
-        style.title = title
-        style.titleLineBreakMode = .byTruncatingTail
-        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var values = attributes
-            values.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
-            return values
-        }
-        style.contentInsets = .zero
-        style.baseForegroundColor = color
-        let button = UIButton(type: .system)
-        button.configuration = style
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        button.layer.cornerRadius = 4
-        return button
-    }
-
-    private func header(_ track: Track) -> UIView {
-        let video = track.kind == .video
-        let color = UIColor(video ? Studio.sky : Studio.mint)
-        let symbol = track.locked ? "lock.fill" : track.hidden ? "eye.slash" : track.muted ? "speaker.slash"
-            : video ? "film" : "waveform"
-        let button = headerButton(track.name, symbol: symbol, color: color)
-        button.backgroundColor = color.withAlphaComponent(0.16)
-        button.accessibilityLabel = "\(track.name) track controls"
-        button.accessibilityIdentifier = "track.\(track.id)"
-        button.showsMenuAsPrimaryAction = true
+    private func header(at index: Int) -> UIView {
+        let track = rows[index]
+        let button = TimelineTrackButton(track: track, sync: false)
         func toggle(_ name: String, _ key: WritableKeyPath<Track, Bool>) -> UIAction {
             let id = track.id
             return UIAction(title: name, state: track[keyPath: key] ? .on : .off) { [weak self] _ in
@@ -342,31 +314,19 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         // Prioritise the available edit before the track toggles on a short screen.
         if close.attributes.contains(.disabled) { actions.append(close) }
         else { actions.insert(close, at: 0) }
-        let sameKind = rows.filter { $0.kind == track.kind }
-        if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
-            // Video tracks are displayed topmost first. Audio tracks use project order.
-            for direction in [-1, 1] where sameKind.indices.contains(index + direction) {
-                let name = direction == -1 ? "Move track up" : "Move track down"
-                let offset = track.kind == .video ? -direction : direction
-                let id = track.id
-                actions.append(UIAction(title: name) { [weak self] _ in
-                    guard let model = self?.model, !model.isDragging else { return }
-                    model.edit(name) { try $0.moveTrack(id, by: offset) }
-                })
-            }
+        // The rows are already grouped by kind. Only adjacent tracks
+        // can swap, so don't scan every row again for each menu.
+        for direction in [-1, 1] where rows.indices.contains(index + direction) && rows[index + direction].kind == track.kind {
+            let name = direction == -1 ? "Move track up" : "Move track down"
+            let offset = track.kind == .video ? -direction : direction
+            actions.append(UIAction(title: name) { [weak self] _ in
+                guard let model = self?.model, !model.isDragging else { return }
+                model.edit(name) { try $0.moveTrack(trackID, by: offset) }
+            })
         }
-        button.menu = UIMenu(children: actions)
-        let flags = [track.muted ? "Muted" : "", track.hidden ? "Hidden" : "", track.locked ? "Locked" : ""]
-        button.accessibilityValue = flags.filter { !$0.isEmpty }.joined(separator: ", ")
+        button.menu = UIMenu(title: track.name.count > 2 ? track.name : "", children: actions)
         let on = track.syncLocked
-        let sync = headerButton("Sync", symbol: on ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath",
-                                color: on ? color : UIColor(Studio.muted))
-        sync.backgroundColor = color.withAlphaComponent(on ? 0.22 : 0.05)
-        sync.accessibilityIdentifier = "timeline.syncLock.\(trackID)"
-        sync.accessibilityLabel = "\(track.name) sync lock"
-        sync.accessibilityValue = on ? "On" : "Off"
-        sync.accessibilityHint = track.locked ? "This track stays in place until unlocked."
-            : "Moves later clips with ripple edits on other tracks."
+        let sync = TimelineTrackButton(track: track, sync: true)
         sync.addAction(UIAction { [weak self] _ in
             self?.model?.setTrackSyncLocked(trackID, !on)
         }, for: .touchUpInside)
@@ -378,7 +338,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         updating = true
-        let gutter: CGFloat = bounds.width < 460 ? 88 : 94
+        let gutter = TrackStripLayout.gutter(width: bounds.width)
         let height = max(0, bounds.height - 44)
         trimMenu.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         addMarker.frame = CGRect(x: 44, y: 0, width: gutter - 44, height: 44)
