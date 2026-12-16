@@ -447,6 +447,8 @@ final class MediaManager: ObservableObject {
         guard let sourceTrack = original.video, let span = original.hold.track, hold.track == span,
               let scale = try? await sourceTrack.load(.naturalTimeScale), scale > 0,
               let proxyScale = try? await track.load(.naturalTimeScale), proxyScale > 0, proxyScale % scale == 0,
+              let inputColor = await MediaLibrary.colorInfo(of: sourceTrack),
+              inputColor.acceptsVideoCopy(await MediaLibrary.colorInfo(of: track)),
               await MediaFileIdentity.read(url) == revision,
               MediaFileIdentity.readOnWorker(original.asset.url) == source,
               library.entry(id)?.asset === original.asset else { return nil }
@@ -574,6 +576,15 @@ final class MediaManager: ObservableObject {
               let span = try? await track.load(.timeRange), span.start.isNumeric, span.end.isNumeric,
               span.duration > .zero, abs((span.start - picture.start).seconds) <= rate.frame.seconds,
               (picture.end - span.end).seconds <= rate.frame.seconds else { return nil }
+        // Optimization replaces the original for future exports. Never
+        // adopt a copy with a different HDR signal or display orientation.
+        guard let inputColor = await MediaLibrary.colorInfo(of: video),
+              inputColor.acceptsVideoCopy(await MediaLibrary.colorInfo(of: track)),
+              let transform = try? await track.load(.preferredTransform),
+              Compositor.orientation(transform) == Compositor.orientation(entry.preferredTransform) else {
+            proxyLog.error("Optimized picture did not preserve source colour or orientation")
+            return nil
+        }
         // The writer may assign different IDs even when copying every sample.
         let tracks = try? await copy.loadTracks(withMediaType: .audio)
         let output = await MediaLibrary.audioStreams(of: tracks ?? [])
