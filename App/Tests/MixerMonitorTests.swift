@@ -55,6 +55,36 @@ final class MixerMonitorTests: XCTestCase {
         XCTAssertNil(touch.finish(at: at, strip: strip, parameter: .volume))
     }
 
+    func testHeldTouchKeepsTheOtherControlMovingThroughTheBlock() throws {
+        var project = Project(name: "Hold")
+        let track = project.audioTracks[0]
+        let strip = MixStrip.track(track.id)
+        let end = Time(seconds: 1)
+        try project.setMixAutomation([(.zero, 0.1), (end, 0.9)], parameter: .volume, strip: strip)
+        try project.setMixAutomation([(.zero, -1), (end, 1)], parameter: .pan, strip: strip)
+        let path = try XCTUnwrap(AudioPath.plan(project.mixPaths(for: track), track: track, metered: true).first)
+        for parameter in [MixAutomationParameter.volume, .pan] {
+            let bus = AudioMeterBus()
+            let live = make(path, bus)
+            let token = bus.monitor.begin()
+            bus.monitor.set(0.35, strip: strip, parameter: parameter, token: token)
+            _ = render(live)
+            let start = Time(seconds: 0.25)
+            let samples = render(live, at: start)
+            for i in samples.0.indices {
+                let at = start + Time(seconds: Double(i) / format.sampleRate)
+                let gain = parameter == .volume ? 0.35 : 0.1 + 0.8 * at.seconds
+                let pan = Mixer.panGains(parameter == .pan ? 0.35 : -1 + 2 * at.seconds)
+                XCTAssertEqual(samples.0[i], Float(gain * pan.left), accuracy: 1e-6)
+                XCTAssertEqual(samples.1[i], Float(gain * pan.right), accuracy: 1e-6)
+            }
+            bus.monitor.end(token)
+            let returned = render(live, at: end)
+            XCTAssertEqual(returned.0.last!, 0, accuracy: 1e-6)
+            XCTAssertEqual(returned.1.last!, 0.9, accuracy: 1e-6)
+        }
+    }
+
     func testDirectPostPreSubmixAndMasterAreIsolated() throws {
         var p = Project(name: "Routing")
         let track = p.audioTracks[0], post = p.addSubmix(), pre = p.addSubmix()

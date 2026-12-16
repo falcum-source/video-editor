@@ -387,21 +387,18 @@ private struct EffectParameterSlider: View {
             ? value.formatted(.percent.precision(.fractionLength(0...1)))
             : value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let binding = Binding<Double>(get: { value }, set: setValue)
-        VStack(spacing: 0) {
-            InspectorParameterHeading(title: parameter.title, reading: choices == nil ? label : nil) {
-                Button {
-                    guard !model.isDragging else { return }
-                    player.pause()
-                    setValue(parameter.defaultValue)
-                } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Reset \(parameter.title)")
-                .disabled(outside || model.isDragging || value == parameter.defaultValue)
+        InspectorParameterRow(title: parameter.title, reading: choices == nil ? label : nil,
+                              detail: isQuality ? qualityHint(value) : nil) {
+            Button {
+                guard !model.isDragging else { return }
+                player.pause()
+                setValue(parameter.defaultValue)
+            } label: {
+                Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            if isQuality {
-                Text(qualityHint(value)).font(.caption2).foregroundStyle(Studio.muted).padding(.horizontal, 6)
-            }
+            .accessibilityLabel("Reset \(parameter.title)")
+            .disabled(outside || model.isDragging || value == parameter.defaultValue)
+        } input: {
             if let choices {
                 Picker(parameter.title, selection: Binding(
                     get: { Int(value.rounded()) },
@@ -427,6 +424,7 @@ private struct EffectParameterSlider: View {
                     .disabled(outside)
                     .padding(.horizontal, 6)
             }
+        } keys: {
             EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
         .font(.caption.monospacedDigit())

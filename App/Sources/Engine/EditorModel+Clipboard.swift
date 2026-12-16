@@ -316,7 +316,7 @@ extension EditorModel {
         var pending = PendingPaste(media: result)
         for item in result.added {
             if Task.isCancelled { break }
-            if item.kind == .image && item.animation?.isAnimated != true {
+            if item.kind == .image {
                 pending.photos.append((item.fileName, await MediaFileIdentity.read(library.url(item))))
             } else if item.kind == .video || item.kind == .audio {
                 let entry = await library.prepare(item)

@@ -30,3 +30,8 @@ The owner wants automatic captions that look and move like the example they sent
 - Work on a branch `chatgpt/captions-style` and open a pull request to `main`, with screenshots from the
   `-demo` project.
 - Don't put the owner's video, or frames from it, in the repository.
+
+## Also coming: the "Radiant glow" effect
+Claude is adding a new effect kind, `radiantGlow` (a wide, physically based glow, like After Effects' Deep Glow
+plugin), to Core. When it lands, `docs/effects-and-keyframes.md` will describe its parameters and how it is drawn.
+Render it the same way on iPad (Metal / Core Image), and put it in the effects browser under Stylize.

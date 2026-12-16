@@ -5,9 +5,10 @@ struct PhotoBrowser: View {
 
     let minimum: CGFloat
     var leadingInset: CGFloat = 0
+    let findMedia: () -> Void
 
     var body: some View {
-        GalleryContent(model: model, minimum: minimum, leadingInset: leadingInset).equatable()
+        GalleryContent(model: model, minimum: minimum, leadingInset: leadingInset, findMedia: findMedia).equatable()
     }
 }
 
@@ -18,11 +19,15 @@ private struct GalleryContent: View, Equatable {
     private let modelID: ObjectIdentifier
     private let isOpen: Bool
     private let isImporting: Bool
+    private let hasMedia: Bool
+    private let findMedia: () -> Void
 
     private let minimum: CGFloat
     private let leadingInset: CGFloat
 
-    init(model: EditorModel, minimum: CGFloat, leadingInset: CGFloat) {
+    init(model: EditorModel, minimum: CGFloat, leadingInset: CGFloat, findMedia: @escaping () -> Void) {
+        self.findMedia = findMedia
+        hasMedia = !model.project.media.isEmpty
         self.leadingInset = leadingInset
         self.minimum = minimum
         self.model = model
@@ -33,7 +38,7 @@ private struct GalleryContent: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.modelID == rhs.modelID && lhs.minimum == rhs.minimum && lhs.leadingInset == rhs.leadingInset
-            && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
+            && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting && lhs.hasMedia == rhs.hasMedia
     }
 
     @ObservedObject private var gallery = PhotoGallery.shared
@@ -41,22 +46,23 @@ private struct GalleryContent: View, Equatable {
     @State private var choosing = false
     @State private var selection = GallerySelection()
     // Keep automated screenshots free of system prompts and personal photos.
-    private static let requestOnOpen = !ProcessInfo.processInfo.arguments.contains("-demo")
-    @State private var requested = GalleryContent.requestOnOpen
+    private static let liveLibrary = !ProcessInfo.processInfo.arguments.contains("-demo")
+    @State private var browsing = GalleryContent.liveLibrary
+    @State private var requesting = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if requested && gallery.authorization.canRead {
+            if browsing && gallery.authorization.canRead {
                 library
             } else {
-                access.padding(.top, leadingInset > 0 ? 45 : 0)
+                access
             }
         }
-        .task(id: requested) {
-            if requested { await gallery.requestAccess() }
-        }
+        // Read the status when mounted. Only a tap on Browse Photos
+        // may present the permission prompt, even on a new installation.
+        .task { if browsing { gallery.refreshAccess() } }
         .onChange(of: phase) { _, value in
-            if requested && value == .active { gallery.refreshAccess() }
+            if browsing && value == .active && !requesting { gallery.refreshAccess() }
         }
         .onChange(of: gallery.authorization) { _, access in
             if !access.canRead { cancelSelection() }
@@ -68,46 +74,96 @@ private struct GalleryContent: View, Equatable {
     }
 
     private var access: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                if minimum >= 96 {
-                    Image(systemName: "photo.on.rectangle.angled").font(.title2).accessibilityHidden(true)
+        VStack(spacing: 0) {
+            if leadingInset > 0 {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    if hasMedia { findButton }
                 }
-                if !requested {
-                    accessButton("Browse Photos") { requested = true }
-                        .accessibilityIdentifier("gallery.request")
-                } else if gallery.authorization == .denied {
-                    Text("To browse your library, allow Photos access in Settings.")
-                    accessButton("Open Settings") { gallery.openSettings() }
-                } else if gallery.authorization == .restricted {
-                    Text("Photo library access is restricted on this device.")
-                } else {
-                    Text("Waiting for Photos access…")
-                }
-                Text("You can also choose Photos or Files from the Media menu.")
-                    .foregroundStyle(.secondary)
+                .padding(.leading, leadingInset)
+                .frame(height: 44)
+                Divider()
             }
-            .font(.subheadline)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(minimum < 96 ? 4 : 16)
+            GeometryReader { area in
+                let layout = MediaEntryLayout(size: area.size)
+                ScrollView {
+                    VStack(spacing: layout.spacing) {
+                        if layout.showsHeading {
+                            Text("Add media at the playhead").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                        HStack(spacing: 6) {
+                            if !browsing || gallery.authorization != .restricted {
+                                photoAccess.frame(width: layout.buttonWidth)
+                            }
+                            ProjectFilesButton(model: model)
+                        }
+                        if browsing && gallery.authorization == .denied {
+                            Text("Allow Photos access in Settings to browse your library.")
+                        } else if browsing && gallery.authorization == .restricted {
+                            Text("Photo library access is restricted on this device.")
+                        } else if layout.showsHeading {
+                            Text("Drop video, audio or images here.")
+                        }
+                        if leadingInset == 0 && hasMedia { findButton }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Studio.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 392)
+                    .padding(.horizontal, layout.inset)
+                    .frame(maxWidth: .infinity, minHeight: area.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
     }
 
-    @ViewBuilder private func accessButton(_ title: String, action: @escaping () -> Void) -> some View {
-        if minimum < 96 {
-            Button(action: action) {
-                Text(title).font(.footnote.weight(.semibold))
-                    .foregroundStyle(Studio.sky)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(WorkspaceStrip.surface)
-                    .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge) }
-                    .contentShape(Rectangle())
+    @ViewBuilder private var photoAccess: some View {
+        if !browsing || gallery.authorization == .notAsked {
+            Button {
+                guard !requesting else { return }
+                requesting = true
+                browsing = true
+                Task { @MainActor in
+                    await gallery.requestAccess()
+                    requesting = false
+                }
+            } label: {
+                MediaEntryLabel(title: "Browse Photos", short: "Photos", symbol: "photo.on.rectangle")
             }
             .buttonStyle(.plain)
-        } else {
-            Button(title, action: action).buttonStyle(.borderedProminent).controlSize(.large)
+            .accessibilityLabel("Browse Photos")
+            .accessibilityHint("Requests access to your photo library.")
+            .accessibilityIdentifier("gallery.request")
+            .disabled(requesting || isImporting)
+        } else if gallery.authorization == .denied {
+            Button(action: gallery.openSettings) {
+                MediaEntryLabel(title: "Open Settings", short: "Settings", symbol: "gearshape")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open Settings")
         }
+    }
+
+    private var findButton: some View {
+        Button(action: findMedia) {
+            ViewThatFits(in: .horizontal) {
+                Label("Find project media", systemImage: "magnifyingglass").fixedSize()
+                Label("Find media", systemImage: "magnifyingglass").fixedSize()
+                Image(systemName: "magnifyingglass").font(.system(size: 16))
+            }
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .foregroundStyle(Studio.sky)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Find project media")
+        .accessibilityIdentifier("gallery.find")
+        .help("Find project media")
     }
 
     private var galleryFilter: some View {
@@ -152,6 +208,9 @@ private struct GalleryContent: View, Equatable {
                 }
                 .accessibilityLabel("Filter gallery")
                 .accessibilityValue(filterName)
+            }
+            if !choosing && width >= 276 && !gallery.items.isEmpty {
+                ProjectFilesButton(model: model, compact: true)
             }
             if choosing {
                 Button(action: cancelSelection) {
@@ -199,7 +258,11 @@ private struct GalleryContent: View, Equatable {
                     .font(.footnote)
                 }
                 if gallery.items.isEmpty {
-                    Text("No matching items").font(.footnote).foregroundStyle(.secondary).padding()
+                    VStack(spacing: 4) {
+                        Text("No matching items").font(.footnote).foregroundStyle(.secondary)
+                        if !choosing { ProjectFilesButton(model: model).frame(maxWidth: 216) }
+                    }
+                    .padding(.horizontal, 6)
                 } else {
                     grid(gallery.items)
                         .id(gallery.album?.id)

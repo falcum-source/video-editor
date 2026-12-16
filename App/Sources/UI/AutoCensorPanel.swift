@@ -18,7 +18,7 @@ struct AutoCensorPanel: View {
     @State private var review: Input?
     @State private var results = CensorReview()
     @State private var custom: [String: UUID] = [:]
-    @State private var choices: [String: WordCensor.Sound] = [:]
+    @State private var decisions = CensorReview.Decisions()
     @State private var removing: Set<PreviousCensor> = []
     @State private var preview: Task<Void, Never>?
     @State private var error: String?
@@ -48,8 +48,10 @@ struct AutoCensorPanel: View {
     var body: some View {
         let request = input
         let scope = selectedOnly ? selected : nil
-        let visible = results.scoped(to: scope)
-        let changes = scope == nil ? choices : visible.actions(choices)
+        let missingSelection = selectedOnly && scope == nil
+        let visible = missingSelection ? CensorReview() : results.scoped(to: scope)
+        let pending = visible.needsDecision(decisions)
+        let changes = selectedOnly ? visible.actions(decisions.choices) : decisions.choices
         let removals = removing.intersection(visible.previous)
         VStack(spacing: 0) {
             HStack {
@@ -93,17 +95,24 @@ struct AutoCensorPanel: View {
                 } label: {
                     Text("Apply").frame(minWidth: 46, minHeight: 46)
                 }
-                .disabled(applying != nil || review != request || (changes.isEmpty && removals.isEmpty) || (selectedOnly && selected == nil))
+                .disabled(applying != nil || review != request || (changes.isEmpty && removals.isEmpty) || missingSelection || pending)
             }.frame(minHeight: 44)
             Divider()
             if applying != nil { ProgressView("Applying changes…") }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    if selected != nil {
+                    if selected != nil || selectedOnly {
                         Picker("Scope", selection: $selectedOnly) {
                             Text("Sequence").tag(false)
                             Text("Selected clip").tag(true)
                         }.pickerStyle(.segmented).frame(minHeight: 44)
+                    }
+                    if missingSelection {
+                        Text("The selected clip is unavailable. Switch to Sequence to review all clips.")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else if review == request, pending {
+                        Text("Some streams already have edits. Choose a treatment or keep the edits for each marked word.")
+                            .font(.caption).foregroundStyle(.orange)
                     }
                     if review == request, !visible.gaps.isEmpty {
                         Text("Some speech may be unfiltered. Check the marked times, mute as needed and review the captions.")
@@ -130,14 +139,17 @@ struct AutoCensorPanel: View {
                         Text("Level \(Int(level * 100))%")
                         Slider(value: $level, in: 0...1).accessibilityLabel("Level")
                     }.frame(minHeight: 44)
-                    Text("Only transcribed audio is checked. Multi-track files use the microphones you chose for transcription. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
+                    Text("Play checks the current mix. Review uses the transcribed microphones. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
-                    if changes.values.contains(.custom) || changes.values.contains(.reverse) {
+                    if changes.values.contains(.custom) || changes.values.contains(.reverse) ||
+                        visible.hits.contains(where: { hit in
+                            visible.routes[hit.id]?.edits.contains { $0.sound == .reverse } == true
+                        }) {
                         Text("Short mono samples are saved in the project. Reversed speech can be recovered. On a reversed clip, Reverse plays the word forwards. Choose Mute or Bleep to hide it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if request.project.tracks.contains(where: { $0.clips.contains { $0.isEnabled && $0.censors != nil } }) {
-                        Text("Existing edits stay in place. Skip keeps the current sound. Review corrected timings before sharing.")
+                        Text("Keep and Skip leave the sound as it is. To update matching captions or blur, choose a treatment again.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let error { Text(error).foregroundStyle(.orange) }
@@ -156,7 +168,7 @@ struct AutoCensorPanel: View {
                             ForEach(visible.previous, id: \.self) { edit in removal(edit) }
                             Divider()
                         }
-                        if visible.hits.isEmpty && visible.gaps.isEmpty {
+                        if !missingSelection && visible.hits.isEmpty && visible.gaps.isEmpty {
                             Text(store.all.isEmpty ? "Transcribe the timeline first." : "No matching words on eligible tracks.")
                         }
                         if visible.hits.contains(where: { visible.labels[$0.id] != nil }) {
@@ -168,6 +180,7 @@ struct AutoCensorPanel: View {
                     }
                 }
             }
+            .accessibilityIdentifier("censor.review")
             .autocorrectionDisabled()
             .submitLabel(.done)
             .onSubmit { editing = nil }
@@ -196,28 +209,11 @@ struct AutoCensorPanel: View {
                 return result
             }.value
             guard !Task.isCancelled else { return }
-            // Preserve explicit skips and mutes when the user adjusts word lists or caption settings.
-            let prior = Dictionary(uniqueKeysWithValues: results.hits.map { ($0.id, $0) })
             removing = []
-            var next: [String: WordCensor.Sound] = [:]
-            for hit in updated.hits {
-                // Keep past decisions unless the user deliberately chooses a replacement.
-                if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID,
-                   let review, let before = review.project.clip(old.clipID), let after = request.project.clip(hit.clipID),
-                   before.reversed == after.reversed,
-                   review.project.censorStreams(before, sourceStreams: review.sourceStreams)
-                    == request.project.censorStreams(after, sourceStreams: request.sourceStreams) {
-                    // Speaker names and IDs can change without altering a reviewed word.
-                    next[hit.id] = choices[hit.id]
-                } else if !alreadyApplied(hit, in: request) {
-                    let wasMuted = updated.previous.contains {
-                        $0.clipID == hit.clipID && $0.sound == .mute && $0.timeline.overlaps(hit.range)
-                    }
-                    next[hit.id] = wasMuted ? .mute : .bleep
-                }
-            }
+            let next = updated.refreshed(from: results, keeping: decisions)
+            custom = custom.filter { next.choices[$0.key] == .custom }
             results = updated
-            choices = next
+            decisions = next
             review = request
         }
         .onDisappear {
@@ -245,64 +241,75 @@ struct AutoCensorPanel: View {
         }.frame(minHeight: 44)
     }
 
-    private func alreadyApplied(_ hit: TimelineWord, in request: Input) -> Bool {
-        guard let source = request.files[hit.mediaID]?.words[hit.index].range,
-              let clip = request.project.clip(hit.clipID) else { return false }
-        return request.project.censorStreams(clip, sourceStreams: request.sourceStreams).allSatisfy { stream in
-            clip.censors?.contains(where: { $0.stream == stream && $0.source == source }) == true
-        }
-    }
-
     private func treatment(_ hit: TimelineWord) -> String {
-        if choices[hit.id] == .custom, let id = custom[hit.id] {
+        if decisions.undecided.contains(hit.id) { return "Choose" }
+        if decisions.choices[hit.id] == .custom, let id = custom[hit.id] {
             return model.project.mediaItem(id)?.name ?? "Missing sound"
         }
-        return choices[hit.id]?.rawValue.capitalized ?? "Skip"
+        if let sound = decisions.choices[hit.id] { return sound.rawValue.capitalized }
+        return results.routes[hit.id]?.existing == nil ? "Skip" : "Keep edits"
     }
 
     private func row(_ hit: TimelineWord, part: String?) -> some View {
-        HStack {
-            Button {
-                preview?.cancel()
-                model.player.pause()
-                model.player.seek(to: hit.start)
-                model.player.play()
-                preview = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(hit.range.duration.seconds + 0.15))
-                    if !Task.isCancelled { model.player.pause() }
+        let route = results.routes[hit.id]
+        let location = route?.label(part: part) ?? part
+        let context = [location, String(format: "%.2f s", hit.start.seconds)].compactMap { $0 }.joined(separator: ", ")
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return VStack(alignment: .leading, spacing: 2) {
+            layout {
+                Button {
+                    preview?.cancel()
+                    model.player.pause()
+                    model.player.seek(to: hit.start)
+                    model.player.play()
+                    preview = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(hit.range.duration.seconds + 0.15))
+                        if !Task.isCancelled { model.player.pause() }
+                    }
+                } label: {
+                    Image(systemName: "play.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel("Play current mix for \(hit.text), \(context)")
+                VStack(alignment: .leading) {
+                    Text(hit.text)
+                    if let location { Text(location).font(.caption).foregroundStyle(.secondary) }
+                    if let route, let existing = route.existing, !route.partial {
+                        Text("Current · \(existing)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("\(hit.start.seconds, specifier: "%.2f") s").monospacedDigit().foregroundStyle(.secondary)
                 }
-            } label: {
-                Image(systemName: "play.fill").frame(width: 44, height: 44)
-            }.accessibilityLabel(["Play \(hit.text)", part].compactMap { $0 }.joined(separator: ", "))
-            VStack(alignment: .leading) {
-                Text(hit.text)
-                if let part { Text(part).font(.caption).foregroundStyle(.secondary) }
-                Text("\(hit.start.seconds, specifier: "%.2f") s").monospacedDigit().foregroundStyle(.secondary)
-            }
-            Spacer()
-            Menu {
-                Button("Bleep") { choices[hit.id] = .bleep }
-                Button("Mute") { choices[hit.id] = .mute }
-                if model.project.clip(hit.clipID)?.reversed == true {
-                    Button("Reverse (plays forwards)") { choices[hit.id] = .reverse }
-                } else {
-                    Button("Reverse") { choices[hit.id] = .reverse }
-                }
-                Menu("Project sound") {
-                    let sounds = model.project.media.filter { $0.kind == .audio }
-                    if sounds.isEmpty { Text("Import a sound first") }
-                    ForEach(sounds) { item in
-                        Button(item.name) {
-                            custom[hit.id] = item.id
-                            choices[hit.id] = .custom
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Menu {
+                    Button("Bleep") { decisions.choose(.bleep, for: hit.id) }
+                    Button("Mute") { decisions.choose(.mute, for: hit.id) }
+                    if route?.reversed == true {
+                        Button("Reverse (plays forwards)") { decisions.choose(.reverse, for: hit.id) }
+                    } else {
+                        Button("Reverse") { decisions.choose(.reverse, for: hit.id) }
+                    }
+                    Menu("Project sound") {
+                        let sounds = model.project.media.filter { $0.kind == .audio }
+                        if sounds.isEmpty { Text("Import a sound first") }
+                        ForEach(sounds) { item in
+                            Button(item.name) {
+                                custom[hit.id] = item.id
+                                decisions.choose(.custom, for: hit.id)
+                            }
                         }
                     }
-                }
-                Button("Skip") { choices[hit.id] = nil }
-            } label: {
-                Text(treatment(hit)).lineLimit(1).frame(minWidth: 44, maxWidth: 112, minHeight: 44, alignment: .trailing)
-            }.accessibilityLabel(["Treatment for \(hit.text)", part].compactMap { $0 }.joined(separator: ", "))
-                .accessibilityValue(treatment(hit))
+                    Button(route?.existing == nil ? "Skip" : "Keep existing edits") {
+                        decisions.choose(nil, for: hit.id)
+                    }
+                } label: {
+                    Text(treatment(hit)).lineLimit(2)
+                        .frame(minWidth: 44, maxWidth: typeSize.isAccessibilitySize ? .infinity : 112,
+                               minHeight: 44, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+                }.accessibilityLabel("Treatment for \(hit.text), \(context)")
+                    .accessibilityValue(treatment(hit))
+            }
+            if let warning = route?.warning {
+                Text(warning).font(.caption).foregroundStyle(.orange)
+            }
+            Divider()
         }
     }
 }

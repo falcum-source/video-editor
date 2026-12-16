@@ -15,6 +15,7 @@ extension EditorModel {
     func queueExport(settings: ExportSettings, title: String, presetID: String? = nil) throws -> ExportQueueItem {
         guard ExportCapabilities.supports(settings.codec) else { throw ExportError.codecNotSupported(settings.codec) }
         return try exportQueue.add(project: rootProject, settings: settings, title: title, presetID: presetID) { [library] item in
+            if item.kind == .image { return library.photoRevision(item.fileName) }
             guard let opened = library.entry(item.id),
                   opened.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return nil }
             return opened.fileIdentity

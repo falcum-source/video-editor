@@ -124,4 +124,29 @@ final class KeyframeGraphEngineTests: XCTestCase {
             XCTAssertEqual(model.project.problems(), [])
         }
     }
+
+    @MainActor
+    func testGraphCannotStartStaleEditsButAcceptsLinkedSound() throws {
+        var project = Project(name: "Graph focus")
+        let media = MediaItem(name: "Take", kind: .video, fileName: "take.mov", duration: Time(seconds: 2),
+                              width: 640, height: 360, frameRate: .fps30, hasAudio: true)
+        project.media = [media]
+        let track = project.videoTracks[0].id
+        let first = try project.insert(media: media.id, inTrack: track, at: .zero)
+        let sound = try XCTUnwrap(project.linkedSound(of: first))
+        let second = try project.insert(media: media.id, inTrack: track, at: first.end)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer { model.release() }
+        model.selection = second.id
+        XCTAssertNil(KeyframeDragSession(model, clip: first.id, property: .clip(.opacity)))
+        XCTAssertNil(KeyframeDragSession(model, clip: sound.id, property: .clip(.volume)))
+        XCTAssertFalse(model.isDragging)
+        model.selection = first.id
+        let session = try XCTUnwrap(KeyframeDragSession(model, clip: sound.id, property: .clip(.volume)))
+        model.selection = second.id
+        XCTAssertFalse(session.finish(model, clip: sound.id, property: .clip(.volume), action: "Move keyframes"))
+        XCTAssertFalse(model.isDragging)
+        XCTAssertEqual(model.selection, second.id)
+        XCTAssertFalse(model.canUndo)
+    }
 }

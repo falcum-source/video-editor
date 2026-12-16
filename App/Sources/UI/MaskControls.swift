@@ -172,17 +172,16 @@ private struct MaskSlider: View {
                 try $0.setMaskParameter(parameter, of: mask.id, in: clip.id, to: updated, at: time)
             }
         })
-        VStack(spacing: 0) {
-            InspectorParameterHeading(title: parameter.title, reading: label) {
-                Button {
-                    guard !model.isDragging else { return }
-                    binding.wrappedValue = parameter.defaultValue
-                } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Reset \(name)")
-                .disabled(outside || value == parameter.defaultValue)
+        InspectorParameterRow(title: parameter.title, reading: label) {
+            Button {
+                guard !model.isDragging else { return }
+                binding.wrappedValue = parameter.defaultValue
+            } label: {
+                Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .accessibilityLabel("Reset \(name)")
+            .disabled(outside || value == parameter.defaultValue)
+        } input: {
             InspectorSlider(model: model, label: name, reading: label, value: binding,
                             limits: parameter.range, action: "Adjust mask")
                 .disabled(outside)
@@ -200,6 +199,7 @@ private struct MaskSlider: View {
                     .disabled(outside || (model.isDragging && stepping == nil))
                     .accessibilityValue(label)
             }
+        } keys: {
             KeyframeControls(model: model, player: player, clip: clip, track: track, name: name)
         }
         .onDisappear { step(false) }

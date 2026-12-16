@@ -12,7 +12,7 @@ struct FrameLayer {
         case still(URL, ticket: StillTicket = StillTicket())
         case title(TitleContent)
         /// A moving picture (an animated GIF, APNG or WebP): its frame at the clip's own time (AnimatedImages.swift).
-        case animated(URL, StillAnimation)
+        case animated(URL, StillAnimation, ticket: StillTicket = StillTicket())
         /// A graphic: its shapes, with the title's words (or its counter) over them (GraphicRenderer.swift).
         case graphic(GraphicContent, TitleContent?)
         /// An adjustment layer: its picture is everything drawn under it (Compositor+Nesting.swift).
@@ -65,7 +65,7 @@ struct FrameLayer {
         }
         switch source {
         case .track, .still, .adjustment: return false
-        case .animated(_, let animation): return animation.frameDurations.count > 1
+        case .animated(_, let animation, _): return animation.frameDurations.count > 1
         case .title(let title): return title.isAnimated
         case .graphic(let graphic, let title):
             if title?.isAnimated == true || (title != nil && graphic.counter != nil) { return true }
@@ -99,6 +99,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     /// Lowest first.
     let layers: [FrameLayer]
+    let plain: PlainPlayback?
     /// One frame of the project, for motion blur's shutter.
     let frame: Time
     /// Drawn for export (or a thumbnail), not the preview: slow effects use their best quality.
@@ -107,7 +108,14 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
         self.timeRange = timeRange
         self.layers = layers
-        containsTweening = layers.contains(where: \.containsTweening)
+        let tweens = layers.contains(where: \.containsTweening)
+        containsTweening = tweens
+        if !tweens, layers.count == 1, let layer = layers.first, layer.transition == nil,
+           layer.blend == nil, layer.previous == nil, case .track(let track, let orientation) = layer.source {
+            plain = PlainPlayback(layer.clip, track: track, orientation: orientation.rawValue, original: layer.original)
+        } else {
+            plain = nil
+        }
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.
@@ -343,14 +351,15 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private func compose(_ instruction: FrameInstruction, request: AVAsynchronousVideoCompositionRequest, size: CGSize,
                          at time: Time, asked: Int, context: CIContext) -> CIImage? {
         let frame = CGRect(origin: .zero, size: size)
-        let image = CIImage(color: .black).cropped(to: frame)
+        lazy var image = CIImage(color: .black).cropped(to: frame)
         // One plain clip: only sized to the frame, and over black only where it doesn't cover it.
         if let layer = Compositor.plainLayer(instruction, at: time) {
             guard let picture = self.picture(for: layer, preview: !instruction.finalQuality, request: request,
                                              fitting: size, at: time, context: context) else {
                 return image
             }
-            let placed = Compositor.place(picture, in: size, layer.clip.transform(at: time), original: layer.original)
+            let transform = instruction.plain?.transform ?? layer.clip.transform(at: time)
+            let placed = Compositor.place(picture, in: size, transform, original: layer.original)
             return placed.extent.contains(frame) ? placed : placed.composited(over: image)
         }
         return draw(instruction.layers, over: image, instruction: instruction, request: request, size: size, at: time,
@@ -507,6 +516,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// stabilisation, blend mode, transition, fade or opacity, and not moved, scaled or turned (keyframes
     /// included). Its fit mode may still size it (`passthroughFrame` checks that the frame needs no scaling).
     static func plainLayer(_ instruction: FrameInstruction, at time: Time) -> FrameLayer? {
+        if instruction.plain != nil { return instruction.layers.first }
         guard instruction.layers.count == 1, let layer = instruction.layers.first,
               case .track = layer.source, layer.transition == nil else { return nil }
         let clip = layer.clip
@@ -589,9 +599,10 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                    wordClockOffset: layer.clip.sourceStart,
                                    frameDuration: Time(request.renderContext.videoComposition.frameDuration))
             }
-        case .animated(let url, let animation):
+        case .animated(let url, let animation, let ticket):
             let frame = animation.frameIndex(at: layer.clip.sourceTime(at: time))
-            return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2)
+            return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2,
+                                                   ticket: ticket)
         case .graphic(let graphic, let title):
             let clip = layer.clip
             let clipTime = time - clip.start

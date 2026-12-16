@@ -182,6 +182,34 @@ final class MixStageEngineTests: XCTestCase {
         }
     }
 
+    func testHeldMixerBlocksStopBeforeTheNextKeyAndKeepEqualEndpointHandles() {
+        let step = Double(Time.perSecond) / format.sampleRate * 1.125
+        let a = Time(seconds: 1), b = Time(seconds: 2), c = Time(seconds: 3)
+        let moving = KeyframeTemporal(outgoing: .bezier, outHandle: TemporalHandle(speed: 1.5))
+        let gain = Animatable(value: 1, keyframes: [
+            Keyframe(time: a, value: 0.6, easing: .hold),
+            Keyframe(time: b, value: 0.85, temporal: moving),
+            Keyframe(time: c, value: 0.85, temporal: KeyframeTemporal())
+        ])
+        let pan = Animatable(value: 0, keyframes: [
+            Keyframe(time: a, value: -0.5), Keyframe(time: b, value: -0.5, temporal: KeyframeTemporal(outgoing: .hold)),
+            Keyframe(time: c, value: 0.3, temporal: KeyframeTemporal())
+        ])
+        var lane = AudioLaneProgram()
+        lane.stages = [.init(effects: [], gain: 1, pan: 0, gainAutomation: gain, panAutomation: pan)]
+        let span = Time(flicks: Int64((511 * step).rounded()))
+        // The last sample lies exactly on a jump in the second and fifth blocks.
+        for start in [c, b - span, a, Time(seconds: 2.5), c - span, .zero] {
+            let samples = run(lane, left: 0.3, right: -0.8, start: start, rate: 1.125)
+            for i in samples.left.indices {
+                let at = start + Time(flicks: Int64((Double(i) * step).rounded()))
+                let g = Float(gain.value(at: at)), balance = Mixer.panGains(pan.value(at: at))
+                XCTAssertEqual(samples.left[i], 0.3 * g * Float(balance.left), accuracy: 1e-6)
+                XCTAssertEqual(samples.right[i], -0.8 * g * Float(balance.right), accuracy: 1e-6)
+            }
+        }
+    }
+
     func testALaneWithNothingToDoNeedsNoTap() {
         var program = AudioLaneProgram()
         program.stages = [AudioLaneProgram.Stage(effects: [], gain: 1, pan: 0)]

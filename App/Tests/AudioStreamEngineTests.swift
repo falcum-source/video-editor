@@ -279,6 +279,66 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertEqual(streams, [entry.streams[1].trackID])
     }
 
+    @MainActor
+    func testMicFaderPreservesPictureAndSeekButRouteAndGradeChangesRefresh() async throws {
+        var (project, library, item) = try await importGame()
+        project.settings.frameRate = .fps30
+        let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        // Stop within both encoded tracks, independent of AAC trailing padding.
+        try project.trimEnd(picture.id, to: Time(seconds: 1))
+        let sound = try XCTUnwrap(project.audioTracks.first { $0.clips.first?.audioStreamIndex == 1 })
+        let mic = try XCTUnwrap(sound.clips.first)
+        let opened = await SampleMedia.filler()
+        let filler = try XCTUnwrap(opened)
+        func build(_ p: Project, _ pipeline: ColorPipeline = .sdr) throws -> BuiltTimeline {
+            try XCTUnwrap(CompositionBuilder.build(p, library: library, filler: filler,
+                                                   media: .originals(library), color: pipeline))
+        }
+        let built = try build(project)
+        XCTAssertEqual(built.composition.tracks(withMediaType: .video).count, 1)
+        XCTAssertEqual(built.composition.tracks(withMediaType: .audio).count, 2)
+        XCTAssertEqual(Time(built.composition.duration), project.duration)
+        let engine = PlayerEngine(previewQuality: .half)
+        defer { engine.load(nil) }
+        engine.load(built)
+        let original = try XCTUnwrap(engine.player.currentItem)
+        let originalMix = try XCTUnwrap(original.audioMix)
+        var redraws = 0
+        engine.scopeDrawingChanged = { redraws += 1 }
+        let target = Time(seconds: 0.7)
+        engine.scrub(to: Time(seconds: 0.2))
+        engine.seek(to: target)
+        for gain in [0.85, 0.55, 0.1, 0.95] {
+            try project.adjust(mic.id) { $0.volume = gain }
+            XCTAssertTrue(engine.update(try build(project)))
+            XCTAssertTrue(engine.player.currentItem === original)
+            XCTAssertEqual(engine.time, target)
+            XCTAssertEqual(original.audioMix?.inputParameters.count, 2)
+        }
+        XCTAssertFalse(original.audioMix === originalMix)
+        XCTAssertEqual(redraws, 0)
+        XCTAssertTrue(engine.update(try build(project, .sdrToneMapped)))
+        XCTAssertEqual(redraws, 1)
+        try project.adjust(picture.id) { $0.color.exposure = 0.25 }
+        XCTAssertTrue(engine.update(try build(project, .sdrToneMapped)))
+        XCTAssertEqual(redraws, 2)
+        try project.setTrackMuted(sound.id, true)
+        let muted = try build(project)
+        XCTAssertFalse(engine.update(muted))
+        engine.load(muted)
+        XCTAssertEqual(engine.player.currentItem?.audioMix?.inputParameters.count, 1)
+        XCTAssertEqual(engine.time, target)
+        XCTAssertEqual(muted.composition.tracks(withMediaType: .video).count, 1)
+
+        try project.trimStart(picture.id, to: Time(seconds: 0.5))
+        let gap = try build(project)
+        XCTAssertEqual(gap.composition.tracks(withMediaType: .video).count, 2)
+        XCTAssertEqual(Time(gap.composition.duration), project.duration)
+        let blank = try XCTUnwrap(gap.videoComposition.instructions.first as? FrameInstruction)
+        XCTAssertTrue(blank.layers.isEmpty)
+        XCTAssertEqual(blank.requiredSourceTrackIDs?.count, 1)
+    }
+
     func testEachStreamPlaysOnItsOwnTrack() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)
