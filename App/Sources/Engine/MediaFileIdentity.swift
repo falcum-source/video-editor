@@ -28,6 +28,8 @@ struct MediaFileIdentity: Hashable, Sendable {
         changedNanos = Int64(changed.tv_nsec)
     }
 
+    var byteCount: Int64 { Int64(size) }
+
     /// Deterministic across launches. Only the render plan's SHA-256 digest reaches disk.
     var renderToken: String {
         "\(device):\(inode):\(size):\(modifiedSeconds):\(modifiedNanos):\(changedSeconds):\(changedNanos)"
@@ -42,6 +44,13 @@ struct MediaFileIdentity: Hashable, Sendable {
         guard url.isFileURL else { return nil }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return nil }
+        return Self(info)
+    }
+
+    /// Verify the open file itself, even if the pathname is changed mid-read.
+    static func readOnWorker(_ handle: FileHandle) -> Self? {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return nil }
         return Self(info)
     }
 

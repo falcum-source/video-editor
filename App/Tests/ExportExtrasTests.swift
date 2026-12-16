@@ -101,17 +101,50 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertTrue(model.edit("Markers") {
             _ = $0.addMarker(at: Time(seconds: 4), name: "Two")
         })
-        let settings = ExportSettings(resolution: .hd720, audio: .none, includeCaptions: false, embedSubtitles: true,
-                                      embedChapters: true)
+        let settings = ExportSettings(resolution: .hd720, audio: .none, includeCaptions: false,
+                                      embedSubtitles: model.canEmbedSubtitles(.mp4),
+                                      embedChapters: model.canEmbedChapters(.mp4))
         let url = try await model.export(settings: settings).finished()
         let asset = AVURLAsset(url: url)
         let subtitles = try await asset.loadTracks(withMediaType: .subtitle)
         let texts = try await asset.loadTracks(withMediaType: .text)
-        // Only checked where this device's writer takes the tracks; otherwise the file is made without them.
-        if model.canEmbedSubtitles(.mp4) { XCTAssertEqual(subtitles.count, 1) }
-        if model.canEmbedChapters(.mp4) { XCTAssertEqual(texts.count, 1) }
+        XCTAssertEqual(subtitles.count, settings.embedSubtitles ? 1 : 0)
+        XCTAssertEqual(texts.count, settings.embedChapters ? 1 : 0)
         let video = try await asset.loadTracks(withMediaType: .video)
         XCTAssertEqual(video.count, 1)
+        let picture = try XCTUnwrap(video.first)
+        let linked = try await picture.loadAssociatedTracks(ofType: .chapterList)
+        XCTAssertEqual(linked.count, settings.embedChapters ? 1 : 0)
+    }
+
+    func testChapterInputCannotBeAddedWithoutAPlaybackAssociation() throws {
+        guard let format = ExportTextTracks.formatDescription(.chapters, width: 1280, height: 720) else {
+            throw XCTSkip("The device has no chapter text format")
+        }
+        let file = root.appendingPathComponent("unlinked.mov")
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
+        let text = AVAssetWriterInput(mediaType: .text, outputSettings: nil, sourceFormatHint: format)
+        XCTAssertThrowsError(try ExportTextTracks.install(text, role: .chapters, writer: writer, video: nil)) { error in
+            XCTAssertTrue(ExportError.message(for: error).contains("Embed marker chapters"))
+        }
+        XCTAssertEqual(writer.status, .unknown)
+    }
+
+    func testMissingSubtitleSelectionFailsBeforePublishingAnyFile() async throws {
+        let model = try await makeModel()
+        defer { model.close() }
+        let file = root.appendingPathComponent("missing-track.mp4")
+        let settings = ExportSettings(audio: .none, embedSubtitles: true, subtitleTrackID: UUID())
+        let job = model.export(settings: settings, to: file)
+        do {
+            _ = try await job.finished()
+            XCTFail("A missing subtitle selection must not be silently omitted")
+        } catch {
+            guard case .failed(let message) = job.state else { return XCTFail("Expected a failed job") }
+            XCTAssertTrue(message.contains("Embed switchable subtitles"))
+            XCTAssertNil(job.shareURL)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
     }
 
     func testSubtitleFile() async throws {

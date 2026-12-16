@@ -13,6 +13,7 @@ final class EditorModel: ObservableObject {
     let library: MediaLibrary
     let player: PlayerEngine
     let speakerAudition = SpeakerAudition()
+    weak var sourcePlayback: WorkspaceSourcePlayback?
     let exporter: Exporter
     let thumbnails: ThumbnailCache
     /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
@@ -20,9 +21,24 @@ final class EditorModel: ObservableObject {
     /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
     let mediaManager: MediaManager
     /// Heavy stretches rendered ahead of time; see EditorModel+RenderCache.swift. Observe it for the render bar.
-    lazy var renderCache = RenderCacheController(model: self)
+    private(set) var loadedRenderCache: RenderCacheController?
+    var renderCache: RenderCacheController {
+        get {
+            if let loadedRenderCache { return loadedRenderCache }
+            let cache = RenderCacheController(model: self)
+            loadedRenderCache = cache
+            return cache
+        }
+        set { loadedRenderCache = newValue }
+    }
 
-    @Published private(set) var history: History
+    @Published private(set) var history: History {
+        didSet {
+            if oldValue.project.media != history.project.media {
+                transcripts.rememberAddedMedia(history.project.media)
+            }
+        }
+    }
     /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
     /// chosen last. Setting it to a clip that isn't among `selectedClipIDs` selects that clip alone.
     @Published var selection: UUID? = nil {
@@ -63,6 +79,7 @@ final class EditorModel: ObservableObject {
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
     let reverseProgress = ReverseProgress()
+    var mouthMasks = MouthMaskCache()
     /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
     let analysis = AnalysisProgress()
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
@@ -164,6 +181,10 @@ final class EditorModel: ObservableObject {
     /// A drag is going on (between `beginDrag` and its end).
     var isDragging: Bool { dragStart != nil }
 
+    /// Every beginDrag invalidates the previous preview generation. An old control's
+    /// release or cancellation must never finish a later drag, even on the same clip.
+    var activeDragToken: Int? { isDragging ? liveBuild.generation : nil }
+
     /// A model the export queue makes to render a snapshot of a project (ExportQueueRunner.swift): it never saves,
     /// never builds a preview, and leaves the project's proxies and media files alone (the editor's model does that).
     let exportOnly: Bool
@@ -231,7 +252,9 @@ final class EditorModel: ObservableObject {
             self.thumbnails.trim()
             self.waveforms.trim()
             self.analysisAudio.removeAll()
-            if self.isOpen { self.renderCache.trimMemory() }
+            // A warning must never create a cache, scan its files or start
+            // a render timer in a queue-only editor.
+            self.loadedRenderCache?.trimMemory()
         }
         player.$isPlaying.removeDuplicates().sink { [weak self] playing in
             // Sent before the value changes: looked at once it has.
@@ -274,9 +297,11 @@ final class EditorModel: ObservableObject {
 
     /// Pauses and saves now.
     func close() {
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
@@ -510,13 +535,13 @@ final class EditorModel: ObservableObject {
         // The media must be open, or the file would come out black and silent.
         await open()
         await waitForReversedMedia()
-        try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
-                                  video: true, audio: true)
+        let sources = try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
+                                                video: true, audio: true)
         // The whole project, also while a nested sequence is open.
         // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
         let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
         guard let built = CompositionBuilder.build(rootProject.withoutGradePreviews(), library: library,
-                                                   filler: filler, color: color) else {
+                                                   filler: filler, color: color, exportAudio: sources) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -571,45 +596,56 @@ final class EditorModel: ObservableObject {
     private func runImport(files urls: [URL]) async {
         imports += 1
         defer { imports -= 1 }
-        var added: [MediaItem] = []
+        var staged: [MediaLibrary.Staged] = []
+        var problem: String?
         for url in urls {
             if isGone { break }
-            // A file from outside the app (the Files app, another app's folder) can only be read between these two
-            // calls. False: it needs no such permission (a file of the app's own).
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let media = await importOne(at: url) { added.append(media) }
+            do {
+                staged.append(try await library.stageImport(at: url))
+            } catch {
+                importLog.error("Files import failed: \(String(describing: error), privacy: .private)")
+                if EditorModel.isOutOfSpace(error) {
+                    problem = "Storage is full. Free up space before importing more media."
+                    break
+                }
+                if problem == nil { problem = "Couldn't open \(url.lastPathComponent): \(error.localizedDescription)" }
+            }
         }
-        await add(added)
+        if let problem, !isGone {
+            message = urls.count == 1 ? problem : "Added \(staged.count) of \(urls.count) items. " + problem
+        }
+        await commitImports(staged)
     }
 
-    /// Copies one file into the project's media folder. nil, and a message for the user, if that fails.
+    /// An earlier item can disappear or be replaced while a later one is
+    /// downloading. Check the batch before publishing any tracks or clip IDs.
     @MainActor
-    func importOne(at url: URL, name: String? = nil, moving: Bool = false) async -> MediaItem? {
-        do {
-            let media = try await library.stageImport(at: url, name: name, moving: moving)
+    @discardableResult
+    func commitImports(_ staged: [MediaLibrary.Staged], at time: Time? = nil, track: UUID? = nil) async -> [UUID] {
+        guard !staged.isEmpty else { return [] }
+        let expected = staged.map { (library.url($0.item), $0.revision) }
+        let intact = await Task.detached(priority: .userInitiated) {
+            expected.map { MediaFileIdentity.readOnWorker($0.0) == $0.1 }
+        }.value
+        guard !Task.isCancelled, !isGone else {
+            discard(staged)
+            return []
+        }
+        var items: [MediaItem] = []
+        for (media, verified) in zip(staged, intact) {
+            guard verified else {
+                library.discard(media)
+                continue
+            }
             if let playback = media.playback { library.install(playback, for: media.item.id) }
-            return media.item
-        } catch {
-            let shown = url.lastPathComponent
-            importLog.error("Import of \(shown, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            message = EditorModel.isOutOfSpace(error) ? "Couldn't add \(shown): the storage is full."
-                : "Couldn't open \(shown): \(error.localizedDescription)"
-            return nil
+            items.append(media.item)
         }
-    }
-
-    /// Opens newly imported media and puts it in the project: on the timeline at `time` (the playhead when nil),
-    /// on `track` when it is unlocked and of the media's kind (else the first unlocked one that is).
-    @MainActor
-    func add(_ items: [MediaItem], at time: Time? = nil, track: UUID? = nil) async {
-        // Opened before the step is made: the player gets its new timeline the moment the project changes.
-        await library.open(items)
-        guard !isGone else {
-            discard(items)
-            return
+        if items.count < staged.count {
+            message = "Added \(items.count) of \(staged.count) items. Some files changed or disappeared during import."
         }
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty else { return [] }
         if dragStart == nil {
             addToTimeline(items, at: time, track: track)
         } else {
@@ -617,12 +653,13 @@ final class EditorModel: ObservableObject {
             waitingMedia.append((items, time, track))
         }
         await fillMediaDetails()
+        return items.map(\.id)
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
-    private func discard(_ items: [MediaItem]) {
+    private func discard(_ staged: [MediaLibrary.Staged]) {
         let files = FileManager.default
-        for item in items { try? files.removeItem(at: library.url(item)) }
+        for media in staged { library.discard(media) }
         // Copying made the project's folders anew. They go only if nothing else is in them.
         let folder = store.folder(project.id), media = store.mediaFolder(project.id)
         if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
@@ -666,6 +703,9 @@ final class EditorModel: ObservableObject {
         }
         // The files are in the project all the same; they just couldn't go on the timeline.
         if let locked { message = EditorModel.lockedMessage(locked) }
+        // The picker can finish after the scene's background save. Commit the
+        // accepted batch before awaiting metadata or reporting completion.
+        saveNow()
     }
 
     // MARK: After a change
@@ -717,7 +757,9 @@ final class EditorModel: ObservableObject {
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
     /// While playing, it waits until playing stops.
     func rebuildPlayer() {
-        guard mediaIsOpen else { return }
+        // Reverse preparation runs for queued exports too, and may finish
+        // after an editor was released. Only a live editor has a preview.
+        guard mediaIsOpen, !exportOnly, !retired else { return }
         guard dragStart == nil else {
             shown = nil   // built when the drag ends
             return
@@ -733,11 +775,11 @@ final class EditorModel: ObservableObject {
     }
 
     /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
-    /// proxies were turned on or off, an optimised copy took a file's place). While playing, it waits until
-    /// playing stops.
-    func reloadPreview() {
+    /// proxies were turned on or off, an optimised copy took a file's place). Optional upgrades can wait
+    /// for a pause. A changed or missing source needs correcting even while playing.
+    func reloadPreview(immediately: Bool = false) {
         shown = nil
-        backgroundChange = true
+        backgroundChange = !immediately
         defer { backgroundChange = false }
         projectChanged()
     }
@@ -869,12 +911,15 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        for task in reverseProgress.jobs.values { task.cancel() }
         showScopes([])
         cancelSave()
         player.pause()
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
     }
 

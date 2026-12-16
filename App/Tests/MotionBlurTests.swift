@@ -73,6 +73,47 @@ final class MotionBlurTests: XCTestCase {
         return count
     }
 
+    @MainActor
+    func testSamePathReplacementReopensPlayerAndBothFlowLanes() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        var project = try store.create(name: "Change", settings: ProjectSettings(width: 640, height: 360, frameRate: .fps30))
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let file = root.appendingPathComponent("square.mp4")
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 0.5, fps: 30, color: SampleMedia.demoBlue)
+        let item = try await library.importFile(at: file, name: "Square")
+        project.media.append(item)
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        _ = try project.setSpeed(clip.id, 0.5)
+        try project.setSlowMotionQuality(clip.id, .opticalFlow)
+        try project.addEffect(.motionBlur, to: clip.id)
+
+        func build() throws -> BuiltTimeline {
+            let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+            let instruction = try XCTUnwrap(built.videoComposition.instructions.first as? FrameInstruction)
+            let layer = try XCTUnwrap(instruction.layers.first { $0.clip.id == clip.id })
+            let loaded = try XCTUnwrap(library.entry(item.id))
+            XCTAssertEqual(layer.blend?.loadID, loaded.loadID)
+            XCTAssertEqual(layer.previous?.loadID, loaded.loadID)
+            return built
+        }
+        let player = PlayerEngine()
+        defer { player.load(nil) }
+        player.load(try build())
+        let first = try XCTUnwrap(player.player.currentItem)
+        XCTAssertTrue(player.update(try build()), "A rebuild of the original lanes must stay live")
+
+        let replacement = root.appendingPathComponent("replacement.mp4")
+        try await SampleMedia.makeVideo(at: replacement, width: 640, height: 360, seconds: 0.5, fps: 30, color: SampleMedia.demoRed)
+        try Data(contentsOf: replacement).write(to: library.url(item), options: .atomic)
+        let changed = await library.prepare(item)
+        library.install(changed, for: item.id)
+        let next = try build()
+        XCTAssertFalse(player.update(next))
+        player.load(next, allowingReuse: true)
+        let second = try XCTUnwrap(player.player.currentItem)
+        XCTAssertFalse(first === second)
+    }
+
     func testPausedFrameIsBlurred() async throws {
         let plain = try await makeProject(blur: false)
         let blurred = try await makeProject(blur: true)
@@ -117,7 +158,7 @@ final class FlowCacheTests: XCTestCase {
 
     func testKeepsTheLastFramesBySourceFrameAndSize() throws {
         let cache = FlowCache(smallLimit: 2, fieldLimit: 1)
-        let key = FlowFrameKey(media: UUID(), reversed: false, frame: 10, extentWidth: 1920, extentHeight: 1080,
+        let key = FlowFrameKey(media: UUID(), loadID: UUID(), reversed: false, frame: 10, extentWidth: 1920, extentHeight: 1080,
                                orientation: 1, context: ObjectIdentifier(cache))
         let a = try buffer(), b = try buffer(), c = try buffer()
         cache.keep(small: a, key, width: 480, height: 270)
@@ -135,6 +176,10 @@ final class FlowCacheTests: XCTestCase {
         cache.keep(field: a, key, key.next, width: 480, height: 270)
         XCTAssertTrue(cache.field(key, key.next, width: 480, height: 270) === a)
         XCTAssertNil(cache.field(key.next, key.next.next, width: 480, height: 270))
+        var replacement = key
+        replacement.loadID = UUID()
+        XCTAssertNil(cache.small(replacement, width: 480, height: 270))
+        XCTAssertNil(cache.field(replacement, replacement.next, width: 480, height: 270))
         cache.removeAll()
         XCTAssertEqual(cache.count.smalls, 0)
         XCTAssertEqual(cache.count.fields, 0)
@@ -142,7 +187,7 @@ final class FlowCacheTests: XCTestCase {
 
     func testIsSafeFromSeveralThreads() throws {
         let cache = FlowCache()
-        let key = FlowFrameKey(media: UUID(), reversed: false, frame: 0, extentWidth: 64, extentHeight: 64,
+        let key = FlowFrameKey(media: UUID(), loadID: UUID(), reversed: false, frame: 0, extentWidth: 64, extentHeight: 64,
                                orientation: 1, context: ObjectIdentifier(cache))
         let buffers = try (0..<8).map { _ in try buffer() }
         DispatchQueue.concurrentPerform(iterations: 200) { i in

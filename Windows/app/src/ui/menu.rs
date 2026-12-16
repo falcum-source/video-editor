@@ -197,17 +197,47 @@ pub fn frame() -> egui::Frame {
     egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 })
 }
 
-/// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.
-pub fn app_mark(ui: &mut egui::Ui) {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+/// The app's mark at the left of the menu bar (a small tile with the film icon, and the name), which is also the
+/// way home: a click goes back to the project list (the project is already saved), as the iPad's Back to projects.
+/// File ▸ Close project and Ctrl+Shift+W do the same. Gives true when clicked.
+pub fn home_button(ui: &mut egui::Ui) -> bool {
+    let name = "Destinova Studio";
+    let font = theme::bold(theme::TEXT_SIZE + 0.5);
+    let name_width = ui.fonts_mut(|f| f.layout_no_wrap(name.into(), font.clone(), egui::Color32::WHITE).size().x);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(6.0 + 22.0 + 6.0 + name_width + 8.0, 26.0), egui::Sense::click());
+    let r = r.on_hover_text("Home: back to your projects (Ctrl+Shift+W). Everything is already saved.");
     let p = ui.painter();
-    p.rect_filled(rect, theme::RADIUS + 1, theme::ACCENT_DIM);
-    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Destinova Studio"));
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::TEXT_SIZE + 0.5)).color(egui::Color32::WHITE));
-    ui.add_space(10.0);
+    if r.hovered() { p.rect_filled(rect, theme::RADIUS, *theme::HOVER); }
+    let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 6.0 + 11.0, rect.center().y), egui::vec2(22.0, 22.0));
+    p.rect_filled(tile, theme::RADIUS + 1, theme::ACCENT_DIM);
+    p.rect_stroke(tile, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 92, 140)), egui::StrokeKind::Inside);
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, crate::ui::icons::FILM, egui::FontId::proportional(13.0), theme::ACCENT);
+    p.text(egui::pos2(tile.max.x + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, name, font, egui::Color32::WHITE);
+    if r.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home: back to projects"));
+    ui.add_space(6.0);
+    r.clicked()
+}
+
+/// The attribution CC BY 4.0 asks for, for the speaker model (who says what, in automatic captions).
+pub const WESPEAKER_ATTRIBUTION: &str = "Speaker detection uses the WeSpeaker ResNet34 r-vector model (voxceleb_resnet34_LM) by the WeSpeaker \
+project (H. Wang et al., \"WeSpeaker: A research and production oriented speaker embedding learning toolkit\", 2023), \
+licensed CC BY 4.0 (creativecommons.org/licenses/by/4.0), used unchanged; trained on VoxCeleb2 (J. S. Chung, A. Nagrani, \
+A. Zisserman, 2018; CC BY 4.0). WeSpeaker's code is Apache 2.0.";
+
+/// Each model the app can download, once, with its licence (from analysis/model_download).
+pub fn model_credits() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = vec![];
+    for d in crate::analysis::model_download::DOWNLOADS.iter().chain(crate::analysis::model_download::SPEECH.iter()) {
+        // Whisper's word lists come with the model.
+        if d.title.starts_with("Whisper's") { continue; }
+        // The model's name, without what it is for ("SAM 2.1 Tiny (chooses…)", "Whisper …: hearing").
+        let name = d.title.split([':', '(']).next().unwrap_or(d.title).trim();
+        let name = name.strip_suffix(" with DirectML").unwrap_or(name);
+        if out.iter().any(|(t, _)| *t == name) { continue; }
+        out.push((name, d.licence));
+    }
+    out
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {
@@ -222,7 +252,25 @@ pub fn about_window(ctx: &egui::Context, open: &mut bool) {
             widgets::dialog_heading(ui, "About");
             widgets::dialog_hint(ui, "A multi-track video editor. Projects open on the iPad and iPhone too.");
             widgets::dialog_row(ui, "Icons", |ui| { ui.label("Lucide (ISC licence)"); });
+            widgets::dialog_heading(ui, "Credits for the optional downloads");
+            for (name, licence) in model_credits() {
+                widgets::dialog_row(ui, name, |ui| { ui.add(egui::Label::new(licence).wrap()); });
+            }
+            widgets::dialog_hint(ui, WESPEAKER_ATTRIBUTION);
             if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
         });
     *open = window_open && !close && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+}
+
+#[cfg(test)]
+mod credit_tests {
+    #[test]
+    fn every_downloaded_model_is_credited_once() {
+        let credits = super::model_credits();
+        assert!(credits.iter().any(|(t, l)| t.contains("WeSpeaker") && l.contains("CC BY 4.0")));
+        assert!(credits.iter().any(|(t, _)| t.starts_with("Whisper")) && !credits.iter().any(|(t, _)| t.starts_with("Whisper's")));
+        assert!(credits.iter().any(|(t, _)| t.starts_with("SAM 2.1")) && credits.iter().any(|(t, _)| t.starts_with("BEN2")));
+        assert_eq!(credits.iter().filter(|(t, _)| t.starts_with("ONNX Runtime")).count(), 1);
+        assert!(super::WESPEAKER_ATTRIBUTION.contains("CC BY 4.0") && super::WESPEAKER_ATTRIBUTION.contains("VoxCeleb2"));
+    }
 }

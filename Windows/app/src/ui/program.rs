@@ -56,7 +56,8 @@ pub struct LayerInput {
     /// A compound clip's content, lowest first.
     pub nested: Vec<LayerInput>,
     /// A slowed clip mixing its frames (blending or optical flow, `export::tween`): the media frames either side
-    /// of the moment shown, by the middle of their time in the media (where the drawer asks for them).
+    /// of the moment shown; a clip blurred along its picture's movement (`export::flow_blur`): the frame before and
+    /// this one. By the middle of their time in the media (where the drawer asks for them).
     pub neighbours: Vec<(i64, Arc<Frame>)>,
 }
 
@@ -105,6 +106,17 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
                     if let Some(f) = fetch(p, at, item.kind) { neighbours.push((at.0, f)); }
                 }
             }
+        } else if let (Some(p), MediaKind::Video, true) = (&path, item.kind, crate::export::flow_blur::wanted(clip)) {
+            // A motion blur along the picture's movement needs the media frame before (and this one, by the middle
+            // of its time, where the drawer asks for them).
+            let media_frame = item.frame_rate.map_or(project.frame(), |r| r.frame());
+            let look = ClipLook::read(clip);
+            if let Some((_, _, index)) = crate::export::flow_blur::smear_at(clip, &look, t, media_frame, project.frame()) {
+                for k in [index - 1, index] {
+                    let at = Time(k * media_frame.0 + media_frame.0 / 2);
+                    if let Some(f) = fetch(p, at, item.kind) { neighbours.push((at.0, f)); }
+                }
+            }
         }
         let nested = if item.kind == MediaKind::Sequence {
             let (inner, inner_timeline) = nested(project, clip);
@@ -141,6 +153,7 @@ pub fn is_simple(layers: &[LayerInput]) -> bool {
         && transform.rotation.rem_euclid(360.0) == 0.0
         && transform.fit != FitMode::Original
         && !(look.keys.animates_placement() && look.shutter_angle(l.clip.source_time(l.time)) > 0.0)
+        && !crate::export::flow_blur::wanted(&l.clip)
 }
 
 /// Every picture of the layer list (nested ones too), by file and media time.
@@ -514,7 +527,14 @@ pub struct Drawn {
     pub frame: Option<Arc<Frame>>,
     /// The scope the Scopes panel asked for, measured on this frame (on the card when it was drawn there).
     pub scopes: Option<Measured>,
+    /// The media time of each layer's picture it was drawn from (`made_from`): a frame shown for a moment can be
+    /// checked to be that moment's.
+    pub made_from: Vec<Option<i64>>,
 }
+
+/// The media time of each layer's picture, in order (None for a layer without one): what a frame drawn from these
+/// layers is made of.
+pub fn made_from(layers: &[LayerInput]) -> Vec<Option<i64>> { layers.iter().map(|l| l.picture.as_ref().map(|f| f.time.0)).collect() }
 
 /// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows.
 fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -> CardFrame {
@@ -585,7 +605,7 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         collect_pictures_with(&scene.layers, &mut pictures, &mut |f| {
             let card = f.card.as_ref()?;
             let mut rgba = vec![];
-            g.nv12_to_rgba(&card.texture, &mut rgba);
+            g.nv12_to_rgba(card.ready(), &mut rgba);
             let (w, h) = (card.texture.width(), card.texture.height());
             (rgba.len() == w as usize * h as usize * 4).then(|| Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: f.time }))
         });
@@ -621,22 +641,22 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
             let scopes = on_card(g, &tex);
             // Read back only when paused: Auto and Match measure it, and nothing else needs it.
             let frame = if scene.read_back { read(g, &tex) } else { None };
-            Drawn { card: Some(card), frame, scopes }
+            Drawn { card: Some(card), frame, scopes, made_from: vec![] }
         }
         Gpu::Headless(g) => {
             let tex = card_frame(g, titles);
             let scopes = on_card(g, &tex);
             match read(g, &tex) {
-                Some(f) => Drawn { card: None, frame: Some(f), scopes },
+                Some(f) => Drawn { card: None, frame: Some(f), scopes, made_from: vec![] },
                 None => {
                     let f = draw_cpu(scene, luts, titles);
-                    Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)) }
+                    Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)), made_from: vec![] }
                 }
             }
         }
         Gpu::None => {
             let f = draw_cpu(scene, luts, titles);
-            Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)) }
+            Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)), made_from: vec![] }
         }
     }
 }
@@ -654,10 +674,16 @@ pub struct Key {
 
 impl Key {
     pub fn new(time: Time, project: u64, canvas: Canvas, layers: &[LayerInput]) -> Key {
+        // A picture is known by where it is in memory and by what it is (its media time and size): memory freed
+        // can be given to a new picture, and by its address alone a new picture could take the key of a frame drawn
+        // earlier from another, so that frame (a different moment) would be shown again.
+        fn picture(f: &Arc<crate::media::Frame>, h: &mut std::collections::hash_map::DefaultHasher) {
+            (Arc::as_ptr(f) as usize, f.time.0, f.width, f.height).hash(h);
+        }
         fn add(layers: &[LayerInput], h: &mut std::collections::hash_map::DefaultHasher) {
             for l in layers {
-                l.picture.as_ref().map(|p| Arc::as_ptr(p) as usize).hash(h);
-                for (_, f) in &l.neighbours { (Arc::as_ptr(f) as usize).hash(h); }
+                match &l.picture { Some(p) => picture(p, h), None => 0usize.hash(h) }
+                for (_, f) in &l.neighbours { picture(f, h); }
                 add(&l.nested, h);
             }
         }
@@ -806,7 +832,9 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let Some((_, library)) = &luts else { continue };
         let (gpu, why) = gpu.get_or_insert_with(|| if card { Gpu::new() } else { (Gpu::None, Some("off".into())) });
         let began = std::time::Instant::now();
-        let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
+        let mut drawn = render(&job.scene, library, &mut titles, gpu);
+        drawn.made_from = made_from(&job.scene.layers);
+        let frame = Arc::new(drawn);
         let took = began.elapsed();
         done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: took, pool: gpu.pool() });
         {
@@ -1192,6 +1220,48 @@ mod tests {
         assert!(w.abs_diff(v) <= 1, "card {w}, processor {v}");
     }
 
+    /// A clip with a motion blur (as made on the iPad: only a shutter angle) shows its picture smeared along the
+    /// movement inside it, paused: the frame before is fetched with it and both drawers smear alike.
+    #[test]
+    fn motion_blur_smears_the_pictures_movement_while_paused() {
+        let (w, h) = (320u32, 180u32);
+        let mut p = Project::new("Blur");
+        (p.settings.width, p.settings.height) = (w as i64, h as i64);
+        p.settings.frame_rate = editor_core::FrameRate::new(30, 1);
+        let mut v = item(MediaKind::Video, "game.mp4");
+        v.frame_rate = Some(editor_core::FrameRate::new(30, 1));
+        (v.width, v.height) = (w as i64, h as i64);
+        let mut clip = Clip::new(v.id, s(0.0), s(4.0));
+        clip.effects.push(serde_json::json!({"kind": "motionBlur", "parameters": {"shutterAngle": {"value": 180, "keyframes": []}}}));
+        p.tracks[0].clips.push(clip);
+        p.media.push(v);
+        let timeline = Timeline::new(&p);
+        // Media frame k: a bright square 16 px further right each frame.
+        let mut fetch = |_: &Path, at: Time, _: MediaKind| {
+            let k = (at.as_seconds() * 30.0).floor() as usize;
+            let rgba = crate::render::flow::pattern(w as usize, h as usize, 60 + 16 * k, 70, 32);
+            Some(Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: at }))
+        };
+        let t = s(5.0 / 30.0 + 0.01);
+        let layers = build_layers(&p, &timeline, t, Path::new("media"), true, &mut fetch);
+        assert_eq!(layers[0].neighbours.len(), 2, "the frame before is fetched");
+        assert!(!is_simple(&layers), "drawn by the full-frame drawer");
+        let scene = || Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: layers.clone(), canvas: Canvas { width: w, height: h, frame: p.settings.frame_rate.frame() }, time: t, read_back: true };
+        // Pixels between the background (at most 100) and the square (at least 205) along the middle row: its two
+        // edges' ramps.
+        let soft = |f: &Frame| (0..w as usize).filter(|&x| { let v = f.rgba[((h as usize / 2) * w as usize + x) * 4]; v > 115 && v < 190 }).count();
+        let luts = Arc::new(LutLibrary::new(None));
+        let cpu = draw_cpu(&scene(), &luts, &mut Titles::default());
+        assert!(soft(&cpu) >= 4, "processor: {} soft pixels", soft(&cpu));
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
+        let mut gpu = Gpu::Headless(g);
+        let card = render(&scene(), &luts, &mut Titles::default(), &mut gpu).frame.expect("read back");
+        assert!(soft(&card) >= 4, "card: {} soft pixels", soft(&card));
+        let worst = card.rgba.iter().zip(&cpu.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 3, "card and processor differ by {worst}");
+    }
+
     #[test]
     fn the_graphics_card_draws_what_the_processor_draws() {
         // Any card will do here, a software one included; without one there is nothing to compare.
@@ -1226,7 +1296,7 @@ mod tests {
             format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
-        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default() };
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default(), copying: None };
         let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();
@@ -1321,5 +1391,24 @@ mod tests {
         let mut other = l.clone();
         other[0].picture = Some(solid([1, 2, 3, 255]));
         assert_ne!(Key::new(s(1.5), 1, canvas, &other), key);
+    }
+
+    #[test]
+    fn a_picture_at_the_address_of_another_is_another_frame() {
+        // Memory freed is given to new pictures: a picture of another moment at the same address as the one a frame
+        // was drawn from must not find that frame (it would show a different moment for a refresh).
+        let p = project();
+        let canvas = Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() };
+        let mut l = layers(&p, 1.5);
+        let mut picture = solid([10, 20, 30, 255]);
+        Arc::get_mut(&mut picture).unwrap().time = s(1.0);
+        l[0].picture = Some(picture.clone());
+        let before = Key::new(s(1.5), 1, canvas, &l);
+        l[0].picture = None;
+        let address = Arc::as_ptr(&picture);
+        Arc::get_mut(&mut picture).expect("only this one holds it").time = s(1.5);
+        assert_eq!(Arc::as_ptr(&picture), address);
+        l[0].picture = Some(picture);
+        assert_ne!(Key::new(s(1.5), 1, canvas, &l), before);
     }
 }

@@ -4,7 +4,21 @@ import SwiftUI
 struct PreviewQualityMenu: View {
     @ObservedObject var model: EditorModel
     @Binding var showStats: Bool
+    @Binding var guides: Set<ProgramGuide>
     let resolution: String?
+
+    private var summary: String {
+        guard !guides.isEmpty else { return model.previewQuality.title }
+        return ([model.previewQuality.title] + ProgramGuide.allCases.filter(guides.contains).map(\.rawValue))
+            .joined(separator: ", ")
+    }
+
+    private func enabled(_ guide: ProgramGuide) -> Binding<Bool> {
+        Binding(get: { guides.contains(guide) }, set: { on in
+            if on { guides.insert(guide) }
+            else { guides.remove(guide) }
+        })
+    }
 
     var body: some View {
         Menu {
@@ -18,6 +32,15 @@ struct PreviewQualityMenu: View {
             }
             Section {
                 Toggle("Show playback stats", isOn: $showStats)
+                Menu("View guides", systemImage: "viewfinder") {
+                    ForEach(ProgramGuide.allCases, id: \.self) { guide in
+                        Toggle(guide.rawValue, isOn: enabled(guide))
+                    }
+                    Divider()
+                    Button("Hide all guides") { guides.removeAll() }
+                        .disabled(guides.isEmpty)
+                }
+                .menuOrder(.fixed)
             } header: {
                 Text("Playback")
             } footer: {
@@ -31,18 +54,19 @@ struct PreviewQualityMenu: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                     Text(model.previewQuality == .auto ? "Auto" : model.previewQuality.title)
-                    Image(systemName: "chevron.down")
+                    Image(systemName: guides.isEmpty ? "chevron.down" : "viewfinder")
                 }
                 .font(.caption.monospacedDigit())
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             } else {
-                Label("Preview quality", systemImage: "play.rectangle")
+                Label("Preview quality", systemImage: guides.isEmpty ? "play.rectangle" : "viewfinder")
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
         }
         .accessibilityLabel("Preview quality")
-        .accessibilityValue(model.previewQuality.title)
-        .accessibilityHint("Changes playback on this device. Export quality stays the same.")
+        .accessibilityValue(summary)
+        .accessibilityHint("Choose preview quality, playback stats and guides. These settings do not affect export.")
     }
 }
 

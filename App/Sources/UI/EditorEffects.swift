@@ -7,6 +7,7 @@ struct EditorEffects: View {
     let paired: Bool
     let revealControls: () -> Void
     @Environment(\.inspectorTool) private var sharedTool
+    @Environment(\.workspaceColourVisible) private var colourVisible
     @State private var localTool: InspectorTool?
     private var tool: Binding<InspectorTool?> { sharedTool ?? $localTool }
     private var colourBinding: Binding<Bool> {
@@ -16,15 +17,32 @@ struct EditorEffects: View {
     @State private var editTitle = false
 
     var body: some View {
+        GeometryReader { panel in
+            ScrollViewReader { reader in
+                inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10,
+                          reader: reader, viewport: panel.size.height)
+            }
+            // Combined mobile tabs reuse this view, but their offsets belong
+            // to different lists. Keep independent split panels mounted.
+            .id(controls)
+        }
+    }
+
+    private func inspector(inset: CGFloat, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
                     if controls || track.kind == .audio {
                         let words = clip.title?.text ?? ""
                         let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
                         Text(clip.name ?? (words.isEmpty ? name : words))
-                            .font(.footnote.weight(.semibold)).lineLimit(1)
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                            .background { WorkspaceStrip() }
+                            .accessibilityAddTraits(.isHeader)
                     }
                     if controls, model.selectedClipIsHDR {
                         Picker("HDR to SDR", selection: Binding(
@@ -36,7 +54,7 @@ struct EditorEffects: View {
                         .frame(minHeight: 44)
                         .disabled(track.locked)
                     }
-                    effectPanels(clip, on: track)
+                    effectPanels(clip, on: track, reader: reader, viewport: viewport)
                     if controls, clip.title != nil, !track.locked {
                         Button {
                             model.player.pause()
@@ -72,7 +90,18 @@ struct EditorEffects: View {
                             InspectorTools(video: track.kind == .video,
                                            hasSound: model.soundClip(of: clip.id) != nil, selection: tool)
                             detail(clip, item: item, track: track)
-                            clipControls(clip, track: track, $showColour: colourBinding)
+                            if track.kind == .video {
+                                if colourVisible {
+                                    Button { tool.wrappedValue = .colour } label: {
+                                        Label("Show colour controls", systemImage: "circle.hexagongrid")
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                    }
+                                    .disabled(model.isDragging)
+                                    .accessibilityHint("Shows grading and basic correction in the Colour panel.")
+                                } else {
+                                    ClipColourControls(model: model, clip: clip, showColour: colourBinding)
+                                }
+                            }
                         } else if track.kind == .video {
                             Text("Colour presets").textCase(.uppercase).font(.caption2.bold()).tracking(1.2).foregroundStyle(.secondary)
                             colourPreset("Monochrome", ColorAdjustment(contrast: 1.12, saturation: 0))
@@ -102,7 +131,8 @@ struct EditorEffects: View {
                         LabeledContent("Duration", value: rate.timecode(clip.duration))
                     }
                 } else {
-                    Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                    Text(controls ? "Select a clip on the timeline first." : "Tap to preview. Select a video clip to add effects.")
+                        .foregroundStyle(Studio.muted)
                     if !controls {
                         EffectBrowser(model: model, clip: nil, revealControls: revealControls)
                     }
@@ -110,8 +140,10 @@ struct EditorEffects: View {
             }
             .font(.footnote.monospacedDigit())
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .padding(.horizontal, inset)
+            .padding(.vertical, controls ? 6 : 10)
         }
+        .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier(controls ? "editor.clipInspector" : "editor.effectBrowser")
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
@@ -120,53 +152,6 @@ struct EditorEffects: View {
         .sheet(isPresented: $editTitle) {
             if let clip = model.selectedClip, let title = clip.title {
                 TitleInspector(model: model, clipID: clip.id, content: title)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func clipControls(_ clip: Clip, track: Track, @Binding showColour: Bool) -> some View {
-        if track.kind == .video {
-            ColourGrading(model: model, clip: clip)
-                .id(clip.id)
-            DisclosureGroup(isExpanded: $showColour) {
-                if let media = model.project.mediaItem(clip.mediaID), media.kind == .video || media.kind == .image {
-                    AutoToneButton(model: model, clip: clip).id(clip.id)
-                }
-                ForEach(ColorParameter.allCases.filter { $0.gradeSection == nil }, id: \.self) { parameter in
-                    ColorParameterSlider(model: model, clip: clip, parameter: parameter,
-                                         label: parameter.title, limits: parameter.range) {
-                        $0.formatted(.number.precision(.fractionLength(2)))
-                    }
-                }
-                let cleared = clip.color.replacingBasic(with: .identity)
-                if !cleared.isIdentity {
-                    Button {
-                        guard model.selection == clip.id, !model.isDragging else { return }
-                        model.player.pause()
-                        model.adjustSelection("Reset basic colour") {
-                            $0.color = $0.color.replacingBasic(with: .identity)
-                        }
-                    } label: {
-                        Text("Reset basic colour").frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(StudioButton())
-                    .disabled(clip.color == cleared)
-                    .accessibilityHint("Keeps your look, grading and their keyframes.")
-                }
-                Button {
-                    guard model.selection == clip.id, !model.isDragging else { return }
-                    model.player.pause()
-                    model.adjustSelection("Reset all colour") { $0.color = .identity }
-                } label: {
-                    Text("Reset all colour").frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(StudioButton())
-                .disabled(clip.color.isIdentity)
-                .accessibilityHint("Removes all colour settings, looks and colour keyframes.")
-            } label: {
-                Label("Colour", systemImage: "slider.horizontal.3")
-                    .font(.footnote.weight(.semibold)).frame(minHeight: 44)
             }
         }
     }
@@ -227,6 +212,9 @@ struct EditorEffects: View {
             StudioHeading("Motion")
             if item.kind == .video || item.kind == .image {
                 PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .background { WorkspaceStrip() }
             }
             MotionPreviewLink(model: model, player: model.player, clip: clip)
             adjustment("Scale", .scale, 0.01...4, percent: true)
@@ -284,6 +272,7 @@ struct EditorEffects: View {
 
     private func action(_ name: String, id: UUID, detach: Bool) -> some View {
         Button {
+            guard !model.isDragging, model.selection == id else { return }
             var result: Clip?
             let changed = model.edit(name) { project in
                 result = detach ? try project.detachAudio(id) : try project.duplicate(id)
@@ -307,7 +296,9 @@ struct EditorEffects: View {
     }
 
     private func preset(_ name: String, change: @escaping (inout Clip) -> Void) -> some View {
-        Button {
+        let target = model.selection
+        return Button {
+            guard !model.isDragging, let target, model.selection == target else { return }
             model.adjustSelection(name, change)
             if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                 tool.wrappedValue = model.project.tracks[location.track].kind == .audio ? .audio : .colour
@@ -330,15 +321,68 @@ struct EditorEffects: View {
     }
 
     @ViewBuilder
-    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+    private func effectPanels(_ clip: Clip, on track: Track, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         if !track.locked, track.kind == .video {
             if controls {
-                EffectStack(model: model, clip: clip)
+                EffectStack(model: model, clip: clip, reader: reader, viewport: viewport)
             } else {
                 EffectBrowser(model: model, clip: clip, revealControls: revealControls)
             }
             CreativeLookControl(model: model, clip: clip, controls: controls, revealControls: revealControls)
                 .id(clip.id)
+        }
+    }
+}
+
+/// Only one panel mounts these controls, including the scopes and keyframe observers.
+struct ClipColourControls: View {
+    let model: EditorModel
+    let clip: Clip
+    @Binding var showColour: Bool
+
+    var body: some View {
+        Group {
+            ColourGrading(model: model, clip: clip)
+                .id(clip.id)
+            DisclosureGroup(isExpanded: $showColour) {
+                if let media = model.project.mediaItem(clip.mediaID), media.kind == .video || media.kind == .image {
+                    AutoToneButton(model: model, clip: clip).id(clip.id)
+                }
+                ForEach(ColorParameter.allCases.filter { $0.gradeSection == nil }, id: \.self) { parameter in
+                    ColorParameterSlider(model: model, clip: clip, parameter: parameter,
+                                         label: parameter.title, limits: parameter.range) {
+                        $0.formatted(.number.precision(.fractionLength(2)))
+                    }
+                }
+                let cleared = clip.color.replacingBasic(with: .identity)
+                if !cleared.isIdentity {
+                    Button {
+                        guard model.selection == clip.id, !model.isDragging else { return }
+                        model.player.pause()
+                        model.adjustSelection("Reset basic colour") {
+                            $0.color = $0.color.replacingBasic(with: .identity)
+                        }
+                    } label: {
+                        Text("Reset basic colour").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(StudioButton())
+                    .disabled(clip.color == cleared)
+                    .accessibilityHint("Keeps your look, grading and their keyframes.")
+                }
+                Button {
+                    guard model.selection == clip.id, !model.isDragging else { return }
+                    model.player.pause()
+                    model.adjustSelection("Reset all colour") { $0.color = .identity }
+                } label: {
+                    Text("Reset all colour").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(StudioButton())
+                .disabled(clip.color.isIdentity)
+                .accessibilityHint("Removes all colour settings, looks and colour keyframes.")
+            } label: {
+                Label("Colour", systemImage: "slider.horizontal.3")
+                    .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+            }
         }
     }
 }

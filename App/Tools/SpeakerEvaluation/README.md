@@ -1,5 +1,7 @@
 # Speaker grouping benchmark
 
+For a private on-device baseline, follow the [iPhone and iPad checks](DeviceChecks.md).
+
 Requires Bash and Swift 6 on macOS or Linux. Use a local copy of the
 [Free Spoken Digit Dataset](https://github.com/Jakobovski/free-spoken-digit-dataset/tree/26eb9aaf76e81b692f806f9140c2d2777410d7a1)
 by Jakobovski and contributors (CC BY-SA 4.0), pinned to that revision.
@@ -100,6 +102,54 @@ That increased overlap assignments from 1 to 14 of 194 at 0.25× gain in the
 remain unchanged. Low-level readings need repeated evidence from two distinct inputs.
 These simulations use known word boundaries and cannot measure speech recognition
 on a quiet recording.
+
+## Distinguishing delayed copies from similar voices
+
+For words up to two seconds, compare the lower speech band of the two inputs at
+several delays. If the quieter signal has enough energy there but never matches,
+leave the word for review. This only vetoes readings on separate inputs.
+
+```bash
+for revision in 474d9f4c HEAD; do
+    MIC_TEST=quiet "$tool" "$audio" all "$revision"
+    MIC_TEST=quiet MIC_LEVEL=low "$tool" "$audio" all "$revision"
+    MIC_TEST=1 "$tool" "$audio" all "$revision"
+done
+```
+
+| Overlap labels in 6,000 simulated windows | Before | With delay check | Clean labels in 6,000, both |
+|---|---:|---:|---:|
+| 0.04 direct RMS | 472 | 14 | 1,380 |
+| 0.002 direct RMS | 24 | 0 | 1,276 |
+
+At 0.04 RMS the held-out overlap count fell from 139 to 3 out of 1,500.
+The separate 5 ms bleed check kept 779 clean labels in 3,000 windows and
+zero labels on equal or 2:1 overlaps. Most clean words still went unassigned.
+Brief interjections or a second voice buried under a delayed copy may escape
+the check. Use Transcript → Speakers to listen before confirming a group.
+
+### Where clean words drop out
+
+At revision `a79aac8d`, a local trace of `MIC_TEST=quiet` at 0.04 RMS gave
+the following first failing checks. Count each direct input once in the clean
+trial only. Exclude solo trials, silent competitors and copies reused as context
+in overlap trials. The 6,000 opportunities include repeated recordings.
+
+| First outcome | Windows |
+|---|---:|
+| Fewer than three pitched frames | 864 |
+| Pitch-strength-weighted energy below 80% | 3,014 |
+| Middle half of pitches spans at least three semitones | 544 |
+| Simultaneous pitches detected | 18 |
+| Measured but left unassigned by grouping | 180 |
+| Assigned a speaker | 1,380 |
+
+To check the last two rows, sum the four `measured` numerators and subtract
+the four `coverage` numerators. For a full breakdown, count the first failed
+guard in `SpeakerReading.measure` on the direct channel of those clean trials.
+Relaxing the energy gate also admitted overlapping speech during quick handoffs,
+even with a second measurement shifted by 15 ms. Keep a separate interruption
+test whenever evaluating a change to that gate.
 
 ## Stereo pair versus mono downmix
 

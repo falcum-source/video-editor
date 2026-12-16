@@ -57,9 +57,15 @@ final class TrimmedArchiveTests: XCTestCase {
         project.media = [voice, quiet, full, unused]
         let analysis = source.appendingPathComponent(StabilizationLibrary.folderName)
         let highlights = HighlightLibrary()
+        let scenes = SceneLibrary()
         for item in project.media {
             try SampleMedia.makeTone(at: media.appendingPathComponent(item.fileName), seconds: 4)
             try highlights.save(HighlightSignals(mediaID: item.id, duration: item.duration), in: analysis)
+            // Synthetic per-source signals exercise archive filtering without
+            // relying on a video encoder's passthrough trim points.
+            let range = TimeRange(start: .zero, duration: item.duration)
+            let signal = SceneSignalBuilder(mediaID: item.id, range: range).finish()
+            try scenes.save(signal, in: analysis)
         }
         let track = try XCTUnwrap(project.audioTracks.first).id
         let clip = try project.insert(media: voice.id, inTrack: track, at: .zero)
@@ -79,6 +85,17 @@ final class TrimmedArchiveTests: XCTestCase {
         let pcm = WordCensor.encode([0.1, -0.4, 0.2], reverse: true)
         try project.autoCensor(store.all, choices: [hit.id: .reverse], cleanup: rules, pitch: 880, level: 0.5,
                                replacements: [hit.id: [0: pcm]])
+        // Project only omits the files, but keeps the original word and
+        // reversible speech in the editable decision. Warn before sharing it.
+        let decisions = try await ProjectArchiver.export(project, from: source,
+            to: root.appendingPathComponent("Decisions.destinova"), options: ArchiveOptions(media: .none))
+        let copy = try ProjectArchiver.unpack(decisions.url, intoProjectsFolder: root)
+        let copied = root.appendingPathComponent(copy.projectID.uuidString)
+        let saved = try ProjectFile.decode(Data(contentsOf: copied.appendingPathComponent(ProjectArchive.projectPath)))
+        XCTAssertTrue(saved.media.allSatisfy { $0.fileName.isEmpty })
+        XCTAssertEqual(saved.clip(clip.id)?.censors?.first?.replacement, pcm)
+        let savedWords = TranscriptStore(folder: copied.appendingPathComponent("Transcripts"))
+        XCTAssertEqual(savedWords.transcript(voice.id)?.words.first?.text, "secret")
         for placed in [clip, other] {
             try project.trimStart(placed.id, to: placed.start + Time(seconds: 1))
             try project.trimEnd(placed.id, to: placed.start + Time(seconds: 3))
@@ -104,6 +121,7 @@ final class TrimmedArchiveTests: XCTestCase {
         let word = try XCTUnwrap(restored.transcript(voice.id)?.words.first)
         XCTAssertEqual(word.range, TimeRange(start: .zero, duration: Time(seconds: 0.75)))
         XCTAssertEqual(word.speaker, 0)
+        XCTAssertEqual(word.text, "secret")
         let edit = try XCTUnwrap(reopened.clip(clip.id)?.censors?.first)
         XCTAssertEqual(edit.sound, .mute)
         XCTAssertEqual(edit.source, word.range)
@@ -111,6 +129,8 @@ final class TrimmedArchiveTests: XCTestCase {
         let imported = folder.appendingPathComponent(StabilizationLibrary.folderName)
         for item in [voice, quiet, unused] { XCTAssertNil(highlights.signals(for: item.id, in: imported)) }
         XCTAssertNotNil(highlights.signals(for: full.id, in: imported))
+        for item in [voice, quiet, unused] { XCTAssertNil(scenes.signal(for: item.id, in: imported)) }
+        XCTAssertNotNil(scenes.signal(for: full.id, in: imported))
 
         // A longer handle keeps the whole word, even though the file is still cut.
         let wider = try await ProjectArchiver.export(project, from: source, to: root.appendingPathComponent("Wide.destinova"),

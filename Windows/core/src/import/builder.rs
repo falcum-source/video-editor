@@ -59,6 +59,9 @@ impl TitleDraft {
             "animation": {"inStyle": "none", "outStyle": "none",
                           "inDuration": Time::seconds(0.3), "outDuration": Time::seconds(0.2)},
             "words": [],
+            "extrudeOffsetX": 0.05,
+            "extrudeOffsetY": 0.05,
+            "glowRadius": 0.25,
         })
     }
 }

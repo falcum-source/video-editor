@@ -31,6 +31,12 @@ pub struct TranscriptPanel {
     /// What "Remove fillers" would cut, while its section is open.
     cuts: Vec<TranscriptCut>,
     censor: super::censor_section::CensorSection,
+    /// The words and the untranscribed files, worked out for this project (`Editor::project_key`) and these
+    /// transcripts (`transcripts_changed`): worked out again only when either changes (it took a millisecond every
+    /// frame).
+    known: Option<((u64, usize), u64, Vec<Id>)>,
+    /// Goes up when transcripts are loaded or added.
+    transcripts_changed: u64,
 }
 
 impl TranscriptPanel {
@@ -39,6 +45,7 @@ impl TranscriptPanel {
         if self.loaded_for.as_deref() != Some(editor.folder.as_path()) {
             let media: Vec<Id> = editor.root_project().media.iter().map(|m| m.id).collect();
             self.transcripts = transcripts::load_all(&editor.folder, &media);
+            self.transcripts_changed += 1;
             self.loaded_for = Some(editor.folder.clone());
         }
         if let Some(done) = self.job.poll() {
@@ -47,6 +54,7 @@ impl TranscriptPanel {
                     for t in made {
                         let _ = transcripts::save(&editor.folder, &t);
                         self.transcripts.insert(t.media_id, t);
+                        self.transcripts_changed += 1;
                     }
                 }
                 Finished::Failed(why) => editor.show_message(why),
@@ -65,6 +73,7 @@ impl TranscriptPanel {
         let words: Vec<editor_core::transcript::TranscriptWord> = text.split_whitespace().enumerate()
             .map(|(i, w)| editor_core::transcript::TranscriptWord::new(w, s(0.2 + i as f64 * 0.38), s(0.3), 0.9, None)).collect();
         self.transcripts.insert(media.id, Transcript::new(media.id, "en-US", words, vec![]));
+        self.transcripts_changed += 1;
         self.loaded_for = Some(editor.folder.clone());
         self.fillers = Some(FillerSettings::default());
     }
@@ -80,8 +89,12 @@ impl TranscriptPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
-        self.words = editor.project().timeline_words(&self.transcripts, true);
-        let missing = self.untranscribed(editor);
+        let key = (editor.project_key(), self.transcripts_changed);
+        if self.known.as_ref().is_none_or(|(k, n, _)| (*k, *n) != key) {
+            self.words = editor.project().timeline_words(&self.transcripts, true);
+            self.known = Some((key.0, key.1, self.untranscribed(editor)));
+        }
+        let missing = self.known.as_ref().map(|k| k.2.clone()).unwrap_or_default();
         ui.add_space(4.0);
         if !missing.is_empty() {
             ui.horizontal_wrapped(|ui| {

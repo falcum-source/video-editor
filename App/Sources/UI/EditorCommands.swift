@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum EditorCommandSheet: Hashable, Identifiable {
-    case palette(inputID: String?), shortcuts, export, captions
+    case palette(inputID: String?), shortcuts, export
     case exchange(ExchangeFormat)
     var id: Self { self }
 }
@@ -12,13 +12,14 @@ struct EditorCommands: ViewModifier {
     @ObservedObject var model: EditorModel
     @Binding var sheet: EditorCommandSheet?
     @Binding var voiceOver: Bool
+    @Binding var captions: Bool
     let blocked: Bool
     @State private var pending: (String, ActionArgument?)?
     @State private var importing = false
     @Environment(\.scenePhase) private var phase
 
     private var available: Bool {
-        phase == .active && !blocked && !voiceOver && !importing && sheet == nil &&
+        phase == .active && !blocked && !voiceOver && !captions && !importing && sheet == nil &&
             model.message == nil && !model.isDragging && !model.isImporting && model.isOpen
     }
 
@@ -30,6 +31,9 @@ struct EditorCommands: ViewModifier {
                 switch request.actionID {
                 case "view.commandPalette": sheet = .palette(inputID: nil)
                 case "view.shortcuts": sheet = .shortcuts
+                case "text.captions":
+                    model.player.pause()
+                    captions = true
                 case "file.export":
                     model.player.pause()
                     sheet = .export
@@ -53,7 +57,6 @@ struct EditorCommands: ViewModifier {
                 case .exchange(let format): EditorExchangeSheet(model: model, format: format)
                 case .shortcuts: ShortcutEditor(model: model)
                 case .export: ExportSheet(model: model, exporter: model.exporter)
-                case .captions: AutoCaptionSheet(model: model, progress: model.captionProgress)
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.movie, .audio, .image, .gif, .webP],
@@ -86,7 +89,7 @@ struct EditorCommands: ViewModifier {
             voiceOver = true
         case "text.captions":
             model.player.pause()
-            sheet = .captions
+            captions = true
         case "transcript.removeFillers", "transcript.transcribe":
             // Open the language or cut preview first, including for reassigned keys.
             model.player.pause()

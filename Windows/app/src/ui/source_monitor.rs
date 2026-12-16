@@ -161,6 +161,8 @@ pub struct SourceMonitor {
     pan: egui::Vec2,
     safe_margins: bool,
     guides: bool,
+    /// Rulers along the picture's top and left, in the file's pixels (monitor_guides.rs).
+    rulers: bool,
     /// The clock being typed into (a timecode or a frame number to go to).
     typing: Option<String>,
     /// A sequence's picture, drawn by the export's renderer on a thread of its own (latest asked only).
@@ -260,6 +262,40 @@ impl SourceMonitor {
             ctx.request_repaint();
         });
         self.sequence.coming = Some(rx);
+    }
+
+    /// At the right of the transport bar: the zoom (for a picture) and the wrench, with the overlays and Close.
+    fn view_menus(&mut self, ui: &mut egui::Ui, picture: bool) {
+        let wrench = egui::Button::new(RichText::new(icons::WRENCH).size(theme::ICON_SIZE)).frame_when_inactive(false)
+            .min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
+        let mut close = false;
+        let (r, _) = egui::containers::menu::MenuButton::from_button(wrench).ui(ui, |ui| {
+            ui.set_min_width(220.0);
+            if picture {
+                if widgets::menu_check(ui, "Safe margins", "", self.safe_margins) { self.safe_margins = !self.safe_margins; }
+                if widgets::menu_check(ui, "Rule of thirds", "", self.guides) { self.guides = !self.guides; }
+                if widgets::menu_check(ui, "Show rulers", "", self.rulers) { self.rulers = !self.rulers; }
+                ui.separator();
+            }
+            if widgets::menu_item(ui, "Close the Source monitor", "", true) { close = true; }
+        });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Source monitor settings"));
+        r.on_hover_text("Source monitor settings: safe margins, rule of thirds, rulers; Close");
+        if picture {
+            let figure = self.zoom.map_or("Fit".to_string(), |z| format!("{:.0}%", z * 100.0));
+            let zoom = egui::Button::new(RichText::new(&figure).font(theme::timecode(theme::SMALL_SIZE)).color(*theme::TEXT_DIM)).frame_when_inactive(false)
+                .min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(zoom).ui(ui, |ui| {
+                ui.set_min_width(140.0);
+                if widgets::menu_check(ui, "Fit", "", self.zoom.is_none()) { self.zoom = None; }
+                for z in super::monitor_view::ZOOMS {
+                    if widgets::menu_check(ui, &format!("{:.0}%", z * 100.0), "", self.zoom == Some(z)) { self.zoom = Some(z); }
+                }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Zoom: {figure}")));
+            r.on_hover_text(format!("Zoom: {figure}. The wheel over the picture zooms too; the middle button pans"));
+        }
+        if close { self.close(); }
     }
 
     pub fn close(&mut self) {
@@ -386,46 +422,32 @@ impl SourceMonitor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::MONITOR);
 
-        // Title strip.
-        let title = Rect::from_min_size(rect.min, egui::vec2(rect.width(), widgets::HEADER_HEIGHT));
-        painter.rect_filled(title, 0, theme::SURFACE);
-        painter.hline(title.x_range(), title.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        let mut head = ui.new_child(egui::UiBuilder::new().max_rect(title.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        head.spacing_mut().item_spacing.x = 6.0;
-        head.label(RichText::new("SOURCE").font(theme::bold(10.5)).color(if self.focused { theme::ACCENT } else { *theme::TEXT_FAINT }));
-        head.label(RichText::new(&item.name).font(theme::bold(theme::TEXT_SIZE)).color(if self.focused { Color32::WHITE } else { *theme::TEXT_DIM }));
+        // No strip of its own over the picture: the dock's tab names the file ("Source: …"), and the view's
+        // settings and Close are at the right of the transport bar, as the Program monitor's.
         let picture = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Sequence);
-        head.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::icon_button(ui, icons::CLOSE, "Close the Source monitor", true).clicked() { self.close(); }
-            // As the Program monitor's: zoom, safe margins and guides (for a picture).
-            if picture {
-                let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false);
-                let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
-                    ui.set_min_width(200.0);
-                    if widgets::menu_check(ui, "Fit", "", self.zoom.is_none()) { self.zoom = None; ui.close(); }
-                    for z in super::monitor_view::ZOOMS {
-                        if widgets::menu_check(ui, &format!("{:.0}%", z * 100.0), "", self.zoom == Some(z)) { self.zoom = Some(z); ui.close(); }
-                    }
-                    ui.separator();
-                    if widgets::menu_check(ui, "Safe margins (title and action)", "", self.safe_margins) { self.safe_margins = !self.safe_margins; ui.close(); }
-                    if widgets::menu_check(ui, "Guides (thirds)", "", self.guides) { self.guides = !self.guides; ui.close(); }
-                });
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Source view: zoom, safe margins, guides"));
-                if let Some(z) = self.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
-            }
-        });
         if self.media.is_none() { return; }
         if self.focused { painter.rect_stroke(rect.shrink(0.5), 0, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside); }
 
         // Picture.
         let bar_h = 18.0;
-        let transport_h = 38.0;
-        let screen = Rect::from_min_max(egui::pos2(rect.min.x, title.max.y), egui::pos2(rect.max.x, rect.max.y - transport_h - bar_h));
+        // As tall as the Program monitor's, so the two bars sit on one line side by side.
+        let transport_h = super::preview::TRANSPORT_HEIGHT;
+        let screen = Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.max.y - transport_h - bar_h));
         let s = editor.project().settings;
         let (w, h) = if item.width > 0 && item.height > 0 { (item.width as f32, item.height as f32) } else { (s.width.max(1) as f32, s.height.max(1) as f32) };
         let room = screen.shrink(10.0);
         // Fitted, or zoomed (the middle button pans), as the Program monitor.
         let ppp = ui.ctx().pixels_per_point();
+        // The wheel over the picture zooms around the pointer, as the Program monitor's.
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| picture && screen.contains(*p) && ui.rect_contains_pointer(screen)) {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                let (zoom, pan) = super::monitor_view::zoom_at(egui::vec2(w, h), room, self.zoom, ppp, self.pan, pointer, (wheel / 400.0).exp());
+                self.zoom = zoom;
+                self.pan = pan;
+                ui.ctx().request_repaint();
+            }
+        }
         if self.zoom.is_some() {
             let pan = ui.interact(screen, ui.id().with("source-pan"), Sense::drag());
             if pan.dragged_by(egui::PointerButton::Middle) { self.pan += pan.drag_delta(); }
@@ -532,6 +554,11 @@ impl SourceMonitor {
         if picture {
             if self.safe_margins { super::monitor_view::draw_safe_margins(&painter, area); }
             if self.guides { super::monitor_view::draw_guides(&painter, area); }
+            if self.rulers {
+                // Rulers only: guides are the program's, in the sequence's pixels.
+                let mut none = super::monitor_guides::GuideState::default();
+                super::monitor_guides::overlay(ui, screen, area, egui::vec2(w, h), &mut none, true, false, true);
+            }
         }
         // Dragging the picture takes the picture and the sound.
         let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title | MediaKind::Sequence);
@@ -626,10 +653,16 @@ impl SourceMonitor {
         button(&mut t, icons::DOWN, &super::shortcuts::tip("Overwrite at the playhead, over what is there", super::shortcuts::Action::OverwriteSource), "overwrite");
         button(&mut t, icons::FIT, "Fit to fill: overwrite the timeline's in to out, the speed changed so the marked part fills it", "fit");
         t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.view_menus(ui, picture);
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
             if has_video && has_audio { drag_handle(ui, icons::FILM, "Drag only the picture onto the timeline", SourceDrag { media, video: true, audio: false }); }
+            // The marked part's length, when there is room for it beside the buttons.
             if let Some(r) = editor.project().source_range_of(media) {
-                ui.label(RichText::new(widgets::time_text(rate, r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
+                let text = widgets::time_text(rate, r.duration);
+                let needs = ui.painter().layout_no_wrap(text.clone(), theme::timecode(theme::SMALL_SIZE), Color32::WHITE).size().x + 12.0;
+                if ui.available_width() > needs {
+                    ui.label(RichText::new(text).font(theme::timecode(theme::SMALL_SIZE)).color(*theme::TEXT_DIM)).on_hover_text("Length of the marked part");
+                }
             }
         });
         let p = editor.project().clone();

@@ -58,8 +58,38 @@ final class CaptionEngineTests: XCTestCase {
         XCTAssertNil(CaptionGenerationReview.language(for: "nl", available: []))
     }
 
+    func testCaptionLanguageKeepsTheRequestedWritingSystem() {
+        let simplified = RecognitionLanguage(id: "zh-CN", name: "Simplified", onDevice: true)
+        let traditional = RecognitionLanguage(id: "zh-TW", name: "Traditional", onDevice: false)
+        let offered = [simplified, traditional]
+        XCTAssertEqual(CaptionGenerationReview.language(for: "zh_Hant_TW", available: offered), traditional)
+        XCTAssertEqual(CaptionGenerationReview.language(for: "zh-Hans", available: offered), simplified)
+        XCTAssertNil(CaptionGenerationReview.language(for: "zh-Hant", available: [simplified]))
+        let serbian = RecognitionLanguage(id: "sr-Cyrl-RS", name: "Serbian Cyrillic", onDevice: true)
+        XCTAssertNil(CaptionGenerationReview.language(for: "sr-Latn-RS", available: [serbian]))
+    }
+
+    func testRecognitionAndPickerAgreeOnScriptWithoutForcingBareLanguage() {
+        let cn = Locale(identifier: "zh_CN")
+        let tw = Locale(identifier: "zh_TW")
+        let hk = Locale(identifier: "zh_HK")
+        XCTAssertEqual(SpeechLocalePreference("zh-Hant-TW").candidates([cn, hk, tw]), [tw, hk])
+        XCTAssertEqual(SpeechLocalePreference("zh-Hant").candidates([cn]), [])
+        XCTAssertEqual(SpeechLocalePreference("zh-TW").candidates([cn, hk]), [hk])
+        XCTAssertEqual(SpeechLocalePreference("zh").candidates([tw]), [tw])
+        let latin = RecognitionLanguage(id: "sr-Latn-RS", name: "Latin", onDevice: true)
+        let cyrillic = RecognitionLanguage(id: "sr-Cyrl-RS", name: "Cyrillic", onDevice: false)
+        let variants = [cyrillic, latin]
+        XCTAssertEqual(CaptionGenerationReview.language(for: "sr", available: variants), latin)
+        XCTAssertEqual(CaptionGenerationReview.language(for: "sr-Cyrl", available: variants), cyrillic)
+        XCTAssertEqual(SpeechLocalePreference("sr-Latn").candidates(variants.map { $0.locale }), [latin.locale])
+        let gb = Locale(identifier: "en-GB"), us = Locale(identifier: "en-US")
+        XCTAssertEqual(SpeechLocalePreference("en-BE").candidates([us, gb]), [gb, us])
+        XCTAssertEqual(SpeechLocalePreference("en-US").candidates([gb, us]), [us, gb])
+    }
+
     @MainActor
-    func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() throws {
+    func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         var project = try store.create(name: "Voice")
         let file = MediaItem(name: "Interview", kind: .audio, fileName: "interview.wav",
@@ -68,7 +98,7 @@ final class CaptionEngineTests: XCTestCase {
         try store.save(project)
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
-        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model)
+        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model, speech: true)
         defer { withExtendedLifetime(tracks) {} }
         let hello = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.4))
         let later = TranscriptWord(text: "Kay", start: Time(seconds: 10), duration: Time(seconds: 0.3))
@@ -79,13 +109,13 @@ final class CaptionEngineTests: XCTestCase {
         var review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
                                            result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
         model.correctTranscriptWord(mediaID: file.id, index: 1, to: "Kai")
-        model.acceptTranscriptReplacement(review)
+        await model.acceptTranscriptReplacement(review)
         XCTAssertEqual(model.transcript(of: file.id)?.text, "Hello Kai")
         XCTAssertNotNil(model.message)
         model.message = nil
         review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
                                        result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
-        model.acceptTranscriptReplacement(review)
+        await model.acceptTranscriptReplacement(review)
         XCTAssertNil(model.message)
         XCTAssertEqual(model.transcript(of: file.id), result)
         XCTAssertEqual(model.transcripts.sourceStreams(file.id), [0])

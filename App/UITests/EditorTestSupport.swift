@@ -1,6 +1,15 @@
 import UIKit
 import XCTest
 
+extension XCUIApplication {
+    /// Xcode sometimes crops the landscape iPad app to the portrait screen
+    /// bounds, dropping the right dock. Capture the full demo display there.
+    @MainActor
+    func editorScreenshot() -> XCUIScreenshot {
+        UIDevice.current.userInterfaceIdiom == .pad ? XCUIScreen.main.screenshot() : screenshot()
+    }
+}
+
 extension XCUIElement {
     // XCTest waits a polling interval before its first existence check.
     // Once the preceding action has settled, most controls already exist.

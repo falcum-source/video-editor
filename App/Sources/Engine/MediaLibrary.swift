@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 /// edit needs no waiting.
 final class MediaLibrary {
     struct Loaded {
+        /// A fallback cache identity for assets without a file revision.
+        /// Copying the entry preserves it. A new probe gets a fresh value.
+        let loadID = UUID()
         let asset: AVURLAsset
         let video: AVAssetTrack?
         let audio: AVAssetTrack?
@@ -17,6 +20,7 @@ final class MediaLibrary {
         /// Every sound track of the file, in its order (`MediaItem.audioStreams`); `audio` is the first.
         var audioTracks: [AVAssetTrack] = []
         var fileIdentity: MediaFileIdentity? = nil
+        var hold = PictureHold()
 
         /// The file's sound tracks (just `audio` for an entry made without the list).
         var streams: [AVAssetTrack] { audioTracks.isEmpty ? (audio.map { [$0] } ?? []) : audioTracks }
@@ -46,20 +50,21 @@ final class MediaLibrary {
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
     private var photoFiles: [String: MediaFileIdentity] = [:]
-    private var photos: StillRevisions?
-    var stills: StillRevisions {
+    private var videoFiles: [UUID: MediaFileIdentity] = [:]
+    private var revisions: PictureRevisions?
+    var pictureRevisions: PictureRevisions {
         lock.withLock {
-            if let photos { return photos }
-            let snapshot = StillRevisions(photoFiles)
-            photos = snapshot
+            if let revisions { return revisions }
+            let snapshot = PictureRevisions(photoFiles, videos: videoFiles)
+            revisions = snapshot
             return snapshot
         }
     }
 
-    private func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
+    func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
         lock.withLock {
             for (name, revision) in changes where photoFiles[name] != revision {
-                photos = nil
+                revisions = nil
                 photoFiles[name] = revision
             }
         }
@@ -77,45 +82,134 @@ final class MediaLibrary {
     /// Opens every video and audio file of the project that isn't open yet, or whose file changed (an optimised
     /// copy took its place, or that was undone).
     func open(_ items: [MediaItem]) async {
+        guard !Task.isCancelled else { return }
         let names = items.filter { $0.kind == .image && $0.animation?.isAnimated != true }.map(\.fileName)
         if !names.isEmpty {
             let found = await Task.detached(priority: Task.currentPriority) { [folder] in
                 names.map { ($0, MediaFileIdentity.readOnWorker(folder.appendingPathComponent($0))) }
             }.value
+            guard !Task.isCancelled else { return }
             recordPhotos(found)
         }
-        for item in items where (item.kind == .video || item.kind == .audio)
-            && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
-            let entry = await prepare(item)
-            install(entry.canPlay(item) ? entry : nil, for: item.id)
+        let checks = await checkSources(items, restoring: false)
+        guard !Task.isCancelled else { return }
+        for check in checks where check.changed { _ = publish(check) }
+    }
+
+    struct SourceCheck {
+        let item: MediaItem
+        let previous: UUID?
+        let next: Loaded?
+        let replacedFile: Bool
+        var changed: Bool { previous != next?.loadID }
+    }
+
+    /// Check only media being opened or switched. Read metadata once per path
+    /// off the UI thread. Cached tracks survive unchanged, including Undo.
+    func checkSources(_ items: [MediaItem], restoring: Bool) async -> [SourceCheck] {
+        let files = items.filter { $0.kind == .video || $0.kind == .audio }
+        guard !files.isEmpty, !Task.isCancelled else { return [] }
+        let previous = lock.withLock { files.map { loaded[$0.id] } }
+        let revisions = await Task.detached(priority: Task.currentPriority) { [folder] in
+            var found: [String: MediaFileIdentity] = [:]
+            for name in Set(files.map(\.fileName)) where !name.isEmpty {
+                found[name] = MediaFileIdentity.readOnWorker(folder.appendingPathComponent(name))
+            }
+            return found
+        }.value
+        var checks: [SourceCheck] = []
+        for (item, current) in zip(files, previous) {
+            guard !Task.isCancelled else { return [] }
+            var next: Loaded?
+            let samePath = current?.asset.url.standardizedFileURL == url(item).standardizedFileURL
+            let replaced = samePath && current?.fileIdentity != revisions[item.fileName]
+            if let revision = revisions[item.fileName] {
+                if let current, samePath, current.fileIdentity == revision,
+                   current.length == item.duration, current.canPlay(item) {
+                    next = current
+                } else {
+                    let made = await probe(item, revision: revision)
+                    if made.fileIdentity == revision, made.canPlay(item) { next = made }
+                }
+                // On the initial open retain the existing per-track privacy
+                // guards. Never restore a different mic by index on a switch.
+                if (restoring || replaced), next?.matchesCensorTracks(of: item) == false { next = nil }
+            }
+            checks.append(SourceCheck(item: item, previous: current?.loadID, next: next, replacedFile: replaced))
+        }
+        return checks
+    }
+
+    /// Do not let a slow probe overwrite a later relink or another opener.
+    @discardableResult
+    func publish(_ check: SourceCheck) -> Bool {
+        // The caller checks cancellation before committing the batch. Do
+        // not stop halfway through a synchronous history restoration.
+        lock.withLock {
+            let id = check.item.id
+            guard loaded[id]?.loadID == check.previous else { return false }
+            let path = url(check.item).standardizedFileURL
+            recent.removeAll { $0.asset.url.standardizedFileURL == path }
+            installLocked(check.next, for: id, discarding: path)
+            return true
         }
     }
 
     /// Probe a replacement without changing the source used by the player or export.
     func prepare(_ item: MediaItem) async -> Loaded {
-        let identity = await MediaFileIdentity.read(url(item))
+        let revision = await MediaFileIdentity.read(url(item))
+        return await probe(item, revision: revision)
+    }
+
+    private func probe(_ item: MediaItem, revision: MediaFileIdentity?) async -> Loaded {
         let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let video = try? await asset.loadTracks(withMediaType: .video).first
         let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-        return await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration, fileIdentity: identity)
+        let made = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration, fileIdentity: revision)
+        guard !Task.isCancelled, let revision, await MediaFileIdentity.read(asset.url) == revision else {
+            return Loaded(asset: asset, video: nil, audio: nil, naturalSize: .zero,
+                          preferredTransform: .identity, length: item.duration)
+        }
+        return made
     }
 
     /// Keep a bounded set of recent sources so Undo and Redo can switch tracks before the
     /// player rebuilds. Older entries are reopened by MediaManager on demand.
     private var recent: [Loaded] = []
 
+    /// A cached waveform may be queried just before Undo reinstalls the
+    /// source. Only the exact loaded revision can identify the right peaks.
+    func waveformSource(_ item: MediaItem) -> Loaded? {
+        let expected = url(item)
+        let snapshot = lock.withLock { (loaded[item.id], recent) }
+        if let current = snapshot.0, current.asset.url == expected { return current }
+        let path = expected.standardizedFileURL
+        if let current = snapshot.0, current.asset.url.standardizedFileURL == path { return current }
+        return snapshot.1.last { $0.asset.url.standardizedFileURL == path }
+    }
+
     func install(_ entry: Loaded?, for id: UUID) {
-        lock.withLock {
-            if let previous = loaded[id], previous.asset.url != entry?.asset.url {
-                recent.append(previous)
-                if recent.count > 16 { recent.removeFirst() }
-            }
-            if let copy = reversed.entry(id), !copy.sourceTrackIDs.isEmpty,
-               entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs {
-                reversed.forget(id)
-            }
-            loaded[id] = entry
+        lock.withLock { installLocked(entry, for: id) }
+    }
+
+    private func installLocked(_ entry: Loaded?, for id: UUID, discarding: URL? = nil) {
+        if let previous = loaded[id], previous.asset.url != entry?.asset.url,
+           previous.asset.url.standardizedFileURL != discarding {
+            recent.append(previous)
+            if recent.count > 16 { recent.removeFirst() }
         }
+        if let copy = reversed.entry(id),
+           entry?.fileIdentity != copy.sourceRevision ||
+           (copy.sourceLength != nil && entry?.length != copy.sourceLength) ||
+           (!copy.sourceTrackIDs.isEmpty && entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs) {
+            reversed.forget(id)
+        }
+        let video = entry?.video == nil ? nil : entry?.fileIdentity
+        if videoFiles[id] != video {
+            videoFiles[id] = video
+            revisions = nil
+        }
+        loaded[id] = entry
     }
 
     /// Recheck after encoding. A fresh probe can replace the tracks during a
@@ -125,11 +219,10 @@ final class MediaLibrary {
             if !item.matchesAudioTrackIDs(copy.sourceTrackIDs) {
                 guard copy.video != nil, copy.audio == nil, copy.audioStreams.isEmpty else { return false }
             }
-            if !copy.sourceTrackIDs.isEmpty {
-                guard let original = loaded[item.id],
-                      original.asset.url.standardizedFileURL == url(item).standardizedFileURL,
-                      original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
-            }
+            guard let original = loaded[item.id], original.fileIdentity == copy.sourceRevision,
+                  original.asset.url.standardizedFileURL == url(item).standardizedFileURL,
+                  copy.sourceLength == nil || (original.length == copy.sourceLength && item.duration == copy.sourceLength),
+                  copy.sourceTrackIDs.isEmpty || original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
             reversed.set(copy, for: item.id)
             return true
         }
@@ -137,12 +230,15 @@ final class MediaLibrary {
 
     func selectSource(_ item: MediaItem) {
         let target = url(item).standardizedFileURL
-        guard entry(item.id)?.asset.url.standardizedFileURL != target else { return }
-        let cached: Loaded? = lock.withLock {
-            guard let index = recent.lastIndex(where: { $0.asset.url.standardizedFileURL == target }) else { return nil }
-            return recent.remove(at: index)
+        lock.withLock {
+            guard loaded[item.id]?.asset.url.standardizedFileURL != target else { return }
+            let index = recent.lastIndex {
+                $0.asset.url.standardizedFileURL == target && $0.length == item.duration &&
+                    $0.canPlay(item) && $0.matchesCensorTracks(of: item)
+            }
+            let cached = index.map { recent.remove(at: $0) }
+            installLocked(cached, for: item.id)
         }
-        install(cached, for: item.id)
     }
 
     /// Reads what the timeline builder needs from an opened file.
@@ -151,7 +247,7 @@ final class MediaLibrary {
         var size = CGSize.zero, transform = CGAffineTransform.identity
         if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
         return Loaded(asset: asset, video: video, audio: audio.first, naturalSize: size, preferredTransform: transform,
-                      length: length, audioTracks: audio, fileIdentity: fileIdentity)
+                      length: length, audioTracks: audio, fileIdentity: fileIdentity, hold: await PictureHold.load(video))
     }
 
     /// Opens a file that isn't part of a project (the black filler video).
@@ -190,6 +286,17 @@ final class MediaLibrary {
     struct Staged {
         let item: MediaItem
         let playback: Loaded?
+        let revision: MediaFileIdentity
+    }
+
+    /// Only for a staged item that hasn't been published in the project.
+    /// If Files has replaced it since the probe, leave the new recording alone.
+    func discard(_ staged: Staged) {
+        let target = url(staged.item)
+        recordPhotos([(staged.item.fileName, nil)])
+        if MediaFileIdentity.readOnWorker(target) == staged.revision {
+            try? FileManager.default.removeItem(at: target)
+        }
     }
 
     /// Keep the exact tracks verified during import. The caller publishes them only after accepting the batch.
@@ -198,21 +305,22 @@ final class MediaLibrary {
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
         let fileName = id.uuidString + "." + ext
         let target = folder.appendingPathComponent(fileName)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if moving {
-            try FileManager.default.moveItem(at: source, to: target)
-        } else {
-            try FileManager.default.copyItem(at: source, to: target)
-        }
+        let revision = try await MediaImportStorage.install(source, at: target, moving: moving)
         do {
-            return try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent)
+            try Task.checkCancellation()
+            let staged = try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent,
+                                            revision: revision)
+            try Task.checkCancellation()
+            guard MediaFileIdentity.readOnWorker(target) == revision else { throw MediaImportStorage.Changed() }
+            return staged
         } catch {
-            try? FileManager.default.removeItem(at: target)
+            recordPhotos([(fileName, nil)])
+            if MediaFileIdentity.readOnWorker(target) == revision { try? FileManager.default.removeItem(at: target) }
             throw error
         }
     }
 
-    private func describe(_ url: URL, id: UUID, name: String) async throws -> Staged {
+    private func describe(_ url: URL, id: UUID, name: String, revision: MediaFileIdentity) async throws -> Staged {
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw ImportFailure.unreadablePicture }
@@ -228,12 +336,10 @@ final class MediaLibrary {
             // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
             item.animation = animation
             if animation == nil {
-                let revision = MediaFileIdentity.readOnWorker(url)
                 recordPhotos([(item.fileName, revision)])
             }
-            return Staged(item: item, playback: nil)
+            return Staged(item: item, playback: nil, revision: revision)
         }
-        let identity = await MediaFileIdentity.read(url)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
         let video = try await asset.loadTracks(withMediaType: .video).first
@@ -270,9 +376,9 @@ final class MediaLibrary {
         }
         let playback = Loaded(asset: asset, video: video, audio: audio, naturalSize: naturalSize,
                               preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks,
-                              fileIdentity: identity)
+                              fileIdentity: revision, hold: await PictureHold.load(video))
         guard playback.canPlay(item) else { throw ImportFailure.noPictureOrSound }
-        return Staged(item: item, playback: playback)
+        return Staged(item: item, playback: playback, revision: revision)
     }
 
     /// What each sound track of a file is: its id, channels, name and language where the file gives them, and length.
@@ -334,5 +440,24 @@ final class MediaLibrary {
         let known: [FrameRate] = [.ntsc24, .fps24, .fps25, .ntsc30, .fps30, .fps50, .ntsc60, .fps60, FrameRate(120), FrameRate(240)]
         if let match = known.first(where: { abs($0.framesPerSecond - Double(fps)) < 0.005 }) { return match }
         return FrameRate(Int64((Double(fps) * 1000).rounded()), 1000)
+    }
+}
+
+extension PictureHold {
+    /// Loaded once per asset, never from the main-thread composition builder.
+    static func load(_ video: AVAssetTrack?) async -> PictureHold {
+        guard let video else { return PictureHold() }
+        var timing = PictureHold()
+        if let span = try? await video.load(.timeRange), span.start.isNumeric,
+           span.duration.isNumeric, span.duration > .zero {
+            timing.track = TimeRange(start: Time(span.start), duration: Time(span.duration))
+        }
+        if let shortest = try? await video.load(.minFrameDuration), shortest.isNumeric, shortest > .zero {
+            timing.minimum = Time(shortest)
+        }
+        if let rate = try? await video.load(.nominalFrameRate), rate.isFinite, rate > 0, rate < 1_000_000 {
+            timing.nominal = MediaLibrary.frameRate(rate).frame
+        }
+        return timing
     }
 }

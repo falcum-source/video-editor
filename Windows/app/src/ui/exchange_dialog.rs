@@ -9,7 +9,7 @@ use crossbeam_channel::Receiver;
 use editor_core::exchange::{self, package, ExchangeFormat, ExchangeOptions};
 use editor_core::export_settings::ExportRange;
 use editor_core::{Id, Project};
-use egui::{Align, Layout, RichText};
+use egui::RichText;
 use std::collections::HashMap;
 use std::path::PathBuf;
 

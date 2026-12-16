@@ -2,6 +2,22 @@ import UIKit
 import XCTest
 
 final class ProjectBinTests: XCTestCase {
+    /// The portrait editor has a browser button. On a landscape iPad the
+    /// same project browser is already docked beside Program.
+    @MainActor private func openProjectMedia() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let browser = app.buttons["Show media browser"]
+        XCTAssertTrue(browser.waitForHittable())
+        browser.tap()
+        let media = app.buttons["Project media"]
+        XCTAssertTrue(media.waitForHittable())
+        media.tap()
+        return app
+    }
+
     @MainActor
     func testBrowsePlaceUndoAndReturnToGrid() {
         continueAfterFailure = false
@@ -9,15 +25,7 @@ final class ProjectBinTests: XCTestCase {
         let original = device.orientation
         device.orientation = .portrait
         defer { device.orientation = original }
-
-        let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
-        app.launch()
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: app.buttons["editor.play"])
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
-        app.buttons["Show media browser"].tap()
-        app.buttons["Project media"].tap()
+        let app = openProjectMedia()
         let bins = app.buttons["Bins"]
         XCTAssertTrue(bins.appears(within: 4))
         let search = app.buttons["Find project media"]
@@ -34,7 +42,7 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertTrue((red.value as? String)?.contains("1 use") == true)
         XCTAssertEqual(search.frame, bar)
         XCTAssertTrue(grid.waitForHittable())
-        let media = XCTAttachment(screenshot: app.screenshot())
+        let media = XCTAttachment(screenshot: app.editorScreenshot())
         media.name = "Project media list and timeline usage"
         media.lifetime = .keepAlways
         add(media)
@@ -47,7 +55,7 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertTrue(blue.appears(within: 4))
         let back = app.buttons["Back to project media"]
         XCTAssertTrue(back.exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Project bins and source clips"
         shot.lifetime = .keepAlways
         add(shot)
@@ -64,20 +72,67 @@ final class ProjectBinTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineSearchKeepsHomeAndTimelineAndCarriesTextToFilters() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = openProjectMedia()
+        let find = app.buttons["Find project media"]
+        XCTAssertTrue(find.waitForHittable())
+        let home = app.buttons["Back to projects"]
+        let before = home.frame
+        let media = app.buttons["Project media"]
+        if app.frame.width >= 320 {
+            XCTAssertEqual(find.frame.midY, media.frame.midY, accuracy: 1)
+            XCTAssertLessThanOrEqual(media.frame.maxX, find.frame.minX)
+        }
+        assertMinimumTouchTarget(find)
+        find.tap()
+        let field = app.textFields["project.search"]
+        XCTAssertTrue(field.waitForHittable())
+        field.tap()
+        field.typeText("Blue")
+        XCTAssertTrue(home.isHittable)
+        XCTAssertEqual(home.frame, before)
+        field.typeText("\n")
+        let blue = app.buttons["Add Blue at playhead"]
+        XCTAssertTrue(blue.waitForHittable())
+        XCTAssertFalse(app.buttons["Add Red at playhead"].exists)
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable())
+        XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+        let options = app.buttons["Search options"]
+        if options.exists { options.tap() }
+        app.buttons["Filters and sort"].tap()
+        let advanced = app.searchFields.firstMatch
+        XCTAssertTrue(advanced.waitForHittable())
+        XCTAssertEqual(advanced.value as? String, "Blue")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(blue.waitForHittable())
+        XCTAssertEqual(field.value as? String, "Blue")
+        let close = app.buttons["Close search"]
+        XCTAssertTrue(close.waitForHittable())
+        assertMinimumTouchTarget(close)
+        close.tap()
+        XCTAssertTrue(find.waitForHittable())
+        XCTAssertTrue(app.buttons["Add Red at playhead"].appears(within: 5))
+    }
+
+    @MainActor
     func testSaveSearchAndInspectMatchingClip() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
-        app.launch()
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: app.buttons["editor.play"])
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
-        app.buttons["Show media browser"].tap()
-        app.buttons["Project media"].tap()
-        app.buttons["Bins"].tap()
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = openProjectMedia()
+        let bins = app.buttons["Bins"]
+        XCTAssertTrue(bins.waitForHittable())
+        bins.tap()
         app.buttons["Find project media"].tap()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.appears(within: 4))
+        XCTAssertTrue(search.waitForHittable())
         search.tap()
         search.typeText("Blue\n")
         let save = app.buttons["Save search"]
@@ -85,11 +140,11 @@ final class ProjectBinTests: XCTestCase {
         save.tap()
         app.alerts["New smart bin"].buttons["Save"].tap()
         let inspect = app.buttons["Manage Blue"]
-        XCTAssertTrue(inspect.appears(within: 5))
+        XCTAssertTrue(inspect.waitForHittable())
         XCTAssertFalse(app.buttons["Manage Red"].exists)
         inspect.tap()
         XCTAssertTrue(app.buttons["Save name and notes"].waitForExistence(timeout: 4))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Inspect media in a saved smart bin"
         shot.lifetime = .keepAlways
         add(shot)

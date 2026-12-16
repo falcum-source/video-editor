@@ -143,7 +143,7 @@ enum GalleryFetch {
         let file = folder.appendingPathComponent(fileName(name ?? source.lastPathComponent, type: nil,
                                                           fallback: source.pathExtension.isEmpty ? "mov" : source.pathExtension))
         do {
-            try FileManager.default.copyItem(at: source, to: file)
+            try MediaImportStorage.copy(source, to: file)
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error

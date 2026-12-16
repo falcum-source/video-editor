@@ -85,11 +85,17 @@ extension EditorModel {
         guard voiceOver.isRecording else { return }
         let start = voiceOver.startTime
         player.pause()
-        if let file = voiceOver.url, let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) {
-            voiceOverRecovery.forget(id)
+        if let file = voiceOver.stop(), let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) {
+            voiceOverRecovery.stopped(id)
+            discardCapturedVoiceOver(id)
         }
-        voiceOver.cancel()
         player.seek(to: start)
+    }
+
+    @MainActor
+    private func discardCapturedVoiceOver(_ id: UUID) {
+        do { try voiceOverRecovery.discardCapture(id, in: rootProject) }
+        catch { message = "Couldn’t safely delete this recording. Check the file in the project’s Media folder." }
     }
 
     // MARK: Placing the recording
@@ -102,7 +108,13 @@ extension EditorModel {
         defer {
             // An unreadable take becomes available for another attempt.
             // An unsaved edit remains reserved until its snapshot is on disk.
-            if rootProject.mediaItem(id) == nil { voiceOverRecovery.release(id) }
+            if rootProject.mediaItem(id) == nil, !voiceOverRecovery.release(id), !isGone {
+                message = "Couldn’t save a recovery entry. Check the recording in the project’s Media folder."
+            }
+        }
+        guard let identity = voiceOverRecovery.sealedCapture(id, in: rootProject) else {
+            if !isGone { message = "The recording changed. Check the file in the project’s Media folder." }
+            return
         }
         // An interruption can race the recorder closing its file. Retry a
         // failed probe once, without treating a read failure as a short take.
@@ -111,13 +123,12 @@ extension EditorModel {
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             opened = await MediaLibrary.open(url)
         }
-        guard let loaded = opened, loaded.video == nil, loaded.streams.count == 1 else {
+        guard let loaded = opened, loaded.fileIdentity == identity, loaded.video == nil, loaded.streams.count == 1 else {
             if !isGone { message = "Couldn’t read this take. Open Voice-over to check for an unfinished recording." }
             return
         }
         guard loaded.length >= EditorModel.shortestVoiceOver else {
-            voiceOverRecovery.forget(id)
-            try? FileManager.default.removeItem(at: url)
+            discardCapturedVoiceOver(id)
             return
         }
         let streams = await MediaLibrary.audioStreams(of: loaded.streams)
@@ -126,7 +137,11 @@ extension EditorModel {
         while isDragging, !isGone {
             do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
         }
-        guard !isGone, !Task.isCancelled, !rootProject.media.contains(where: { $0.id == id }) else { return }
+        guard !isGone, !Task.isCancelled else { return }
+        guard streams.first?.channels == 1, voiceOverRecovery.sealedCapture(id, in: rootProject) == identity else {
+            message = "The recording changed. Check the file in the project’s Media folder."
+            return
+        }
         var item = MediaItem(id: id, name: VoiceOverPlacement.nextName(in: rootProject), kind: .audio,
                              fileName: url.lastPathComponent, duration: loaded.length, hasAudio: true)
         item.audioStreams = streams
@@ -184,11 +199,17 @@ extension EditorModel {
     }
 
     @MainActor
+    func voiceOverInExport(_ take: PendingVoiceOver) -> Bool {
+        store.exportSources.protectsRecording(project: rootProject.id, name: take.receipt.name)
+    }
+
+    @MainActor
     func discardVoiceOver(_ take: PendingVoiceOver) -> Bool {
         guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
               !take.receipt.referenced(in: saved) else { return false }
         do {
-            try voiceOverRecovery.discard(take, in: rootProject)
+            versionKeeper.flush()
+            try voiceOverRecovery.discard(take, in: rootProject, exports: store.exportSources)
             return true
         } catch { return false }
     }

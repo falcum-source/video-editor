@@ -158,7 +158,7 @@ final class PanelWorkspaceTests: XCTestCase {
         let originalX = dock.frame.midX
         point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: -120, dy: 50)))
         XCTAssertLessThan(dock.frame.midX, originalX - 40)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Floating Effect Controls over the timeline workspace"
         shot.lifetime = .keepAlways
         add(shot)
@@ -183,7 +183,7 @@ final class PanelWorkspaceTests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         func capture(_ name: String) {
-            let shot = XCTAttachment(screenshot: app.screenshot())
+            let shot = XCTAttachment(screenshot: app.editorScreenshot())
             shot.name = name
             shot.lifetime = .keepAlways
             add(shot)
@@ -199,6 +199,20 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertLessThan(menu.frame.maxX, program.frame.minX)
         XCTAssertLessThan(program.frame.maxX, controls.frame.minX)
         XCTAssertEqual(effects.frame.midY, controls.frame.midY, accuracy: 3)
+        // Scrolling Zoom or Link must never start the drag that moves a panel.
+        for name in ["Program", "Sequence"] {
+            let grip = app.descendants(matching: .any)["Move " + name].firstMatch
+            let tools = app.scrollViews["panel.tools." + name].firstMatch
+            let options = app.buttons[name + " panel menu"]
+            XCTAssertTrue(grip.appears(within: 4), name)
+            XCTAssertTrue(tools.appears(within: 4), name)
+            assertMinimumTouchTarget(grip, name: name + " drag handle")
+            assertMinimumTouchTarget(tools, name: name + " tools")
+            XCTAssertLessThanOrEqual(grip.frame.maxX, tools.frame.minX + 1)
+            XCTAssertLessThanOrEqual(tools.frame.maxX, options.frame.minX + 1)
+        }
+        XCTAssertTrue(app.buttons["Fit sequence"].waitForHittable())
+        XCTAssertTrue(app.buttons["Preview quality"].waitForHittable())
         capture("Effects between Project and Program")
 
         let window = app.windows.firstMatch
@@ -259,7 +273,19 @@ final class PanelWorkspaceTests: XCTestCase {
         drag("Move floating Effect Controls", dx: -44, dy: 66)
         XCTAssertLessThan(controls.frame.midX, before.midX - 20)
         XCTAssertEqual(project.frame, stationary)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let moved = controls.frame
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.isHittable)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
+        XCTAssertTrue(home.isHittable)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(controls.waitForHittable())
+        XCTAssertTrue(project.waitForHittable())
+        XCTAssertEqual(controls.frame, moved)
+        XCTAssertEqual(project.frame, stationary)
+        XCTAssertTrue(home.isHittable)
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Project and Effect Controls floating independently"
         shot.lifetime = .keepAlways
         add(shot)

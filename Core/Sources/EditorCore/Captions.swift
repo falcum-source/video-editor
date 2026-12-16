@@ -56,24 +56,28 @@ public struct CaptionStyle: Hashable, Codable, Sendable {
     public var cleanup: CaptionCleanup
     /// Per-speaker colour and place, for words with speakers.
     public var speakerStyles: [CaptionSpeakerStyle]
+    /// Captions sit just above the speaker's head and follow it while it is on screen (each speaker style's
+    /// `followPath`), and go back to `verticalPosition` when it isn't.
+    public var followSpeaker: Bool
 
     public init(maxCharactersPerLine: Int = 32, maxLines: Int = 2, minDuration: Time = Time(seconds: 0.8),
                 maxDuration: Time = Time(seconds: 5), gapToSplit: Time = Time(seconds: 0.6),
                 title: TitleContent = CaptionStyle.defaultTitle, verticalPosition: Double = 0.38,
                 mode: CaptionMode = .lines, maxWordsPerCaption: Int = 0, closeGapsUnder: Time = Time(seconds: 0.25),
                 keepNamesAndNumbersTogether: Bool = true, cleanup: CaptionCleanup = CaptionCleanup(),
-                speakerStyles: [CaptionSpeakerStyle] = []) {
+                speakerStyles: [CaptionSpeakerStyle] = [], followSpeaker: Bool = false) {
         self.maxCharactersPerLine = maxCharactersPerLine; self.maxLines = maxLines
         self.minDuration = minDuration; self.maxDuration = maxDuration; self.gapToSplit = gapToSplit
         self.title = title; self.verticalPosition = verticalPosition
         self.mode = mode; self.maxWordsPerCaption = maxWordsPerCaption; self.closeGapsUnder = closeGapsUnder
         self.keepNamesAndNumbersTogether = keepNamesAndNumbersTogether; self.cleanup = cleanup
-        self.speakerStyles = speakerStyles
+        self.speakerStyles = speakerStyles; self.followSpeaker = followSpeaker
     }
 
     private enum CodingKeys: String, CodingKey {
         case maxCharactersPerLine, maxLines, minDuration, maxDuration, gapToSplit, title, verticalPosition
         case mode, maxWordsPerCaption, closeGapsUnder, keepNamesAndNumbersTogether, cleanup, speakerStyles
+        case followSpeaker
     }
 
     // Styles saved before the newer rules open with their defaults.
@@ -93,7 +97,8 @@ public struct CaptionStyle: Hashable, Codable, Sendable {
                   keepNamesAndNumbersTogether: try c.decodeIfPresent(Bool.self, forKey: .keepNamesAndNumbersTogether)
                       ?? d.keepNamesAndNumbersTogether,
                   cleanup: try c.decodeIfPresent(CaptionCleanup.self, forKey: .cleanup) ?? d.cleanup,
-                  speakerStyles: try c.decodeIfPresent([CaptionSpeakerStyle].self, forKey: .speakerStyles) ?? [])
+                  speakerStyles: try c.decodeIfPresent([CaptionSpeakerStyle].self, forKey: .speakerStyles) ?? [],
+                  followSpeaker: try c.decodeIfPresent(Bool.self, forKey: .followSpeaker) ?? false)
     }
 
     /// White words, smaller than a title, on a see-through dark box.
@@ -394,7 +399,7 @@ extension Project {
             content.words = Project.titleWords(caption.words, for: content.text, clipStart: start)
             // Overwrite: a caption given over the one before cuts that one short, so nothing overlaps.
             let clip = try insertTitle(content, inTrack: trackID, at: start, duration: end - start, mode: .overwrite)
-            if let c = tracks[t].clips.firstIndex(where: { $0.id == clip.id }) {
+            if let c = tracks[t].clips.lastIndex(where: { $0.id == clip.id }) {
                 if let keep {
                     tracks[t].clips[c].transform = keep.transform
                 } else {

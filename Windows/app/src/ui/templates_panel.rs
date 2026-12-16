@@ -67,7 +67,7 @@ impl TemplatesPanel {
             return;
         }
         let mut add_now: Option<GraphicTemplate> = None;
-        egui::ScrollArea::vertical().id_salt("templates-list").auto_shrink([false, false]).show(ui, |ui| {
+        let list = egui::ScrollArea::vertical().id_salt("templates-list").auto_shrink([false, false]).show(ui, |ui| {
             // Cards about 150 points wide, as many to a row as fit.
             let gap = 8.0;
             let columns = ((ui.available_width() + gap) / (150.0 + gap)).floor().max(1.0) as usize;
@@ -93,6 +93,7 @@ impl TemplatesPanel {
                 ui.add_space(gap);
             }
         });
+        super::widgets::fade_bottom(ui, &list);
         if let Some(t) = add_now {
             let options = match &self.selected { Some((s, o)) if *s == t => o.clone(), _ => TemplateOptions::defaults(t) };
             let at = editor.playhead();

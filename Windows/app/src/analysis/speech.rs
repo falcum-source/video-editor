@@ -31,17 +31,18 @@ pub trait Recognizer: Send {
 
 /// This PC's recogniser. `NotAvailable` (with a sentence for the person) when Windows has no speech recogniser for
 /// its speech language, or off Windows.
-pub fn platform_recognizer() -> AnalysisResult<Box<dyn Recognizer>> {
+pub fn platform_recognizer(language: Option<&str>) -> AnalysisResult<Box<dyn Recognizer>> {
     #[cfg(windows)]
     {
         // Whisper when its files are there (the language heard from the sound); Windows' dictation if it can't start.
         if let Some(files) = super::whisper::find() {
-            if let Ok(r) = super::whisper::onnx::WhisperRecognizer::new(&files, None) { return Ok(Box::new(r)); }
+            if let Ok(r) = super::whisper::onnx::WhisperRecognizer::new(&files, language) { return Ok(Box::new(r)); }
         }
         super::windows::sapi::SapiRecognizer::new().map(|r| Box::new(r) as Box<dyn Recognizer>)
     }
     #[cfg(not(windows))]
     {
+        let _ = language;
         Err(AnalysisError::NotAvailable("Automatic captions need Windows' speech recogniser.".into()))
     }
 }
@@ -53,7 +54,7 @@ pub fn speech_available() -> AnalysisResult<()> {
     #[cfg(windows)]
     { super::windows::sapi::SapiRecognizer::new().map(|_| ()) }
     #[cfg(not(windows))]
-    { platform_recognizer().map(|_| ()) }
+    { platform_recognizer(None).map(|_| ()) }
 }
 
 /// Which recogniser automatic captions use now, in words for the screen.
@@ -68,6 +69,22 @@ fn heard(project: &Project, clip: &Clip) -> Option<MediaItem> {
     let sounds = match item.kind { MediaKind::Audio => true, MediaKind::Video => item.has_audio, _ => false };
     sounds.then(|| item.clone())
 }
+
+/// Which of a clip's sound tracks are heard, and whether each is only taken when it has sound. A clip playing all its
+/// tracks, or one chosen track, is heard as it plays. A clip left on the first track of a file with several (an OBS
+/// recording, say) whose other tracks aren't on the timeline by themselves hears every track that has sound, since
+/// the voices may be on any of them.
+pub fn streams_heard(project: &Project, clip: &Clip, item: &MediaItem) -> (Vec<usize>, bool) {
+    let count = item.audio_stream_count().max(1) as usize;
+    if clip.plays_all_audio_streams() { return ((0..count).collect(), false); }
+    if clip.audio_stream.is_some() || count == 1 { return (vec![clip.audio_stream_index() as usize], false); }
+    let separated = project.tracks.iter().flat_map(|t| t.clips.iter())
+        .any(|c| c.id != clip.id && c.media_id == clip.media_id && c.audio_stream.is_some_and(|s| s > 0));
+    if separated { (vec![0], false) } else { ((0..count).collect(), true) }
+}
+
+/// Quieter than this (root mean square, about −50 dB) a sound track is taken to be silent.
+const SILENT: f32 = 0.003;
 
 /// A stretch of the timeline's sound in one channel at `rate`: every heard clip of every playing track (solo
 /// respected) added together, following each clip's speed, ramp and reversal. `file_of` gives a media item's file.
@@ -93,14 +110,21 @@ pub fn timeline_sound(project: &Project, file_of: &dyn Fn(&MediaItem) -> PathBuf
             let pad = Time::seconds(0.1);
             let lo = (lo - pad).max(Time::ZERO);
             let span = TimeRange::new(lo, hi + pad - lo);
-            let mut sound = match frames::open_sound(&file_of(&item)) {
-                Ok(s) => s,
-                // A missing or silent file leaves silence, as in the player.
-                Err(AnalysisError::NotAvailable(m)) => return Err(AnalysisError::NotAvailable(m)),
-                Err(_) => continue,
-            };
-            let source: Vec<f32> = frames::mono_samples(sound.as_mut(), span, rate, cancel, &mut |_| {})?
-                .into_iter().map(|v| v as f32 / 32767.0).collect();
+            let (streams, by_level) = streams_heard(project, clip, &item);
+            let mut source: Vec<f32> = vec![];
+            for stream in streams {
+                let mut sound = match frames::open_sound(&crate::media::maths::stream_path(&file_of(&item), stream)) {
+                    Ok(s) => s,
+                    // A missing or silent file leaves silence, as in the player.
+                    Err(AnalysisError::NotAvailable(m)) => return Err(AnalysisError::NotAvailable(m)),
+                    Err(_) => continue,
+                };
+                let one: Vec<f32> = frames::mono_samples(sound.as_mut(), span, rate, cancel, &mut |_| {})?
+                    .into_iter().map(|v| v as f32 / 32767.0).collect();
+                if by_level && (one.iter().map(|v| v * v).sum::<f32>() / one.len().max(1) as f32).sqrt() < SILENT { continue; }
+                if source.len() < one.len() { source.resize(one.len(), 0.0); }
+                for (a, b) in source.iter_mut().zip(&one) { *a += b; }
+            }
             if source.is_empty() { continue; }
             let first = ((a - range.start).as_seconds() * rate as f64).round() as usize;
             let last = (((b - range.start).as_seconds() * rate as f64).round() as usize).min(count);
@@ -146,8 +170,13 @@ pub fn transcribe_timeline(project: &Project, file_of: &dyn Fn(&MediaItem) -> Pa
 /// ("Add captions"). Fails with `NotAvailable` (no recogniser) or `Failed("No speech was found on the timeline.")`.
 pub fn captions_job(project: Project, file_of: impl Fn(&MediaItem) -> PathBuf + Send + 'static, style: CaptionStyle) -> Job<Vec<TimedCaption>> {
     Job::spawn("Captions", move |cancel, progress| {
-        let mut recognizer = platform_recognizer()?;
-        let words = transcribe_timeline(&project, &file_of, recognizer.as_mut(), cancel, progress)?;
+        let mut recognizer = platform_recognizer(crate::prefs::get().caption_language.as_deref())?;
+        let mut words = transcribe_timeline(&project, &file_of, recognizer.as_mut(), cancel, progress)?;
+        // Who says what, when the speaker model is downloaded (else everything is one speaker).
+        if let Some(mut embedder) = super::speakers::platform_embedder() {
+            let mut sound = |a: Time, b: Time| timeline_sound(&project, &file_of, TimeRange::new(a, b - a), SAMPLE_RATE, cancel);
+            super::speakers::label(&mut words, embedder.as_mut(), &mut sound, cancel)?;
+        }
         let lines = captions::timed_caption_lines(&words, &style, project.settings.frame_rate);
         if lines.is_empty() { return Err(AnalysisError::Failed("No speech was found on the timeline.".into())); }
         Ok(lines)
@@ -179,6 +208,34 @@ pub fn write_wav_i16(path: &Path, samples: &[i16], rate: u32) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sound_track_with_sound_is_heard_unless_the_timeline_chose() {
+        let mut p = Project::new("Streams");
+        let mut item = MediaItem::new("OBS", MediaKind::Video, "obs.mp4", Time::seconds(10.0));
+        item.has_audio = true;
+        let stream = |i: i64| editor_core::audio_streams::MediaAudioStream { index: i, track_id: i + 1, channels: 2, name: None,
+            language: None, duration: Time::seconds(10.0), enabled: true };
+        item.set_audio_streams(Some((0..4).map(stream).collect()));
+        let mut clip = Clip::new(item.id, Time::ZERO, Time::seconds(10.0));
+        p.media.push(item.clone());
+        // Left on the first track: all four, each only if it has sound.
+        assert_eq!(streams_heard(&p, &clip, &item), (vec![0, 1, 2, 3], true));
+        clip.audio_stream = Some(Clip::ALL_AUDIO_STREAMS);
+        assert_eq!(streams_heard(&p, &clip, &item), (vec![0, 1, 2, 3], false));
+        clip.audio_stream = Some(2);
+        assert_eq!(streams_heard(&p, &clip, &item), (vec![2], false));
+        // Its tracks put on the timeline one by one: the first clip is just the first track.
+        clip.audio_stream = None;
+        let mut other = Clip::new(item.id, Time::ZERO, Time::seconds(10.0));
+        other.audio_stream = Some(1);
+        let t = p.add_track(editor_core::TrackKind::Audio);
+        p.tracks.iter_mut().find(|x| x.id == t).unwrap().clips.push(other);
+        assert_eq!(streams_heard(&p, &clip, &item), (vec![0], false));
+        let mut one = MediaItem::new("Plain", MediaKind::Video, "a.mp4", Time::seconds(10.0));
+        one.has_audio = true;
+        assert_eq!(streams_heard(&p, &Clip::new(one.id, Time::ZERO, Time::seconds(1.0)), &one), (vec![0], false));
+    }
 
     /// "Hears" a word wherever the sound is loud, a tenth of a second long.
     struct Loud;

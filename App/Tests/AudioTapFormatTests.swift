@@ -11,12 +11,13 @@ final class AudioTapFormatTests: XCTestCase {
         tap.prepare(maxFrames: 32, format: format.streamDescription.pointee)
     }
 
-    private func run(_ tap: AudioEffectsTapContext, channels: UInt32, frames: Int = 32) -> [Float] {
+    private func run(_ tap: AudioEffectsTapContext, channels: UInt32, frames: Int = 32,
+                     start: CMTime = .zero) -> [Float] {
         var samples = [Float](repeating: 1, count: frames * Int(channels))
         samples.withUnsafeMutableBytes { bytes in
             let buffer = AudioBuffer(mNumberChannels: channels, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress)
             var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
-            let range = CMTimeRange(start: .zero, duration: CMTime(value: Int64(frames), timescale: 48_000))
+            let range = CMTimeRange(start: start, duration: CMTime(value: Int64(frames), timescale: 48_000))
             tap.process(&list, frames: frames, timeRange: range, flags: 0)
         }
         return samples
@@ -30,6 +31,8 @@ final class AudioTapFormatTests: XCTestCase {
         lane.stages = [.init(effects: [], gain: 0.5, pan: 1)]
         let tap = AudioEffectsTapContext(lane)
         try prepare(tap, channels: 2)
+        // Unprotected audio can continue on the expected clock.
+        XCTAssertEqual(run(tap, channels: 2, start: .invalid)[1], 0.5, accuracy: 0.00001)
         // A stale format is left alone. Only the new mono prepare may resume processing.
         XCTAssertTrue(run(tap, channels: 1).allSatisfy { $0 == 1 })
         try prepare(tap, channels: 1)
@@ -56,6 +59,9 @@ final class AudioTapFormatTests: XCTestCase {
         lane.add(try XCTUnwrap(p.clip(clip.id)))
         let tap = AudioEffectsTapContext(lane)
         try prepare(tap, channels: 2)
+        XCTAssertTrue(run(tap, channels: 2, start: .invalid).allSatisfy { $0 == 0 })
+        XCTAssertTrue(run(tap, channels: 2).allSatisfy { $0 == 1 })
+        XCTAssertTrue(run(tap, channels: 2, start: .indefinite).allSatisfy { $0 == 0 })
         XCTAssertTrue(run(tap, channels: 1).allSatisfy { $0 == 0 })
         XCTAssertTrue(run(tap, channels: 2, frames: 64).allSatisfy { $0 == 0 })
         tap.unprepare()

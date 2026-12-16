@@ -209,7 +209,7 @@ extension EditorModel {
         guard let location = view.locate(id) else { return nil }
         let track = view.tracks[location.track]
         let clip = track.clips[location.clip]
-        guard !track.locked, track.kind == .video, let item = view.mediaItem(clip.mediaID),
+        guard !track.locked, track.kind == .video, !clip.freeze, let item = view.mediaItem(clip.mediaID),
               item.kind == .video, !item.fileName.isEmpty else { return nil }
         return ReframeTarget(clip: clip, trackID: track.id, sequence: timelinePath, selection: selection,
                              settings: view.settings, source: library.url(item).standardizedFileURL,
@@ -223,47 +223,37 @@ extension EditorModel {
     func autoReframe(clipID: UUID, smoothness: Double = 50, zoom: Double? = nil) async -> Bool {
         guard !Task.isCancelled, !isGone else { return false }
         guard !isDragging, let target = reframeTarget(clipID) else {
-            message = "Choose a video clip on an unlocked track."
+            message = "Choose a moving video clip on an unlocked track."
             return false
         }
         let range = target.clip.sourceRange
+        let snapshot = project
         guard let result = await analyse(.reframe, clipID: clipID, work: { reader, report in
             let subject = try VisionAnalysis.findSubject(reader, range: range, perSecond: 8, progress: report)
-            return (subject, reader.asset)
+            try Task.checkCancellation()
+            let solution = target.clip.stabilization.flatMap { StabilizationLibrary.shared.solution(for: $0) }
+            let plan = try ReframePlan(in: snapshot, id: clipID, found: subject, smoothness: smoothness,
+                                       zoom: zoom, stabilization: solution)
+            return (plan, reader.asset)
         }), !Task.isCancelled else { return false }
         guard let current = library.entry(target.clip.mediaID), current.asset === result.1,
               current.asset.url.standardizedFileURL == target.source else {
             message = "The recording changed. Run Auto Reframe again."
             return false
         }
-        return applyReframe(result.0, to: target, smoothness: smoothness, zoom: zoom)
+        return applyReframe(result.0, to: target)
     }
 
     @MainActor
     @discardableResult
-    func applyReframe(_ found: TrackedPath, to target: ReframeTarget, smoothness: Double, zoom: Double?) -> Bool {
+    func applyReframe(_ plan: ReframePlan, to target: ReframeTarget) -> Bool {
         guard !Task.isCancelled, !isGone else { return false }
         let clip = target.clip
         guard !isDragging, reframeTarget(clip.id) == target else {
             message = "The clip or track changed. Run Auto Reframe again."
             return false
         }
-        var subject = stabilized(found, in: clip.id)
-        if let zoom {
-            // Vision's saliency fallback reports a point with no size. Feeding
-            // these points to the scale smoother can force a spurious 4× zoom.
-            let range = clip.sourceRange
-            subject = TrackedPath(subject.samples.filter {
-                (range.start...range.end).contains($0.time) && $0.box.width > 0 && $0.box.height > 0
-            })
-            guard zoom.isFinite, !subject.isEmpty else {
-                message = "No face size was detected. Turn off zoom to reframe position only."
-                return false
-            }
-        }
-        let done = edit("Auto reframe") {
-            try $0.autoReframe(clip.id, subject: subject, smoothness: smoothness, zoom: zoom)
-        }
+        let done = edit("Auto reframe") { try plan.apply(to: &$0) }
         if !done { message = "Couldn't reframe the clip." }
         return done
     }

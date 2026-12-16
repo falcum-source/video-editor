@@ -143,6 +143,9 @@ final class AudioEffectsTapContext {
 
         // Where this buffer is on the timeline, and how far apart its samples are (not one sample's length at
         // other playback rates).
+        // A discontinuity can invalidate the old clock. Neither the previous
+        // position nor zero can safely locate protected words after a seek.
+        if protectsWords && !timeRange.start.isNumeric { reject(buffers); return }
         let start: Time
         var flicksPerSample = Double(Time.perSecond) / format.sampleRate
         if timeRange.start.isNumeric {

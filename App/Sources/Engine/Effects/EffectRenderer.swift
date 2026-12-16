@@ -20,22 +20,25 @@ enum EffectRenderer {
         /// accurate level then.
         var finalQuality: Bool = false
         /// Tells pictures apart for kept work (`MaskCache`): the clip and what was drawn on it before the effect
-        /// being drawn (`apply` mixes in each effect it has drawn). 0: nothing is kept for this picture.
+        /// being drawn. 0 disables reuse for this picture.
         var cacheKey: Int = 0
+        var maskInputs: SubjectMaskInputs? = nil
+        /// Valid only before the first enabled effect.
+        var unchangedPhoto = false
     }
 
     static func apply(_ effects: [Effect], to image: CIImage, _ context: Context) -> CIImage {
         var out = image
         var context = context
-        for effect in effects where effect.enabled {
-            out = apply(effect, to: out, context)
-            // Only worth the hashing when a later effect keeps work by picture.
-            if context.cacheKey != 0, effects.contains(where: { $0.kind == .removeBackground }) {
-                var hasher = Hasher()
-                hasher.combine(context.cacheKey)
-                hasher.combine(effect)
-                context.cacheKey = hasher.finalize()
+        let picture = context.cacheKey
+        for (index, effect) in effects.enumerated() where effect.enabled {
+            if effect.kind == .removeBackground {
+                context.cacheKey = context.maskInputs?.key(at: index, picture: picture, pixelScale: context.pixelScale,
+                                                           motionScale: context.motion?.scale) ?? 0
             }
+            out = apply(effect, to: out, context)
+            // Even a fixed slider can animate pixels (film grain, shake…).
+            context.unchangedPhoto = false
         }
         return out
     }

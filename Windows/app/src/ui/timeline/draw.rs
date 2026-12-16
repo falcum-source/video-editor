@@ -107,11 +107,12 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         // Lanes: sound tracks a shade apart from picture tracks, a hairline between tracks.
         if track.kind == TrackKind::Audio { lanes.rect_filled(lane, 0, LANE_AUDIO); }
         lanes.hline(lane.x_range(), lane.max.y - 0.5, Stroke::new(1.0_f32, LANE_LINE));
-        // The header: a small card with a stripe of the track's colour down its left edge.
-        let head = Rect::from_min_max(egui::pos2(a.headers.min.x, top), egui::pos2(a.headers.max.x, top + row.height)).shrink2(egui::vec2(4.0, 1.5));
-        headers.rect_filled(head, crate::ui::theme::corner(5), theme::SURFACE);
-        headers.rect_stroke(head, crate::ui::theme::corner(5), Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
-        let stripe = Rect::from_min_max(head.min + egui::vec2(1.0, 4.0), egui::pos2(head.min.x + 3.0, head.max.y - 4.0));
+        // The header: a flat row, as wide as the column, a hairline under it like the lane's, and a thin stripe
+        // of the track's colour down its left edge.
+        let head = Rect::from_min_max(egui::pos2(a.headers.min.x, top), egui::pos2(a.headers.max.x, top + row.height));
+        headers.rect_filled(head, 0, theme::SURFACE);
+        headers.hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0_f32, LANE_LINE));
+        let stripe = Rect::from_min_max(head.min + egui::vec2(0.0, 1.0), egui::pos2(head.min.x + 2.0, head.max.y - 1.0));
         let silent = track.hidden || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track));
         headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if silent { 0.4 } else { 1.0 }));
 
@@ -302,9 +303,9 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
     if !narrow { inner.hline(egui::Rangef::new(rect.min.x + r, rect.max.x - r), rect.min.y + 0.5, Stroke::new(1.0_f32, Color32::from_white_alpha(40))); }
     if kind == MediaKind::Title && track.kind == TrackKind::Video {
-        // A title: its words, spaced out, across the middle.
-        let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("").to_uppercase();
-        let job = widgets::spaced(&text, theme::bold(11.0), Color32::from_white_alpha(235), 3.0);
+        // A title: its first line as it is written, across the middle.
+        let text = clip.title_text().unwrap_or("").lines().next().unwrap_or("");
+        let job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::bold(11.5), Color32::from_white_alpha(235));
         let galley = inner.layout_job(job);
         let x = rect.min.x.max(s.areas.lanes.min.x) + 8.0;
         // A "T" chip, then the words.

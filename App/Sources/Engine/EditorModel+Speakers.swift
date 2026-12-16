@@ -23,6 +23,10 @@ extension EditorModel {
         guard !Task.isCancelled, !isGone else { return false }
         let requested = project
         let recordings = Set(requested.transcribedClips().map { $0.clip.mediaID })
+        let revisions: [UUID: MediaFileIdentity] = Dictionary(uniqueKeysWithValues: recordings.compactMap { id in
+            guard let revision = library.entry(id)?.fileIdentity else { return nil }
+            return (id, revision)
+        })
         // The switch refers to the track the user reviewed, including when
         // the route came from a saved transcript instead of the picker.
         let reviewed = Dictionary(uniqueKeysWithValues: splitStereo.map { id in
@@ -68,6 +72,9 @@ extension EditorModel {
                       entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                     throw TimelineTranscriber.Failure.noSound
                 }
+                guard let identity = entry.fileIdentity, revisions[id] == nil || revisions[id] == identity else {
+                    throw SpeakerMicrophones.Failure.changed
+                }
                 let streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
                                                             selection: microphones[id], hasTranscript: original[id] != nil,
                                                             saved: saved[id])
@@ -92,7 +99,8 @@ extension EditorModel {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let source = sources[id] else { throw TimelineTranscriber.Failure.noSound }
                 let job = Task {
-                    try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
+                    try await source.entry.requireCurrentSpeechSource()
+                    return try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
                                                           onDeviceOnly: true) {
                         report(0.6 * (Double(i) + $0) / Double(missing.count))
                     }
@@ -120,6 +128,7 @@ extension EditorModel {
             let ids = timeline.map(\.mediaID).filter { seen.insert($0).inserted }
             var observations: [(reading: SpeakerReading, speaker: Int?)] = []
             var positions: [(id: UUID, start: Int, indices: [Int])] = []
+            var routes: [UUID: (tracks: [MediaAudioStream], identity: MediaFileIdentity)] = [:]
             for (i, id) in ids.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let source = sources[id], let item = snapshot.mediaItem(id), let t = working[id] else {
@@ -127,7 +136,8 @@ extension EditorModel {
                 }
                 let indices = Set((grouped[id] ?? []).map(\.index)).sorted()
                 let job = Task.detached(priority: .userInitiated) {
-                    try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
+                    try await source.entry.requireCurrentSpeechSource()
+                    return try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
                                                 splitStereo: splitStereo.contains(id), transcript: t, indices: indices) {
                         report(start + (1 - start) * (Double(i) + $0) / Double(ids.count))
                     }
@@ -136,6 +146,12 @@ extension EditorModel {
                 let readings = try await withTaskCancellationHandler {
                     try await job.value
                 } onCancel: { job.cancel() }
+                if let identity = source.entry.fileIdentity, readings.values.contains(where: { $0.microphone != nil }),
+                   let route = await Self.namingRoute(item, source.entry, streams: source.streams,
+                                                     split: splitStereo.contains(id)),
+                   await MediaFileIdentity.read(source.entry.asset.url) == identity {
+                    routes[id] = (route, identity)
+                }
                 let first = observations.count
                 var measured: [Int] = []
                 for index in indices {
@@ -148,7 +164,7 @@ extension EditorModel {
             }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             // Group immutable snapshots and edit each transcript once, away from the editor.
-            let grouping = Task.detached(priority: .userInitiated) { [working, observations, positions] in
+            let grouping = Task.detached(priority: .userInitiated) { [working, observations, positions, routes] in
                 try Task.checkCancellation()
                 let observed = Set(observations.compactMap(\.speaker))
                 let reserved = Self.reservedSpeakerIDs(in: working, observed: observed)
@@ -162,6 +178,7 @@ extension EditorModel {
                 let labels = SpeakerReading.labels(observations, reserved: reserved, inferred: inferred)
                 try Task.checkCancellation()
                 var hasSpeaker = timeline.contains { $0.speaker != nil }
+                var offers: [UUID: [Int: IsolatedSpeaker]] = [:]
                 var changes = working.filter { original[$0.key] == nil }
                 for (id, start, indices) in positions {
                     try Task.checkCancellation()
@@ -175,14 +192,32 @@ extension EditorModel {
                         }
                         changed = true
                     }
-                    if changed { changes[id] = file; hasSpeaker = true }
+                    guard changed else { continue }
+                    changes[id] = file
+                    hasSpeaker = true
+                    if let route = routes[id], let before = working[id] {
+                        var microphones: [Int: Int] = [:]
+                        for (offset, index) in indices.enumerated() {
+                            microphones[index] = observations[start + offset].reading.microphone?.stream
+                        }
+                        offers[id] = IsolatedSpeaker.offers(before: before, after: file, microphones: microphones,
+                                                           route: route.tracks, split: splitStereo.contains(id),
+                                                           identity: route.identity)
+                    }
                 }
-                return (changes: changes, hasSpeaker: hasSpeaker)
+                return (changes: changes, hasSpeaker: hasSpeaker, offers: offers)
             }
             progress.attach(grouping)
             let result = try await withTaskCancellationHandler {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            // Revalidate even silent tracks and unchanged anchors. Their labels
+            // and microphone assignments helped resolve the other recordings.
+            for source in sources.values {
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                try await source.entry.requireCurrentSpeechSource()
+            }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard CaptionInputs.match(project, snapshot), transcripts.all == original,
                   transcripts.inferredSpeakerWords == inferredSpeakerWords,
@@ -202,6 +237,9 @@ extension EditorModel {
                 message = notice
                 return false
             }
+            transcripts.isolatedSpeakers = result.offers.filter { id, offers in
+                !offers.isEmpty && transcripts.sourceStreams(id) == sources[id]?.streams
+            }
             if let (id, time) = firstMiss, let item = snapshot.mediaItem(id) {
                 message = "Check \(item.name) near \(snapshot.settings.frameRate.timecode(time)) for possible missed speech."
             }
@@ -210,6 +248,36 @@ extension EditorModel {
             if !progress.isCancelled && !Task.isCancelled { message = error.localizedDescription }
             return false
         }
+    }
+
+    /// A route suitable for detection might be a downmix or have legacy
+    /// track IDs. Only advertise actual mono tracks or verified stereo sides.
+    private static func namingRoute(_ item: MediaItem, _ entry: MediaLibrary.Loaded, streams: [Int],
+                                    split: Bool) async -> [MediaAudioStream]? {
+        let route = streams.compactMap { item.audioStream($0) }
+        guard route.map(\.index) == streams, IsolatedSpeaker.inputs(route, split: split) != nil else { return nil }
+        for stream in route {
+            guard !Task.isCancelled, let track = entry.audio(stream: stream.index),
+                  Int(track.trackID) == stream.trackID,
+                  let formats = try? await track.load(.formatDescriptions), !formats.isEmpty,
+                  formats.allSatisfy({
+                      CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame == UInt32(stream.channels)
+                  }) else { return nil }
+            let name = await MediaLibrary.trackName(track)
+            guard SpeakerCapture.individualMic(channels: 1, name: name) else { return nil }
+        }
+        return route
+    }
+
+    @MainActor
+    func nameIsolatedSpeaker(_ offer: IsolatedSpeaker, name: String, stillCurrent: () -> Bool) async throws {
+        let streams = offer.route.map(\.index)
+        guard let item = project.mediaItem(offer.mediaID), let entry = library.reviewedAudio(item, streams: streams),
+              entry.fileIdentity == offer.identity, await MediaFileIdentity.read(entry.asset.url) == offer.identity,
+              !Task.isCancelled, stillCurrent(), project.mediaItem(offer.mediaID) == item,
+              library.entry(item.id)?.asset === entry.asset,
+              streams.compactMap({ item.audioStream($0) }) == offer.route else { throw SpeakerMicrophones.Failure.changed }
+        try transcripts.nameIsolatedSpeaker(offer, name: name)
     }
 
     /// A complete recognition pass can be useful even when no speaker was identifiable.
@@ -297,6 +365,7 @@ extension EditorModel {
         for (number, window) in windows.enumerated() {
             try Task.checkCancellation()
             var captures: [Int: SpeakerCapture] = [:]
+            var gaps = Set<Int>()
             for (stream, track, source) in sources {
                 try Task.checkCancellation()
                 let offset = max(window.range.start, source.start)
@@ -304,7 +373,9 @@ extension EditorModel {
                 guard offset < limit else { continue }
                 let range = TimeRange(start: offset, end: limit)
                 let stereo = splitStereo ? try SplitStereo.read(asset: entry.asset, track: track, range: range) : nil
-                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range, alignToSource: true)
+                var decoded = IndexSet()
+                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range,
+                                                          alignToSource: true, decoded: &decoded)
                 for index in window.indices {
                     try Task.checkCancellation()
                     let word = words[index]
@@ -319,7 +390,10 @@ extension EditorModel {
                         if complete { result[index] = stereo.reading(a..<b, mediaID: item.id) }
                         continue
                     }
-                    guard b <= pcm.count else { continue }
+                    guard b <= pcm.count, decoded.contains(integersIn: a..<b) else {
+                        gaps.insert(index)
+                        continue
+                    }
                     if sources.count == 1 {
                         if complete { result[index] = SpeakerReading.measure(pcm[a..<b]) }
                     } else {
@@ -327,7 +401,7 @@ extension EditorModel {
                     }
                 }
             }
-            for (index, capture) in captures {
+            for (index, capture) in captures where !gaps.contains(index) {
                 result[index] = capture.resolve(mediaID: item.id, microphoneCount: separate ? streams.count : nil)
             }
             report(Double(number + 1) / Double(windows.count))

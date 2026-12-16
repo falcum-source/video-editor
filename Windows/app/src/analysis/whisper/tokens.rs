@@ -9,6 +9,8 @@ pub const START: u32 = 50258;
 pub const FIRST_LANGUAGE: u32 = 50259;
 pub const TRANSLATE: u32 = 50359;
 pub const TRANSCRIBE: u32 = 50360;
+/// How sure the model is that nothing is said, read at the start token.
+pub const NO_SPEECH: u32 = 50363;
 pub const NO_TIMESTAMPS: u32 = 50364;
 /// `<|0.00|>`; each next one 0.02 s later, up to `<|30.00|>`.
 pub const FIRST_TIME: u32 = 50365;
@@ -72,6 +74,10 @@ impl Tokens {
         String::from_utf8_lossy(&raw).into_owned()
     }
 
+    /// The token to give the decoder for a language choice: None (hear which language it is) for "detect" or a code
+    /// Whisper doesn't have.
+    pub fn choice(&self, code: Option<&str>) -> Option<u32> { code.and_then(|c| self.language(c)) }
+
     /// A language's token by its code ("en"; "en-US" and "EN" do too).
     pub fn language(&self, code: &str) -> Option<u32> {
         let code = code.split(['-', '_']).next()?.to_ascii_lowercase();
@@ -108,6 +114,30 @@ pub(crate) mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), 256);
+    }
+
+    #[test]
+    fn a_chosen_language_becomes_its_token_and_detect_stays_open() {
+        let t = small();
+        assert_eq!(t.choice(None), None, "detect automatically: the model hears which language");
+        assert_eq!(t.choice(Some("de")), Some(FIRST_LANGUAGE + 1));
+        assert_eq!(t.choice(Some("en")), Some(FIRST_LANGUAGE));
+        assert_eq!(t.choice(Some("xx")), None, "a language Whisper doesn't have falls back to detecting");
+    }
+
+    #[test]
+    fn the_language_list_follows_whispers_token_order_and_offers_the_main_ones_first() {
+        // Whisper numbers its languages in this order, from the first language token (50259): English, then Chinese…
+        let order: Vec<_> = super::super::ALL_LANGUAGES.iter().map(|l| l.0).collect();
+        assert_eq!((order[0], order[2], order[12], order[98]), ("en", "de", "nl", "su"));
+        assert_eq!(FIRST_LANGUAGE + 98, 50357, "Sundanese is the last language token");
+        let shown = super::super::languages();
+        assert_eq!(shown.len(), 99);
+        assert_eq!(shown.iter().take(5).map(|l| l.0).collect::<Vec<_>>(), ["en", "nl", "de", "fr", "es"]);
+        let mut codes: Vec<_> = shown.iter().map(|l| l.0).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), 99);
     }
 
     #[test]

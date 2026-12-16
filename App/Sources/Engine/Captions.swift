@@ -11,6 +11,23 @@ final class CaptionProgress: ObservableObject {
     @Published private(set) var fraction: Double = 0
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
+    @Published private(set) var isPlacing = false
+
+    /// Keep only time ranges while the editor is open. A cancelled or duplicate
+    /// retry leaves the earlier review available. An edit or sequence switch
+    /// makes these positions stale, including on Undo.
+    @Published private(set) var reviewGaps: [TimeRange] = []
+    private var invalidateReview: AnyCancellable?
+
+    func rememberGaps(_ ranges: [TimeRange], in model: EditorModel) {
+        invalidateReview = nil
+        reviewGaps = SpeechPass.reviewGaps(ranges, duration: model.project.duration)
+        guard !reviewGaps.isEmpty else { return }
+        invalidateReview = model.editorTimelineChanges
+            .merge(with: model.$timelinePath.dropFirst().map { _ in () })
+            .prefix(1)
+            .sink { [weak self] _ in self?.reviewGaps = [] }
+    }
 
     /// Cancels the job going on.
     private var cancelJob: (() -> Void)?
@@ -29,7 +46,8 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach<T>(_ job: Task<T, Error>) {
+    func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
+        isPlacing = placing
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
@@ -54,6 +72,7 @@ final class CaptionProgress: ObservableObject {
 
     func end() {
         cancelJob = nil
+        isPlacing = false
         isRunning = false
         fraction = 0
     }
@@ -69,6 +88,44 @@ struct RecognitionLanguage: Identifiable, Hashable {
     let onDevice: Bool
 
     var locale: Locale { Locale(identifier: id) }
+}
+
+/// Shared by the language pickers and recognition started by a command.
+/// Foundation infers default scripts even for bare language codes. Keep a
+/// requested script or regional writing system (zh-TW), but leave "zh" open.
+struct SpeechLocalePreference {
+    private let key: String
+    private let language: Locale.Language
+    private let requestedScript: Locale.Script?
+
+    init(_ id: String) {
+        key = Self.key(id)
+        language = Locale.Language(identifier: id)
+        let specified = Locale.Language.Components(identifier: id)
+        requestedScript = specified.script ?? (specified.region == nil ? nil : language.script)
+    }
+
+    private static func key(_ id: String) -> String {
+        id.replacingOccurrences(of: "_", with: "-").lowercased()
+    }
+
+    /// Exact, matching region, then other compatible variants.
+    func rank(_ id: String) -> Int? {
+        if Self.key(id) == key { return 0 }
+        let candidate = Locale.Language(identifier: id)
+        guard let base = language.languageCode, candidate.languageCode == base,
+              requestedScript == nil || candidate.script == requestedScript else { return nil }
+        return language.region != nil && candidate.region == language.region ? 1 : 2
+    }
+
+    func candidates(_ supported: [Locale]) -> [Locale] {
+        let preferred = ["en-gb", "en-us", "nl-nl", "fr-fr", "de-de", "es-es", "pt-pt", "it-it"]
+        return supported.compactMap { locale -> (Locale, Int, Int, String)? in
+            guard let priority = rank(locale.identifier) else { return nil }
+            let id = Self.key(locale.identifier)
+            return (locale, priority, preferred.firstIndex(of: id) ?? preferred.count, id)
+        }.sorted { ($0.1, $0.2, $0.3) < ($1.1, $1.2, $1.3) }.map { $0.0 }
+    }
 }
 
 /// Listens to a timeline's sound with Apple's speech recogniser and gives back every word with its time on the
@@ -122,7 +179,8 @@ enum TimelineTranscriber {
         var possibleGaps: [TimeRange] = []
         // A quiet retry is weaker evidence. Report an unresolved gap but leave
         // the choice to replace saved words to the quiet-gap review.
-        var firstQuietGap: Time? = nil
+        var quietGaps: [TimeRange] = []
+        var firstQuietGap: Time? { quietGaps.first?.start }
         var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
     }
 
@@ -145,12 +203,7 @@ enum TimelineTranscriber {
     /// The supported language closest to a locale: itself, else the same language in another region ("nl-BE"
     /// when only "nl-NL" is there), else nil.
     static func closestLanguage(to locale: Locale) -> Locale? {
-        let id = locale.identifier.replacingOccurrences(of: "_", with: "-")
-        let supported = SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }
-        if supported.contains(id) { return Locale(identifier: id) }
-        let base = id.split(separator: "-").first.map(String.init) ?? id
-        return supported.sorted().first { $0.split(separator: "-").first.map(String.init) == base }
-            .map { Locale(identifier: $0) }
+        SpeechLocalePreference(locale.identifier).candidates(Array(SFSpeechRecognizer.supportedLocales())).first
     }
 
     /// Asks for speech recognition the first time. True when allowed.
@@ -168,25 +221,17 @@ enum TimelineTranscriber {
     /// The recogniser for a language, and the language it is for: the one asked for where it is offered, else the
     /// same language in another region ("en-BE" isn't offered: British English is), nil when none is.
     static func makeRecognizer(for locale: Locale) -> (SFSpeechRecognizer, Locale)? {
-        func key(_ l: Locale) -> String { l.identifier.replacingOccurrences(of: "_", with: "-").lowercased() }
-        let supported = SFSpeechRecognizer.supportedLocales()
-        let wanted = key(locale)
-        if supported.contains(where: { key($0) == wanted }), let exact = SFSpeechRecognizer(locale: locale) {
-            return (exact, locale)
+        let preference = SpeechLocalePreference(locale.identifier)
+        let offered = preference.candidates(Array(SFSpeechRecognizer.supportedLocales()))
+        // Some unlisted regional aliases still work. Check the recognizer's
+        // actual locale too, since the system can substitute another variant.
+        for candidate in offered + [locale] {
+            if let recognizer = SFSpeechRecognizer(locale: candidate),
+               preference.rank(recognizer.locale.identifier) != nil {
+                return (recognizer, recognizer.locale)
+            }
         }
-        let language = String(wanted.split(separator: "-").first ?? "")
-        let same = supported.filter { key($0).split(separator: "-").first.map(String.init) == language }
-            .sorted { key($0) < key($1) }
-        // A neighbour's English, Dutch, French or German before the rest.
-        let preferred = ["en-gb", "en-us", "nl-nl", "fr-fr", "de-de", "es-es", "pt-pt", "it-it"]
-        let ordered = same.sorted { a, b in
-            (preferred.firstIndex(of: key(a)) ?? preferred.count) < (preferred.firstIndex(of: key(b)) ?? preferred.count)
-        }
-        for other in ordered {
-            if let r = SFSpeechRecognizer(locale: other) { return (r, other) }
-        }
-        // Not in the list, but the system makes one all the same.
-        return SFSpeechRecognizer(locale: locale).map { ($0, locale) }
+        return nil
     }
 
     /// The language's name for messages ("English (Belgium)").
@@ -237,6 +282,18 @@ enum TimelineTranscriber {
             onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
         }
         if requiresDevice(), !onDevice { throw Failure.notOnDevice }
+        // The temporary WAV may have just read a replacement at the same
+        // path. Before any network request, recheck the sources that were
+        // pinned when building this mix, then recheck consent after the hop.
+        func verifyUpload() async throws {
+            do { try await built.exportAudio?.verify() }
+            catch {
+                try Task.checkCancellation()
+                throw CaptionAudioGuard.Changed()
+            }
+            try Task.checkCancellation()
+            if requiresDevice() { throw Failure.notOnDevice }
+        }
         guard recognizer.isAvailable else {
             throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
         }
@@ -276,8 +333,8 @@ enum TimelineTranscriber {
                 // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
             } else {
+                if !onDevice { try await verifyUpload() }
                 do {
-                    if !onDevice && requiresDevice() { throw Failure.notOnDevice }
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
                 } catch {
                     try Task.checkCancellation()
@@ -285,6 +342,7 @@ enum TimelineTranscriber {
                     var failure: Error? = isNoSpeech(error) ? nil : error
                     if onDevice, !requiresDevice(), failure != nil {
                         // The device's recogniser failed: Apple's server may do better (needs the internet).
+                        try await verifyUpload()
                         if let again = try? await recognize(url, with: recognizer, onDevice: false) {
                             answer = again
                             failure = nil
@@ -304,12 +362,17 @@ enum TimelineTranscriber {
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
+                let overlap = i > 0 ? chunks[i - 1].range.end - chunk.range.start : .zero
+                // Only the window immediately before the first new phrase
+                // of the final request can qualify as a short reply.
+                let closing = i == chunks.count - 1 ? first.first(where: { $0.start >= overlap })?.start : nil
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
-                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech)
+                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech,
+                                                         finalChunk: i == chunks.count - 1, leadingOverlap: overlap)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
-                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, offset: chunk.range.start)
+                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, window: chunk.range)
                 }
                 var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
                 for (index, attempt) in attempts.enumerated() {
@@ -318,9 +381,11 @@ enum TimelineTranscriber {
                     let end = min(samples.count, Int((attempt.range.end.seconds * listenRate).rounded()))
                     guard start < end else { continue }
                     guard let audio = SpeechPass.recoveryAudio(Array(samples[start..<end]), sampleRate: listenRate,
-                                                               firstPass: presence, onDevice: onDevice) else { continue }
-                    let offset = chunk.range.start + attempt.range.start
-                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, offset: offset)
+                                                               firstPass: presence, onDevice: onDevice,
+                                                               finalReply: attempt.range.end == closing) else { continue }
+                    let window = TimeRange(start: chunk.range.start + attempt.range.start, duration: attempt.range.duration)
+                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, window: window,
+                                                           shortReply: audio.shortReply)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }
@@ -352,7 +417,7 @@ enum TimelineTranscriber {
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
         let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, firstQuietGap: quiet.first?.start)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, quietGaps: quiet)
     }
 
     // MARK: Steps

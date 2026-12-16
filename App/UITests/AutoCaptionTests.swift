@@ -18,6 +18,32 @@ final class AutoCaptionTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewPossibleGapsAndReturnToListeningSettingsWithoutRecording() {
+        let app = openDemoCaptions(["-demoCaptionGaps"])
+        let review = app.buttons["captions.reviewGaps"]
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        let first = app.buttons["captions.gap.00:00:01:00"]
+        XCTAssertTrue(first.waitForHittable())
+        assertMinimumTouchTarget(first)
+        capture("Review possible gaps in Auto captions", in: app)
+        app.buttons["Change listening settings"].tap()
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        XCTAssertTrue(first.waitForHittable())
+        first.tap()
+        let clock = app.staticTexts["editor.timecode"].firstMatch
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '00:00:01:00'"), object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
+        let captions = app.buttons["Auto captions"]
+        XCTAssertTrue(captions.waitForHittable())
+        captions.tap()
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        XCTAssertTrue(app.buttons["captions.gap.00:00:05:00"].waitForHittable())
+    }
+
+    @MainActor
     func testPrivacySettingAndSpeakerModeWithoutSpeechAccess() {
         let app = openDemoCaptions()
         let privacy = app.switches["captions.onDeviceOnly"]
@@ -297,7 +323,7 @@ final class AutoCaptionTests: XCTestCase {
 
     @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)

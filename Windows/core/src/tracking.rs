@@ -57,24 +57,45 @@ impl PictureBox {
     pub fn is_finite(&self) -> bool { self.center_x.is_finite() && self.center_y.is_finite() && self.width.is_finite() && self.height.is_finite() }
 }
 
-/// Where the followed thing was at one frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Where the followed thing was at one frame. Written in files as {"time", "box", "confidence"} (a caption
+/// speaker's `followPath`), as Tracking.swift writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackSample {
     /// The clip's media time.
     pub time: Time,
+    #[serde(rename = "box")]
     pub b: PictureBox,
     /// How sure the tracker was, 0…1.
+    #[serde(default = "full_confidence")]
     pub confidence: f64,
 }
+
+fn full_confidence() -> f64 { 1.0 }
 
 impl TrackSample {
     pub fn new(time: Time, b: PictureBox) -> TrackSample { TrackSample { time, b, confidence: 1.0 } }
 }
 
-/// A followed box over time, in a clip's media time: sorted, one sample per time.
-#[derive(Clone, Debug, PartialEq, Default)]
+/// A followed box over time, in a clip's media time: sorted, one sample per time. Written as {"samples": [...]};
+/// read back as `new` makes one (sorted, one per time, boxes that aren't numbers dropped).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(from = "TrackedPathFile", into = "TrackedPathFile")]
 pub struct TrackedPath {
     samples: Vec<TrackSample>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct TrackedPathFile {
+    #[serde(default)]
+    samples: Vec<TrackSample>,
+}
+
+impl From<TrackedPathFile> for TrackedPath {
+    fn from(f: TrackedPathFile) -> TrackedPath { TrackedPath::new(f.samples) }
+}
+
+impl From<TrackedPath> for TrackedPathFile {
+    fn from(p: TrackedPath) -> TrackedPathFile { TrackedPathFile { samples: p.samples } }
 }
 
 impl TrackedPath {

@@ -17,22 +17,30 @@ enum Page {
     General,
     Appearance,
     Playback,
-    Audio,
-    Media,
     Timeline,
+    Audio,
+    Captions,
+    Export,
+    Media,
+    Shortcuts,
+    Updates,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::General, Page::Appearance, Page::Playback, Page::Audio, Page::Timeline, Page::Media];
+    const ALL: [Page; 10] = [Page::General, Page::Appearance, Page::Playback, Page::Timeline, Page::Audio, Page::Captions, Page::Export,
+        Page::Media, Page::Shortcuts, Page::Updates];
     fn title(self) -> &'static str {
         match self {
-            Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Audio => "Audio", Page::Media => "Media", Page::Timeline => "Timeline",
+            Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Timeline => "Timeline",
+            Page::Audio => "Audio", Page::Captions => "Captions", Page::Export => "Export", Page::Media => "Media & cache",
+            Page::Shortcuts => "Keyboard shortcuts", Page::Updates => "Updates",
         }
     }
     fn icon(self) -> &'static str {
         match self {
-            Page::General => icons::GRID, Page::Appearance => icons::DROPLET, Page::Playback => icons::PLAY, Page::Audio => icons::VOLUME,
-            Page::Media => icons::FOLDER, Page::Timeline => icons::LAYERS,
+            Page::General => icons::GRID, Page::Appearance => icons::DROPLET, Page::Playback => icons::PLAY, Page::Timeline => icons::LAYERS,
+            Page::Audio => icons::VOLUME, Page::Captions => icons::TYPE, Page::Export => icons::SHARE, Page::Media => icons::FOLDER,
+            Page::Shortcuts => icons::DOTS, Page::Updates => icons::DOWNLOAD,
         }
     }
 }
@@ -51,6 +59,8 @@ pub enum Outcome {
     Applied { prefs: Prefs, proxy_mode: ProxyMode },
     /// "Clean cache" (the window stays open).
     CleanCache,
+    /// "Open Keyboard Shortcuts" on its page (the window stays open).
+    Shortcuts,
 }
 
 #[derive(Default)]
@@ -81,6 +91,12 @@ impl PreferencesWindow {
     pub fn open_on_appearance(&mut self) {
         self.open();
         self.page = Page::Appearance;
+    }
+
+    /// Opens on a page by name, for the build's screenshots (DESTINOVA_DEMO_SCENE "dlg-prefs-<page>").
+    pub fn open_on(&mut self, name: &str) {
+        self.open();
+        if let Some(p) = Page::ALL.iter().find(|p| p.title().to_lowercase().starts_with(name)) { self.page = *p; }
     }
 
     /// Opens on the Audio page (the build's screenshot of it).
@@ -134,6 +150,10 @@ impl PreferencesWindow {
                         Page::Audio => self.audio(ui),
                         Page::Media => if self.media(ui, ctx) { outcome = Some(Outcome::CleanCache); },
                         Page::Timeline => self.timeline(ui),
+                        Page::Captions => self.captions(ui),
+                        Page::Export => self.export(ui),
+                        Page::Shortcuts => if self.shortcuts(ui) { outcome = Some(Outcome::Shortcuts); },
+                        Page::Updates => self.updates(ui),
                     });
                 });
             });
@@ -189,12 +209,61 @@ impl PreferencesWindow {
                 for t in prefs::TimeDisplay::ALL { ui.selectable_value(&mut d.time_display, t, t.title()); }
             });
         });
+    }
+
+    fn captions(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
+        heading(ui, "Automatic captions");
+        let languages = crate::analysis::whisper::languages();
+        let shown = d.caption_language.as_deref().and_then(|c| languages.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
+        row(ui, "Language", |ui| {
+            egui::ComboBox::from_id_salt("prefs caption language").selected_text(shown).width(200.0).height(320.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.caption_language, None, "Detect automatically");
+                ui.separator();
+                for (code, name) in &languages { ui.selectable_value(&mut d.caption_language, Some(code.to_string()), *name); }
+            });
+        });
+        hint(ui, "The language the speech is heard in. Whisper (downloaded from the Captions panel) uses it; Windows' own speech recognition hears the language set in Windows' speech settings.");
+    }
+
+    fn export(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Your presets");
+        let presets = super::export_presets::list();
+        if presets.is_empty() {
+            hint(ui, "None yet. Press the star beside Preset in the Export window to keep the choices you made as a preset.");
+        }
+        for p in &presets {
+            row(ui, &p.name, |ui| {
+                if widgets::plain_button(ui, "Delete", &format!("Delete the preset {}", p.name), true).clicked() { super::export_presets::remove(&p.name); }
+            });
+        }
+        if !presets.is_empty() { hint(ui, "Deleting a preset doesn't change files already exported. This happens at once, not at OK."); }
+    }
+
+    /// Gives true when "Open Keyboard Shortcuts" was pressed.
+    fn shortcuts(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut open = false;
+        heading(ui, "Keys");
+        row(ui, "Commands", |ui| {
+            if widgets::plain_button(ui, "Open Keyboard Shortcuts…", "Change the key of any command, or use Premiere Pro's, Final Cut Pro's or DaVinci Resolve's keys", true).clicked() { open = true; }
+        });
+        hint(ui, "Every command and its keys, on a keyboard or as a list. Changes there are kept as you make them; export them to use the same keys on another PC.");
+        open
+    }
+
+    fn updates(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
         heading(ui, "Updates");
         row(ui, "New versions", |ui| {
             ui.checkbox(&mut d.check_updates, "Look for one once a day");
+        });
+        row(ui, "", |ui| {
             if widgets::plain_button(ui, "Check now", "Look for a new version now", true).clicked() { crate::update::updater().check_now(); }
         });
         hint(ui, "When one is out, the status bar offers it.");
+        heading(ui, "This version");
+        row(ui, "Destinova Studio", |ui| { ui.label(format!("{} for Windows", env!("CARGO_PKG_VERSION"))); });
+        hint(ui, &crate::update::about_text(&crate::update::updater()));
     }
 
     fn appearance(&mut self, ui: &mut egui::Ui) {
@@ -205,7 +274,7 @@ impl PreferencesWindow {
                 for s in prefs::InterfaceStyle::ALL { ui.selectable_value(&mut d.interface_style, s, s.title()); }
             });
         });
-        hint(ui, "Dark: neutral greys, as in Premiere. Midnight blue: navy panels with rounded corners.");
+        hint(ui, "Dark: neutral greys, as in Premiere. Midnight blue: navy panels.");
         row(ui, "Interface size", |ui| {
             // In steps of 10 %, from 90 % to 150 %.
             let mut percent = (d.ui_scale * 100.0).round() as i64;

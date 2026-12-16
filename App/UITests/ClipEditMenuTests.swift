@@ -30,7 +30,15 @@ final class ClipEditMenuTests: XCTestCase {
         let width = app.scrollViews["editor.timeline"].frame.width
             + app.buttons["Trim tool"].frame.width + app.buttons["Add marker"].frame.width
         let reserved: CGFloat = app.buttons["timeline.multiselect"].exists ? 44 : 0
-        let inline = width - reserved >= 980
+        let desktop = UIDevice.current.userInterfaceIdiom == .pad && width - reserved >= 980
+        let strip = app.scrollViews["editor.tools"]
+        if desktop {
+            XCTAssertTrue(app.buttons["timeline.tool.Select"].waitForHittable())
+            XCTAssertTrue(strip.exists)
+        }
+        // The six trim tools share this row. Only surface clipboard buttons
+        // when all four fit beside the fixed controls, otherwise verify them in Clips.
+        let inline = desktop ? strip.frame.width >= 864 : width - reserved >= 980
         XCTAssertEqual(edit.label, inline ? "More clip actions" : "Clip actions")
         XCTAssertEqual(app.buttons.matching(identifier: "timeline.edit").count, 1)
         XCTAssertFalse(app.buttons["Edit clips"].exists)

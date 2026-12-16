@@ -11,6 +11,26 @@ final class ProjectStore: ObservableObject {
 
     let root: URL
     let exportSources = ExportSourceHolds()
+
+    // A window can still own unsaved edits and recordings while backgrounded.
+    // Keep only weak references so closing a scene never retains its player.
+    private struct OpenEditor { weak var model: EditorModel? }
+    private var editors: [OpenEditor] = []
+
+    @MainActor
+    func opened(_ model: EditorModel) {
+        editors.removeAll { $0.model?.retired != false }
+        editors.append(OpenEditor(model: model))
+    }
+
+    @MainActor
+    func isEditing(_ id: UUID, excluding owner: EditorModel?) -> Bool {
+        editors.contains { entry in
+            guard let model = entry.model, model !== owner, !model.retired else { return false }
+            return model.rootProject.id == id
+        }
+    }
+
     /// Every project that could be read, the most recently saved first. Read from each project's small
     /// `summary.json`, so listing many projects stays quick.
     @Published private(set) var summaries: [ProjectSummary] = []
@@ -211,7 +231,7 @@ final class ProjectStore: ObservableObject {
     /// A copy of a saved project with all its media, named "<name> copy", listed first. Save the project first if
     /// it is open (`AppSession.duplicateProject` does).
     @discardableResult
-    func duplicate(_ id: UUID) throws -> ProjectSummary {
+    func duplicate(_ id: UUID, restoring: Project? = nil) throws -> ProjectSummary {
         guard contains(id) else { throw Failure.noSuchProject }
         let files = FileManager.default
         let newID = UUID()
@@ -219,9 +239,32 @@ final class ProjectStore: ObservableObject {
         let making = root.appendingPathComponent(".duplicate-" + newID.uuidString, isDirectory: true)
         do {
             VersionKeeper.flush(projectFolder: folder(id))
-            try files.copyItem(at: folder(id), to: making)
+            let recovery = VoiceOverRecovery(project: id, media: mediaFolder(id))
+            guard let snapshot = savedProject(id), let revision = onDisk[id]?.identity else { throw Failure.noSuchProject }
+            let sources = try ProjectCopySources(folder: folder(id), project: snapshot, revision: revision, restoring: restoring)
+            let excluded = try recovery.privateRecordings(in: snapshot)
+            if excluded.isEmpty {
+                try files.copyItem(at: folder(id), to: making)
+            } else {
+                // Skip private takes before copying. Even a failed duplicate
+                // must not leave another recording without a recovery receipt.
+                try files.createDirectory(at: making, withIntermediateDirectories: false)
+                for source in try files.contentsOfDirectory(at: folder(id), includingPropertiesForKeys: nil) {
+                    let target = making.appendingPathComponent(source.lastPathComponent)
+                    if source.lastPathComponent.caseInsensitiveCompare("Media") == .orderedSame {
+                        try files.createDirectory(at: target, withIntermediateDirectories: false)
+                        for file in try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                        where !excluded.contains(file.lastPathComponent.lowercased()) {
+                            try files.copyItem(at: file, to: target.appendingPathComponent(file.lastPathComponent))
+                        }
+                    } else {
+                        try files.copyItem(at: source, to: target)
+                    }
+                }
+            }
             let projectFile = making.appendingPathComponent("project.json", isDirectory: false)
             var project = try ProjectFile.decode(Data(contentsOf: projectFile))
+            guard excluded.isEmpty || project == snapshot else { throw Failure.changed }
             project.id = newID
             project.name = ProjectStore.copyName(project.name)
             try ProjectStore.write(ProjectFile.encode(project), to: projectFile)
@@ -229,6 +272,7 @@ final class ProjectStore: ObservableObject {
             let summary = ProjectSummary(project: project, created: now, modified: now)
             try ProjectStore.write(SummaryFile.encode(summary),
                                    to: making.appendingPathComponent("summary.json", isDirectory: false))
+            guard sources.unchanged else { throw Failure.changed }
             try files.moveItem(at: making, to: folder(newID))
             cache(project)
             guard let listed = readSummary(newID) else { throw Failure.noSuchProject }
@@ -243,11 +287,14 @@ final class ProjectStore: ObservableObject {
 
     /// Removes a project and its media for good. Ask the user first. False if it is still there afterwards.
     @discardableResult
-    func delete(_ id: UUID) -> Bool {
-        // Only what is in the list: a project this app couldn't read is never removed.
-        guard contains(id) else { return true }
-        thumbnailer.cancel(id)
+    func delete(_ id: UUID, reviewed: ProjectDeletion? = nil) -> Bool {
+        // An unlisted project is removable only from a reviewed damage notice.
+        guard contains(id) || reviewed?.damaged == true else { return reviewed == nil }
         VersionKeeper.flush(projectFolder: folder(id))
+        if let reviewed {
+            guard reviewed.id == id, MediaFileIdentity.readOnWorker(file(id)) == reviewed.revision else { return false }
+        }
+        thumbnailer.cancel(id)
         try? FileManager.default.removeItem(at: folder(id))
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         summaries.removeAll { $0.id == id }
@@ -294,5 +341,77 @@ final class ProjectStore: ObservableObject {
     static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+    }
+}
+
+/// Files can replace the project while a large folder is being duplicated.
+/// Include media unique to a restored snapshot, even when it is offline now.
+struct ProjectCopySources: Sendable {
+    static let sideNames = ProjectArchive.sideFolders + ["Previous Transcripts", ".optimized-audio-sources.json"]
+    private let files: [(URL, MediaFileIdentity?)]
+    private let folder: URL
+    private let sidecars: [URL: MediaFileIdentity]
+
+    init(folder: URL, project: Project, revision: MediaFileIdentity?, restoring: Project? = nil,
+         opened: [String: MediaFileIdentity] = [:]) throws {
+        self.folder = folder
+        sidecars = try Self.sideFiles(in: folder)
+        let media = folder.appendingPathComponent("Media", isDirectory: true)
+        let index = folder.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
+            .appendingPathComponent(VersionIndex.indexFileName)
+        var urls: Set<URL> = [index]
+        if FileManager.default.fileExists(atPath: media.path) {
+            guard try FileManager.default.attributesOfItem(atPath: media.path)[.type] as? FileAttributeType == .typeDirectory
+            else { throw ProjectStore.Failure.changed }
+        }
+        for item in project.media + (restoring?.media ?? []) where item.hasFile && !item.fileName.isEmpty {
+            let name = item.fileName
+            guard name != ".", name != "..", !name.unicodeScalars.contains("/"), !name.unicodeScalars.contains("\0")
+            else { throw ProjectStore.Failure.changed }
+            urls.insert(media.appendingPathComponent(name, isDirectory: false))
+        }
+        var tracked: [(URL, MediaFileIdentity?)] = []
+        for url in urls {
+            let identity = MediaFileIdentity.readOnWorker(url)
+            guard identity != nil || !FileManager.default.fileExists(atPath: url.path) else {
+                throw ProjectStore.Failure.changed
+            }
+            if let identity, let known = opened[url.lastPathComponent], known != identity {
+                throw ProjectStore.Failure.changed
+            }
+            tracked.append((url, identity))
+        }
+        tracked.append((folder.appendingPathComponent("project.json"), revision))
+        files = tracked
+    }
+
+    /// Project JSON does not change when someone edits words, picks a mic
+    /// or saves a LUT. Track additions and removals as well as replacements.
+    private static func sideFiles(in folder: URL) throws -> [URL: MediaFileIdentity] {
+        let manager = FileManager.default
+        var result: [URL: MediaFileIdentity] = [:]
+        var work = sideNames.map { folder.appendingPathComponent($0, isDirectory: false) }
+        while let url = work.popLast() {
+            try Task.checkCancellation()
+            if let revision = MediaFileIdentity.readOnWorker(url) {
+                result[url] = revision
+                continue
+            }
+            let attributes: [FileAttributeKey: Any]
+            do { attributes = try manager.attributesOfItem(atPath: url.path) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                continue
+            }
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ProjectStore.Failure.changed }
+            work += try manager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        }
+        return result
+    }
+
+    var unchanged: Bool {
+        files.allSatisfy { url, original in
+            let current = MediaFileIdentity.readOnWorker(url)
+            return current == original && (current != nil || !FileManager.default.fileExists(atPath: url.path))
+        } && (try? Self.sideFiles(in: folder)) == sidecars
     }
 }

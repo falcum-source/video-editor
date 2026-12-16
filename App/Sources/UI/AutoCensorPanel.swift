@@ -14,11 +14,11 @@ struct AutoCensorPanel: View {
     @State private var filter = ProfanityFilter.mask
     @State private var pitch = 880.0
     @State private var level = 0.2
+    @State private var reviewedRevisions: [UUID: MediaFileIdentity]?
     @State private var review: Input?
-    @State private var hits: [TimelineWord] = []
+    @State private var results = CensorReview()
     @State private var custom: [String: UUID] = [:]
     @State private var choices: [String: WordCensor.Sound] = [:]
-    @State private var previous: [PreviousCensor] = []
     @State private var removing: Set<PreviousCensor> = []
     @State private var preview: Task<Void, Never>?
     @State private var error: String?
@@ -30,7 +30,6 @@ struct AutoCensorPanel: View {
         let files: [UUID: Transcript]
         let sourceStreams: [UUID: [Int]]
         let rules: CaptionCleanup
-        let clipID: UUID?
     }
 
     private var selected: UUID? {
@@ -43,11 +42,15 @@ struct AutoCensorPanel: View {
         }
         let rules = CaptionCleanup(profanity: filter, extraProfanity: list(extra), allowedWords: list(allowed))
         return Input(project: model.project, files: store.all, sourceStreams: store.confirmedMicrophones,
-                     rules: rules, clipID: selectedOnly ? selected : nil)
+                     rules: rules)
     }
 
     var body: some View {
         let request = input
+        let scope = selectedOnly ? selected : nil
+        let visible = results.scoped(to: scope)
+        let changes = scope == nil ? choices : visible.actions(choices)
+        let removals = removing.intersection(visible.previous)
         VStack(spacing: 0) {
             HStack {
                 Button {
@@ -74,13 +77,13 @@ struct AutoCensorPanel: View {
                 Button {
                     editing = nil
                     model.player.pause()
-                    let changes = choices, removals = removing
                     applying = Task { @MainActor in
                         defer { applying = nil }
                         if await model.autoCensor(changes, cleanup: request.rules, pitch: pitch, level: level,
                                                   blur: blur, custom: custom, removing: removals,
                                                   reviewed: request.project, reviewedFiles: request.files,
-                                                  sourceStreams: request.sourceStreams) {
+                                                  sourceStreams: request.sourceStreams,
+                                                  reviewedRevisions: reviewedRevisions ?? [:]) {
                             dismiss()
                         } else if !Task.isCancelled {
                             error = model.message ?? "Couldn’t apply these changes."
@@ -90,7 +93,7 @@ struct AutoCensorPanel: View {
                 } label: {
                     Text("Apply").frame(minWidth: 46, minHeight: 46)
                 }
-                .disabled(applying != nil || review != request || (choices.isEmpty && removing.isEmpty) || (selectedOnly && selected == nil))
+                .disabled(applying != nil || review != request || (changes.isEmpty && removals.isEmpty) || (selectedOnly && selected == nil))
             }.frame(minHeight: 44)
             Divider()
             if applying != nil { ProgressView("Applying changes…") }
@@ -101,6 +104,10 @@ struct AutoCensorPanel: View {
                             Text("Sequence").tag(false)
                             Text("Selected clip").tag(true)
                         }.pickerStyle(.segmented).frame(minHeight: 44)
+                    }
+                    if review == request, !visible.gaps.isEmpty {
+                        Text("Some speech may be unfiltered. Check the marked times, mute as needed and review the captions.")
+                            .font(.caption).foregroundStyle(.orange)
                     }
                     TextField("Also censor, comma separated", text: $extra)
                         .focused($editing, equals: .extra)
@@ -113,6 +120,10 @@ struct AutoCensorPanel: View {
                         ForEach(ProfanityFilter.allCases) { mode in Text(mode.title).tag(mode) }
                     }.frame(minHeight: 44)
                     Toggle("Blur mouth · single face", isOn: $blur).frame(minHeight: 44)
+                    if blur {
+                        Text("Slow motion uses frame sampling while the blur is active. Effects like Mirror can blur a second area. Check each frame before sharing.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     DisclosureGroup("Pitch and level") {
                         Text("\(Int(pitch)) Hz")
                         Slider(value: $pitch, in: 100...4000, step: 10).accessibilityLabel("Pitch")
@@ -121,7 +132,7 @@ struct AutoCensorPanel: View {
                     }.frame(minHeight: 44)
                     Text("Only transcribed audio is checked. Multi-track files use the microphones you chose for transcription. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
-                    if choices.values.contains(.custom) || choices.values.contains(.reverse) {
+                    if changes.values.contains(.custom) || changes.values.contains(.reverse) {
                         Text("Short mono samples are saved in the project. Reversed speech can be recovered. On a reversed clip, Reverse plays the word forwards. Choose Mute or Bleep to hide it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -133,17 +144,27 @@ struct AutoCensorPanel: View {
                     if review != request {
                         ProgressView()
                     } else {
-                        if !previous.isEmpty {
+                        ForEach(visible.gaps.indices, id: \.self) { i in
+                            let gap = visible.gaps[i]
+                            Text("Check \(gap.track) · \(gap.start.seconds, specifier: "%.3f")–\(gap.end.seconds, specifier: "%.3f") s")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                        }
+                        if !visible.previous.isEmpty {
                             Text("Previous audio edits").font(.headline)
                             Text("These no longer match the word list or timing. Removing an edit can reveal speech. Captions and blur stay in place.")
                                 .font(.caption).foregroundStyle(.secondary)
-                            ForEach(previous, id: \.self) { edit in removal(edit) }
+                            ForEach(visible.previous, id: \.self) { edit in removal(edit) }
                             Divider()
                         }
-                        if hits.isEmpty {
+                        if visible.hits.isEmpty && visible.gaps.isEmpty {
                             Text(store.all.isEmpty ? "Transcribe the timeline first." : "No matching words on eligible tracks.")
                         }
-                        ForEach(hits) { hit in row(hit) }
+                        if visible.hits.contains(where: { visible.labels[$0.id] != nil }) {
+                            Text(selectedOnly ? "Only this clip’s audio is selected. Check Sequence for other parts."
+                                              : "A cut can split a word. Review each part separately.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(visible.hits) { hit in row(hit, part: visible.labels[hit.id]) }
                     }
                 }
             }
@@ -159,23 +180,27 @@ struct AutoCensorPanel: View {
         .frame(idealWidth: 328, maxWidth: 480, idealHeight: 440)
         .presentationCompactAdaptation(.sheet)
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(440), .large])
+        .onChange(of: scope) { _, _ in removing = [] }
         .task(id: request) {
+            if reviewedRevisions == nil { reviewedRevisions = model.censorReviewRevisions() }
             error = nil
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            let (matches, previousEdits) = await Task.detached {
-                (request.project.censorHits(request.files, cleanup: request.rules, clipID: request.clipID,
-                                            sourceStreams: request.sourceStreams),
-                 request.project.previousCensors(request.files, cleanup: request.rules, clipID: request.clipID,
-                                                  sourceStreams: request.sourceStreams))
+            let updated = await Task.detached {
+                var result = CensorReview(
+                    hits: request.project.censorHits(request.files, cleanup: request.rules, sourceStreams: request.sourceStreams),
+                    previous: request.project.previousCensors(request.files, cleanup: request.rules,
+                                                              sourceStreams: request.sourceStreams))
+                result.checkCoverage(in: request.project, files: request.files, rules: request.rules,
+                                     sourceStreams: request.sourceStreams)
+                return result
             }.value
             guard !Task.isCancelled else { return }
             // Preserve explicit skips and mutes when the user adjusts word lists or caption settings.
-            let prior = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, $0) })
-            previous = previousEdits
+            let prior = Dictionary(uniqueKeysWithValues: results.hits.map { ($0.id, $0) })
             removing = []
             var next: [String: WordCensor.Sound] = [:]
-            for hit in matches {
+            for hit in updated.hits {
                 // Keep past decisions unless the user deliberately chooses a replacement.
                 if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID,
                    let review, let before = review.project.clip(old.clipID), let after = request.project.clip(hit.clipID),
@@ -185,13 +210,13 @@ struct AutoCensorPanel: View {
                     // Speaker names and IDs can change without altering a reviewed word.
                     next[hit.id] = choices[hit.id]
                 } else if !alreadyApplied(hit, in: request) {
-                    let wasMuted = previousEdits.contains {
+                    let wasMuted = updated.previous.contains {
                         $0.clipID == hit.clipID && $0.sound == .mute && $0.timeline.overlaps(hit.range)
                     }
                     next[hit.id] = wasMuted ? .mute : .bleep
                 }
             }
-            hits = matches
+            results = updated
             choices = next
             review = request
         }
@@ -235,7 +260,7 @@ struct AutoCensorPanel: View {
         return choices[hit.id]?.rawValue.capitalized ?? "Skip"
     }
 
-    private func row(_ hit: TimelineWord) -> some View {
+    private func row(_ hit: TimelineWord, part: String?) -> some View {
         HStack {
             Button {
                 preview?.cancel()
@@ -248,9 +273,10 @@ struct AutoCensorPanel: View {
                 }
             } label: {
                 Image(systemName: "play.fill").frame(width: 44, height: 44)
-            }.accessibilityLabel("Play \(hit.text)")
+            }.accessibilityLabel(["Play \(hit.text)", part].compactMap { $0 }.joined(separator: ", "))
             VStack(alignment: .leading) {
                 Text(hit.text)
+                if let part { Text(part).font(.caption).foregroundStyle(.secondary) }
                 Text("\(hit.start.seconds, specifier: "%.2f") s").monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer()
@@ -275,7 +301,8 @@ struct AutoCensorPanel: View {
                 Button("Skip") { choices[hit.id] = nil }
             } label: {
                 Text(treatment(hit)).lineLimit(1).frame(minWidth: 44, maxWidth: 112, minHeight: 44, alignment: .trailing)
-            }.accessibilityLabel("Treatment for \(hit.text)").accessibilityValue(treatment(hit))
+            }.accessibilityLabel(["Treatment for \(hit.text)", part].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityValue(treatment(hit))
         }
     }
 }

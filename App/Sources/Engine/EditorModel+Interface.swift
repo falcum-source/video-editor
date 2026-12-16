@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 import UIKit
@@ -5,6 +6,12 @@ import UIKit
 // What the screens asked for (pull requests #1 and #3): playback, the preview, thumbnails and how the app starts,
 // without the screens touching AVFoundation or the files themselves.
 extension EditorModel {
+    /// Invalidate derived views on edits (including drag boundaries), without
+    /// comparing project snapshots or following the playhead.
+    var editorTimelineChanges: AnyPublisher<Void, Never> {
+        $history.dropFirst().map { _ in () }.eraseToAnyPublisher()
+    }
+
     /// The editor the app opened with before the projects list (kept while the screens still start this way; the
     /// list's way is `AppSession.launch(demo:)`). With `demo` (the launch argument `-demo`): a sample project in a store of its
     /// own in a new temporary folder, so nothing the user made is read or changed. Otherwise the project saved most
@@ -60,9 +67,9 @@ extension EditorModel {
 
     /// A small picture of a media file at a time in that file (the clip's source time, not the timeline's), for
     /// the timeline's clips. Calls `completion` on the main queue: at once when it is ready, else when it is made
-    /// (nil for a sound, or when it can't be made). Pictures come at whole multiples of `ThumbnailCache.step`.
-    func timelineThumbnail(for item: MediaItem, at time: Time, completion: @escaping (UIImage?) -> Void) {
-        let ready = thumbnails.image(for: item, at: time) { image in
+    /// (nil for a sound, or when it can't be made). Interior tiles share half-second samples. Cuts and freezes request exact frames.
+    func timelineThumbnail(for item: MediaItem, at time: Time, exact: Bool = false, completion: @escaping (UIImage?) -> Void) {
+        let ready = thumbnails.image(for: item, at: time, exact: exact) { image in
             completion(image.map { UIImage(cgImage: $0) })
         }
         if let ready {

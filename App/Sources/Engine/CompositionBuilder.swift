@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorCore
+import ImageIO
 
 /// The timeline as AVFoundation plays and exports it.
 struct BuiltTimeline {
@@ -9,6 +10,11 @@ struct BuiltTimeline {
     let duration: Time
     /// How its compositor draws (HDR.swift): SDR, SDR with the engine's tone mapping, or HDR.
     var color: ColorPipeline = .sdr
+    /// Ordered opened sources. Snapshot copies keep their identity even
+    /// without file metadata. A new probe at the same URL must reopen.
+    var sourceLoads: [UUID] = []
+    /// Only finished exports pin the chosen microphone files.
+    var exportAudio: ExportAudioSources?
 }
 
 enum CompositionBuilder {
@@ -19,7 +25,8 @@ enum CompositionBuilder {
     /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
                       media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
-                      color: ColorPipeline? = nil) -> BuiltTimeline? {
+                      color: ColorPipeline? = nil, measuredSources: AudioScanSources? = nil,
+                      exportAudio: ExportAudioSources? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -27,9 +34,13 @@ enum CompositionBuilder {
         guard duration > .zero else { return nil }
         let composition = AVMutableComposition()
         var mixes: [AVMutableAudioMixInputParameters] = []
-        /// The composition track each video clip was put on.
-        var laneOf: [UUID: CMPersistentTrackID] = [:]
-        var maskSources: [UUID: Int] = [:]
+        /// Track and orientation from the same snapshot. Don't resolve the
+        /// file again per render segment if a relink races this build.
+        var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
+        var maskSources: [UUID: SubjectMaskInputs] = [:]
+        var sourceLoads: [UUID] = []
+        var requiredLanes = Set<CMPersistentTrackID>()
+        var insertedClips = 0
         let pipeline = color ?? project.colorPipeline()
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
@@ -38,6 +49,7 @@ enum CompositionBuilder {
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
+        let sound = ClipSoundIndex(flat.tracks)
         let protectedAudio = project.censoredMediaIDs
         // Every caption gets a media entry. Look up its index once instead
         // of scanning the whole bin per clip and again per render segment.
@@ -80,36 +92,58 @@ enum CompositionBuilder {
                 let before = into.map { clip.start - $0.window.start } ?? .zero
                 let after = outOf.map { $0.window.end - clip.end } ?? .zero
                 let reversedCopy = clip.reversed ? library.reversed.entry(item.id) : nil
-                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame)
+                sourceLoads.append(media.loadID)
+                if let reversedCopy { sourceLoads.append(reversedCopy.loadID) }
+                var hold = reversedCopy?.video == nil ? media.hold : (reversedCopy?.hold ?? media.hold)
+                if hold.nominal == nil { hold.nominal = item.frameRate?.frame }
+                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame,
+                                    hold: hold)
 
                 if track.kind == .video, !track.hidden, let from = media.video {
                     if videoLanes[lane] == nil {
                         videoLanes[lane] = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
                     }
                     if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
-                        laneOf[clip.id] = to.trackID
+                        laneOf[clip.id] = (to.trackID, Compositor.orientation(media.preferredTransform))
+                        let pictureID: UUID
+                        if let reversedCopy, reversedCopy.video != nil { pictureID = reversedCopy.loadID }
+                        else { pictureID = media.loadID }
                         // Use the same asset as the inserted track, even if a relink races this build.
                         if let revision = media.fileIdentity,
                            clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
-                            maskSources[clip.id] = Compositor.pictureKey(clip, url: media.asset.url, revision: revision,
-                                                                         reverseReady: reversedCopy?.video != nil,
-                                                                         pipeline: pipeline)
+                            let key = Compositor.pictureKey(clip, url: media.asset.url, revision: revision,
+                                                            reverseLoad: reversedCopy?.video == nil ? nil : pictureID,
+                                                            pipeline: pipeline)
+                            maskSources[clip.id] = SubjectMaskInputs(source: key, effects: clip.effects,
+                                                                    redacted: clip.movesTrackedRedaction)
                         }
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
-                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
-                            reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
+                            for: clip, item: item, loadID: pictureID, before: before, after: after, mediaLength: media.length, from: from,
+                            reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame, hold: hold)
                         previousOf[clip.id] = TimeRemapRenderer.previousFrameTrack(
-                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
-                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame)
+                            for: clip, item: item, loadID: pictureID, before: before, after: after, mediaLength: media.length, from: from,
+                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame, hold: hold)
+                    } else if clip.freeze || before > .zero || after > .zero {
+                        // Never export an empty gap in place of a held picture.
+                        return nil
                     }
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
                 // The file's sound track(s) the clip plays (`Clip.audioStream`; the first for older projects).
                 if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   flat.playsOwnSound(clip), !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
+                   sound.playsOwnSound(clip, on: track.kind, item: item),
+                   !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
+                    let required = exportAudio?.inputs[clip.id]
+                    let tracks = media.audio(for: clip)
+                    if let required {
+                        guard required.loadID == media.loadID, required.reverseID == reversedCopy?.loadID,
+                              !tracks.isEmpty, tracks.lazy.map({ Int($0.track.trackID) }).elementsEqual(required.trackIDs)
+                        else { return nil }
+                        insertedClips += 1
+                    }
                     for k in paths.indices {
-                        for (n, source) in media.audio(for: clip).enumerated() {
+                        for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
                             if audioLanes[k][l] == nil,
                                let made = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
@@ -120,10 +154,19 @@ enum CompositionBuilder {
                                 programs[k][l] = AudioLaneProgram()
                             }
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
-                            if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
+                            if let to = audioLanes[k][l],
+                               piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false,
+                                            requiredRange: required == nil ? nil : exportAudio?.range),
                                let mix = mixes2[k][l] {
+                                if required != nil { requiredLanes.insert(to.trackID) }
+                                measuredSources?.include(item, source: media,
+                                                         reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
+                            } else if required != nil {
+                                // Preview can play a gap. A finished mix needs every
+                                // selected microphone on every audible mixer path.
+                                return nil
                             }
                         }
                     }
@@ -140,6 +183,7 @@ enum CompositionBuilder {
                 for l in audioLanes[k].keys.sorted() {
                     guard let made = audioLanes[k][l] else { continue }
                     if made.segments.isEmpty {
+                        if requiredLanes.contains(made.trackID) { return nil }
                         composition.removeTrack(made)
                     } else if let mix = mixes2[k][l], var program = programs[k][l] {
                         // Only lanes with audio effects, gain over 1, a mixer stage that does something or meters
@@ -152,7 +196,8 @@ enum CompositionBuilder {
                         if program.needsTap {
                             mix.audioTapProcessor = AudioEffectsTap.make(program)
                             // Never knowingly export uncensored speech if a tap could not be made.
-                            if mix.audioTapProcessor == nil && program.pieces.contains(where: { !$0.censors.isEmpty }) {
+                            if mix.audioTapProcessor == nil && (requiredLanes.contains(made.trackID)
+                                || program.pieces.contains(where: { !$0.censors.isEmpty })) {
                                 return nil
                             }
                         }
@@ -161,6 +206,9 @@ enum CompositionBuilder {
                 }
             }
         }
+
+        // A relink between validation and building can remove a whole source.
+        if let exportAudio, insertedClips != exportAudio.inputs.count { return nil }
 
         // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
         // need some track, or nothing is drawn. Repeated rather than stretched, so no piece plays at an odd speed.
@@ -178,7 +226,10 @@ enum CompositionBuilder {
                 }
                 at += piece
             }
-            if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
+            if covered {
+                fillerID = track.trackID
+                sourceLoads.append(filler.loadID)
+            } else { composition.removeTrack(track) }
         }
 
         var stillTickets: [UUID: StillTicket] = [:]
@@ -195,16 +246,18 @@ enum CompositionBuilder {
                     let ticket = stillTickets[item.id] ?? StillTicket()
                     stillTickets[item.id] = ticket
                     source = .still(url, ticket: ticket)
-                    if clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
-                        maskSources[clip.id] = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
+                    if maskSources[clip.id] == nil,
+                       clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
+                        let key = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
+                        maskSources[clip.id] = SubjectMaskInputs(source: key, effects: clip.effects)
                     }
                 }
             case .title:
                 guard let title = clip.title else { return nil }
                 source = clip.graphic.map { FrameLayer.Source.graphic($0, title) } ?? .title(title)
             case .video:
-                guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
-                source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
+                guard let (id, orientation) = laneOf[clip.id] else { return nil }
+                source = .track(id, orientation: orientation)
             case .audio: return nil
             case .adjustment: source = .adjustment
             case .sequence: source = .nested((layer.nested ?? []).compactMap(frameLayer))
@@ -214,7 +267,7 @@ enum CompositionBuilder {
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskSource: maskSources[clip.id] ?? 0)
+                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
         }
 
         var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
@@ -245,7 +298,7 @@ enum CompositionBuilder {
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
         return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration,
-                             color: pipeline)
+                             color: pipeline, sourceLoads: sourceLoads, exportAudio: exportAudio)
     }
 }
 
@@ -303,14 +356,17 @@ private struct Handles {
     let mediaLength: Time
     /// The project's frame (how finely a speed ramp is cut).
     let frame: Time
+    let hold: PictureHold
 
     /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
     /// False if nothing could be put there.
-    func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack, freezeEdges: Bool) -> Bool {
+    func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack,
+                freezeEdges: Bool, requiredRange: TimeRange? = nil) -> Bool {
         // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
         if clip.isRemapped {
             return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
-                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame)
+                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame, hold: hold,
+                                            requiredRange: requiredRange)
         }
         let speed = clip.speed
         let sourceStart = clip.sourceStart, sourceEnd = clip.sourceStart + clip.sourceDuration
@@ -323,30 +379,20 @@ private struct Handles {
         let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later).cm)
         let at = clip.start - earlierOnTimeline
         let length = clip.duration + earlierOnTimeline + laterOnTimeline
-        guard (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
+        // Insert in chronological order. Inserting a missing lead handle
+        // after the body can move the body later than its linked sound.
+        let bounds = TimeRange(start: sourceStart - earlier, end: sourceEnd + later)
+        func insertHold(at time: Time, place: Time, duration: Time) -> Bool {
+            guard freezeEdges, duration > .zero else { return true }
+            guard let picture = hold.source(at: time, within: bounds),
+                  (try? to.insertTimeRange(picture.cm, of: from, at: place.cm)) != nil else { return false }
+            to.scaleTimeRange(CMTimeRange(start: place.cm, duration: picture.duration.cm), toDuration: duration.cm)
+            return true
+        }
+        guard insertHold(at: bounds.start, place: clip.start - before, duration: before - earlierOnTimeline),
+              (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
         if source.duration != length.cm { to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm) }
-
-        guard freezeEdges else { return true }
-        let frame = Time(seconds: 1.0 / 60)
-        // Held first frame before.
-        let missingBefore = before - earlierOnTimeline
-        if missingBefore > .zero {
-            let first = CMTimeRange(start: (sourceStart - earlier).cm, duration: min(frame, clip.sourceDuration).cm)
-            let place = clip.start - before
-            if (try? to.insertTimeRange(first, of: from, at: place.cm)) != nil {
-                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: first.duration), toDuration: missingBefore.cm)
-            }
-        }
-        // Held last frame after.
-        let missingAfter = after - laterOnTimeline
-        if missingAfter > .zero {
-            let lastStart = max(sourceStart, sourceEnd + later - frame)
-            let last = CMTimeRange(start: lastStart.cm, duration: (sourceEnd + later - lastStart).cm)
-            let place = clip.end + laterOnTimeline
-            if last.duration > .zero, (try? to.insertTimeRange(last, of: from, at: place.cm)) != nil {
-                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: last.duration), toDuration: missingAfter.cm)
-            }
-        }
+        guard insertHold(at: bounds.end, place: clip.end + laterOnTimeline, duration: after - laterOnTimeline) else { return false }
         return true
     }
 }

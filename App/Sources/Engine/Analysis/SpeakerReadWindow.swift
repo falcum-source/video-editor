@@ -29,10 +29,13 @@ struct SpeakerReadWindow {
     }
 
     /// Keep a late start or missing buffer from shifting another voice onto an earlier word.
-    static func place(_ samples: [Float], at offset: Int, into pcm: inout [Float]) {
-        guard offset < pcm.count, offset > -samples.count else { return }
+    @discardableResult
+    static func place(_ samples: [Float], at offset: Int, into pcm: inout [Float]) -> Range<Int> {
+        guard offset < pcm.count, offset > -samples.count else { return 0..<0 }
         let start = max(0, offset), skip = max(0, -offset)
         let count = min(pcm.count - start, samples.count - skip)
-        pcm.replaceSubrange(start..<(start + count), with: samples[skip..<(skip + count)])
+        let placed = start..<(start + count)
+        pcm.replaceSubrange(placed, with: samples[skip..<(skip + count)])
+        return placed
     }
 }

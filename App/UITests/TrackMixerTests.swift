@@ -168,6 +168,78 @@ final class TrackMixerTests: XCTestCase {
     }
 
     @MainActor
+    func testMoodAndVoiceProfileRemainOnTheirInsertThroughMovesAndUndo() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = previous }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        app.buttons["Layout"].tap()
+        app.buttons["Audio mixer"].tap()
+        let details = app.buttons["mixer.details.Master"]
+        XCTAssertTrue(details.waitForHittable())
+        details.tap()
+        let list = app.scrollViews["mixer.strips"]
+        func reveal(_ id: String) -> XCUIElement {
+            let item = app.buttons[id]
+            XCTAssertTrue(item.appears(within: 5), id)
+            for _ in 0..<4 where !item.isHittable {
+                if item.frame.midY < list.frame.minY { list.swipeDown(velocity: .slow) }
+                else { list.swipeUp(velocity: .slow) }
+            }
+            XCTAssertTrue(item.waitForHittable(), id)
+            return item
+        }
+
+        reveal("mixer.insert.Master").tap()
+        app.buttons["Enhance voice"].firstMatch.tap()
+        let profile = reveal("mixer.microphone.Master")
+        profile.tap()
+        app.buttons["Headset"].firstMatch.tap()
+        XCTAssertEqual(profile.value as? String, "Headset")
+        let strength = reveal("mixer.automate.strength")
+        assertMinimumTouchTarget(strength)
+        capture("Enhance voice on the master", app)
+
+        reveal("mixer.moods.Master").tap()
+        let underwater = app.buttons["audio.mood.option.underwater"]
+        XCTAssertTrue(underwater.waitForHittable())
+        underwater.tap()
+        let second = reveal("mixer.effect.Master.1")
+        XCTAssertEqual(second.label, "Underwater")
+        reveal("mixer.power.Master.1").tap()
+        reveal("mixer.mood.change.Master").tap()
+        let voices = app.buttons["audio.mood.group.voices"]
+        XCTAssertTrue(voices.waitForHittable())
+        voices.tap()
+        app.buttons["audio.mood.option.slowed"].tap()
+        XCTAssertEqual(second.label, "Slowed and dreamy")
+        XCTAssertTrue((second.value as? String)?.contains("bypassed") == true)
+        reveal("mixer.options.Master.1").tap()
+        app.buttons["Move earlier"].tap()
+        let first = reveal("mixer.effect.Master.0")
+        XCTAssertEqual(first.label, "Slowed and dreamy")
+        XCTAssertTrue((first.value as? String)?.contains("bypassed") == true)
+        capture("Reordered bypassed mood", app)
+        let undo = app.buttons["mixer.undo"]
+        undo.tap()
+        XCTAssertEqual(second.label, "Slowed and dreamy")
+        undo.tap()
+        XCTAssertEqual(second.label, "Underwater")
+        undo.tap()
+        XCTAssertTrue((second.value as? String)?.contains("enabled") == true)
+        undo.tap()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 3))
+        reveal("mixer.effect.Master.0").tap()
+        XCTAssertEqual(reveal("mixer.microphone.Master").value as? String, "Headset")
+    }
+
+    @MainActor
     private func capture(_ name: String, _ app: XCUIApplication) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

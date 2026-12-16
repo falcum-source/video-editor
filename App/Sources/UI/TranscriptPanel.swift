@@ -17,12 +17,15 @@ struct TranscriptPanel: View {
     @State private var changedCensoredAudio = false
     @State private var confirmReplacement: TranscriptRequest?
     @State private var quietReplacement: TranscriptReplacement?
+    @State private var accepting: Task<Void, Never>?
     @State private var starting = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
     @State private var documentInput: Input?
     @State private var selection: ClosedRange<Int>?
     @State private var query = ""
+    @FocusState private var searching: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var jumpToFirstMatch = false
     @State private var matches: [ClosedRange<Int>] = []
     @State private var match = 0
@@ -32,11 +35,20 @@ struct TranscriptPanel: View {
     @State private var renameScope: TranscriptDocument.Scope?
     @State private var replacement = ""
     @State private var speakerChange: SpeakerChange?
+    @State private var naming: Naming?
+    @State private var namingTask: Task<Void, Never>?
     @State private var reviewingSpeakers = false
     @State private var reviewFilter = TranscriptDocument.ReviewFilter.all
     @State private var lastConfirmation: (token: TranscriptStore.Confirmation, run: ClosedRange<Int>)?
     @State private var reviewSpeakers: [UUID: Set<Int>] = [:]
     @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
+
+    private struct Naming {
+        let offer: IsolatedSpeaker
+        let documentID: UUID
+        let run: ClosedRange<Int>
+        let detail: String
+    }
 
     private struct SpeakerChange {
         let documentID: UUID
@@ -46,6 +58,8 @@ struct TranscriptPanel: View {
         let name: String?
         let title: String
         let scope: TranscriptDocument.Scope
+        let overlaps: Bool
+        let recording: String?
 
         var asksForName: Bool { name == nil && !newIn.isEmpty }
     }
@@ -67,28 +81,15 @@ struct TranscriptPanel: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 4) {
-                if progress.isRunning {
-                    ProgressView("Transcribing speech…", value: progress.fraction)
-                    Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
-                } else {
-                    options
-                    if changedCensoredAudio {
-                        Button("Transcript changed. Review censored audio") { censor = true }
-                            .frame(minHeight: 44)
-                    }
-                    Divider()
-                    if let document, documentInput == input {
-                        if document.words.isEmpty {
-                            instructions
-                        } else {
-                            reader(document)
-                        }
-                    } else {
-                        ProgressView().frame(maxHeight: .infinity)
-                    }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            GeometryReader { area in
+                let layout = TranscriptPanelLayout(viewport: area.size, largeText: typeSize.isAccessibilitySize)
+                ScrollView {
+                    contents(layout)
+                        .frame(maxWidth: .infinity, minHeight: area.size.height)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("transcript.panel")
             }
             .disabled(starting && !progress.isRunning)
             .padding(.horizontal, 12)
@@ -99,6 +100,15 @@ struct TranscriptPanel: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.disabled(starting || progress.isRunning)
+                }
+                if searching {
+                    ToolbarItem(placement: .principal) {
+                        Button { searching = false } label: {
+                            Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Hide keyboard")
+                        .accessibilityIdentifier("transcript.hideKeyboard")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -130,18 +140,23 @@ struct TranscriptPanel: View {
             get: { confirmReplacement != nil }, set: { if !$0 { confirmReplacement = nil } }
         ), titleVisibility: .visible, presenting: confirmReplacement) { request in
             Button("Transcribe again", role: .destructive) { transcribe(request) }
+        } message: { _ in
+            Text("This replaces the recording’s words, speaker assignments and names everywhere it appears. This cannot be undone.")
         }
         .alert("Some saved words may be missing", isPresented: Binding(
             get: { quietReplacement != nil }, set: { if !$0 { quietReplacement = nil } }
         ), presenting: quietReplacement) { replacement in
             Button("Keep saved transcript", role: .cancel) { replacement.discard() }
             Button("Replace anyway", role: .destructive) {
-                model.acceptTranscriptReplacement(replacement)
-                showError()
+                accepting?.cancel()
+                accepting = Task { @MainActor in
+                    await model.acceptTranscriptReplacement(replacement)
+                    if !Task.isCancelled { showError() }
+                }
             }
         } message: { replacement in
             let at = model.project.settings.frameRate.timecode(replacement.missed)
-            Text("The new transcript has a gap near \(at) where the saved one has words. Replacing it removes the saved words and corrections. This cannot be undone.")
+            Text("The new transcript has a gap near \(at) where the saved one has words. Replacing it removes saved corrections, speaker assignments and names. This cannot be undone.")
         }
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
@@ -153,11 +168,29 @@ struct TranscriptPanel: View {
             Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
                 .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
-            Text(change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
+            let warning = change.overlaps ? "Word times overlap. Check the selected words. " : ""
+            let recording = change.recording.map { "“\($0)” · " } ?? ""
+            Text(warning + recording + change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
+        }
+        .alert("Name Speaker \((naming?.offer.speaker ?? 0) + 1)", isPresented: Binding(
+            get: { naming != nil }, set: { if !$0 { naming = nil } }
+        ), presenting: naming) { request in
+            TextField("Speaker name", text: $replacement)
+            Button("Cancel", role: .cancel) {}
+            Button("Save name") { saveName(request, name: replacement) }
+                .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { request in
+            Text(request.detail)
         }
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
+        .onChange(of: source) { _, _ in
+            accepting?.cancel()
+            quietReplacement?.discard()
+            quietReplacement = nil
+            error = nil
+        }
         .onChange(of: store.all) { old, new in
             let changed = Set(new.keys.filter { id in
                 guard let before = old[id]?.words, let after = new[id]?.words else { return false }
@@ -186,9 +219,37 @@ struct TranscriptPanel: View {
         }
         .onDisappear {
             model.speakerAudition.stop()
+            namingTask?.cancel()
+            accepting?.cancel()
             quietReplacement?.discard()
             quietReplacement = nil
             model.player.pause()
+        }
+    }
+
+    private func contents(_ layout: TranscriptPanelLayout) -> some View {
+        VStack(spacing: 4) {
+            if progress.isRunning {
+                ProgressView("Transcribing speech…", value: progress.fraction)
+                Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
+            } else {
+                options
+                if changedCensoredAudio {
+                    Button("Transcript changed. Review censored audio") { censor = true }
+                        .frame(minHeight: 44)
+                }
+                Divider()
+                if let document, documentInput == input {
+                    if document.words.isEmpty {
+                        instructions
+                    } else {
+                        reader(document, layout: layout)
+                    }
+                } else {
+                    ProgressView().frame(maxHeight: .infinity)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            }
         }
     }
 
@@ -219,10 +280,14 @@ struct TranscriptPanel: View {
         return nil
     }
 
+    private var optionLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+    }
+
     private var options: some View {
         let canListen = source != nil || !model.untranscribedMedia.isEmpty
         return VStack(spacing: 2) {
-            HStack(spacing: 6) {
+            optionLayout {
                 Picker("Transcript source", selection: $source) {
                     Text("Timeline").tag(nil as UUID?)
                     ForEach(model.project.media.filter { $0.hasAudio && ($0.kind == .video || $0.kind == .audio) }) { item in
@@ -272,7 +337,7 @@ struct TranscriptPanel: View {
     }
 
     private var speechOptions: some View {
-        HStack(spacing: 8) {
+        optionLayout {
             Menu {
                 ForEach(languages) { option in
                     Button {
@@ -301,18 +366,20 @@ struct TranscriptPanel: View {
             .accessibilityLabel("Speech language")
             .accessibilityValue(speechLanguage?.name ?? "Choose language")
             if savedStreams.isEmpty {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("On-device only")
-                    Text("Shared with Auto captions")
-                        .font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("On-device only")
+                        Text("Shared with Auto captions")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .accessibilityHidden(true)
+                    Toggle("On-device only", isOn: $onDeviceOnly)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("transcript.onDeviceOnly")
+                        .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
                 }
-                .accessibilityHidden(true)
-                Toggle("On-device only", isOn: $onDeviceOnly)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier("transcript.onDeviceOnly")
-                    .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("On-device only", systemImage: "lock.fill")
@@ -351,34 +418,32 @@ struct TranscriptPanel: View {
     }
 
     private var instructions: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
-                Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
-                    .font(.headline)
-                Text("Choose a file or the timeline and select the spoken language.")
-                Text("Select words, then choose Assign speaker in Word options to label the voices.")
-                if source == nil && model.untranscribedMedia.isEmpty {
-                    Text("No words found. Add a clip with speech or choose a source file.")
-                }
+        VStack(spacing: 12) {
+            Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
+            Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
+                .font(.headline)
+            Text("Choose a file or the timeline and select the spoken language.")
+            Text("Select words, then choose Assign speaker in Word options to label the voices.")
+            if source == nil && model.untranscribedMedia.isEmpty {
+                Text("No words found. Add a clip with speech or choose a source file.")
             }
-            .font(.subheadline)
-            .multilineTextAlignment(.center)
-            .foregroundStyle(.secondary)
-            .padding()
         }
+        .font(.subheadline)
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.secondary)
+        .padding()
     }
 
     @MainActor
     private func reload() async {
         let snapshot = input
         guard documentInput != snapshot else { return }
-        error = nil
         document = nil
         documentInput = nil
         selection = nil
         correcting = false
         speakerChange = nil
+        naming = nil
         matches = []
         query = ""
         jumpToFirstMatch = false
@@ -399,6 +464,9 @@ struct TranscriptPanel: View {
             reviewingSpeakers = false
             lastConfirmation = nil
             return
+        }
+        if reviewFilter == .unresolved && !next.separatesCleared && !next.unresolved.isEmpty {
+            reviewFilter = .unlabelled
         }
         if reviewFilter != .all && !next.runs(reviewFilter).isEmpty {
             selection = next.speakerPassage(from: resumeReview.selection, forward: true, filter: reviewFilter)
@@ -429,19 +497,19 @@ struct TranscriptPanel: View {
         })
     }
 
-    private func reader(_ doc: TranscriptDocument) -> some View {
+    private func reader(_ doc: TranscriptDocument, layout: TranscriptPanelLayout) -> some View {
         VStack(spacing: 4) {
             if reviewingSpeakers {
                 TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
-                                        filter: $reviewFilter, source: source) {
+                                        filter: $reviewFilter, source: source, stacked: layout.stackSearch) {
                     lastConfirmation = nil
                     reviewingSpeakers = false
                 }
             } else {
-                searchBar(doc)
+                searchBar(doc, stacked: layout.stackSearch)
             }
             TranscriptReader(model: model, document: doc, selection: readerSelection(in: doc))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: layout.minimumReaderHeight, maxHeight: .infinity)
             if reviewingSpeakers {
                 if let selection, doc.words.indices.contains(selection.upperBound) {
                     confirmationActions(selection, in: doc)
@@ -464,45 +532,56 @@ struct TranscriptPanel: View {
         }
     }
 
-    private func searchBar(_ doc: TranscriptDocument) -> some View {
-        HStack(spacing: 2) {
+    private func searchBar(_ doc: TranscriptDocument, stacked: Bool) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        return layout {
             TextField("Find words", text: searchText)
+                .focused($searching)
                 .submitLabel(.search)
+                .onSubmit { searching = false }
+                .onKeyPress(.escape) {
+                    searching = false
+                    return .handled
+                }
                 .padding(.horizontal, 8).frame(minHeight: 44)
                 .background(card, in: .rect(cornerRadius: 5))
-            if query.isEmpty {
-                Button {
-                    model.player.pause()
-                    reviewSpeakers = doc.usedByFile
-                    reviewFilter = .all
-                    if selection == nil {
-                        if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
-                        else if !doc.detected.isEmpty { reviewFilter = .detected }
-                        selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
-                        if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
-                    }
-                    reviewingSpeakers = true
-                } label: {
-                    Label("Speakers", systemImage: "person.2").font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44).padding(.horizontal, 6)
-                }.accessibilityLabel("Review speakers")
-            } else if !query.isEmpty {
-                if source == nil, !matches.isEmpty {
+            HStack(spacing: 2) {
+                if query.isEmpty {
                     Button {
-                        review(doc, runs: matches, term: query, ripple: true)
+                        model.player.pause()
+                        reviewSpeakers = doc.usedByFile
+                        reviewFilter = .all
+                        if selection == nil {
+                            if doc.separatesCleared { reviewFilter = .unresolved }
+                            else if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
+                            else if !doc.detected.isEmpty { reviewFilter = .detected }
+                            selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
+                            if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
+                        }
+                        reviewingSpeakers = true
                     } label: {
-                        Image(systemName: "checklist").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Review matches")
-                }
-                Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
-                ForEach([-1, 1], id: \.self) { step in
-                    Button {
-                        jump(match + step, in: doc)
-                    } label: {
-                        Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                        Label("Speakers", systemImage: "person.2").font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44).padding(.horizontal, 6)
+                    }.accessibilityLabel("Review speakers")
+                } else {
+                    if source == nil, !matches.isEmpty {
+                        Button {
+                            review(doc, runs: matches, term: query, ripple: true)
+                        } label: {
+                            Image(systemName: "checklist").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Review matches")
                     }
-                    .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
-                    .disabled(matches.isEmpty)
+                    Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)")
+                        .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                    ForEach([-1, 1], id: \.self) { step in
+                        Button {
+                            jump(match + step, in: doc)
+                        } label: {
+                            Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
+                        .disabled(matches.isEmpty)
+                    }
                 }
             }
         }
@@ -525,9 +604,27 @@ struct TranscriptPanel: View {
         next.updateDetected(store.inferredSpeakerWords)
         document = next
         documentInput = input
-        reviewFilter = next.detected.isEmpty ? .all : .detected
-        selection = undo || next.detected.isEmpty ? run : next.speakerPassage(from: run, forward: true, filter: .detected)
+        if (!reviewFilter.isVoice && reviewFilter != .overlap) || next.position(of: run, in: reviewFilter) == nil {
+            reviewFilter = next.detected.isEmpty ? .all : .detected
+        }
+        selection = undo || reviewFilter == .all ? run : next.speakerPassage(from: run, forward: true, filter: reviewFilter)
         if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
+    }
+
+    private func saveName(_ request: Naming, name: String) {
+        guard let doc = document, doc.id == request.documentID else { return }
+        namingTask?.cancel()
+        namingTask = Task { @MainActor in
+            do {
+                try await model.nameIsolatedSpeaker(request.offer, name: name) {
+                    reviewingSpeakers && canEdit(request.run, in: doc)
+                }
+                lastConfirmation = nil
+                resumeReview = (input, request.run)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
     }
 
     @ViewBuilder
@@ -547,6 +644,21 @@ struct TranscriptPanel: View {
                             .lineLimit(2).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    if let offer = store.isolatedSpeakers[candidate.mediaID]?[candidate.speaker],
+                       let item = model.project.mediaItem(candidate.mediaID),
+                       let file = store.all[candidate.mediaID] {
+                        Button("Name") {
+                            guard canEdit(run, in: doc) else { return }
+                            model.speakerAudition.stop()
+                            let scope = doc.renameScope(candidate.speaker, in: file)
+                            let turns = offer.turns == 1 ? "1 passage" : "\(offer.turns) passages"
+                            let detail = "\(item.name) · \(offer.input)\n\(turns) · \(scope.summary)\n"
+                                + "Check this mic had one speaker. Only the existing group is renamed."
+                            replacement = ""
+                            naming = Naming(offer: offer, documentID: doc.id, run: run, detail: detail)
+                        }
+                        .accessibilityLabel("Name \(label) from \(offer.input)")
+                    }
                     Button("Confirm") {
                         guard canEdit(run, in: doc) else { return }
                         model.speakerAudition.stop()
@@ -584,8 +696,11 @@ struct TranscriptPanel: View {
         let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all,
                                               used: doc.usedSpeakers, usedByFile: remembered)
         return HStack(spacing: 6) {
-            Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
-            Spacer()
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(run.count) selected").foregroundStyle(.secondary)
+                if doc.includesOverlap(run) { Text("Times overlap").foregroundStyle(.orange) }
+            }.font(.caption)
+            Spacer(minLength: 0)
             if let paragraph = doc.paragraph(containing: run), paragraph != run {
                 Button {
                     model.player.pause()
@@ -760,8 +875,11 @@ struct TranscriptPanel: View {
         model.player.pause()
         model.speakerAudition.stop()
         replacement = ""
+        let scope = doc.scope(of: run)
+        let recording = scope.recordings == 1 ? model.project.mediaItem(doc.words[run.lowerBound].mediaID)?.name : nil
         speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn,
-                                      name: name, title: title, scope: doc.scope(of: run))
+                                      name: name, title: title, scope: scope, overlaps: doc.includesOverlap(run),
+                                      recording: recording)
     }
 
     private func applySpeaker(_ change: SpeakerChange) {

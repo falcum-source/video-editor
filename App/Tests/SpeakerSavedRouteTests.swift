@@ -51,6 +51,81 @@ final class SpeakerSavedRouteTests: XCTestCase {
     }
 
     @MainActor
+    func testReplacementWithSameTracksCannotLabelSavedWords() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Two microphones")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await interview(in: root)
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush() }
+        await model.open()
+        let words = (0..<8).map {
+            TranscriptWord(text: "Word \($0)", start: Time(seconds: Double($0) / 2), duration: Time(seconds: 0.5))
+        }
+        let file = Transcript(mediaID: item.id, locale: "en-US", words: words)
+        try model.transcripts.saveDetected([item.id: file], streams: [item.id: [0, 1]], chosen: [item.id])
+        let loaded = try XCTUnwrap(model.library.entry(item.id))
+        try await loaded.requireCurrentSpeechSource()
+        // Even an exact copy has a new file identity when Files swaps it in.
+        let url = model.library.url(item)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        XCTAssertNotNil(model.library.reviewedAudio(item, streams: [0, 1]))
+        let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: file.locale))
+        XCTAssertFalse(detected)
+        XCTAssertEqual(model.message, SpeakerMicrophones.Failure.changed.errorDescription)
+        XCTAssertEqual(model.transcripts.all[item.id], file)
+        XCTAssertTrue(model.transcripts.inferredSpeakerWords.isEmpty)
+        XCTAssertTrue(model.transcripts.isolatedSpeakers.isEmpty)
+        XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0, 1])
+    }
+
+    @MainActor
+    func testVerifiedMicNamesOnlyTheDetectedGroup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Isolated voices")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await interview(in: root)
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush() }
+        let words = (0..<8).map { index in
+            TranscriptWord(text: "Word \(index)", start: Time(seconds: Double(index) / 2), duration: Time(seconds: 0.5))
+        }
+        let file = Transcript(mediaID: item.id, locale: "en-US", words: words)
+        try model.transcripts.saveDetected([item.id: file], streams: [item.id: [0, 1]], chosen: [item.id])
+        let detected = await model.detectTimelineSpeakers(locale: Locale(identifier: file.locale))
+        XCTAssertTrue(detected, model.message ?? "Detection failed")
+        let before = try XCTUnwrap(model.transcripts.transcript(item.id))
+        let offer = try XCTUnwrap(model.transcripts.isolatedSpeakers[item.id]?[0])
+        XCTAssertEqual(offer.turns, 4)
+        XCTAssertTrue(offer.input.hasPrefix("Track 1"))
+        do {
+            try await model.nameIsolatedSpeaker(offer, name: "Stale") { false }
+            XCTFail("A stale selection must not rename a group")
+        } catch SpeakerMicrophones.Failure.changed {}
+        try await model.nameIsolatedSpeaker(offer, name: "Kai") { true }
+        XCTAssertEqual(model.transcripts.all[item.id]?.speakers, ["Kai", "Speaker 2"])
+        XCTAssertEqual(model.transcripts.all[item.id]?.words, before.words)
+        let guest = try XCTUnwrap(model.transcripts.isolatedSpeakers[item.id]?[1])
+        try await model.nameIsolatedSpeaker(guest, name: "Sam") { true }
+        XCTAssertEqual(model.transcripts.all[item.id]?.speakers, ["Kai", "Sam"])
+        XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0, 1])
+    }
+
+    @MainActor
     func testStoredMicPairSurvivesMissingChannelCountAndManualCorrections() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

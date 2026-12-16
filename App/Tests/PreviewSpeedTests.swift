@@ -537,3 +537,55 @@ extension PreviewSpeedTests {
         XCTAssertEqual(engine.player.rate, 0)
     }
 }
+
+extension PreviewSpeedTests {
+    private func pictureSegments(_ composition: AVComposition) -> [AVCompositionTrackSegment] {
+        // AVMutableCompositionTrack imports segments as an implicitly
+        // unwrapped array. Flatten the immutable video tracks explicitly.
+        composition.tracks(withMediaType: .video).flatMap { track in
+            track.segments.filter { !$0.isEmpty }
+        }
+    }
+
+    func testHighSpeedStillAndTransitionUseOneVisiblePictureInBothPipelines() async throws {
+        let source = root.appendingPathComponent("120fps.mov")
+        try await SampleMedia.makeVideo(at: source, width: 320, height: 180, seconds: 1, fps: 120,
+                                        color: SampleMedia.demoGreen)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let item = try await library.importFile(at: source)
+        var project = Project(name: "120 fps")
+        project.settings.width = 320
+        project.settings.height = 180
+        project.settings.frameRate = .fps30
+        project.media = [item]
+        let track = project.videoTracks[0].id
+        let first = try project.insert(media: item.id, inTrack: track, at: .zero)
+        var transition = project
+        let incoming = try transition.insert(media: item.id, inTrack: track, at: first.end)
+        try transition.setTransition(incoming.id, Transition())
+        let freeze = try project.freezeFrame(at: Time(seconds: 0.5), duration: Time(seconds: 2), in: first.id)
+        let sample = FrameRate(120).frame
+        for preview in [true, false] {
+            let resolver: MediaResolver? = preview ? .originals(library) : nil
+            let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil, media: resolver))
+            let segments = pictureSegments(built.composition)
+            let held = try XCTUnwrap(segments.first { Time($0.timeMapping.target.start) == freeze.start })
+            XCTAssertEqual(Time(held.timeMapping.source.start), freeze.sourceStart)
+            XCTAssertEqual(Time(held.timeMapping.source.duration), sample)
+            for at in [0.7, 2.3] {
+                let still = try frame(built.composition, built.videoComposition, at: at)
+                let white = try color(still, x: 0.5, y: 0.125)
+                XCTAssertTrue(white.allSatisfy { $0 > 200 }, "The moving marker should stay centred")
+                let green = try color(still, x: 0.5, y: 0.75)
+                XCTAssertGreaterThan(green[1], 100)
+            }
+            let cut = try XCTUnwrap(CompositionBuilder.build(transition, library: library, filler: nil, media: resolver))
+            let parts = pictureSegments(cut.composition)
+            XCTAssertTrue(parts.contains { Time($0.timeMapping.target.start) == incoming.start
+                && Time($0.timeMapping.source.start) == .zero && Time($0.timeMapping.source.duration) == incoming.duration })
+            let handles = parts.filter { Time($0.timeMapping.source.duration) != Time($0.timeMapping.target.duration) }
+            XCTAssertEqual(handles.count, 2)
+            for handle in handles { XCTAssertEqual(Time(handle.timeMapping.source.duration), sample) }
+        }
+    }
+}

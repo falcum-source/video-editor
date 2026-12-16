@@ -27,5 +27,18 @@ final class TrackSyncLockTests: XCTestCase {
         add(shot)
         undoInspectorEdit(app, expecting: "Sync lock V1")
         XCTAssertEqual(sync.value as? String, "Off")
+
+        // The left half still opens the track menu, without touching Sync.
+        let timeline = app.scrollViews["editor.timeline"].firstMatch
+        let originalGutter = timeline.frame.minX
+        header.tap()
+        let lock = app.trimCommand("Lock")
+        XCTAssertTrue(lock.waitForHittable())
+        lock.tap()
+        XCTAssertTrue(header.waitForHittable())
+        XCTAssertEqual(header.value as? String, "Locked")
+        XCTAssertEqual(sync.value as? String, "Off")
+        XCTAssertEqual(timeline.frame.minX, originalGutter, accuracy: 0.5)
+        undoInspectorEdit(app, expecting: "Lock")
     }
 }

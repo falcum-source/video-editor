@@ -3,8 +3,11 @@ import SwiftUI
 struct PhotoBrowser: View {
     @ObservedObject var model: EditorModel
 
+    let minimum: CGFloat
+    var leadingInset: CGFloat = 0
+
     var body: some View {
-        GalleryContent(model: model).equatable()
+        GalleryContent(model: model, minimum: minimum, leadingInset: leadingInset).equatable()
     }
 }
 
@@ -16,7 +19,12 @@ private struct GalleryContent: View, Equatable {
     private let isOpen: Bool
     private let isImporting: Bool
 
-    init(model: EditorModel) {
+    private let minimum: CGFloat
+    private let leadingInset: CGFloat
+
+    init(model: EditorModel, minimum: CGFloat, leadingInset: CGFloat) {
+        self.leadingInset = leadingInset
+        self.minimum = minimum
         self.model = model
         modelID = ObjectIdentifier(model)
         isOpen = model.isOpen
@@ -24,7 +32,8 @@ private struct GalleryContent: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.modelID == rhs.modelID && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
+        lhs.modelID == rhs.modelID && lhs.minimum == rhs.minimum && lhs.leadingInset == rhs.leadingInset
+            && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
     }
 
     @ObservedObject private var gallery = PhotoGallery.shared
@@ -40,7 +49,7 @@ private struct GalleryContent: View, Equatable {
             if requested && gallery.authorization.canRead {
                 library
             } else {
-                access
+                access.padding(.top, leadingInset > 0 ? 45 : 0)
             }
         }
         .task(id: requested) {
@@ -61,15 +70,15 @@ private struct GalleryContent: View, Equatable {
     private var access: some View {
         ScrollView {
             VStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle.angled").font(.title2).accessibilityHidden(true)
+                if minimum >= 96 {
+                    Image(systemName: "photo.on.rectangle.angled").font(.title2).accessibilityHidden(true)
+                }
                 if !requested {
-                    Button("Browse Photos") { requested = true }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                    accessButton("Browse Photos") { requested = true }
                         .accessibilityIdentifier("gallery.request")
                 } else if gallery.authorization == .denied {
                     Text("To browse your library, allow Photos access in Settings.")
-                    Button("Open Settings") { gallery.openSettings() }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                    accessButton("Open Settings") { gallery.openSettings() }
                 } else if gallery.authorization == .restricted {
                     Text("Photo library access is restricted on this device.")
                 } else {
@@ -81,7 +90,23 @@ private struct GalleryContent: View, Equatable {
             .font(.subheadline)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
-            .padding()
+            .padding(minimum < 96 ? 4 : 16)
+        }
+    }
+
+    @ViewBuilder private func accessButton(_ title: String, action: @escaping () -> Void) -> some View {
+        if minimum < 96 {
+            Button(action: action) {
+                Text(title).font(.footnote.weight(.semibold))
+                    .foregroundStyle(Studio.sky)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(WorkspaceStrip.surface)
+                    .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge) }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button(title, action: action).buttonStyle(.borderedProminent).controlSize(.large)
         }
     }
 
@@ -163,6 +188,7 @@ private struct GalleryContent: View, Equatable {
         VStack(spacing: 0) {
             GeometryReader { area in galleryTools(width: area.size.width) }
                 .frame(height: 44)
+                .padding(.leading, leadingInset)
             ScrollView {
                 if gallery.authorization == .limited {
                     Button {
@@ -185,7 +211,7 @@ private struct GalleryContent: View, Equatable {
 
     // Capture one fetch result for both count and lookup, even if the library changes during a scroll.
     private func grid(_ items: GalleryItems) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 156), spacing: 4)], spacing: 4) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum, maximum: 156), spacing: 4)], spacing: 4) {
             ForEach(0..<items.count, id: \.self) { index in
                 let item = items.item(at: index)
                 let order = selection.positions[item.id]
@@ -256,11 +282,17 @@ private struct GalleryTile: View {
             }
             .clipped()
             .overlay(alignment: .bottom) {
-                HStack(spacing: 4) {
-                    if item.isFavorite { Image(systemName: "heart.fill") }
-                    Spacer(minLength: 0)
-                    if item.isSlowMotion { Image(systemName: "slowmo") }
-                    if item.isVideo { Text(Self.duration(item)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75) }
+                let duration = Text(Self.duration(item)).monospacedDigit().lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 3) {
+                        if item.isFavorite { Image(systemName: "heart.fill") }
+                        Spacer(minLength: 0)
+                        if item.isSlowMotion { Image(systemName: "slowmo") }
+                        if item.isVideo { duration.fixedSize() }
+                    }
+                    if item.isVideo {
+                        duration.minimumScaleFactor(0.65).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
                 .foregroundStyle(.white)
                 .font(.caption2.weight(.semibold))

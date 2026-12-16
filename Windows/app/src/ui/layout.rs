@@ -49,11 +49,20 @@ pub struct Layout {
     pub safe_site: Option<editor_core::platform_presets::SocialPlatform>,
     /// How the timeline follows the playhead while playing.
     pub follow: super::timeline::geometry::Follow,
+    /// The Program monitor's rulers; its guides (shown, locked, clips snapping to them); a checkerboard behind
+    /// the picture; the selected clip's handles on the picture.
+    pub rulers: bool,
+    pub show_guides: bool,
+    pub lock_guides: bool,
+    pub snap_to_guides: bool,
+    pub transparency_grid: bool,
+    pub show_handles: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { preview_quality: crate::prefs::get().preview_quality, playback_stats: false, safe_margins: false, guides: false, safe_site: None, follow: Default::default() }
+        Layout { preview_quality: crate::prefs::get().preview_quality, playback_stats: false, safe_margins: false, guides: false, safe_site: None, follow: Default::default(),
+            rulers: false, show_guides: true, lock_guides: false, snap_to_guides: true, transparency_grid: false, show_handles: true }
     }
 }
 
@@ -79,12 +88,12 @@ mod tests {
 
     #[test]
     fn a_saved_layout_reads_back_and_old_files_still_read() {
-        let l = Layout { preview_quality: PreviewQuality::Half, playback_stats: true, safe_margins: true, guides: false, safe_site: None, follow: Default::default() };
+        let l = Layout { preview_quality: PreviewQuality::Half, playback_stats: true, safe_margins: true, guides: false, safe_site: None, follow: Default::default(), rulers: true, ..Layout::default() };
         let text = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), l);
         // Files from before the docking workspace kept the panels' sizes too.
         let old: Layout = serde_json::from_str(r#"{"left_width": 300, "right_open": false, "preview_quality": "Quarter"}"#).unwrap();
-        assert_eq!(old, Layout { preview_quality: PreviewQuality::Quarter, playback_stats: false, safe_margins: false, guides: false, safe_site: None, follow: Default::default() });
+        assert_eq!(old, Layout { preview_quality: PreviewQuality::Quarter, playback_stats: false, safe_margins: false, guides: false, safe_site: None, follow: Default::default(), ..Layout::default() });
     }
 
     #[test]

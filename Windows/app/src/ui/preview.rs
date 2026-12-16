@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const TRANSPORT_HEIGHT: f32 = 44.0;
+pub const TRANSPORT_HEIGHT: f32 = 44.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
@@ -35,6 +35,14 @@ type ProgramTimeline = (Arc<Project>, Arc<crate::export::plan::Timeline>, u64);
 
 #[derive(Default)]
 pub struct Preview {
+    /// The room at the right end of the transport bar where the panel puts the monitor's View and settings menus
+    /// (they belong to the panel, not to the picture), this frame.
+    pub settings_slot: Option<Rect>,
+    /// Milliseconds the preview's own work took on the window's thread lately (asking for pictures, laying out the
+    /// frame, uploading): averaged, for the readout.
+    own_ms: f64,
+    /// A checkerboard behind the picture instead of black, so its see-through parts show.
+    pub transparency_grid: bool,
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
     /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
@@ -88,6 +96,8 @@ pub struct Preview {
     on_time: bool,
     /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>`: plays from the start, prints the readout and quits.
     profile: Profiling,
+    /// While profiling playback: every frame shown (`ShownLog`).
+    shown_log: ShownLog,
     /// Files whose small scrubbing pictures were asked for (`FrameServer::warm`), once each.
     warmed: std::collections::HashSet<PathBuf>,
 }
@@ -281,7 +291,8 @@ impl Preview {
     fn max_width(&self, project_width: i64, shown: f32) -> u32 {
         let width = self.quality.max_width(project_width, shown);
         if self.quality != PreviewQuality::Automatic { return width; }
-        ((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)
+        // On the decoders' steps: the full frame's canvas then keeps its size while the window is resized.
+        crate::media::width_step(((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)).min(project_width.clamp(64, 8192) as u32)
     }
 
 
@@ -302,6 +313,16 @@ impl Preview {
             (Some(l), r)
         } else { (None, room) };
         let ppp = ui.ctx().pixels_per_point();
+        // The wheel over the picture zooms around the pointer (out past the fitted size is the fit again).
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| screen.contains(*p) && ui.rect_contains_pointer(screen)) {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                let (zoom, pan) = view::zoom_at(frame_px, room, self.zoom, ppp, self.pan, pointer, (wheel / 400.0).exp());
+                self.zoom = zoom;
+                self.pan = pan;
+                ui.ctx().request_repaint();
+            }
+        }
         // Zoomed in, the middle button pans (as the hand in Premiere's monitor).
         if self.zoom.is_some() {
             let pan_drag = ui.interact(screen, ui.id().with("monitor-pan"), egui::Sense::drag());
@@ -314,11 +335,13 @@ impl Preview {
         painter.rect_filled(screen, 0, theme::MONITOR);
         // The frame's edge, so a dark picture still shows where it ends.
         painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, theme::SURFACE), egui::StrokeKind::Outside);
-        painter.rect_filled(area, 0, Color32::BLACK);
+        if self.transparency_grid { super::monitor_guides::checkerboard(&painter, area); } else { painter.rect_filled(area, 0, Color32::BLACK); }
         self.profile_step(editor);
         let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
         let before = on_screen(self);
+        let started = std::time::Instant::now();
         self.picture(ui, &painter, area, editor, frames);
+        self.own_ms = self.own_ms * 0.9 + started.elapsed().as_secs_f64() * 1000.0 * 0.1;
         let new_picture = on_screen(self) != before;
         // Before and after, then the overlays, over the picture.
         self.draw_before(ui, &painter, area, before_room, editor, frames);
@@ -328,6 +351,18 @@ impl Preview {
         }
         if self.safe_margins { view::draw_safe_margins(&painter, area); }
         if self.guides { view::draw_guides(&painter, area); }
+        // While zoomed: the zoom in the top left corner; double-click it (or the middle button) to fit again.
+        if let Some(z) = self.zoom {
+            let text = format!("{:.0}%", z * 100.0);
+            let galley = painter.layout_no_wrap(text, theme::timecode(theme::SMALL_SIZE), *theme::TEXT);
+            let chip = Rect::from_min_size(screen.min + egui::vec2(8.0, 8.0), galley.size() + egui::vec2(12.0, 6.0));
+            let r = ui.interact(chip, ui.id().with("monitor-zoom-chip"), egui::Sense::click());
+            painter.rect_filled(chip, theme::RADIUS, Color32::from_black_alpha(if r.hovered() { 220 } else { 160 }));
+            painter.galley(chip.min + egui::vec2(6.0, 3.0), galley, *theme::TEXT);
+            let r = r.on_hover_text("Zoom: the wheel over the picture zooms, the middle button pans. Double-click here to fit");
+            let middle = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Middle)) && ui.rect_contains_pointer(screen);
+            if r.double_clicked() || middle { self.zoom = None; self.pan = egui::Vec2::ZERO; }
+        }
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
@@ -338,7 +373,7 @@ impl Preview {
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         ui.painter().rect_filled(transport, 0, theme::SURFACE);
         ui.painter().hline(transport.x_range(), transport.min.y + 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        transport_ui(ui, transport, editor);
+        self.settings_slot = Some(transport_ui(ui, transport, editor));
         ui.advance_cursor_after_rect(full);
         area
     }
@@ -463,7 +498,11 @@ impl Preview {
         let program = self.program.get_or_insert_with(|| Program::new(Arc::new(move || ctx.request_repaint())));
         let folder = editor.media_folder();
         let read_back = !editor.is_playing();
+        let expected = super::program::made_from(&layers);
         let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        if let (Shown::Ready(d), Profiling::Running(at, _)) = (&shown, &self.profile) {
+            self.shown_log.note(t, at.elapsed(), d, &expected);
+        }
         // Not drawn yet: while playing, the newest frame before it stands in (repeated, counted late).
         let shown = match shown {
             Shown::Drawing if editor.is_playing() => match program.latest_before(&key) {
@@ -751,9 +790,10 @@ impl Preview {
             Profiling::Running(at, secs) if at.elapsed().as_secs_f64() >= secs || !editor.is_playing() => {
                 let m = crate::media::stats();
                 let r = self.program.as_ref().and_then(|p| p.renderer());
-                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; decoding {:.0} fps, {} on the graphics chip, {} on the processor; full frames: {}",
+                eprintln!("{}", self.shown_log.summary());
+                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; preview's own work {:.1} ms a frame; decoding {:.0} fps ({:.1} ms a picture, {:.1} ms handing over), {} on the graphics chip, {} on the processor; full frames: {}",
                     at.elapsed().as_secs_f64(), self.stats.fps(), editor.project().settings.frame_rate.per_second(),
-                    self.stats.dropped, self.stats.late, m.decode_fps, m.gpu_decoders, m.cpu_decoders,
+                    self.stats.dropped, self.stats.late, self.own_ms, m.decode_fps, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders,
                     r.map(|r| format!("{} {:.1} ms {}", r.name, r.last.as_secs_f64() * 1000.0, r.why.unwrap_or_default())).unwrap_or_else(|| "none".into()));
                 std::process::exit(0);
             }
@@ -774,10 +814,10 @@ impl Preview {
                     r.why.map(|w| format!("\n  ({w})")).unwrap_or_default()),
                 None => String::new(),
             };
-            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor{drawn}",
+            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame ({:.1} ms of it the preview's own work)\ndecoding {:.0} fps, {} ready ahead\na picture: {:.1} ms decoding, {:.1} ms handing over\n{} on the graphics chip, {} on the processor{drawn}",
                 self.stats.fps(), fps, self.stats.dropped, self.stats.late,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
-                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 }, self.own_ms,
+                m.decode_fps, m.buffered, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders)
         } else {
             "Paused\nplay to measure".to_string()
         };
@@ -874,7 +914,9 @@ impl TransportFit {
 /// The timecode at the left, the controls in the middle (or just after the timecode when narrow), Undo and Redo
 /// and the sound level at the right. Narrower windows get smaller buttons, then lose the length of the project and
 /// the frame step buttons, so it always fits.
-fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
+/// The bar under the picture: the playhead's time at the left, the transport in the middle, the sound level and
+/// room for the monitor's menus at the right (given back, for the panel to fill).
+fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) -> Rect {
     let rate = editor.project().settings.frame_rate;
     let end = editor.project().duration();
     let now = widgets::time_text(rate, editor.playhead());
@@ -904,21 +946,21 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let has_markers = !editor.project().markers.is_empty();
     let w = fit.button;
     if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, *theme::TEXT).clicked() { editor.seek(Time::ZERO); }
-    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
+    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, *theme::TEXT).clicked() { editor.go_to_marker(false); }
     if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, *theme::TEXT).clicked() { editor.step_frames(-1); }
     if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
     if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, *theme::TEXT).clicked() { editor.step_frames(1); }
-    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
+    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, *theme::TEXT).clicked() { editor.go_to_marker(true); }
     if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, *theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
-    let redo_tip = editor.redo_name().map(|n| super::shortcuts::tip(&format!("Redo {n}"), super::shortcuts::Action::Redo)).unwrap_or_else(|| "Nothing to redo".into());
-    if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, *theme::TEXT).clicked() { editor.redo(); }
-    let undo_tip = editor.undo_name().map(|n| super::shortcuts::tip(&format!("Undo {n}"), super::shortcuts::Action::Undo)).unwrap_or_else(|| "Nothing to undo".into());
-    if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, *theme::TEXT).clicked() { editor.undo(); }
+    // Two buttons' room: Premiere keeps its monitor settings at this end of the bar (undo and redo are in the
+    // Edit menu, Ctrl+Z and Ctrl+Shift+Z).
+    let (slot, _) = right.allocate_exact_size(egui::vec2(2.0 * w + fit.gap, theme::CONTROL), egui::Sense::hover());
+    slot
 }
 
 fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
@@ -932,16 +974,26 @@ fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, w
 fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     let label = &super::shortcuts::tip(if playing { "Pause" } else { "Play" }, super::shortcuts::Action::PlayPause);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
-    // A light-blue disc with a dark symbol: the one button the eye should find first.
-    let fill = if r.is_pointer_button_down_on() { Color32::from_rgb(130, 184, 238) } else if r.hovered() { Color32::from_rgb(190, 226, 255) } else { theme::ACCENT_FILL };
+    // A quiet disc with a white symbol: found first by its size and place, not by a loud colour.
+    let fill = if r.is_pointer_button_down_on() { *theme::PRESSED } else if r.hovered() { *theme::HOVER } else { *theme::RAISED };
     let p = ui.painter();
-    p.circle_filled(rect.center() + egui::vec2(0.0, 1.5), PLAY_SIZE / 2.0, Color32::from_black_alpha(90));
     p.circle_filled(rect.center(), PLAY_SIZE / 2.0, fill);
+    p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 - 0.5, egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
     if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 + 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
-    // The play triangle looks centred a little right of the middle.
-    let nudge = if playing { 0.0 } else { 1.5 };
-    p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(15.0), *theme::BG);
+    // Drawn, not a font's glyph (fonts place it a little differently): the triangle centred on its centroid, which
+    // reads as the middle of the disc; the pause sign as two bars.
+    let c = rect.center();
+    let ink = Color32::WHITE;
+    if playing {
+        for dx in [-3.5_f32, 3.5] {
+            p.rect_filled(Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(3.0, 11.0)), 1, ink);
+        }
+    } else {
+        // Points around the centroid: the left edge 1/3 of the width left of it, the tip 2/3 right.
+        let (w, h) = (11.0_f32, 12.0_f32);
+        let pts = vec![c + egui::vec2(-w / 3.0, -h / 2.0), c + egui::vec2(2.0 * w / 3.0, 0.0), c + egui::vec2(-w / 3.0, h / 2.0)];
+        p.add(egui::Shape::convex_polygon(pts, ink, egui::Stroke::NONE));
+    }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }
@@ -1056,5 +1108,37 @@ mod tests {
         assert_eq!(place_picture(area, 100.0, 100.0, &c.transform).size(), egui::vec2(160.0, 160.0));
         c.transform.fit = FitMode::Stretch;
         assert_eq!(place_picture(area, 100.0, 100.0, &c.transform), area);
+    }
+}
+
+/// The frames the preview showed while profiling playback (`DESTINOVA_PROFILE_PLAYBACK`): each newly shown one is
+/// checked against its moment (drawn from that moment's pictures; never before the one shown before it), and with
+/// `DESTINOVA_PLAYBACK_FRAMES` set, printed with its media time and when it was shown.
+#[derive(Default)]
+struct ShownLog {
+    last: Option<(Time, usize)>,
+    shown: u64,
+    wrong: u64,
+    backwards: u64,
+}
+
+impl ShownLog {
+    fn note(&mut self, t: Time, at: std::time::Duration, drawn: &Arc<super::program::Drawn>, expected: &[Option<i64>]) {
+        let id = Arc::as_ptr(drawn) as usize;
+        if self.last.is_some_and(|(_, last)| last == id) { return; }
+        self.shown += 1;
+        let wrong = drawn.made_from != expected;
+        let backwards = self.last.is_some_and(|(before, _)| t < before);
+        self.wrong += wrong as u64;
+        self.backwards += backwards as u64;
+        if std::env::var_os("DESTINOVA_PLAYBACK_FRAMES").is_some() {
+            eprintln!("shown {:.4} s at {:.1} ms{}{}", t.as_seconds(), at.as_secs_f64() * 1000.0,
+                      if wrong { " WRONG PICTURES" } else { "" }, if backwards { " BACKWARDS" } else { "" });
+        }
+        self.last = Some((t, id));
+    }
+
+    fn summary(&self) -> String {
+        format!("frames shown: {}; drawn from another moment's pictures: {}; shown before the one before them: {}", self.shown, self.wrong, self.backwards)
     }
 }

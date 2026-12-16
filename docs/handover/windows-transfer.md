@@ -1,6 +1,6 @@
 # Nearby transfer v1 for Windows
 
-Implement both **Send files** and **Receive**. The iOS entry point is Projects → Nearby transfer. Use a single local TCP connection, one foreground session. No account, server, QR, permanent device identity or remembered trust. Confirm the code every time. Both peers may cancel by closing TCP at any stage. Fail closed on unexpected messages, lengths, authentication errors or disconnect. Keep only the incomplete file in private storage.
+Implement both **Send files** and **Receive**. The iOS entry point is Projects → Nearby transfer. Use a single local TCP connection, one foreground session. No account, server, QR, permanent device identity or remembered trust. Confirm the code every time. Both peers may cancel by closing TCP at any stage. Fail closed on unexpected messages, lengths, authentication errors or disconnect. Keep unpublished files in private storage, including completed files in an interrupted batch.
 
 ## Discovery and wire format
 
@@ -29,9 +29,11 @@ Both show the first four bytes of SHA256(H || S || R) as unsigned big-endian mod
 These are local iOS limits. The peers do not negotiate them.
 
 - When the whole app enters the background, iOS dismisses unapproved prompts and closes the connection. A transient inactive state or another active iPad window does not interrupt the transfer. Pair again and retry the same ordered offer to resume. If final confirmation was in flight, check for an already published copy first.
-- Each pending TCP write has 60 seconds. The first read has 60 seconds. After the first bytes arrive, each subsequent read has 300 seconds. These deadlines apply per socket operation, including reads that return just part of a frame.
+- Each pending TCP write normally has 60 seconds. The first read has 60 seconds. After the first bytes arrive, each subsequent read normally has 300 seconds. These deadlines apply per socket operation, including reads that return just part of a frame.
 - Each local confirmation prompt (code comparison or file review) expires after 240 seconds. Allow time for the other person to answer before giving up on the connection.
-- Reviewing an offer or rehashing a resumed prefix does not start a local socket timer. The peer may already be waiting on a read. A large prefix can take longer than that peer’s timeout if neither device sends data. Do not insert ping or keepalive records into the v1 exchange. iOS expects the next message in sequence and will disconnect on an unexpected record. After a timeout, reconnect, pair again and retry the same ordered offer. If done may have reached the receiver, check for a published copy first.
+- After approval both ends rehash the agreed prefix. A faster peer may start reading or writing while the other is still checking its disk. iOS allows one extra second for each full 32 MiB of prefix, up to two hours, measured from the start of local verification. Subtract elapsed time before adding any remaining allowance to a read or write deadline. Consecutive verified files share this allowance until peer bytes arrive. Successful writes alone do not reset the clock.
+- For example, with 80 GiB already received, the allowance is 2,560 seconds. If the local check finishes in 80 seconds, the next read gets 300 + 2,480 seconds. The next incoming bytes clear the allowance. A Windows peer can choose its own local deadlines. Allow for unequal disk speeds to avoid repeated timeouts on the same prefix.
+- iOS uses TCP keepalive during silence, including local verification. Cancel and background interruption still close the connection immediately. Do not insert ping or keepalive records into v1. Unexpected records end the session. After a timeout, reconnect, pair again and retry the same ordered offer. If done may have reached the receiver, check for a published copy first.
 
 ## File flow
 
@@ -62,11 +64,19 @@ Test both directions with 0, 1, 65519, 4194304 and 4194305 bytes, a multi-GB rec
 Both peers must include `"batch1"` in the hello features array to enable it. Otherwise retain all single-file behaviour. A multi-file selection against a legacy receiver must prompt the sender to select one file. No extra TCP streams, pairing steps or message types.
 
 1. One offer holds 1–64 regular files totaling at most 2^40 bytes. Indices i are zero-based and match array order. Require unique case-insensitive basenames, rejecting trailing spaces, trailing dots and Windows device names. Show every name, count and aggregate size before one acceptance.
+   When sending local files with colliding names, iOS reserves all original names first. It keeps the first occurrence and adds a space and the first available number from 2 before the last extension on later copies, shortening the stem if needed to stay within 200 UTF-8 bytes. For example, two `clip.mov` files followed by `clip 2.mov` become `clip.mov`, `clip 3.mov`, `clip 2.mov`. These are the names in the reviewed offer and the retry manifest. Never rename or accept duplicates in an incoming offer.
 2. Keep the same ordered manifest and transfer UUID for retry. Cache partials privately by the complete offer. Return one have entry per file with any complete prefix, including finished files. Reject duplicate or invalid indices. Re-hash all retained bytes before publishing. A file with a complete short final chunk may include that chunk in its prefix.
 3. Process files in array order. Set f in chunk, chunkEnd and ack to the file index and restart c at zero per file. Skip complete prefixes. Display current file ordinal, total file count and byte progress for the current file. Cancel by closing the socket and retaining private partials.
 4. Send one done containing all file digests in offer order, even for empty and previously completed files. Validate every digest before publishing the directory as one unit. Reply with a single complete. On integrity failure, discard the invalid cached data. If a decoded `done` fails the final comparison, iOS clears the cached contents of the entire batch, even files whose digests matched. On each retry use only the new `accept.have` to determine what to skip. Earlier acknowledgments do not guarantee retained chunks.
 
 For a two-file offer with sizes 1 and 4194305, have equal to `[{"i":0,"chunks":"AQ=="},{"i":1,"chunks":"AQ=="}]` leaves just one byte to send with f=1, c=1 and offset=4194304.
+
+## Interruption and retry
+
+- Decline a code or offer by closing the connection. Do not send a refusal record. Tie both acceptance and rejection to the visible prompt. A declined retry must reveal no cached progress, and leaves a previously accepted prefix untouched.
+- On restart, pair again and review the full offer before revealing any resume state. The iOS cache is private and the OS may evict it. Retry with the same file order, names, sizes, modified times, kinds and transfer UUID. Derive progress from the new receiver's reply, never from remembered trust or a saved project path.
+- iOS records local file identity at offer time and checks each open file before sending its bytes. Abort if a recording changes, even if the replacement has the same size and date. Keep local file IDs and paths out of the manifest. They do not change the v1 transfer ID.
+- Before accepting, check free space for the bytes still needed. If a write runs out of space, do not acknowledge it. Roll back the incomplete write, close the connection and keep the verified prefix for a future retry. Verify the full digest and flush the staged files before publishing. Check each staged file still matches the version hashed before publishing the batch. On a local change, iOS drops the changed cache entry and aborts the transfer.
 
 ## Noise handshake test vector
 

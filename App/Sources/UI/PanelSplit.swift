@@ -3,7 +3,7 @@ import Foundation
 /// A split is measured from the displayed edge, including the three-point gutter.
 /// Layout hints use whole percentages, so neither the preview nor the drop drifts.
 struct PanelSplit: Equatable {
-    enum Direction { case rows, phoneColumns, left, right }
+    enum Direction: Equatable { case rows, phoneColumns, left, right, stack(PanelDock) }
 
     let direction: Direction
     let layout: PanelLayout
@@ -11,8 +11,19 @@ struct PanelSplit: Equatable {
     var paired = false
 
     var isSide: Bool { direction == .left || direction == .right }
-    var limits: ClosedRange<Int> { isSide ? 36...48 : 40...60 }
-    var value: Int { Int((isSide ? layout.sideFraction * 168 : layout.rowFraction * 100).rounded()) }
+    var stack: PanelDock? {
+        if case .stack(let top) = direction { return top }
+        return nil
+    }
+    var vertical: Bool { direction == .rows || stack != nil }
+    var limits: ClosedRange<Int> {
+        if stack != nil { return 30...70 }
+        return isSide ? 36...48 : 40...60
+    }
+    var value: Int {
+        if let stack, let panels { return panels.stackPercent(stack) }
+        return Int((isSide ? layout.sideFraction * 168 : layout.rowFraction * 100).rounded())
+    }
     private var reversed: Bool { isSide ? direction == .right : layout.timelineFirst }
 
     // Keep a usable Program row and a full timeline track wherever both fit.
@@ -36,6 +47,12 @@ struct PanelSplit: Equatable {
     func grip(_ percent: Int) -> CGPoint? {
         let size = layout.size
         let ratio = CGFloat(percent) / 100
+        if let stack {
+            guard let panels, panels.column(stack).count == 2,
+                  let rect = layout.columnFrame(stack, in: panels, frames: layout.frames(panels)) else { return nil }
+            let height = layout.stackHeight(stack, in: panels, total: rect.height, percent: percent)
+            return CGPoint(x: rect.midX, y: rect.minY + height + 1.5)
+        }
         if direction == .phoneColumns {
             let width = Self.phoneWidth(size, fraction: ratio)
             return CGPoint(x: reversed ? size.width - width - 1.5 : width + 1.5, y: size.height / 2)
@@ -47,9 +64,11 @@ struct PanelSplit: Equatable {
                                         sideFraction: isSide ? CGFloat(percent) / 168 : layout.sideFraction,
                                         timelineFirst: layout.timelineFirst)
             let frames = candidate.frames(panels)
-            guard let row = frames[first] else { return nil }
+            guard let row = candidate.columnFrame(first, in: panels, frames: frames) else { return nil }
             if isSide {
-                guard columns.count <= 3, let center = frames[.centre],
+                guard columns.count <= 3 || (columns.count == 4 && panels.hasTools),
+                      columns.contains(.centre),
+                      let center = candidate.columnFrame(.centre, in: panels, frames: frames),
                       reversed ? columns.last != .centre : first != .centre else { return nil }
                 return CGPoint(x: reversed ? center.maxX + 1.5 : center.minX - 1.5, y: center.midY)
             }
@@ -88,7 +107,7 @@ struct PanelSplit: Equatable {
         }
 
         func destination(_ delta: CGSize) -> (percent: Int, point: CGPoint) {
-            let vertical = split.direction == .rows
+            let vertical = split.vertical
             let distance = vertical ? delta.height : delta.width
             var best = (percent: split.value, point: origin)
             var error = abs(distance)

@@ -16,6 +16,29 @@ final class TranscriptStoreTests: XCTestCase {
         return Transcript(mediaID: id, locale: "en", words: [word])
     }
 
+    func testOnlyMatchingUUIDSidecarCanSetTheActiveMicrophone() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let backup = try StoredTranscript(transcript(id, text: "Private"), streams: [1], confirmed: true)
+        for path in ["backup.json", UUID().uuidString + ".json"] {
+            try backup.encoded().write(to: folder.appendingPathComponent(path))
+        }
+        let none = TranscriptStore(folder: folder)
+        XCTAssertTrue(none.all.isEmpty)
+        XCTAssertNil(none.confirmedMicrophones[id])
+        let active = try StoredTranscript(transcript(id), streams: [0], confirmed: true)
+        let alternate = folder.appendingPathComponent(id.uuidString.lowercased() + ".json")
+        try active.encoded().write(to: alternate)
+        let loaded = TranscriptStore(folder: folder)
+        XCTAssertEqual(loaded.transcript(id), active.value)
+        XCTAssertEqual(loaded.confirmedMicrophones[id], [0])
+        let corrected = transcript(id, text: "Correction")
+        try loaded.save(corrected)
+        let reopened = TranscriptStore(folder: folder)
+        XCTAssertEqual(reopened.transcript(id), corrected)
+        XCTAssertEqual(reopened.confirmedMicrophones[id], [0])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 3)
+    }
+
     func testAnotherWindowInvalidatesRemovalAndRetranscription() throws {
         let reading = TranscriptStore(folder: folder)
         try reading.save(transcript(id))

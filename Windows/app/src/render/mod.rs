@@ -40,6 +40,7 @@ pub mod lut;
 pub mod masks;
 pub mod place;
 pub mod shapes;
+pub mod caption_look;
 pub mod title_motion;
 pub mod transitions;
 

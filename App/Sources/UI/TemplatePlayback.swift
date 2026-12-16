@@ -3,6 +3,20 @@ import EditorCore
 /// A template's clock is independent from the timeline. A new play starts
 /// at the entrance. A paused or scrubbed preview resumes at the chosen frame.
 struct TemplatePlayback: Equatable {
+    /// A two-frame 60 fps loop otherwise lands on frame zero at every 15 Hz
+    /// refresh. Reserve six refresh intervals without retiming any artwork.
+    struct Timing {
+        static let tickNanoseconds: UInt64 = 66_666_667
+        let seconds: Double
+        let adjustedSpeed: Double?
+
+        init(duration: EditorCore.Time, speed: Double) {
+            let requested = duration.seconds / speed
+            seconds = max(0.4, requested)
+            adjustedSpeed = requested < seconds ? duration.seconds / seconds : nil
+        }
+    }
+
     private enum Phase { case poster, playing, paused }
     private var phase = Phase.poster
     private(set) var progress = 0.5

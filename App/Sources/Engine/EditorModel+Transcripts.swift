@@ -2,6 +2,23 @@ import AVFoundation
 import EditorCore
 import Foundation
 
+/// A queued filesystem event from a previous recording must not cancel
+/// another file in the same transcription run.
+@MainActor
+private final class SpeechWatchLifetime {
+    var active = true
+}
+
+extension MediaLibrary.Loaded {
+    func requireCurrentSpeechSource() async throws {
+        try Task.checkCancellation()
+        guard let fileIdentity, await MediaFileIdentity.read(asset.url) == fileIdentity else {
+            throw SpeakerMicrophones.Failure.changed
+        }
+        try Task.checkCancellation()
+    }
+}
+
 // Text-based editing (as Premiere's Text panel). Each media file is transcribed once (`transcribe(mediaID:)`), its
 // words kept beside the project in the file's own time (`transcripts`); the timeline's words
 // (`timelineTranscript`) follow every edit. Deleting or lifting a run of words cuts the timeline there; words chosen
@@ -43,7 +60,8 @@ extension EditorModel {
     @MainActor
     func transcriptRequest(source: UUID?, locale: Locale, localOnly: Bool = false) -> TranscriptRequest {
         TranscriptRequest(source: source, locale: locale, localOnly: localOnly || CaptionSpeechPrivacy.localOnly(),
-                          project: project, files: transcripts.all, streams: transcripts.sourceStreams)
+                          project: project, files: transcripts.all,
+                          revision: { library.entry($0)?.fileIdentity }, streams: transcripts.sourceStreams)
     }
 
     @MainActor
@@ -84,11 +102,36 @@ extension EditorModel {
             let recorded = request.savedStreams(id)
             let voice = recorded.isEmpty ? item.likelyVoiceStreams : recorded
             let indices = voice.isEmpty ? Array(entry.streams.indices) : voice
-            guard let verified = library.reviewedAudio(item, streams: indices) else {
-                message = SpeakerMicrophones.Failure.changed.errorDescription
+            guard let verified = library.reviewedAudio(item, streams: indices),
+                  let identity = verified.fileIdentity,
+                  request.revisions[id] == nil || request.revisions[id] == identity else {
+                message = changed
                 return false
             }
-            let job = Task {
+            // A long run may include a request to Apple's speech servers.
+            // Watch only the current original and stop if it changes mid-read.
+            let run = progress.run
+            let lifetime = SpeechWatchLifetime()
+            let watch = await identity.watch(verified.asset.url) { [weak self] in
+                guard lifetime.active, let self, self.transcriptProgress.run == run, self.transcriptProgress.isRunning else { return }
+                self.message = changed
+                self.cancelTranscription()
+            }
+            defer {
+                lifetime.active = false
+                withExtendedLifetime(watch) {}
+            }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            guard watch != nil, current(id), library.entry(id)?.asset === verified.asset else {
+                message = changed
+                return false
+            }
+            let job = Task { @MainActor [self] in
+                try await verified.requireCurrentSpeechSource()
+                guard !progress.isCancelled, !isGone else { throw CancellationError() }
+                guard current(id), library.reviewedAudio(item, streams: indices)?.asset === verified.asset else {
+                    throw SpeakerMicrophones.Failure.changed
+                }
                 let local = request.requiresDevice(id, currentPreference: CaptionSpeechPrivacy.localOnly())
                 return try await MediaTranscriber.listen(verified, locale: request.locale, streams: indices,
                                                          onDeviceOnly: local, watchPrivacy: true) {
@@ -101,7 +144,9 @@ extension EditorModel {
                     try await job.value
                 } onCancel: { job.cancel() }
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard current(id), library.reviewedAudio(item, streams: indices) != nil else {
+                try await verified.requireCurrentSpeechSource()
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                guard current(id), library.reviewedAudio(item, streams: indices)?.asset === verified.asset else {
                     message = "The recording or transcript changed. Nothing was replaced for this file."
                     return false
                 }
@@ -115,7 +160,7 @@ extension EditorModel {
                 if let missed = request.quietLoss(in: result) {
                     if let review {
                         review(TranscriptReplacement(request: request, result: result, streams: indices,
-                                                     missed: missed, run: progress.run))
+                                                     missed: missed, run: progress.run, revision: identity))
                     } else {
                         let time = project.settings.frameRate.timecode(missed)
                         message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
@@ -128,6 +173,9 @@ extension EditorModel {
                 }
                 made += 1
             } catch is CancellationError {
+                return false
+            } catch SpeakerMicrophones.Failure.changed {
+                if !Task.isCancelled && !isGone { message = changed }
                 return false
             } catch {
                 if progress.isCancelled { return false }
@@ -142,12 +190,17 @@ extension EditorModel {
     /// The user explicitly chose the new words after reviewing possible loss.
     /// Check both the editor and the on-disk version again after the prompt.
     @MainActor
-    func acceptTranscriptReplacement(_ replacement: TranscriptReplacement) {
-        guard replacement.claim(currentRun: transcriptProgress.run),
-              !transcriptProgress.isCancelled else { return }
+    func acceptTranscriptReplacement(_ replacement: TranscriptReplacement) async {
         let id = replacement.result.mediaID
-        guard !isGone, !transcriptProgress.isRunning, replacement.request.source == id,
-              let item = rootProject.mediaItem(id), library.reviewedAudio(item, streams: replacement.streams) != nil,
+        let loaded = library.entry(id)
+        var revision: MediaFileIdentity?
+        if let loaded { revision = await MediaFileIdentity.read(loaded.asset.url) }
+        guard replacement.claim(currentRun: transcriptProgress.run),
+              !transcriptProgress.isCancelled, !Task.isCancelled, !isGone else { return }
+        guard !transcriptProgress.isRunning, replacement.request.source == id,
+              let expected = replacement.revision, revision == expected, loaded?.fileIdentity == expected,
+              let item = rootProject.mediaItem(id), let current = library.reviewedAudio(item, streams: replacement.streams),
+              current.asset === loaded?.asset, current.fileIdentity == expected,
               replacement.request.matches(id, in: project, transcript: transcripts.transcript(id),
                                           streams: transcripts.sourceStreams(id)) else {
             message = "The recording or transcript changed. Nothing was replaced."
@@ -234,16 +287,6 @@ extension EditorModel {
             message = error.localizedDescription
             return false
         }
-    }
-
-    /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
-    func transcriptWordIndex(at time: Time, in words: [TimelineWord]) -> Int? {
-        var low = 0, high = words.count - 1, found: Int?
-        while low <= high {
-            let mid = (low + high) / 2
-            if words[mid].start <= time { found = mid; low = mid + 1 } else { high = mid - 1 }
-        }
-        return found
     }
 
     // MARK: Editing from the text

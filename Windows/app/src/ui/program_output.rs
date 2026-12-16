@@ -3,8 +3,7 @@
 //! shows what the Program monitor shows; Esc (or the same command again) closes it. With one display it covers
 //! that one, so it works everywhere.
 
-use super::theme;
-use egui::{Color32, Pos2, Rect, RichText, Vec2};
+use egui::{Color32, Pos2, Rect, Vec2};
 
 /// One display: its name and where it is on the desktop, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,19 +78,16 @@ impl ProgramOutput {
         let Some((list, picked)) = &mut self.choosing else { return };
         let (mut go, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("program-output-chooser")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(360.0);
+            ui.set_width(440.0);
             super::widgets::dialog_title(ui, "Show program on", true);
-            ui.add_space(6.0);
-            for (i, d) in list.iter().enumerate() { ui.radio_value(picked, i, display_title(i, d)); }
-            ui.add_space(6.0);
-            ui.label(RichText::new("The picture fills that display. Press Esc there (or choose this command again) to close it.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::widgets::accent_button(ui, "Show", "Show the program full screen on that display", true).clicked() { go = true; }
-                    if super::widgets::plain_button(ui, "Cancel", "Don't show it", true).clicked() { close = true; }
-                });
+            super::widgets::dialog_intro(ui, "The picture fills that display. Press Esc there (or choose this command again) to close it.");
+            super::widgets::dialog_heading(ui, "Display");
+            super::widgets::dialog_tall_row(ui, "Show on", |ui| {
+                for (i, d) in list.iter().enumerate() { ui.radio_value(picked, i, display_title(i, d)); }
             });
+            let buttons = super::widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Show", true)));
+            if buttons.primary { go = true; }
+            if buttons.cancel { close = true; }
         });
         if go { self.showing = list.get(*picked).cloned(); }
         if go || close || modal.should_close() { self.choosing = None; }
@@ -111,8 +107,9 @@ impl ProgramOutput {
             close = vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(vctx, |ui| {
                 let screen = ui.max_rect();
+                // Drawn with the main window's frames (an immediate viewport): as often as it is, at the monitor's own
+                // rate while playing, not at a fixed 60 a second.
                 picture(ui.painter(), screen);
-                vctx.request_repaint_after(std::time::Duration::from_millis(16));
             });
         });
         if close { self.showing = None; }

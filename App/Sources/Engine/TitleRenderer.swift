@@ -22,7 +22,7 @@ final class TitleRenderer {
 
     // NSCache is safe from several threads (the preview's and the export's compositors).
     private let layouts = NSCache<NSString, TitleLayout>()
-    private let pictures = NSCache<NSString, Picture>()
+    private let pictures = NSCache<NSObject, Picture>()
 
     init() {
         layouts.countLimit = 64
@@ -35,8 +35,21 @@ final class TitleRenderer {
         pictures.removeAllObjects()
     }
 
+    /// Static captions have no visible word clock. Reuse the immutable image graph
+    /// before tokenising and animating their words. Animated titles and counters
+    /// keep the individual raster caches so they can reuse just the parts at rest.
+    func image(_ content: TitleContent, size: CGSize, preview: Bool, makeState: () -> TitleFrameState) -> CIImage? {
+        let key = preview ? TitlePreviewKey(content, size: size) : nil
+        if let key, let made = pictures.object(forKey: key) { return made.image }
+        return draw(content, size: size, state: makeState(), key: key)
+    }
+
     /// The title as drawn at one moment, the size of the frame.
     func image(_ content: TitleContent, size: CGSize, state: TitleFrameState) -> CIImage? {
+        draw(content, size: size, state: state, key: nil)
+    }
+
+    private func draw(_ content: TitleContent, size: CGSize, state: TitleFrameState, key: TitlePreviewKey?) -> CIImage? {
         guard size.width >= 1, size.height >= 1 else { return nil }
         // Only what this look draws, with blends in fine steps: the same picture is used again while nothing
         // visible changes.
@@ -47,9 +60,15 @@ final class TitleRenderer {
         guard !layout.pieces.isEmpty, state.opacity > 0.001, state.scale > 0.001 else { return clear }
         let fontSize = layout.fontSize
 
+        // Very large text can fit one cached bitmap without room for the
+        // combined graph. Keep using separate pieces on those canvases.
+        let bounds = layout.textBounds.insetBy(dx: -2 * fontSize, dy: -2 * fontSize)
+        let key = bounds.width * bounds.height * 16 <= CGFloat(pictures.totalCostLimit) ? key : nil
         var picture = clear
-        if let back = background(content, layout: layout, size: size) { picture = back.composited(over: picture) }
-        if let words = words(content, layout: layout, state: state, size: size) {
+        let back = background(content, layout: layout, size: size, cache: key == nil)
+        if let back { picture = back.composited(over: picture) }
+        let letters = words(content, layout: layout, state: state, size: size, cache: key == nil)
+        if let words = letters {
             if let shadow = content.shadow, shadow.alpha > 0 {
                 picture = TitleRenderer.shadow(of: words, shadow, radius: content.shadowRadius * fontSize,
                                                offset: CGSize(width: content.shadowOffsetX * fontSize,
@@ -74,7 +93,17 @@ final class TitleRenderer {
             }
         }
         // Always exactly the frame: the compositor fits a picture's extent into the frame.
-        return picture.composited(over: clear).cropped(to: frame)
+        let result = picture.composited(over: clear).cropped(to: frame)
+        if let key, let letters {
+            // Only the two tight glyph/background bitmaps back this lazy graph.
+            // Charge them once to the existing title budget, not a full canvas.
+            let pixels = [letters, back].compactMap { $0 }.reduce(0) {
+                $0 + Int($1.extent.width * $1.extent.height)
+            }
+            let metadata = content.text.utf8.count + content.words.count * MemoryLayout<TitleWord>.stride
+            pictures.setObject(Picture(result), forKey: key, cost: pixels * 8 + metadata)
+        }
+        return result
     }
 
     // MARK: Layout
@@ -90,10 +119,10 @@ final class TitleRenderer {
     // MARK: Pictures
 
     /// The box (or pills) behind the text, nil when there is none.
-    private func background(_ content: TitleContent, layout: TitleLayout, size: CGSize) -> CIImage? {
+    private func background(_ content: TitleContent, layout: TitleLayout, size: CGSize, cache: Bool) -> CIImage? {
         guard content.backgroundStyle != .none, content.background.alpha > 0 else { return nil }
         let key = "back|\(content.background.hashValue)|\(content.backgroundStyle.rawValue)|\(layout.id)" as NSString
-        if let made = pictures.object(forKey: key) { return made.image }
+        if cache, let made = pictures.object(forKey: key) { return made.image }
         let f = layout.fontSize
         let shapes: [UIBezierPath]
         switch content.backgroundStyle {
@@ -113,15 +142,15 @@ final class TitleRenderer {
             UIColor(content.background).setFill()
             for shape in shapes { shape.fill() }
         }) else { return nil }
-        pictures.setObject(Picture(image), forKey: key, cost: Int(region.width * region.height) * 4)
+        if cache { pictures.setObject(Picture(image), forKey: key, cost: Int(region.width * region.height) * 4) }
         return image
     }
 
     /// The words in their colours and outline, each moved as its state says.
-    private func words(_ content: TitleContent, layout: TitleLayout, state: TitleFrameState, size: CGSize) -> CIImage? {
+    private func words(_ content: TitleContent, layout: TitleLayout, state: TitleFrameState, size: CGSize, cache: Bool) -> CIImage? {
         let look = TitleRenderer.wordLook(content)
         let key = "words|\(look.hashValue)|\(state.words.hashValue)|\(state.box.hashValue)|\(layout.id)" as NSString
-        if let made = pictures.object(forKey: key) { return made.image }
+        if cache, let made = pictures.object(forKey: key) { return made.image }
 
         let f = layout.fontSize
         let outline = content.outline.flatMap { $0.alpha > 0 && content.outlineWidth > 0 ? $0 : nil }
@@ -169,7 +198,7 @@ final class TitleRenderer {
                 cg.restoreGState()
             }
         }
-        if let image {
+        if cache, let image {
             pictures.setObject(Picture(image), forKey: key, cost: Int(region.width * region.height) * 4)
         }
         return image

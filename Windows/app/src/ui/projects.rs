@@ -161,6 +161,7 @@ impl ProjectsScreen {
     pub fn set_up_demo(&mut self, scene: &str) {
         match scene {
             "projects-search" => self.query = "tri".into(),
+            "crash-log" => self.crash_log = Some("12:00:01 INFO  started\n12:04:17 WARN  decoder fell back to the processor\n12:09:52 ERROR the render card was lost".into()),
             "recovery" => if let Some(p) = store::Store::in_documents().list().into_iter().next() { self.offer_recovery(p.folder); },
             _ => {}
         }
@@ -230,21 +231,23 @@ impl ProjectsScreen {
     /// The crash report: the last lines of the log of the run that ended unexpectedly, to read, copy or find.
     fn crash_window(&mut self, ctx: &egui::Context) {
         let Some(text) = self.crash_log.as_ref() else { return };
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         egui::Window::new("What happened").open(&mut open).default_size([720.0, 460.0]).collapsible(false).show(ctx, |ui| {
-            ui.label(RichText::new("The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.")
-                .color(theme::TEXT_DIM));
-            ui.horizontal(|ui| {
+            ui.set_min_width(600.0);
+            widgets::dialog_intro(ui, "The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.");
+            widgets::dialog_heading(ui, "Log");
+            egui::ScrollArea::both().auto_shrink([false, false]).max_height(340.0).stick_to_bottom(true).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+            let buttons = widgets::dialog_buttons(ui, |ui| {
                 if widgets::plain_button(ui, "Copy", "Copy the log", true).clicked() { ui.ctx().copy_text(text.clone()); }
                 if widgets::plain_button(ui, "Open the logs folder", "Show the log files in File Explorer", true).clicked() {
                     if let Some(dir) = crate::applog::folder() { let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(dir).spawn(); }
                 }
-            });
-            ui.separator();
-            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
-            });
+            }, "Close", None);
+            if buttons.cancel { close = true; }
         });
+        if close { open = false; }
         if !open { self.crash_log = None; }
     }
 
@@ -710,17 +713,17 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
     let radius = f32::from(theme::PANEL_RADIUS) + 2.0;
     if primary {
-        let top = if down { egui::Color32::from_rgb(150, 198, 246) } else if hover { egui::Color32::from_rgb(184, 222, 255) } else { theme::ACCENT_FILL };
-        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(egui::Color32::from_rgb(110, 168, 232), 0.55));
+        let fill = if down { theme::PRIMARY_DOWN } else if hover { theme::PRIMARY_HOVER } else { theme::PRIMARY };
+        p.rect_filled(rect, radius as u8, fill);
     } else {
         let top = if down { theme::PRESSED } else if hover { theme::HOVER } else { theme::RAISED };
         widgets::gradient_rect(p, rect, radius, *top, top.lerp_to_gamma(*theme::PANEL, 0.5));
         p.rect_stroke(rect, radius as u8, egui::Stroke::new(1.0_f32, if hover { theme::LINE_STRONG } else { theme::LINE }), egui::StrokeKind::Inside);
     }
-    let (ink, sub) = if primary { (*theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
+    let (ink, sub) = if primary { (egui::Color32::WHITE, egui::Color32::from_white_alpha(190)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
-    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
-    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { *theme::BG } else { theme::ACCENT });
+    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(36) } else { *theme::SURFACE });
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { egui::Color32::WHITE } else { *theme::TEXT });
     let x = tile.max.x + 14.0;
     p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);
     let mut job = egui::text::LayoutJob::simple_singleline(detail.to_string(), egui::FontId::proportional(theme::SMALL_SIZE + 0.5), sub);

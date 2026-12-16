@@ -11,6 +11,9 @@ struct PanelWorkspace<Content: View>: View {
     @ViewBuilder let content: (EditorPane) -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var focus: EditorPane?
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 72
+    @State private var menuCache = PanelMenuCache()
     private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
@@ -22,6 +25,7 @@ struct PanelWorkspace<Content: View>: View {
             ForEach(EditorPane.allCases, id: \.self) { pane in
                 if let dock = arrangement.dock(of: pane), arrangement.active(dock) == pane, let rect = frames[dock] {
                     panel(dock, pane: pane, height: rect.height)
+                        .simultaneousGesture(TapGesture().onEnded { focus = pane })
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
@@ -30,23 +34,35 @@ struct PanelWorkspace<Content: View>: View {
             // Keep the content keyed by pane so moving the player preserves its surface.
             ForEach(PanelDock.allCases, id: \.self) { dock in
                 if let pane = arrangement.active(dock), !arrangement.usesOriginalHeader(pane), let rect = frames[dock] {
-                    toolbar(dock, pane: pane)
+                    toolbar(dock, pane: pane, width: rect.width)
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.minY + 22)
                 }
             }
             if resizingEnabled {
+                ForEach(arrangement.columns, id: \.self) { top in
+                    if arrangement.column(top).count == 2, let rect = frames[top] {
+                        PanelResizeGrip(split: PanelSplit(direction: .stack(top), layout: layout, panels: arrangement),
+                                        percent: Binding(get: { arrangement.stackPercent(top) },
+                                                         set: { arrangement.setStackPercent($0, for: top) }),
+                                        columnWidth: rect.width)
+                    }
+                }
                 PanelDividers(layout: layout, panels: arrangement, monitorPercent: $monitorPercent,
                               browserPercent: $browserPercent)
             }
             ForEach(arrangement.windows, id: \.self) { pane in
-                FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, restore: restore) {
+                FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, focus: $focus, restore: restore) {
                     content(pane)
                 }
                 .zIndex(Double(arrangement.windows.firstIndex(of: pane) ?? 0) + 1)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
+        .environment(\.focusedPanel, focus)
+        .onChange(of: arrangement) { old, next in
+            focus = next.focus(after: old, current: focus)
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: arrangement.groups)
     }
 
@@ -73,14 +89,15 @@ struct PanelWorkspace<Content: View>: View {
         .clipped()
     }
 
-    private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
-        let tabs = arrangement.groups[dock] ?? []
+    private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
+        let snapshot = arrangement
+        let tabs = snapshot.visibleTabs(dock, width: width)
         return HStack(spacing: 0) {
             // A horizontal scroll gesture here competes with PanelTabDrag and
             // can commit a drop when the user is only trying to reveal a tab.
             HStack(spacing: 0) {
                 ForEach(tabs, id: \.self) { item in
-                    Button { select(item) } label: {
+                    Button { focus = item; select(item) } label: {
                         WorkspaceTab(title: item.rawValue, selected: item == pane, adaptivePane: item)
                     }
                     .buttonStyle(.plain)
@@ -92,65 +109,120 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            menu(pane, dock: dock)
+            if snapshot.hasCloseSlot(dock, width: width, labelWidth: labelWidth) {
+                Color.clear.frame(width: 44, height: 44)
+                    .overlay {
+                        if focus == pane && EditorPane.tools.contains(pane) {
+                            PanelCloseButton(pane: pane) {
+                                guard focus == pane, arrangement == snapshot else { return }
+                                focus = nil
+                                arrangement.closeTool(pane)
+                            }
+                        }
+                    }
+            }
+            menu(pane, dock: dock, overflow: tabs.count < (snapshot.groups[dock]?.count ?? 0))
         }
         .frame(height: 44)
         .background { WorkspaceStrip() }
     }
 
-    private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
-        let options = layout.insertions(pane, in: arrangement)
+    private func menu(_ pane: EditorPane, dock: PanelDock, overflow: Bool = false) -> some View {
+        let panels = arrangement
+        let plans = menuCache.plans(for: pane, layout: layout, panels: panels)
+        let destinations = panels.destinations.filter { $0 != dock }
+        func perform(_ action: () -> Void) {
+            guard menuCache.isCurrent(plans, for: pane, panels: arrangement) else { return }
+            action()
+        }
         return Menu {
-            if !options.isEmpty {
-                Menu("Insert") {
-                    ForEach(options, id: \.label) { plan in
-                        Button(plan.label) { arrangement = plan.result }
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") {
+                    perform { focus = nil; arrangement.closeTool(pane) }
+                }
+            }
+            if overflow {
+                Section("Tabs") {
+                    ForEach(panels.groups[dock] ?? [], id: \.self) { item in
+                        Button(item.rawValue) { perform { select(item) } }
+                            .disabled(item == pane)
                     }
                 }
             }
-            ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
-                Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
+            if !plans.insertions.isEmpty {
+                Menu("Insert") {
+                    ForEach(plans.insertions, id: \.label) { plan in
+                        Button(plan.label) { perform { arrangement = plan.result } }
+                    }
+                }
+            }
+            if !plans.stacks.isEmpty {
+                Menu("Stack below") {
+                    ForEach(plans.stacks, id: \.label) { plan in
+                        Button(plan.label) { perform { arrangement = plan.result } }
+                    }
+                }
+            }
+            ForEach(destinations, id: \.self) { target in
+                Button("Move to \(target.rawValue)") { perform { arrangement.move(pane, to: target) } }
             }
             Menu("Swap with") {
-                ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
-                    if let other = arrangement.active(target) {
-                        Button(other.rawValue) { arrangement.move(pane, to: target, swap: true) }
+                ForEach(destinations, id: \.self) { target in
+                    if let other = panels.active(target) {
+                        Button(other.rawValue) { perform { arrangement.move(pane, to: target, swap: true) } }
                     }
                 }
             }
-            .disabled(PanelDock.allCases.allSatisfy { $0 == dock || arrangement.active($0) == nil })
+            .disabled(PanelDock.allCases.allSatisfy { $0 == dock || panels.active($0) == nil })
             Divider()
             Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
-                arrangement.float(pane)
+                perform { arrangement.float(pane) }
             }
-            if !arrangement.windows.isEmpty {
+            if !panels.windows.isEmpty {
                 Menu("Bring to front") {
-                    ForEach(arrangement.windows, id: \.self) { window in
-                        Button(window.rawValue) { select(window) }
+                    ForEach(panels.windows, id: \.self) { window in
+                        Button(window.rawValue) { perform { focus = window; select(window) } }
                     }
                 }
             }
-            Button("Restore layout", action: restore)
+            Button("Restore layout") { perform(restore) }
         } label: {
-            Image(systemName: "ellipsis").foregroundStyle(sky).frame(width: 44, height: 44)
+            WorkspaceIcon(symbol: "ellipsis").foregroundStyle(sky)
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("\(pane.rawValue) panel menu")
     }
 }
 
-struct PanelToolbar: ViewModifier {
-    let scroll: Bool
+/// Keep a grip out of the native scroll recognizer. Otherwise revealing a tool
+/// by swiping the title can also drop the panel on the neighbouring tab.
+struct PanelToolbar<Tools: View>: View {
+    let pane: EditorPane
+    let originalHeader: Bool
+    @ViewBuilder let tools: (CGFloat) -> Tools
 
-    func body(content: Content) -> some View {
-        if scroll {
+    var body: some View {
+        HStack(spacing: 0) {
+            if originalHeader {
+                WorkspaceTab(title: pane.rawValue, selected: true, adaptivePane: pane)
+                    .modifier(PanelTabDrag(pane: pane))
+                    .accessibilityLabel("Move \(pane.rawValue)")
+                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                    .accessibilityAddTraits(.isHeader)
+                    .help(pane.rawValue)
+                    .layoutPriority(1)
+            }
             GeometryReader { area in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    content.frame(minWidth: area.size.width)
+                    tools(area.size.width)
+                        .frame(minWidth: area.size.width, minHeight: 44, alignment: .trailing)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .accessibilityIdentifier("panel.tools." + pane.rawValue)
             }
-            .frame(height: 44)
-        } else {
-            content
+            .frame(minWidth: 44)
         }
+        .frame(height: 44)
+        .padding(.trailing, originalHeader ? 44 : 0)
     }
 }

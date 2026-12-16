@@ -69,6 +69,65 @@ final class ClipboardMediaTests: XCTestCase {
         let picture = try XCTUnwrap(inner.videoTracks.first?.clips.first)
         XCTAssertEqual(inner.selectionClosure([picture.id]).count, 5)
         XCTAssertEqual(try Data(contentsOf: old), Data([2]))
+        let repeated = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
+        XCTAssertTrue(repeated.added.isEmpty)
+        let again = try destination.paste(repeated.board, at: destination.duration)
+        XCTAssertEqual(again.compactMap { destination.clip($0) }.first?.mediaID, outerID)
+        XCTAssertEqual(destination.nested.count, 4)
+        XCTAssertEqual(destination.problems(), [])
+    }
+
+    func testDuplicateWithAnEditedInnerMixKeepsBothEditsAndReusesOnlyAnUnchangedPaste() throws {
+        let (original, board, take) = try selection()
+        var destination = original
+        destination.id = UUID()
+        try Data([1]).write(to: target.appendingPathComponent(take.fileName))
+        let inner = try XCTUnwrap(destination.nested.firstIndex {
+            $0.tracks.flatMap(\.clips).contains { $0.mediaID == take.id }
+        })
+        let track = try XCTUnwrap(destination.nested[inner].tracks.firstIndex { $0.kind == .audio && !$0.clips.isEmpty })
+        destination.nested[inner].tracks[track].clips[0].volume = 0.25
+        let before = destination.nested
+        func paste() throws -> UUID {
+            let result = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
+            XCTAssertTrue(result.added.isEmpty)
+            let ids = try destination.paste(result.board, at: destination.duration)
+            let outerID = try XCTUnwrap(ids.compactMap { destination.clip($0) }.first?.mediaID)
+            let outer = try XCTUnwrap(destination.focused(on: outerID))
+            return try XCTUnwrap(outer.videoTracks.first?.clips.first?.mediaID)
+        }
+        let pasted = try paste()
+        XCTAssertNotEqual(pasted, before[inner].id)
+        XCTAssertEqual(destination.nestedSequence(pasted)?.tracks[track].clips[0].volume, 1)
+        XCTAssertEqual(try paste(), pasted)
+        XCTAssertEqual(destination.nested.count, 4)
+        let edited = try XCTUnwrap(destination.nested.firstIndex { $0.id == pasted })
+        destination.nested[edited].tracks[track].clips[0].volume = 0.5
+        let newCopy = try paste()
+        XCTAssertNotEqual(newCopy, pasted)
+        XCTAssertEqual(destination.nestedSequence(newCopy)?.tracks[track].clips[0].volume, 1)
+        XCTAssertEqual(destination.nestedSequence(pasted)?.tracks[track].clips[0].volume, 0.5)
+        for sequence in before { XCTAssertEqual(destination.nestedSequence(sequence.id), sequence) }
+        XCTAssertEqual(destination.problems(), [])
+    }
+
+    func testRepeatedPasteReusesFrameConvertedSequencesAndRenewedEffects() throws {
+        var (original, _, take) = try selection()
+        let inner = try XCTUnwrap(original.nested.first { $0.tracks.flatMap(\.clips).contains { $0.mediaID == take.id } })
+        var focus = try XCTUnwrap(original.focused(on: inner.id))
+        let picture = try XCTUnwrap(focus.videoTracks.first?.clips.first)
+        _ = try focus.addEffect(.gaussianBlur, to: picture.id)
+        original.absorb(focus)
+        let outer = try XCTUnwrap(original.videoTracks.first?.clips.first)
+        let board = try original.copy(clips: [outer.id])
+        var destination = Project(name: "Destination")
+        try destination.changeSettings(rate: .fps25)
+        for _ in 0..<2 {
+            let result = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
+            _ = try destination.paste(result.board, at: destination.duration)
+        }
+        XCTAssertEqual(destination.nested.count, 2)
+        XCTAssertEqual(destination.problems(), [])
     }
 
     func testExistingFileIsNeitherAdoptedNorRemovedWhenPasteFails() throws {
@@ -91,6 +150,23 @@ final class ClipboardMediaTests: XCTestCase {
         let offline = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
         XCTAssertEqual(offline.missing, 1)
         XCTAssertEqual(offline.board.mediaWithFiles.first?.fileName, "")
+    }
+
+    func testReplacementDuringPlaybackPreparationInvalidatesNewAndReusedFiles() throws {
+        let (sourceProject, board, take) = try selection()
+        for reuse in [false, true] {
+            var destination = reuse ? sourceProject : Project(name: "Destination")
+            destination.id = UUID()
+            let url = target.appendingPathComponent(take.fileName)
+            if reuse { try Data([1]).write(to: url, options: .atomic) }
+            let pending = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
+            XCTAssertEqual(pending.added.isEmpty, reuse)
+            XCTAssertTrue(pending.destinationUnchanged)
+            try Data([9]).write(to: url, options: .atomic)
+            XCTAssertFalse(pending.destinationUnchanged)
+            pending.discard()
+            XCTAssertEqual(try Data(contentsOf: url), Data([9]))
+        }
     }
 
     func testRejectsInvalidReferencesAndSymlinks() throws {

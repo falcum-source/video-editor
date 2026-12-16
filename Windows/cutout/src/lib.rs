@@ -14,6 +14,7 @@
 //! - [`backend`] and [`job`]: the replaceable local segmentation interface, and running it off the UI thread with
 //!   progress, cancellation and stale results thrown away.
 //! - [`sam2`] (with the `onnx` feature): SAM 2.1 as a backend: click a subject, follow it (models/README.md).
+//! - [`select`]: choosing a subject on one frame (points, a box, a lasso; adding and taking away), as prompts.
 //! - [`fixture`]: a synthetic, exactly known clip and matte for tests.
 
 pub mod asset;
@@ -28,6 +29,7 @@ pub mod image;
 pub mod job;
 pub mod matte;
 pub mod resample;
+pub mod select;
 #[cfg(feature = "onnx")]
 pub mod sam2;
 #[cfg(feature = "onnx")]

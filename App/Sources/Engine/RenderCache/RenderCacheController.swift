@@ -58,25 +58,29 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r10"
+    static let rendererVersion = "r13"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
     private var onDisk: Set<String> = []
     private var files: [String: RenderedFile] = [:]
     private var opening: [String: UUID] = [:]
-    private var pendingOpen: [String] = []
+    private var pendingOpen = RenderPrefetch()
     private var barNeedsRefresh = false
     /// Units that couldn't be rendered this time the project is open: not tried again until it is reopened.
     private var failed: Set<String> = []
+    private var hdrSupport = HDRCacheSupport()
     /// Asked for by `renderInToOut` / `renderAll`.
     private var requested: Set<String> = []
     private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
     private var preparing: UUID?
-    private var sizeScan: UUID?
-    private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
+    private let lease: RenderCacheLease
+    private var sizeScan = RenderCacheScan()
+    private var cleanup: RenderCacheBudget?
+    private var protectedFiles: Set<String> = []
+    private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>, format: HDRCacheFormat?)?
     /// The units last worked out (for the builds and for `followed`).
-    private var plan: (project: Project, settings: RenderCacheSettings, photos: StillRevisions, units: [RenderUnit])?
+    private var plan: (project: Project, settings: RenderCacheSettings, revisions: PictureRevisions, units: [RenderUnit])?
     /// At most one passive plan is in flight. A manual render or a player build can
     /// supply the same plan before the worker returns.
     private var planning = PassivePlanning.idle
@@ -103,7 +107,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     /// The project and settings `tick` last took in.
-    private var followed: (project: Project, settings: RenderCacheSettings, photos: StillRevisions)?
+    private var followed: (project: Project, settings: RenderCacheSettings, revisions: PictureRevisions)?
     private var followedUnits: [RenderUnit] = []
     /// The last placements a build made, pinned during a drag (`RenderedUnits.pinned`).
     private var placements: [RenderPlacement] = []
@@ -116,7 +120,9 @@ final class RenderCacheController: ObservableObject {
     init(model: EditorModel, root: URL = RenderCacheStore.sharedRoot) {
         self.model = model
         store = RenderCacheStore(projectID: model.rootProject.id, root: root)
-        onDisk = store.hashesOnDisk()
+        lease = RenderCacheLease(store.folder)
+        let shared = lease.otherFolders.contains(store.folder.standardizedFileURL.path)
+        onDisk = store.hashesOnDisk(removingPartials: !shared)
         refreshBytes()
         model.player.$isPlaying.removeDuplicates().sink { [weak self] playing in
             guard let self else { return }
@@ -162,13 +168,13 @@ final class RenderCacheController: ObservableObject {
         let settings = self.settings(for: model.project)
         // A player build can run off-main. Capture immutable snapshots so its
         // planner cannot race the controller's next tick or read a later revision.
-        let photos = model.library.stills
-        let known = plan ?? followed.map { ($0.project, $0.settings, $0.photos, followedUnits) }
+        let revisions = model.library.pictureRevisions
+        let known = plan ?? followed.map { ($0.project, $0.settings, $0.revisions, followedUnits) }
         var units = RenderedUnits(settings: settings, files: files, plan: { project, hashing in
-            if let known, known.photos === photos, known.settings == settings, known.project == project {
+            if let known, known.revisions === revisions, known.settings == settings, known.project == project {
                 return known.units
             }
-            return photos.units(project, settings: settings, hashing: hashing)
+            return revisions.units(project, settings: settings, hashing: hashing)
         })
         if model.isDragging {
             units.pinned = placements
@@ -194,19 +200,21 @@ final class RenderCacheController: ObservableObject {
         let size = RenderCacheSettings.fileSize(projectWidth: project.settings.width, projectHeight: project.settings.height,
                                                 scale: scale)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        // Older devices could have cached an SDR fallback in an HDR project.
+        let profile = project.settings.dynamicRange.isHDR ? "-main10" : ""
         return RenderCacheSettings(width: size.width, height: size.height,
-                                   salt: "\(RenderCacheController.rendererVersion)-\(build)")
+                                   salt: "\(RenderCacheController.rendererVersion)-\(build)\(profile)")
     }
 
     /// The units of a project, kept for the last one asked (every build and the bar ask for the same).
     private func units(_ project: Project, settings: RenderCacheSettings) -> [RenderUnit] {
-        let photos = model?.library.stills ?? .empty
-        if let plan, plan.photos === photos, plan.settings == settings, plan.project == project { return plan.units }
-        if let followed, followed.photos === photos, followed.settings == settings, followed.project == project {
+        let revisions = model?.library.pictureRevisions ?? .empty
+        if let plan, plan.revisions === revisions, plan.settings == settings, plan.project == project { return plan.units }
+        if let followed, followed.revisions === revisions, followed.settings == settings, followed.project == project {
             return followedUnits
         }
-        let units = photos.units(project, settings: settings)
-        plan = (project, settings, photos, units)
+        let units = revisions.units(project, settings: settings)
+        plan = (project, settings, revisions, units)
         return units
     }
 
@@ -230,6 +238,8 @@ final class RenderCacheController: ObservableObject {
 
     /// Stops rendering what was asked for (and what is rendering now). `whenIdle` starts again by itself.
     func stop() {
+        cleanup = nil
+        sizeScan.cancelPruning()
         activity.interacted(at: ProcessInfo.processInfo.systemUptime)
         requested = []
         cancelJob()
@@ -241,7 +251,7 @@ final class RenderCacheController: ObservableObject {
         requested = []
         cancelJob()
         opening.removeAll()
-        pendingOpen.removeAll()
+        pendingOpen = RenderPrefetch()
         activity.filesApplied()
         waiting = 0
         store.deleteAll()
@@ -256,6 +266,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func request(_ units: [RenderUnit]) {
+        hdrSupport.retry()
         for unit in units { failed.remove(unit.hash); requested.insert(unit.hash) }
         tick()
     }
@@ -278,6 +289,10 @@ final class RenderCacheController: ObservableObject {
         }
         guard let followed else { return }
         if barNeedsRefresh, !busy { refreshBar() }
+        if !busy {
+            openPending()
+            trimBudget()
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
         if activity.takeUpdate(at: now, busy: busy) {
@@ -315,10 +330,33 @@ final class RenderCacheController: ObservableObject {
             if waiting != 0 { waiting = 0 }
             return
         }
+        let projectSettings = followed.project.settings
+        let format = HDRCacheFormat(settings: followed.settings, frameRate: projectSettings.frameRate,
+                                    range: projectSettings.dynamicRange)
+        if hdrSupport.answer(for: format) == false {
+            requested.removeAll()
+            if waiting != 0 { waiting = 0 }
+            return
+        }
         let candidates = queue(followedUnits, at: now)
         if waiting != candidates.count { waiting = candidates.count }
         guard let next = candidates.first else { return }
-        start(next, project: followed.project, settings: followed.settings)
+        start(next, project: followed.project, settings: followed.settings, format: format)
+    }
+
+    private func unsupportedHDR(_ format: HDRCacheFormat) {
+        hdrSupport.record(false, for: format)
+        guard let model else { return }
+        let project = model.project
+        guard HDRCacheFormat(settings: settings(for: project), frameRate: project.settings.frameRate,
+                             range: project.settings.dynamicRange) == format else { return }
+        if !requested.isEmpty {
+            requested.removeAll()
+            if model.message == nil {
+                model.message = "This device can’t cache HDR at this preview size. Playback stays live. Try a smaller preview."
+            }
+        }
+        if waiting != 0 { waiting = 0 }
     }
 
     private func canRender(at now: TimeInterval, requested: Bool) -> Bool {
@@ -350,32 +388,33 @@ final class RenderCacheController: ObservableObject {
     /// Takes in a new project (or preview quality): new units, files to open, a job that is no longer wanted.
     private func follow(_ project: Project) -> Bool {
         let settings = self.settings(for: project)
-        let photos = model?.library.stills ?? .empty
-        if let followed, followed.photos === photos, followed.settings == settings, followed.project == project { return true }
+        let revisions = model?.library.pictureRevisions ?? .empty
+        if let followed, followed.revisions === revisions, followed.settings == settings, followed.project == project { return true }
         // The first pause may be immediately followed by replay. Keep a cold plan off
         // the main thread even while stopped, and never queue up every intervening edit.
-        guard let plan, plan.photos === photos, plan.settings == settings, plan.project == project else {
+        guard let plan, plan.revisions === revisions, plan.settings == settings, plan.project == project else {
             guard planning.begin() else { return false }
             buildQueue.async { [weak self] in
-                let units = photos.units(project, settings: settings)
+                let units = revisions.units(project, settings: settings)
                 DispatchQueue.main.async { [weak self] in
                     // A discarded plan leaves the next attempt to a normal tick.
                     guard let self, self.planning.finish() else { return }
                     guard let model = self.model, model.isOpen else { return }
-                    if model.library.stills === photos, self.settings(for: model.project) == settings, model.project == project {
-                        self.plan = (project, settings, photos, units)
+                    if model.library.pictureRevisions === revisions, self.settings(for: model.project) == settings, model.project == project {
+                        self.plan = (project, settings, revisions, units)
                     }
                     self.tick()
                 }
             }
             return false
         }
-        let qualityChanged = followed?.settings != settings || followed?.photos !== photos
-        followed = (project, settings, photos)
+        let qualityChanged = followed?.settings != settings || followed?.revisions !== revisions
+        followed = (project, settings, revisions)
         followedUnits = plan.units
         let now = ProcessInfo.processInfo.systemUptime
         activity.interacted(at: now)
         let hashes = Set(followedUnits.map(\.hash))
+        protectedFiles = hashes.union(placements.map(\.hash))
         // Changing resolution can remove a placement or reuse an already open file.
         // Neither case produces a file-open callback to refresh the preview.
         if qualityChanged && (!placements.isEmpty || hashes.contains(where: { files[$0] != nil })) {
@@ -384,14 +423,19 @@ final class RenderCacheController: ObservableObject {
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
         requested.formIntersection(hashes)
         // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.
-        pendingOpen = Array(hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil })
-        openPending()
+        let wanted = hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil }
+        pendingOpen = RenderPrefetch(followedUnits, playhead: model?.player.time ?? .zero, wanted: wanted)
         refreshBar()
         return true
     }
 
     private func openPending() {
-        while opening.count < 4, let hash = pendingOpen.popLast() {
+        guard !pendingOpen.isEmpty, let model, model.isOpen, !inBackground,
+              !BackgroundWork.shared.isPaused,
+              activity.canPrefetch(at: ProcessInfo.processInfo.systemUptime,
+                                   busy: model.isDragging || model.player.isPlaying || model.exporter.isExporting) else { return }
+        pendingOpen.resume(followedUnits, at: model.player.time)
+        while let hash = pendingOpen.next(opening: opening.count) {
             guard onDisk.contains(hash), files[hash] == nil, opening[hash] == nil else { continue }
             open(hash)
         }
@@ -422,16 +466,20 @@ final class RenderCacheController: ObservableObject {
         }
     }
 
-    private func start(_ unit: RenderUnit, project: Project, settings: RenderCacheSettings) {
-        guard let model else { return }
+    private func start(_ unit: RenderUnit, project: Project, settings: RenderCacheSettings, format: HDRCacheFormat?) {
+        guard let model, let revisions = followed?.revisions,
+              revisions === model.library.pictureRevisions else { return }
         // File checks and constructing every lane of a long composition can span several
         // display frames. Only hand the result to the writer if the same edit is still idle.
         let library = model.library, filler = model.filler, store = self.store
         let token = UUID()
         preparing = token
+        let support = hdrSupport
         buildQueue.async { [weak self] in
             let made: RenderUnitJob?
-            if Self.sourcesReady(project, range: unit.range, library: library),
+            let supported = support.check(format, probe: RenderUnitJob.supportsMain10)
+            if supported != false,
+               Self.sourcesReady(project, range: unit.range, library: library),
                let built = CompositionBuilder.build(project, library: library, filler: filler) {
                 made = try? RenderUnitJob(unit: unit, built: built, settings: settings,
                                           frameRate: project.settings.frameRate, store: store)
@@ -443,20 +491,26 @@ final class RenderCacheController: ObservableObject {
                 self.preparing = nil
                 guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
                       !model.exporter.isExporting, !self.inBackground, !BackgroundWork.shared.isPaused,
+                      model.library.pictureRevisions === revisions,
                       !model.reverseProgress.isRunning, model.project == project, self.settings(for: project) == settings,
                       self.canRender(at: ProcessInfo.processInfo.systemUptime,
                                      requested: self.requested.contains(unit.hash)) else { return }
+                if let format, supported == false {
+                    self.unsupportedHDR(format)
+                    return
+                }
+                self.hdrSupport.record(supported, for: format)
                 guard let made else {
                     self.failed.insert(unit.hash)
                     self.requested.remove(unit.hash)
                     return
                 }
-                self.run(made)
+                self.run(made, format: format)
             }
         }
     }
 
-    private func run(_ made: RenderUnitJob) {
+    private func run(_ made: RenderUnitJob, format: HDRCacheFormat?) {
         let unit = made.unit
         made.onProgress = { [weak self, weak made] value in
             DispatchQueue.main.async { [weak self, weak made] in
@@ -475,7 +529,7 @@ final class RenderCacheController: ObservableObject {
             }
             self?.finished(made, error: outcome)
         }
-        job = (unit, made, task)
+        job = (unit, made, task, format)
         current = (unit.range, 0)
         refreshBar()
     }
@@ -488,12 +542,13 @@ final class RenderCacheController: ObservableObject {
             guard let item = project.mediaItem(clip.mediaID) else { return false }
             switch item.kind {
             case .video:
-                guard let source = library.entry(item.id), source.video != nil,
-                      source.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return false }
+                guard let source = library.entry(item.id), source.video != nil, let revision = source.fileIdentity,
+                      source.asset.url.standardizedFileURL == library.url(item).standardizedFileURL,
+                      revision == MediaFileIdentity.readOnWorker(source.asset.url) else { return false }
                 if clip.reversed, !clip.freeze, library.reversed.entry(item.id)?.video == nil { return false }
                 return FileManager.default.isReadableFile(atPath: library.url(item).path)
             case .image:
-                if item.animation?.isAnimated != true, !library.stills.matches(library.url(item), named: item.fileName) {
+                if item.animation?.isAnimated != true, !library.pictureRevisions.matches(library.url(item), named: item.fileName) {
                     return false
                 }
                 return FileManager.default.isReadableFile(atPath: library.url(item).path)
@@ -509,6 +564,9 @@ final class RenderCacheController: ObservableObject {
 
     private func finished(_ made: RenderUnitJob, error: Error?) {
         guard job?.job === made else { return }
+        if let error, let format = job?.format, RenderUnitJob.missingEncoder(error) {
+            unsupportedHDR(format)
+        }
         let unit = made.unit
         job = nil
         current = nil
@@ -520,13 +578,9 @@ final class RenderCacheController: ObservableObject {
             }
         } else {
             onDisk.insert(unit.hash)
-            pendingOpen.append(unit.hash)
+            pendingOpen.prioritize(unit.hash)
             openPending()
-            let keep = Set(followedUnits.map(\.hash))
-            let gone = store.evict(limit: RenderCacheController.limitBytes, keep: keep)
-            for hash in gone { onDisk.remove(hash); files[hash] = nil }
-            if !gone.isEmpty { activity.filesChanged(at: ProcessInfo.processInfo.systemUptime) }
-            refreshBytes()
+            refreshBytes(prune: true)
         }
         refreshBar()
         tick()
@@ -550,18 +604,48 @@ final class RenderCacheController: ObservableObject {
         if new != bar { bar = new }
     }
 
-    private func refreshBytes() {
-        let store = self.store, token = UUID()
-        sizeScan = token
+    /// One worker pass for both byte counts and eviction ordering. A burst
+    /// of completions retains at most one scan and a single pending request.
+    private func refreshBytes(prune: Bool = false) {
+        cleanup = nil
+        guard sizeScan.begin(prune: prune) else { return }
+        let store = self.store, keep = protectedFiles, otherFolders = lease.otherFolders
+        let limit = prune ? Self.limitBytes : nil
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let mine = store.bytes, all = store.totalBytes
+            let report = RenderCacheBudget(folder: store.folder, files: RenderCacheStore.files(in: store.root),
+                                           limit: limit, keep: keep, otherFolders: otherFolders)
             DispatchQueue.main.async { [weak self] in
-                // An older scan can finish after a render or a delete.
-                guard let self, self.sizeScan == token else { return }
-                self.sizeScan = nil
-                if self.bytes != mine { self.bytes = mine }
-                if self.totalBytes != all { self.totalBytes = all }
+                guard let self else { return }
+                if let next = self.sizeScan.finish() {
+                    self.refreshBytes(prune: next)
+                    return
+                }
+                self.cleanup = report.candidates.isEmpty ? nil : report
+                self.publishBytes(report)
             }
         }
+    }
+
+    /// File ownership can change between planning and commit. Recheck only
+    /// a small batch while idle, after follow() has accepted the latest edit.
+    private func trimBudget() {
+        guard var report = cleanup, !BackgroundWork.shared.isPaused,
+              activity.canPrefetch(at: ProcessInfo.processInfo.systemUptime, busy: false) else { return }
+        guard report.limit == Self.limitBytes else { refreshBytes(prune: true); return }
+        let otherFolders = lease.otherFolders
+        for _ in 0..<min(8, report.candidates.count) {
+            if let hash = report.removeNext(keep: protectedFiles, otherFolders: otherFolders) {
+                onDisk.remove(hash)
+                files[hash] = nil
+                opening[hash] = nil
+            }
+        }
+        cleanup = report.candidates.isEmpty ? nil : report
+        publishBytes(report)
+    }
+
+    private func publishBytes(_ report: RenderCacheBudget) {
+        if bytes != report.mine { bytes = report.mine }
+        if totalBytes != report.total { totalBytes = report.total }
     }
 }

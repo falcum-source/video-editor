@@ -55,11 +55,20 @@ pub fn tool_toggle(ui: &mut Ui, icon: &str, label: &str, on: bool) -> Response {
 
 /// A filled light-blue button with dark words: the one thing to do next (the default button of a dialog).
 pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Response {
-    let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { theme::BG } else { theme::TEXT_FAINT }))
-        .fill(if enabled { theme::ACCENT_FILL } else { *theme::RAISED })
+    let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { Color32::WHITE } else { *theme::TEXT_FAINT }))
         .corner_radius(theme::RADIUS)
         .min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
-    let r = ui.add_enabled(enabled, button);
+    // Solid blue, lighter under the pointer and darker held down (a fixed fill would show no change at all).
+    let r = ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        if enabled {
+            w.inactive.weak_bg_fill = theme::PRIMARY;
+            w.hovered.weak_bg_fill = theme::PRIMARY_HOVER;
+            w.active.weak_bg_fill = theme::PRIMARY_DOWN;
+            w.hovered.bg_stroke = egui::Stroke::NONE;
+        }
+        ui.add_enabled(enabled, button)
+    }).inner;
     // The default button of a dialog: when a dialog opens (nothing has the keyboard yet) it takes it, so Enter presses
     // it; Tab moves on to the others. Not in the panels, where a button must not take the keys.
     if enabled && ui.layer_id().order != egui::Order::Background && ui.memory(|m| m.focused().is_none()) { r.request_focus(); }
@@ -155,6 +164,24 @@ pub fn submenu<R>(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> R) -> Op
     }).inner
 }
 
+/// Makes the plain buttons that follow in a menu look like its rows: words at the rows' gutter, the rows' height,
+/// the blue band under the pointer (for items a library adds after ours).
+pub fn menu_button_style(ui: &mut Ui) {
+    let s = ui.style_mut();
+    s.spacing.button_padding = egui::vec2(MENU_GUTTER, (MENU_ROW - theme::TEXT_SIZE) / 2.0 - 1.0);
+    s.visuals.override_text_color = None;
+    let w = &mut s.visuals.widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = egui::Stroke::NONE;
+    w.inactive.fg_stroke.color = *theme::TEXT;
+    for state in [&mut w.hovered, &mut w.active] {
+        state.weak_bg_fill = *theme::HIGHLIGHT;
+        state.bg_stroke = egui::Stroke::NONE;
+        state.fg_stroke.color = Color32::WHITE;
+        state.corner_radius = egui::CornerRadius::same(theme::RADIUS - 1);
+    }
+}
+
 /// A small grey heading inside a menu, over a group of choices (View > Timeline), lined up with the rows' words.
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
@@ -200,6 +227,27 @@ pub fn row_name(ui: &mut Ui, name: &str, width: f32) {
     ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, *theme::TEXT);
 }
 
+/// A soft fade over the bottom of a scroll area while there is more below, so content running on past the panel's
+/// edge reads as "scroll for more" instead of something cut off.
+pub fn fade_bottom<R>(ui: &Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let view = out.inner_rect;
+    let more = out.content_size.y - out.state.offset.y - view.height();
+    if more <= 1.0 { return; }
+    let h = 18.0_f32.min(more + 6.0);
+    let band = egui::Rect::from_min_max(egui::pos2(view.left(), view.bottom() - h), view.max);
+    let bg = ui.visuals().panel_fill;
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(band.left_top(), clear);
+    mesh.colored_vertex(band.right_top(), clear);
+    mesh.colored_vertex(band.right_bottom(), bg);
+    mesh.colored_vertex(band.left_bottom(), bg);
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i, i + 2, i + 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 /// Words with room between the letters, as in the panels' small headings and on title clips.
 pub fn spaced(text: &str, font: FontId, colour: Color32, spacing: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -214,11 +262,10 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-/// A group of tools in a toolbar sitting in a shallow dark tray, like a segmented control.
+/// A group of tools in a toolbar: side by side, close together, with no tray around them (as in Premiere), so it
+/// never grows taller than the toolbar row; the chosen tool shows by its own highlight.
 pub fn tool_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(*theme::SUNKEN).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS + 1)
-        .inner_margin(egui::Margin::same(1))
-        .show(ui, |ui| ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 1.0; add(ui) }).inner).inner
+    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 2.0; add(ui) }).inner
 }
 
 /// A thin upright line between groups of tools in a toolbar.
@@ -227,13 +274,13 @@ pub fn tool_divider(ui: &mut Ui) {
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
 }
 
-/// The frame of a panel: a rounded navy card with a hairline edge, floating on the window's background with a
+/// The frame of a panel: a square card with a hairline edge, floating on the window's background with a
 /// small gap (`outer`) around it.
 pub fn panel_frame(outer: egui::Margin) -> egui::Frame {
     egui::Frame::new().fill(*theme::PANEL).corner_radius(theme::PANEL_RADIUS).outer_margin(outer)
 }
 
-/// A rounded rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
+/// A rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
 pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Color32, bottom: Color32) {
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
     gradient_rect_corners(p, rect, egui::epaint::CornerRadiusF32::same(radius), top, bottom);
@@ -242,11 +289,9 @@ pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Colo
 /// `gradient_rect` with each corner's own radius.
 pub fn gradient_rect_corners(p: &egui::Painter, rect: egui::Rect, corners: egui::epaint::CornerRadiusF32, top: Color32, bottom: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 { return; }
-    // Square corners in the Dark style.
-    let corners = if theme::rounded() { corners } else {
-        let c = |r: f32| r.min(2.0);
-        egui::epaint::CornerRadiusF32 { nw: c(corners.nw), ne: c(corners.ne), sw: c(corners.sw), se: c(corners.se) }
-    };
+    // Square corners in every style.
+    let c = |r: f32| r.min(2.0);
+    let corners = egui::epaint::CornerRadiusF32 { nw: c(corners.nw), ne: c(corners.ne), sw: c(corners.sw), se: c(corners.se) };
     let mut path = vec![];
     egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, corners);
     let colour = |y: f32| top.lerp_to_gamma(bottom, ((y - rect.min.y) / rect.height()).clamp(0.0, 1.0));
@@ -312,7 +357,7 @@ pub fn dialog_title(ui: &mut Ui, title: &str, closable: bool) {
 /// The room inside a dialog's frame.
 pub const DIALOG_MARGIN: i8 = 18;
 
-/// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
+/// A card inside a panel: a slightly lighter box with a hairline edge.
 pub fn card() -> egui::Frame {
     egui::Frame::new().fill(*theme::SURFACE).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS - 2)
         .inner_margin(egui::Margin::symmetric(8, 6))
@@ -321,7 +366,7 @@ pub fn card() -> egui::Frame {
 /// The height of a panel's tab strip.
 pub const HEADER_HEIGHT: f32 = theme::TAB_HEIGHT;
 
-/// Paints a panel's top strip (tabs or toolbar) across the whole panel, with the panel's rounded top corners and a
+/// Paints a panel's top strip (tabs or toolbar) across the whole panel, with the panel's top corners and a
 /// hairline under it. `top` is where the strip starts.
 pub fn header_strip(ui: &Ui, top: f32) -> egui::Rect {
     let full = ui.max_rect();

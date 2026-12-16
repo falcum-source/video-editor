@@ -34,21 +34,57 @@ public struct CaptionAudioSource: Hashable, Sendable, Identifiable {
     }
 }
 
+/// One lookup per speech pass. A timeline can contain thousands of silent
+/// titles, each with a different media ID. Preserve mediaItem and locate's
+/// first matches, including when examining a malformed imported timeline.
+struct SpeechSources {
+    private let media: [MediaItem]
+    private var positions: [UUID: Int] = [:]
+    private var firstTrack: [UUID: TrackKind] = [:]
+    private var partners = Set<SoundPartner>()
+
+    init(_ project: Project) {
+        media = project.media
+        for i in media.indices where positions[media[i].id] == nil {
+            positions[media[i].id] = i
+        }
+        for track in project.tracks {
+            for clip in track.clips {
+                if firstTrack[clip.id] == nil { firstTrack[clip.id] = track.kind }
+                if track.kind == .audio, let key = SoundPartner(clip) { partners.insert(key) }
+            }
+        }
+    }
+
+    func item(_ id: UUID) -> MediaItem? { positions[id].map { media[$0] } }
+
+    func plays(_ clip: Clip, on track: TrackKind) -> Bool {
+        guard Project.hasSound(clip, media: item(clip.mediaID)) else { return false }
+        guard track == .video, let key = SoundPartner(clip), firstTrack[clip.id] == .video else { return true }
+        return !partners.contains(key)
+    }
+
+    func soundingClips(on track: Track) -> [Clip] {
+        track.clips.filter { plays($0, on: track.kind) }
+    }
+}
+
 extension Project {
     /// The clips whose own sound is heard: those on audio tracks, and videos playing their own.
     func soundingClips(on track: Track) -> [Clip] {
-        track.clips.filter { clip in hasSound(clip) && (track.kind == .audio || playsOwnSound(clip)) }
+        SpeechSources(self).soundingClips(on: track)
     }
 
     /// The tracks with sound on them, in timeline order, for a "listen to" picker.
     public func captionAudioSources() -> [CaptionAudioSource] {
-        tracks.compactMap { track in
-            let clips = soundingClips(on: track)
+        let sources = SpeechSources(self)
+        return tracks.compactMap { track in
+            let clips = sources.soundingClips(on: track)
             guard !clips.isEmpty else { return nil }
             var labels: [String] = []
             var voice = MediaAudioStream.voiceWords.contains { track.name.lowercased().contains($0) }
             for clip in clips {
-                guard let item = mediaItem(clip.mediaID), item.audioStreamCount > 1 else { continue }
+                guard let item = sources.item(clip.mediaID), item.audioStreamCount > 1 else { continue }
                 let plays = clip.audioStreams(of: item.audioStreamCount)
                 if plays.contains(where: item.likelyVoiceStreams.contains) { voice = true }
                 for s in plays {
@@ -63,8 +99,9 @@ extension Project {
 
     /// Whether `.automatic` hears anything other than the timeline's mix (some file on it has voice streams).
     public var captionsPreferVoiceStreams: Bool {
-        tracks.contains { track in
-            soundingClips(on: track).contains { mediaItem($0.mediaID)?.likelyVoiceStreams.isEmpty == false }
+        let sources = SpeechSources(self)
+        return tracks.contains { track in
+            track.clips.contains { sources.plays($0, on: track.kind) && sources.item($0.mediaID)?.likelyVoiceStreams.isEmpty == false }
         }
     }
 
@@ -97,10 +134,11 @@ extension Project {
         struct Member { var track: Int; var clip: Int }
         var groups: [String: [Member]] = [:]
         var order: [String] = []
+        let sources = SpeechSources(self)
         for (t, track) in tracks.enumerated() {
-            let sounding = Set(soundingClips(on: track).map(\.id))
+            let sounding = Set(sources.soundingClips(on: track).map(\.id))
             for (c, clip) in track.clips.enumerated() where sounding.contains(clip.id) {
-                guard let item = mediaItem(clip.mediaID), !item.likelyVoiceStreams.isEmpty else { continue }
+                guard let item = sources.item(clip.mediaID), !item.likelyVoiceStreams.isEmpty else { continue }
                 let key = (clip.linkID ?? clip.id).uuidString + item.id.uuidString
                 if groups[key] == nil { order.append(key) }
                 groups[key, default: []].append(Member(track: t, clip: c))
@@ -124,7 +162,7 @@ extension Project {
         for key in order {
             guard let members = groups[key], let first = members.first else { continue }
             let firstClip = p.tracks[first.track].clips[first.clip]
-            guard let item = mediaItem(firstClip.mediaID) else { continue }
+            guard let item = sources.item(firstClip.mediaID) else { continue }
             let voice = item.likelyVoiceStreams, count = item.audioStreamCount
             let plays = members.map { p.tracks[$0.track].clips[$0.clip].audioStreams(of: count) }
             let voiceHeard = plays.joined().contains(where: voice.contains)

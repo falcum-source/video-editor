@@ -234,6 +234,154 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    /// Stand in for moving lip landmarks with the left edge of a moving white
+    /// square. Its right edge is an independent sharpness control in every frame.
+    /// No real face, Vision result or microphone permission is required.
+    @MainActor
+    func testMovingMouthBlurInPreviewAndEncodedMovieWithSeparateRecorder() async throws {
+        let store = makeStore()
+        let (initial, library) = try makeSmallProject("Moving mouth", in: store)
+        var project = initial
+        let camera = root.appendingPathComponent("marker.mov")
+        let recorder = root.appendingPathComponent("recorder.m4a")
+        try await SampleMedia.makeVideo(at: camera, width: 640, height: 360, seconds: 0.5, color: (20, 20, 20))
+        try SampleMedia.makeTone(at: recorder, seconds: 1)
+        let picture = try await library.importFile(at: camera)
+        let sound = try await library.importFile(at: recorder)
+        project.media = [picture, sound]
+        let rate = FrameRate.fps30
+        func t(_ frame: Int64) -> Time { rate.time(ofFrame: frame) }
+        let video = Clip(mediaID: picture.id, start: .zero, duration: t(9), sourceStart: t(3))
+        let audio = Clip(mediaID: sound.id, start: .zero, duration: t(9), sourceStart: t(10))
+        project.tracks = [Track(kind: .video, name: "Camera", clips: [video]),
+                          Track(kind: .audio, name: "Recorder", clips: [audio])]
+        try project.link([video.id, audio.id])
+
+        // Recorder frames 12..<17 are edit frames 2..<7 and camera frames 5..<10.
+        let phrase = TranscriptWord(text: "secret", start: t(12), duration: t(5))
+        let file = Transcript(mediaID: sound.id, locale: "en", words: [phrase])
+        let word = try XCTUnwrap(audio.timelineWords(file, trackID: project.audioTracks[0].id).first)
+        let target = try XCTUnwrap(MouthBlur(project: project, word: word))
+        XCTAssertEqual(target.source, TimeRange(start: t(5), end: t(10)))
+        var observations = MouthBlur.Observations(target)
+        // SampleMedia moves a 90-pixel square across 15 source frames. Each
+        // step exceeds the blur radius, so a stale mask leaves a sharp edge.
+        func left(_ frame: Int64) -> Double { (550 * Double(frame) / 14).rounded() }
+        for i in Int64(5)..<10 {
+            let face = CGRect(x: left(i) / 640 - 0.07, y: 0.83, width: 0.14, height: 0.15)
+            let box = try XCTUnwrap(MouthBlur.lips(face: face, points: [
+                CGPoint(x: 0.3, y: 0.1), CGPoint(x: 0.7, y: 0.1), CGPoint(x: 0.5, y: 0.5)
+            ]))
+            let sample = TimeRange(start: t(i), duration: rate.frame)
+            XCTAssertTrue(observations.record(frame: sample, mouths: [box]))
+        }
+        try target.apply(XCTUnwrap(observations.path), to: &project)
+        XCTAssertTrue(project.problems().isEmpty)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: model.filler,
+                                                           media: .originals(model.library)))
+        let preview = AVAssetImageGenerator(asset: built.composition)
+        preview.videoComposition = built.videoComposition
+        let job = model.export(settings: ExportSettings(codec: .h264, audio: .none),
+                               to: root.appendingPathComponent("redacted.mp4"))
+        let url = try await job.finished()
+        let movie = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        for (label, generator) in [("preview", preview), ("movie", movie)] {
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            for frame in Int64(0)..<9 {
+                let image = try await generator.image(at: t(frame).cm).image
+                let edge = left(frame + 3)
+                let note = "\(label), frame \(frame)"
+                // Compare adjacent eight-pixel patches across the boundary.
+                func contrast(_ x: Double) throws -> Int {
+                    let a = try color(of: image, x: (x - 4) / 640, y: 0.125)
+                    let b = try color(of: image, x: (x + 4) / 640, y: 0.125)
+                    return abs(b.r - a.r)
+                }
+                let sharp = try contrast(edge + 90)
+                XCTAssertGreaterThan(sharp, 150, note)
+                let tracked = try contrast(edge)
+                if (2..<7).contains(frame) {
+                    XCTAssertLessThan(tracked, sharp / 2, note)
+                } else {
+                    XCTAssertGreaterThan(tracked, 150, note)
+                }
+            }
+        }
+        // Adding Mirror *after* the censor used to create an uncovered
+        // second mouth. The far edge remains a sharp reflected control.
+        var reflected = project
+        _ = try reflected.addEffect(.mirror, to: video.id)
+        let second = try XCTUnwrap(CompositionBuilder.build(reflected, library: model.library, filler: model.filler,
+                                                            media: .originals(model.library)))
+        let mirror = AVAssetImageGenerator(asset: second.composition)
+        mirror.videoComposition = second.videoComposition
+        mirror.requestedTimeToleranceBefore = .zero
+        mirror.requestedTimeToleranceAfter = .zero
+        for frame in Int64(1)...2 {
+            let image = try await mirror.image(at: t(frame).cm).image
+            let edge = 640 - left(frame + 3)
+            func contrast(_ x: Double) throws -> Int {
+                let a = try color(of: image, x: (x - 4) / 640, y: 0.125)
+                let b = try color(of: image, x: (x + 4) / 640, y: 0.125)
+                return abs(b.r - a.r)
+            }
+            let sharp = try contrast(edge - 90)
+            XCTAssertGreaterThan(sharp, 150)
+            if frame == 1 { XCTAssertGreaterThan(try contrast(edge), 150) }
+            else { XCTAssertLessThan(try contrast(edge), sharp / 2) }
+        }
+        try await verifyCensorRevision(model, audio: audio, video: video, file: file, word: word)
+    }
+
+    /// Reuse the linked recorder and tracked blur. A timing correction must not
+    /// silently unmute old audio or discard stars and manually reviewable masks.
+    @MainActor
+    private func verifyCensorRevision(_ model: EditorModel, audio: Clip, video: Clip,
+                                      file: Transcript, word: TimelineWord) async throws {
+        let line = TimedCaption(text: word.text, range: word.range, words: Project.captionWords([word]))
+        XCTAssertTrue(model.edit("Add captions") { _ = try $0.addCaptions(timed: [line]) })
+        let reviewed = model.project
+        let files = [audio.mediaID: file]
+        try model.transcripts.saveDetected(files)
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let original = try XCTUnwrap(reviewed.censorHits(files, cleanup: cleanup).first)
+        let muted = await model.autoCensor([original.id: .mute], cleanup: cleanup, pitch: 880, level: 0.5,
+                                           blur: false, custom: [:], removing: [], reviewed: reviewed,
+                                           reviewedFiles: files, sourceStreams: [:])
+        guard muted else { return XCTFail(model.message ?? "Mute failed") }
+        let protected = model.project
+        XCTAssertEqual(protected.captionTracks.first?.clips.first?.title?.text, "s*****")
+        var revised = file
+        revised.words[0].start += FrameRate.fps30.frame
+        let replacement = [audio.mediaID: revised]
+        try model.transcripts.saveDetected(replacement)
+        let stale = await model.autoCensor([original.id: .bleep], cleanup: cleanup, pitch: 880, level: 0.5,
+                                           blur: false, custom: [:], removing: [], reviewed: protected,
+                                           reviewedFiles: files, sourceStreams: [:])
+        XCTAssertFalse(stale)
+        XCTAssertEqual(model.project, protected)
+        let hit = try XCTUnwrap(protected.censorHits(replacement, cleanup: cleanup).first)
+        let prior = try XCTUnwrap(protected.previousCensors(replacement, cleanup: cleanup).first)
+        let done = await model.autoCensor([hit.id: .bleep], cleanup: cleanup, pitch: 880, level: 0.5,
+                                          blur: false, custom: [:], removing: [prior], reviewed: protected,
+                                          reviewedFiles: replacement, sourceStreams: [:])
+        guard done else { return XCTFail(model.message ?? "Replacement failed") }
+        let updated = model.project
+        let edits = try XCTUnwrap(updated.clip(audio.id)?.censors)
+        XCTAssertEqual(edits.map(\.sound), [.bleep])
+        XCTAssertEqual(edits.map(\.source), [revised.words[0].range])
+        XCTAssertEqual(updated.captionTracks, protected.captionTracks)
+        XCTAssertEqual(updated.clip(video.id)?.masks, reviewed.clip(video.id)?.masks)
+        model.undo()
+        XCTAssertEqual(model.project, protected)
+        model.redo()
+        XCTAssertEqual(model.project, updated)
+    }
+
     func testSpeed() async throws {
         let store = makeStore()
         let made = try makeSmallProject("Speed", in: store)

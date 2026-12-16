@@ -141,6 +141,8 @@ pub struct Timeline {
     pub follow: geometry::Follow,
     /// Heights of the tracks resized by hand.
     heights: HashMap<Id, f32>,
+    /// Alt+wheel's track height, times the chosen track size (1: as chosen).
+    row_zoom: f32,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
@@ -206,7 +208,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), row_zoom: 1.0, snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, track_keys: None, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -276,7 +278,7 @@ impl Timeline {
     pub fn choose_look(&mut self, change: look::LookChange) {
         let before = self.look;
         self.look = before.with(change);
-        if self.look.size != before.size { self.heights.clear(); self.header_state.unfold_all(); }
+        if self.look.size != before.size { self.heights.clear(); self.row_zoom = 1.0; self.header_state.unfold_all(); }
         if self.look != before {
             let mut prefs = crate::prefs::get();
             prefs.timeline_look = self.look;
@@ -298,7 +300,7 @@ impl Timeline {
             self.fitted = true;
         }
         let heights = &self.heights;
-        let (mut rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied());
+        let (mut rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale() * self.row_zoom, |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -344,7 +346,7 @@ impl Timeline {
         response.context_menu(|ui| self.menu_ui(ui, editor));
         if editor.project().tracks.iter().map(|t| t.id).ne(tracks_before.iter().copied()) {
             let heights = &self.heights;
-            rows = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied()).0;
+            rows = geometry::sized_rows(editor.project(), self.look.size.scale() * self.row_zoom, |id| heights.get(&id).copied()).0;
         }
 
         if let Some(p) = &self.profile { p.move_view(&mut self.view); ui.ctx().request_repaint(); }
@@ -403,10 +405,21 @@ impl Timeline {
     }
 
     /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms
-    /// around the mouse.
+    /// through time around the mouse, Alt+wheel makes the tracks taller or shorter.
     fn wheel(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
         if !response.contains_pointer() { return; }
-        let (delta, zoom, shift, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.pointer.hover_pos()));
+        let (delta, zoom, shift, alt, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.modifiers.alt, i.pointer.hover_pos()));
+        if alt && zoom == 1.0 {
+            let factor = alt_wheel_zoom(delta);
+            if factor != 1.0 {
+                let before = self.row_zoom;
+                self.row_zoom = (self.row_zoom * factor).clamp(MIN_ROW_ZOOM, MAX_ROW_ZOOM);
+                let k = self.row_zoom / before;
+                // Tracks sized by hand grow with the rest.
+                for h in self.heights.values_mut() { *h *= k; }
+            }
+            return;
+        }
         if zoom != 1.0 {
             let x = pointer.map_or(self.view.x0, |p| p.x.max(self.view.x0));
             self.view.zoom_around(zoom as f64, x);
@@ -460,6 +473,24 @@ impl Timeline {
     fn row_edge(&self, rows: &[Row], areas: Areas, pos: Pos2) -> Option<Row> {
         if !areas.tracks.contains(pos) { return None; }
         geometry::row_edge_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
+    }
+
+    /// The cut a transition dragged over `pos` would go on: the clip after the cut (the one that gets `transition_in`)
+    /// and the rectangle of that clip, for a cut within a few pixels of the pointer. None when nothing there can take one.
+    fn cut_target(&self, project: &Project, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, Rect)> {
+        const NEAR: f32 = 16.0;
+        let Hit::Clip { id, .. } = self.hit(project, rows, areas, pos) else { return None };
+        let rect = self.clip_rect(project, rows, areas, id)?;
+        let later = if pos.x - rect.min.x <= NEAR {
+            Some(id)
+        } else if rect.max.x - pos.x <= NEAR {
+            let (t, i) = project.locate(id)?;
+            let end = project.clip(id)?.end();
+            let next = project.tracks[t].clips.get(i + 1).filter(|n| n.start == end)?;
+            Some(next.id)
+        } else { None }?;
+        if !project.can_have_transition(later) { return None; }
+        Some((later, self.clip_rect(project, rows, areas, later)?))
     }
 
     /// A clip's rectangle on screen.
@@ -952,6 +983,39 @@ impl Timeline {
                 }
             }
         }
+        // An effect from the Effects panel goes on the clip under the pointer; a transition on the cut it is nearest.
+        if let Some(drag) = response.dnd_hover_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let accent = egui::Stroke::new(2.0_f32, theme::ACCENT);
+                let lanes = ui.painter().with_clip_rect(areas.lanes);
+                if let super::effects::FxDrag::Transition(_) = *drag {
+                    if let Some((_, rect)) = self.cut_target(editor.project(), rows, areas, pos) {
+                        lanes.rect_filled(Rect::from_x_y_ranges(rect.min.x - 3.0..=rect.min.x + 3.0, rect.y_range()), 0, theme::ACCENT);
+                        ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                    } else {
+                        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                    }
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                    if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                        lanes.rect_stroke(rect, crate::ui::theme::corner(4), accent, egui::StrokeKind::Inside);
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                }
+            }
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let target = if let super::effects::FxDrag::Transition(_) = *drag {
+                    self.cut_target(editor.project(), rows, areas, pos).map(|(id, _)| id)
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) { Some(id) } else { None };
+                if let Some(id) = target {
+                    multi_select::select_only(editor, id);
+                    super::effects::apply_drag(editor, id, *drag);
+                }
+            }
+        }
         if response.dnd_hover_payload::<super::library::LibraryDrag>().is_some() && areas.lanes.contains(pos) {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
@@ -1035,6 +1099,11 @@ impl Timeline {
                 if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }
                 if item(ui, Action::SplitAtScenes, !locked) { self.asks.push(Action::SplitAtScenes); }
                 if item(ui, Action::RemoveSilences, true) { self.asks.push(Action::RemoveSilences); }
+                // Cutting out the subject (the Clip menu has it too); greyed with the reason when it can't run.
+                let blocked = super::subject_masker::SubjectMasker::cutout_blocked(editor, Some(clip.id));
+                let r = ui.add_enabled_ui(blocked.is_none(), |ui| item(ui, Action::PrepareRemoveBackground, blocked.is_none()));
+                if r.inner { self.asks.push(Action::PrepareRemoveBackground); }
+                if let Some(why) = blocked { r.response.on_disabled_hover_text(why); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
                     let rate = editor.project().settings.frame_rate;
                     let length = crate::prefs::transition_length(rate);
@@ -1182,7 +1251,7 @@ impl Timeline {
             // Targeting: Lift, Extract, Paste, Match frame and the Up / Down cut jumps use the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
-            let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
+            let b = badge(&mut child, &track.name, targeted.then_some(colour));
             let tip = if targeted { format!("{}: targeted. Paste, Lift, Extract, Match frame and the Up / Down cut jumps use it. Click to leave it out", track.name) }
                 else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
@@ -1290,12 +1359,14 @@ fn same_kind(p: &Project, kind: TrackKind) -> Vec<Id> { p.tracks.iter().filter(|
 fn patch_chip(ui: &mut egui::Ui, source: &str, label: &str, on: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), Sense::click());
     let p = ui.painter();
+    // Patched: the source's name in an outline. Not patched: nothing until the pointer is over it, so an unused
+    // column doesn't fill every track with empty boxes.
     if on {
-        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.85));
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), egui::Color32::WHITE);
-    } else {
-        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if r.hovered() { theme::TEXT_DIM } else { theme::LINE }), egui::StrokeKind::Inside);
-        if r.hovered() { p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), *theme::TEXT_DIM); }
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), theme::ACCENT);
+    } else if r.hovered() {
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, theme::LINE_STRONG), egui::StrokeKind::Inside);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), *theme::TEXT_DIM);
     }
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
     r.on_hover_text(label)
@@ -1326,18 +1397,44 @@ fn header_button(ui: &mut egui::Ui, glyph: Glyph, label: &str, on: bool, lit: eg
     r.on_hover_text(label)
 }
 
-/// A track's name on a small coloured badge, in monospace ("V1", "A2").
-fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response {
+/// A track's name on a small badge ("V1", "A2"): filled with the track's colour while targeted, a plain grey chip
+/// when not.
+fn badge(ui: &mut egui::Ui, name: &str, colour: Option<egui::Color32>) -> egui::Response {
     let font = theme::bold(11.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, egui::Color32::WHITE);
+    let ink = if colour.is_some() { egui::Color32::WHITE } else { *theme::TEXT_DIM };
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(40.0);
     let galley = ui.painter().layout_job(job);
     let size = egui::vec2((galley.size().x + 12.0).max(28.0), 19.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    widgets::gradient_rect(ui.painter(), rect, 4.0, colour.lerp_to_gamma(egui::Color32::WHITE, 0.12), colour.lerp_to_gamma(egui::Color32::BLACK, 0.12));
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+    let fill = colour.unwrap_or(*theme::RAISED);
+    let fill = if r.hovered() { fill.lerp_to_gamma(egui::Color32::WHITE, 0.08) } else { fill };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     r
+}
+
+/// Alt+wheel makes the tracks between half and three times their chosen height.
+const MIN_ROW_ZOOM: f32 = 0.5;
+const MAX_ROW_ZOOM: f32 = 3.0;
+
+/// Alt+wheel's step: up taller, down shorter; Windows may turn Alt+wheel into a sideways scroll, so either way counts.
+/// One notch (about 50 points) is a step of about 20 %.
+fn alt_wheel_zoom(delta: egui::Vec2) -> f32 {
+    let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+    (amount / 250.0).exp()
+}
+
+#[cfg(test)]
+mod alt_wheel_tests {
+    #[test]
+    fn alt_wheel_up_zooms_in_and_down_zooms_out() {
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, 50.0)) > 1.1);
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, -50.0)) < 0.9);
+        assert!(super::alt_wheel_zoom(egui::vec2(50.0, 0.0)) > 1.1);
+        assert_eq!(super::alt_wheel_zoom(egui::Vec2::ZERO), 1.0);
+    }
 }
 
 #[cfg(test)]

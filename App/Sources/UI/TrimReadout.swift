@@ -30,6 +30,12 @@ final class TrimReadout: UIView {
         last.frame = CGRect(x: bounds.midX, y: 0, width: width, height: bounds.height)
     }
 
+    func hide() {
+        first.reset()
+        last.reset()
+        isHidden = true
+    }
+
     func show(_ clip: Clip, drag: TimelineDrag, model: EditorModel, valid: Bool) {
         let rate = model.project.settings.frameRate
         let slip = drag.tool == .slip && valid
@@ -41,8 +47,8 @@ final class TrimReadout: UIView {
         guard valid else { title.text = "\(drag.name) unavailable here"; return }
         if slip {
             let item = model.project.mediaItem(clip.mediaID)
-            first.show("In", time: clip.sourceTime(at: clip.start), item: item, model: model)
-            last.show("Last", time: clip.sourceTime(at: clip.end - rate.frame), item: item, model: model)
+            first.show("In", clip: clip, at: clip.start, item: item, model: model)
+            last.show("Last", clip: clip, at: max(clip.start, clip.end - rate.frame), item: item, model: model)
         } else {
             let time = drag.tool == .ripple ? clip.duration : (drag.mode == .end ? clip.end : clip.start)
             let label = drag.tool == .ripple ? "Ripple · Duration" : drag.name
@@ -63,8 +69,11 @@ final class TrimReadout: UIView {
     private final class Endpoint: UIView {
         private let picture = UIImageView()
         private let timecode = UILabel()
+        private var requests = SlipFrameRequests()
+        private var generation = UUID()
         private var mediaID: UUID?
-        private var sample: Int64?
+        private var loadID: UUID?
+        private var fileName: String?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -84,20 +93,43 @@ final class TrimReadout: UIView {
             timecode.frame = bounds.insetBy(dx: 4, dy: 0).divided(atDistance: width, from: .minXEdge).remainder
         }
 
-        func show(_ label: String, time: Time, item: MediaItem?, model: EditorModel) {
+        func reset() {
+            generation = UUID()
+            mediaID = nil
+            picture.image = nil
+            requests = SlipFrameRequests()
+        }
+
+        func show(_ label: String, clip: Clip, at position: Time, item: MediaItem?, model: EditorModel) {
+            let time = item.map { ThumbnailSample.endpoint(of: clip, at: position, duration: $0.duration) }
+                ?? clip.sourceTime(at: position)
             timecode.text = "\(label)  \(model.project.settings.frameRate.timecode(time))"
             picture.isHidden = item?.kind != .video
             setNeedsLayout()
             guard let item, !picture.isHidden else { return }
-            // The thumbnail service samples every half second. The timecode still changes on each frame.
-            let index = time.flicks / ThumbnailCache.step.flicks
-            guard item.id != mediaID || index != sample else { return }
-            if item.id != mediaID { picture.image = nil }
-            mediaID = item.id
-            sample = index
-            model.timelineThumbnail(for: item, at: time) { [weak self] image in
-                guard let self, self.mediaID == item.id, self.sample == index else { return }
-                self.picture.image = image
+            let load = model.library.entry(item.id)?.loadID
+            if item.id != mediaID || item.fileName != fileName || loadID != load {
+                reset()
+                mediaID = item.id
+                fileName = item.fileName
+                loadID = load
+            }
+            if let next = requests.request(time) { fetch(next, item: item, model: model) }
+        }
+
+        private func fetch(_ time: Time, item: MediaItem, model: EditorModel) {
+            let token = generation
+            model.timelineThumbnail(for: item, at: time, exact: true) { [weak self, weak model] image in
+                guard let self, let model, self.generation == token else { return }
+                guard self.loadID == model.library.entry(item.id)?.loadID else { self.reset(); return }
+                // Keep pictures advancing even when a finger outruns the
+                // decoder. A new recording or another drag invalidates the token.
+                if let image { self.picture.image = image }
+                if let next = self.requests.finished() {
+                    self.fetch(next, item: item, model: model)
+                } else if image == nil {
+                    self.reset()
+                }
             }
         }
     }

@@ -35,6 +35,7 @@ pub struct FlowGpu {
     search: wgpu::ComputePipeline,
     median: wgpu::ComputePipeline,
     warp: wgpu::ComputePipeline,
+    smear: wgpu::ComputePipeline,
     pictures: Mutex<Option<Pictures>>,
 }
 
@@ -71,8 +72,8 @@ impl FlowGpu {
             label: Some(entry), layout: Some(&pipeline_layout), module: &module, entry_point: Some(entry),
             compilation_options: Default::default(), cache: None,
         });
-        let (search, median, warp) = (make("search"), make("median"), make("warp"));
-        Some(FlowGpu { device, queue, layout, search, median, warp, pictures: Mutex::new(None) })
+        let (search, median, warp, smear) = (make("search"), make("median"), make("warp"), make("smear"));
+        Some(FlowGpu { device, queue, layout, search, median, warp, smear, pictures: Mutex::new(None) })
     }
 
     fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -173,6 +174,53 @@ impl FlowGpu {
         Field { bw, bh, v }
     }
 
+    /// The picture-sized buffers for `w` × `h`, made again when the size changes.
+    fn pictures_for<'p>(&self, pictures: &'p mut Option<Pictures>, w: usize, h: usize) -> &'p Pictures {
+        let bytes = (w * h * 4) as u64;
+        if pictures.as_ref().is_none_or(|p| p.size != (w as u32, h as u32)) {
+            let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+            *pictures = Some(Pictures {
+                size: (w as u32, h as u32),
+                a: self.buffer("flow picture a", bytes, input), b: self.buffer("flow picture b", bytes, input),
+                out: self.buffer("flow picture", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
+                staging: self.buffer("flow picture read", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            });
+        }
+        pictures.as_ref().expect("just made")
+    }
+
+    /// Motion blur on the card (`render::flow::smear` of `now`, by the motion from `now` to `before` measured at
+    /// `step`). None when the picture is too big for the card's buffers; Some(None) when the frames don't match
+    /// well enough to blur (a cut).
+    #[allow(clippy::too_many_arguments)]
+    pub fn smear_bgra(&self, now: &[u8], before: &[u8], w: usize, h: usize, step: usize, quality: u32, scale: f32) -> Option<Option<Vec<u8>>> {
+        let bytes = (w * h * 4) as u64;
+        if w == 0 || h == 0 || bytes > self.device.limits().max_storage_buffer_binding_size as u64 { return None; }
+        let (pa, pb) = (flow::pyramid(flow::luma_bgra(now, w, h, step)), flow::pyramid(flow::luma_bgra(before, w, h, step)));
+        let field = self.flow(&pa, &pb);
+        if field.mean_difference() > flow::TRUSTED { return Some(None); }
+        let s = flow::Smear::new(scale, w, h, quality);
+        let mut pictures = self.pictures.lock();
+        let p = self.pictures_for(&mut pictures, w, h);
+        self.queue.write_buffer(&p.a, 0, now);
+        let field_bytes: Vec<u8> = field.v.iter().flat_map(|v| [v.dx, v.dy, v.sad, v.pad]).flat_map(|i| i.to_le_bytes()).collect();
+        let motion = self.filled("flow motion", &field_bytes, wgpu::BufferUsages::STORAGE);
+        let (dummy, dummy_out) = (self.buffer("flow none", 16, wgpu::BufferUsages::STORAGE), self.buffer("flow none out", 16, wgpu::BufferUsages::STORAGE));
+        let params = Params { pw: w as u32, ph: h as u32, fbw: field.bw as u32, fbh: field.bh as u32, step: step as f32, mix: s.scale,
+                              use_field: s.max_taps, pad: s.max_len.to_bits(), ..Default::default() };
+        let group = self.bind(&params, &dummy, &dummy, &motion, &dummy_out, &p.a, &p.b, &p.out);
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flow smear") });
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.smear);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups((w as u32).div_ceil(16), (h as u32).div_ceil(16), 1);
+        }
+        enc.copy_buffer_to_buffer(&p.out, 0, &p.staging, 0, bytes);
+        self.queue.submit([enc.finish()]);
+        Some(Some(self.map(&p.staging, bytes)))
+    }
+
     /// The in-between BGRA frame (`render::flow::in_between_bgra` on the card): by optical flow when `use_flow`
     /// and the frames match, else blended. None when the picture is too big for the card's buffers.
     pub fn in_between_bgra(&self, a: &[u8], b: &[u8], w: usize, h: usize, mix: f32, use_flow: bool) -> Option<(Vec<u8>, Made)> {
@@ -185,16 +233,7 @@ impl FlowGpu {
             (field.mean_difference() <= flow::TRUSTED).then_some((field, step))
         } else { None };
         let mut pictures = self.pictures.lock();
-        if pictures.as_ref().is_none_or(|p| p.size != (w as u32, h as u32)) {
-            let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-            *pictures = Some(Pictures {
-                size: (w as u32, h as u32),
-                a: self.buffer("flow picture a", bytes, input), b: self.buffer("flow picture b", bytes, input),
-                out: self.buffer("flow picture", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
-                staging: self.buffer("flow picture read", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
-            });
-        }
-        let p = pictures.as_ref().expect("just made");
+        let p = self.pictures_for(&mut pictures, w, h);
         self.queue.write_buffer(&p.a, 0, a);
         self.queue.write_buffer(&p.b, 0, b);
         let (field_bytes, fbw, fbh, step) = match &found {

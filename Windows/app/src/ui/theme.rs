@@ -1,5 +1,5 @@
 //! The look: the iPad app's colours (a deep navy background, navy panels, a light blue accent, amber for markers,
-//! transitions and fades), laid out the way desktop editors are: dense, small controls, the panels rounded navy
+//! transitions and fades), laid out the way desktop editors are: dense, small controls, the panels square
 //! cards on a darker background with a small gap between them, hairline edges, soft shadows under popups. Dark only.
 //! Every colour and size the screens use is here, so they agree. Also the fonts: Segoe UI (semi-bold for headings)
 //! and Cascadia Mono on Windows, and the Lucide line icons (bundled, `assets/fonts/lucide.ttf`, ISC licence beside
@@ -13,7 +13,7 @@ use std::sync::Arc;
 // without heavy borders; 1-pixel hairlines (`LINE`) finish the edges.
 //
 // Two styles (Preferences > Appearance): Dark, neutral greys with square corners as in Premiere (the usual one), and
-// Midnight blue, the first navy look with rounded corners. The colours that change with the style are `Swatch`es:
+// Midnight blue, the first navy colours. Corners are square in both. The colours that change with the style are `Swatch`es:
 // they read as a `Color32` (`*theme::PANEL`, or anywhere a colour is taken `.into()`), from the style in use. The
 // accent, amber, red and the playhead are the same in both: blue is kept for values, selection and the playhead.
 
@@ -97,6 +97,11 @@ pub const LANE_LINE: Swatch = Swatch(20);
 pub const ACCENT: Color32 = Color32::from_rgb(140, 200, 255);
 /// A filled accent button (dark text on it).
 pub const ACCENT_FILL: Color32 = Color32::from_rgb(168, 212, 255);
+/// The one filled button of a screen (a dialog's OK, New project): a solid blue with white words, as desktop
+/// editors draw theirs; lighter under the pointer, darker held down.
+pub const PRIMARY: Color32 = Color32::from_rgb(42, 112, 208);
+pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(56, 128, 226);
+pub const PRIMARY_DOWN: Color32 = Color32::from_rgb(34, 94, 178);
 /// A stronger accent fill: sliders' filled part, a pressed chosen tool.
 pub const ACCENT_MID: Color32 = Color32::from_rgb(84, 150, 220);
 pub const AMBER: Color32 = Color32::from_rgb(245, 181, 68);
@@ -109,12 +114,13 @@ pub fn clear() -> [f32; 4] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
 }
 
-/// A corner radius that depends on the interface style: square in Dark, rounded in Midnight blue. Dereferences to
+/// A corner radius (the same, square, in both styles). Dereferences to
 /// the number of points; `+` and `-` work on it as on a `u8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Radius(usize);
 
-static RADII: [[u8; 2]; 2] = [[2, 0], [5, 8]];
+// Square in both styles: the owner wants no rounded corners anywhere.
+static RADII: [[u8; 2]; 2] = [[2, 0], [2, 0]];
 
 impl std::ops::Deref for Radius {
     type Target = u8;
@@ -143,11 +149,10 @@ pub const RADIUS: Radius = Radius(0);
 /// Corner radius of panels, cards, popups and windows.
 pub const PANEL_RADIUS: Radius = Radius(1);
 
-/// A corner radius written as a number in a drawing: as it is in Midnight blue, at most 2 in Dark.
-pub fn corner(n: u8) -> u8 { if rounded() { n } else { n.min(2) } }
+/// A corner radius written as a number in a drawing: at most 2, so corners stay square in every style.
+pub fn corner(n: u8) -> u8 { n.min(2) }
 
-/// Rounded corners at all (Midnight blue): a few drawings with no radius of their own ask.
-pub fn rounded() -> bool { style_index() == 1 }
+
 
 // MARK: Sizes (points). A mouse, not a finger: the iPad's 44-point rule doesn't apply on Windows.
 // Type scale: 11 small print, 12 labels and controls, 13 body, 15 headings.
@@ -167,7 +172,7 @@ pub const CONTROL: f32 = 24.0;
 /// A row of tools (toolbars) and list rows that hold buttons.
 pub const ROW: f32 = 26.0;
 /// The tab strip at the top of each panel.
-pub const TAB_HEIGHT: f32 = 32.0;
+pub const TAB_HEIGHT: f32 = 26.0;
 /// The menu bar (with the app's mark) and the status bar.
 pub const MENU_HEIGHT: f32 = 30.0;
 pub const STATUS_HEIGHT: f32 = 24.0;

@@ -9,6 +9,8 @@ struct EditorTools: View {
     let desktopZoom: TimelineZoom?
     let openVoiceOver: () -> Void
 
+    @EnvironmentObject private var zoom: TimelineZoom
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showPhotos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var showFiles = false
@@ -25,6 +27,8 @@ struct EditorTools: View {
             let pathWidth = nested ? min(260, max(44, area.size.width * 0.30)) : 0
             let width = max(0, area.size.width - pathWidth)
             let pinned = PanelLayout.pinsExport(available: width)
+            let desktop = desktopZoom != nil ||
+                (UIDevice.current.userInterfaceIdiom == .pad && width >= 980 && typeSize <= .large)
             HStack(spacing: 0) {
                 if nested {
                     SequencePath(model: model, width: pathWidth)
@@ -32,10 +36,11 @@ struct EditorTools: View {
                 GeometryReader { strip in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 0) {
-                            tools(wide: width >= 740, inline: desktopZoom != nil || width >= 980)
+                            tools(wide: width >= 740, desktop: desktop,
+                                  inline: desktop ? strip.size.width >= TimelineToolStrip.inlineWidth : width >= 980)
                                 .frame(minWidth: strip.size.width, minHeight: strip.size.height,
-                                       alignment: desktopZoom == nil ? .center : .leading)
-                            if !pinned { exportButton(width: width) }
+                                       alignment: desktop ? .leading : .center)
+                            if !pinned { exportButton(width: width, desktop: desktop) }
                         }
                     }
                     .accessibilityIdentifier("editor.tools")
@@ -52,11 +57,11 @@ struct EditorTools: View {
                 }
                 if pinned {
                     Divider().frame(height: 28)
-                    exportButton(width: width)
+                    exportButton(width: width, desktop: desktop)
                 }
             }
+            .background(desktop ? WorkspaceStrip.surface : Studio.card)
         }
-        .background(desktopZoom == nil ? Studio.card : WorkspaceStrip.surface)
         .overlay(alignment: .top) { Divider() }
         .sheet(isPresented: $showExport) {
             ExportSheet(model: model, exporter: model.exporter)
@@ -66,12 +71,12 @@ struct EditorTools: View {
         }
     }
 
-    private func exportButton(width: CGFloat) -> some View {
+    private func exportButton(width: CGFloat, desktop: Bool) -> some View {
         Button {
             model.player.pause()
             showExport = true
         } label: {
-            tool("Export", "square.and.arrow.up", wide: width >= 740, iconOnly: width < 180)
+            tool("Export", "square.and.arrow.up", wide: width >= 740, iconOnly: desktop || width < 180)
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
@@ -80,8 +85,13 @@ struct EditorTools: View {
         .disabled(!model.isOpen || model.project.isEmpty || model.isImporting)
     }
 
-    private func tools(wide: Bool, inline: Bool) -> some View {
+    private func tools(wide: Bool, desktop: Bool, inline: Bool) -> some View {
         HStack(spacing: 0) {
+            if desktop {
+                DesktopTimelineTools(controls: zoom, selection: zoom.trimSelection)
+                Rectangle().fill(WorkspaceStrip.edge).frame(width: 1, height: 24)
+                    .frame(width: TimelineToolStrip.gap)
+            }
             Menu {
                 Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
                     .disabled(model.isImporting)
@@ -110,7 +120,7 @@ struct EditorTools: View {
                 PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                                select: model.setDefaultFit)
             } label: {
-                tool("Media", "plus.rectangle.on.rectangle", wide: wide)
+                tool("Media", desktop ? "plus.square" : "plus.rectangle.on.rectangle", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
@@ -125,25 +135,25 @@ struct EditorTools: View {
                 model.player.pause()
                 showTitle = true
             } label: {
-                tool("Title", "textformat", wide: wide, iconOnly: desktopZoom != nil)
+                tool("Title", desktop ? "textformat.alt" : "textformat", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Add title")
 
             Button(action: model.splitAtPlayhead) {
-                tool("Split", "rectangle.split.2x1", wide: wide, iconOnly: desktopZoom != nil)
+                tool("Split", "rectangle.split.2x1", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Split at playhead")
             .accessibilityHint("Divides the clip in two and keeps both parts.")
             .disabled(model.project.isEmpty)
 
             ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles,
-                         compactActions: desktopZoom != nil)
+                         compactActions: desktop)
 
             Group {
-                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide, iconOnly: desktopZoom != nil) }
+                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide, iconOnly: desktop) }
                     .accessibilityLabel("Delete selected clip")
                 Button { model.deleteSelection(ripple: true) } label: {
-                    tool("Ripple", "arrow.left.and.right", wide: wide, iconOnly: desktopZoom != nil)
+                    tool("Ripple", desktop ? "delete.left" : "arrow.left.and.right", wide: wide, iconOnly: desktop)
                 }
                 .accessibilityLabel("Ripple delete")
                 .accessibilityHint("Deletes the clip and closes the gap on its track.")
@@ -154,7 +164,7 @@ struct EditorTools: View {
                 Button("Video track", systemImage: "film") { model.addTrack(.video) }
                 Button("Audio track", systemImage: "waveform") { model.addTrack(.audio) }
             } label: {
-                tool("Track", "rectangle.stack.badge.plus", wide: wide, iconOnly: desktopZoom != nil)
+                tool("Track", "rectangle.stack.badge.plus", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Add track")
 
@@ -162,7 +172,15 @@ struct EditorTools: View {
                 model.player.pause()
                 openVoiceOver()
             } label: {
-                tool("Voice", "mic.fill", wide: wide)
+                if desktop {
+                    Label("Voice", systemImage: "mic")
+                        .font(.caption.weight(.medium)).lineLimit(1)
+                        .frame(width: TimelineToolStrip.voice, height: 44)
+                        .contentShape(Rectangle())
+                        .help("Voice-over")
+                } else {
+                    tool("Voice", "mic.fill", wide: wide)
+                }
             }
             .accessibilityLabel("Voice-over")
             .accessibilityHint("Opens recording controls at the playhead.")
@@ -172,7 +190,7 @@ struct EditorTools: View {
                 model.player.pause()
                 soundReview = true
             } label: {
-                tool("Sound", "waveform", wide: wide)
+                tool("Sound", "waveform", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Silences and sync by sound")
             .accessibilityIdentifier("audio.review")
@@ -187,6 +205,7 @@ struct EditorTools: View {
         }
         .buttonStyle(.plain)
         .tint(.primary)
+        .foregroundStyle(desktop ? Color(red: 0.83, green: 0.85, blue: 0.89) : Color.primary)
         .disabled(!model.isOpen)
         .photosPicker(isPresented: $showPhotos, selection: $picked, selectionBehavior: .ordered,
                       matching: .any(of: [.videos, .images]), preferredItemEncoding: .current)

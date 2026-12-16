@@ -5,7 +5,7 @@ use super::analysis_jobs::{Finished, JobSlot};
 use super::{theme, widgets};
 use crate::analysis::model_download::{self as dl, Set};
 use crate::editor::Editor;
-use egui::{Align, Color32, Layout, RichText};
+use egui::RichText;
 
 #[derive(Default)]
 pub struct ModelDownload {

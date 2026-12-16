@@ -9,6 +9,9 @@ final class NearbyTransferTests: XCTestCase {
     private final class Pipe: NearbyStream {
         private let outgoing: AsyncStream<Data>.Continuation
         private var incoming: AsyncStream<Data>.Iterator
+        private(set) var checked: [Int64] = []
+        func checkingPrefix(_ bytes: Int64) { checked.append(bytes) }
+
         var sent = 0
         var failAfterForwarding = false
 
@@ -86,6 +89,44 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(empty.sample(0), NearbyProgress(bytes: 0, size: 0, checking: false))
     }
 
+    func testVerificationAllowanceCoversEitherFasterPeerWithoutExtendingLaterTraffic() throws {
+        var wait = NearbyVerificationDeadline()
+        let start = ContinuousClock.Instant.now
+        let gib: Int64 = 1 << 30
+        wait.checking(0, at: start)
+        XCTAssertEqual(wait.seconds(base: 60, at: start), 60)
+        // A single 80 GiB resume. At 1 GiB/s we finish in 80 seconds,
+        // but a peer reading 100 MiB/s needs 820 seconds. Either can send.
+        wait.checking(80 * gib, at: start)
+        let fast = start + .seconds(80)
+        for base in [60, 300] {
+            XCTAssertLessThan(80 + base, 820)
+            XCTAssertGreaterThan(80 + wait.seconds(base: base, at: fast), 820)
+            XCTAssertEqual(wait.seconds(base: base, at: fast), base + 2480)
+            XCTAssertEqual(wait.seconds(base: base, at: start + .seconds(3000)), base)
+        }
+        wait.received()
+        XCTAssertEqual(wait.seconds(base: 60, at: fast), 60)
+        XCTAssertEqual(wait.seconds(base: 300, at: fast), 300)
+    }
+
+    func testConsecutiveVerifiedFilesShareOneBoundedPeerDeadline() throws {
+        var wait = NearbyVerificationDeadline()
+        let start = ContinuousClock.Instant.now
+        let gib: Int64 = 1 << 30
+        wait.checking(10 * gib, at: start)
+        wait.checking(20 * gib, at: start + .seconds(100))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(150)), 60 + 960 - 150)
+        // Neither another file nor repeated successful writes can restart the clock.
+        wait.checking(1 << 40, at: start + .seconds(200))
+        XCTAssertEqual(wait.seconds(base: 300, at: start + .seconds(200)), 300 + 7200 - 200)
+        wait.checking(1 << 40, at: start + .seconds(7200))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(7200)), 60)
+        wait.received()
+        wait.checking(gib, at: start + .seconds(8200))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(8200)), 92)
+    }
+
     func testCancelAfterLastAckRetainsShortFinalChunkWithoutPublishing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let documents = root.appendingPathComponent("Documents")
@@ -128,6 +169,11 @@ final class NearbyTransferTests: XCTestCase {
         let saved = try await receipt
         XCTAssertEqual(samples.map(\.bytes), [0, Int64(TransferPlan.defaultChunkSize), Int64(source.count)])
         XCTAssertTrue(samples.allSatisfy(\.checking))
+        XCTAssertEqual(samples.map(\.checkedPrefix), [false, false, true])
+        XCTAssertEqual(sender.checked, [])
+        XCTAssertEqual(receiver.checked, [])
+        XCTAssertEqual(retry.checked, [Int64(source.count)])
+        XCTAssertEqual(destination.checked, [Int64(source.count)])
         XCTAssertLessThan(retry.sent, 10_000, "The sender retransmitted a verified chunk")
         XCTAssertEqual(try Data(contentsOf: saved.files[1]), source)
     }
@@ -184,6 +230,155 @@ final class NearbyTransferTests: XCTestCase {
                 XCTAssertTrue(try Data(contentsOf: receipt.files[1]).isEmpty)
             }
         }
+    }
+
+    func testDuplicateBasenamesKeepDistinctContentAndResumeInTheSameOrder() async throws {
+        try await checkDuplicates(["a/clip.mov", "b/CLIP.mov"], expected: ["clip.mov", "CLIP 2.mov"])
+    }
+
+    func testUnicodeAliasesResumeWithDistinctReviewedNames() async throws {
+        try await checkDuplicates(["a/Café.mov", "b/CAFE\u{0301}.mov"], expected: ["Café.mov", "CAFÉ 2.mov"])
+    }
+
+    private func checkDuplicates(_ paths: [String], expected: [String]) async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let documents = root.appendingPathComponent("Documents")
+        try manager.createDirectory(at: documents, withIntermediateDirectories: true)
+        let urls = paths.map { root.appendingPathComponent($0) }
+        let bytes = [Data(repeating: 41, count: TransferPlan.defaultChunkSize + 9), Data([99])]
+        for (url, data) in zip(urls, bytes) {
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+
+        let (sender, receiver) = Pipe.pair()
+        let first = Comparison()
+        async let initial: Void = send(sender, first, urls)
+        let aborted = try? await receive(receiver, first, root, drop: .afterFirstChunk)
+        XCTAssertNil(aborted)
+        do { try await initial; XCTFail("Interrupted upload succeeded") } catch {}
+        XCTAssertTrue(try manager.contentsOfDirectory(atPath: documents.path).isEmpty)
+
+        let (retry, resumed) = Pipe.pair()
+        let second = Comparison()
+        async let upload: Void = send(retry, second, urls)
+        let receipt = try await receive(resumed, second, root, drop: .none)
+        try await upload
+        XCTAssertTrue(receipt.confirmed)
+        XCTAssertLessThan(retry.sent, 10_000)
+        XCTAssertEqual(receipt.files.map(\.lastPathComponent), expected)
+        XCTAssertEqual(try receipt.files.map { try Data(contentsOf: $0) }, bytes)
+        XCTAssertEqual(receipt.tokens, receipt.files.compactMap { MediaFileIdentity.readOnWorker($0)?.renderToken })
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: documents.path).count, 1)
+    }
+
+    func testReviewRejectsHiddenNamesLineSeparatorsAndWindowsDevices() throws {
+        func checked(_ name: String) throws -> TransferBatch {
+            let file = TransferFileInfo(i: 0, name: name, size: 1, kind: .video, modified: 0)
+            let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: [file])
+            return try NearbyLink.checkedBatch(offer, supportsBatch: false)
+        }
+        for name in ["clip\u{2028}other.mov", "clip\u{2029}other.mov", ".\u{0301}hidden",
+                     "conin$", "ConOut$.mov", "AUX.\u{0301}mov", "com1.\u{0301}mov"] {
+            XCTAssertThrowsError(try checked(name), name)
+        }
+        for name in ["Concert.mov", "Cafe\u{0301}.mov", "COM10.mov", "CONOUT$2.mov"] {
+            XCTAssertEqual(try checked(name).plans.first?.file.name, name)
+        }
+    }
+
+    func testOutgoingBasenamesReserveLaterNamesAndPreserveExtensionsWithinByteLimit() throws {
+        let long = String(repeating: "é", count: 98) + ".mov"
+        let names = ["Clip.mov", "clip.mov", "Clip 2.mov", long, long, "Untitled", "Untitled"]
+        let files = names.enumerated().map {
+            TransferFileInfo(i: $0.offset, name: $0.element, size: 1, kind: .video, modified: 0)
+        }
+        let renamed = try NearbyLink.outgoingFiles(files)
+        XCTAssertEqual(renamed.map(\.name), ["Clip.mov", "clip 3.mov", "Clip 2.mov", long,
+                                            String(repeating: "é", count: 97) + " 2.mov", "Untitled", "Untitled 2"])
+        XCTAssertEqual(try NearbyLink.outgoingFiles(files), renamed)
+        let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: renamed)
+        XCTAssertEqual(try NearbyLink.checkedBatch(offer, supportsBatch: true).plans.count, files.count)
+    }
+
+    func testUnsafeOrDuplicateEncryptedOffersNeverReachApprovalOrTouchDisk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["../clip.mov", "folder\\clip.mov", ".hidden", "CONOUT$.mov", "bad\u{202E}gpj.mov",
+                     "CLIP.mov", "clip.mov", "clip.mov.", "clip.mov "] {
+            let files = ["clip.mov", name].enumerated().map {
+                TransferFileInfo(i: $0.offset, name: $0.element, size: 1, kind: .video, modified: 0)
+            }
+            let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: files)
+            let (sender, receiver) = Pipe.pair()
+            let codes = Comparison()
+            let upload = Task {
+                defer { sender.close() }
+                let link = NearbyLink(sender)
+                try await link.pair(sending: true) { await codes.check($0) }
+                try await link.send(.offer(offer))
+            }
+            defer { receiver.close() }
+            let link = NearbyLink(receiver)
+            try await link.pair(sending: false) { await codes.check($0) }
+            let sentBeforeOffer = receiver.sent
+            do {
+                _ = try await link.download(accept: { _ in
+                    XCTFail("Untrusted name reached the review prompt")
+                    throw CancellationError()
+                }, progress: { _, _ in }, folders: (root, root))
+                XCTFail("Accepted an invalid batch")
+            } catch TransferPlan.Failure.invalid {}
+            try await upload.value
+            XCTAssertEqual(receiver.sent, sentBeforeOffer)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        }
+    }
+
+    func testDeclinedRetryDisclosesNoResumeStateAndKeepsTheEarlierPrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "empty.wav"].map { root.appendingPathComponent($0) }
+        let bytes = Data(repeating: 7, count: TransferPlan.defaultChunkSize + 100)
+        try bytes.write(to: urls[0])
+        try Data().write(to: urls[1])
+        let (sender, receiver) = Pipe.pair()
+        let first = Comparison()
+        async let upload: Void = send(sender, first, urls)
+        let interrupted = try? await receive(receiver, first, root, drop: .afterFirstChunk)
+        XCTAssertNil(interrupted)
+        _ = try? await upload
+
+        let (retry, target) = Pipe.pair()
+        let second = Comparison()
+        async let offered: Void = send(retry, second, urls)
+        let link = NearbyLink(target)
+        try await link.pair(sending: false) { await second.check($0) }
+        let handshake = target.sent
+        do {
+            defer { target.close() }
+            _ = try await link.download(accept: { _ in throw CancellationError() },
+                                        progress: { _, _ in XCTFail("Cannot receive a declined batch") },
+                                        folders: (cache, documents))
+            XCTFail("Declined offer accepted")
+        } catch is CancellationError {}
+        let sent: Void? = try? await offered
+        XCTAssertNil(sent)
+        XCTAssertEqual(target.sent, handshake, "Revealed accepted files or retained chunks")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+
+        let (again, destination) = Pipe.pair()
+        let third = Comparison()
+        async let resumed: Void = send(again, third, urls)
+        let receipt = try await receive(destination, third, root, drop: .none)
+        try await resumed
+        XCTAssertEqual(try Data(contentsOf: receipt.files[0]), bytes)
+        XCTAssertLessThan(again.sent, 10_000)
     }
 
     func testModifiedResumePrefixNeverReachesDocuments() async throws {
@@ -268,7 +463,91 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: receipt.files[0]), source)
     }
 
+    func testReplacementDuringApprovalIsNeverSentEvenWithTheSameSizeAndDate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["first.mov", "second.destinova"].map { root.appendingPathComponent($0) }
+        try Data([1]).write(to: urls[0])
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        func replace(_ byte: UInt8) throws {
+            try Data(repeating: byte, count: 20).write(to: urls[1], options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: urls[1].path)
+        }
+        try replace(2)
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, urls)
+        let link = NearbyLink(receiver)
+        try await link.pair(sending: false) { await codes.check($0) }
+        var written = Data()
+        do {
+            defer { receiver.close() }
+            _ = try await link.download(accept: { _ in try replace(3) }, progress: { _, _ in },
+                                        writeChunk: { output, data in
+                written.append(data)
+                try output.write(contentsOf: data)
+            }, folders: (cache, documents))
+            XCTFail("Published a recording that was never offered")
+        } catch TransferPlan.Failure.invalid {}
+        do {
+            try await upload
+            XCTFail("Sent changed media")
+        } catch NearbyError.sourceChanged {}
+        XCTAssertEqual(written, Data([1]))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+    }
+
+    func testInPlaceWriteAfterFirstChunkCannotSendTheNextChunk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("video.mov")
+        let size = TransferPlan.defaultChunkSize
+        try Data(repeating: 5, count: size + 1).write(to: url)
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, [url])
+        let link = NearbyLink(receiver)
+        try await link.pair(sending: false) { await codes.check($0) }
+        var written = 0
+        do {
+            defer { receiver.close() }
+            _ = try await link.download(accept: { _ in }, progress: { _, _ in }, writeChunk: { output, data in
+                written += data.count
+                try output.write(contentsOf: data)
+                if written == size {
+                    let source = try FileHandle(forWritingTo: url)
+                    defer { try? source.close() }
+                    try source.seek(toOffset: UInt64(size))
+                    try source.write(contentsOf: Data([6]))
+                    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)],
+                                                          ofItemAtPath: url.path)
+                }
+            }, folders: (cache, documents))
+            XCTFail("Published mixed revisions")
+        } catch TransferPlan.Failure.invalid {}
+        do {
+            try await upload
+            XCTFail("Sent changed media")
+        } catch NearbyError.sourceChanged {}
+        XCTAssertEqual(written, size)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+    }
+
     func testReplacingStagedFileAfterHashingCannotPublishDifferentBytes() async throws {
+        try await checkStagedMutation(replace: true)
+    }
+
+    func testEditingStagedFileInPlaceAfterHashingCannotPublishDifferentBytes() async throws {
+        try await checkStagedMutation(replace: false)
+    }
+
+    private func checkStagedMutation(replace: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = root.appendingPathComponent("Cache")
         let documents = root.appendingPathComponent("Documents")
@@ -285,7 +564,13 @@ final class NearbyTransferTests: XCTestCase {
             let link = NearbyLink(receiver) {
                 let files = try FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)
                 let staged = try XCTUnwrap(files.first).appendingPathComponent("clip.mov")
-                try Data([99]).write(to: staged, options: .atomic)
+                if replace {
+                    try Data([99]).write(to: staged, options: .atomic)
+                } else {
+                    let handle = try FileHandle(forWritingTo: staged)
+                    try handle.write(contentsOf: Data([99]))
+                    try handle.close()
+                }
             }
             try await link.pair(sending: false) { await codes.check($0) }
             _ = try await link.download(accept: { _ in }, progress: { _, _ in }, folders: (cache, documents))
@@ -294,6 +579,19 @@ final class NearbyTransferTests: XCTestCase {
         do { try await upload; XCTFail("Unexpected confirmation") }
         catch NearbyError.unconfirmed {}
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+
+        // Never advertise the damaged file to a fresh session. One retry must suffice.
+        let (retry, destination) = Pipe.pair()
+        let nextCodes = Comparison()
+        async let resumed: Void = send(retry, nextCodes, [source])
+        defer { destination.close() }
+        let link = NearbyLink(destination)
+        try await link.pair(sending: false) { await nextCodes.check($0) }
+        let saved = try await link.download(accept: { _ in }, progress: { _, sample in
+            XCTAssertFalse(sample.checking)
+        }, folders: (cache, documents))
+        try await resumed
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(saved.files.first)), Data([42]))
     }
 
     func testFinalWriteCanFailAfterReceiverGetsDone() async throws {
@@ -332,6 +630,10 @@ final class NearbyTransferTests: XCTestCase {
 
         transfer.busy = true
         transfer.progress = NearbyProgress(bytes: 100, size: 100, checking: true)
+        // Full-prefix rehashing has finished. The final record may already
+        // be buffered even if the socket failure reaches us first.
+        transfer.disconnected()
+        XCTAssertTrue(transfer.busy)
         try transfer.beginFinalization()
         transfer.disconnected()
         XCTAssertTrue(transfer.busy)
@@ -339,6 +641,51 @@ final class NearbyTransferTests: XCTestCase {
         let file = URL(fileURLWithPath: "/Documents/Received/clip.mov")
         transfer.finishReceiving(.init(files: [file], confirmed: false))
         XCTAssertEqual(transfer.received, [file])
+    }
+
+    @MainActor
+    func testDisconnectBeforePendingPromptRejectsPairingAndOffer() async throws {
+        for kind in [NearbyTransfer.Prompt.Kind.code, .offer] {
+            let transfer = NearbyTransfer(applicationState: { .active })
+            transfer.busy = true
+            // The final record reached the worker, but the network failure
+            // reaches the main actor before it can present that record.
+            let pending = Task { try await transfer.ask("Review", kind: kind, timeout: .milliseconds(100)) }
+            transfer.disconnected()
+            XCTAssertFalse(transfer.busy)
+            let message = transfer.status
+            XCTAssertTrue(message.contains("disconnected"))
+            do { try await pending.value; XCTFail("Prompt survived its connection") }
+            catch is CancellationError {}
+            XCTAssertNil(transfer.question)
+            XCTAssertEqual(transfer.status, message)
+        }
+    }
+
+    @MainActor
+    func testDelayedDisconnectPreservesFinalRecordAndBothReceipts() throws {
+        let file = URL(fileURLWithPath: "/Documents/Received/empty.mov")
+        for sending in [true, false] {
+            let transfer = NearbyTransfer(applicationState: { .active })
+            transfer.busy = true
+            transfer.progress = NearbyProgress(bytes: 0, size: 0, checking: false)
+            transfer.disconnected()
+            XCTAssertTrue(transfer.busy)
+            try transfer.beginFinalization()
+            transfer.disconnected()
+            XCTAssertTrue(transfer.busy)
+            if sending {
+                transfer.finishSending(confirmed: false)
+            } else {
+                transfer.finishReceiving(.init(files: [file], confirmed: false))
+            }
+            let result = transfer.status
+            transfer.disconnected()
+            XCTAssertFalse(transfer.busy)
+            XCTAssertEqual(transfer.status, result)
+            XCTAssertEqual(transfer.received, sending ? [] : [file])
+            XCTAssertTrue(result.contains(sending ? "Check the receiving device" : "Saved in Files"))
+        }
     }
 
     @MainActor
@@ -354,21 +701,6 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(transfer.received, [file])
         XCTAssertFalse(transfer.busy)
         XCTAssertTrue(transfer.status.contains("Saved in Files"))
-    }
-
-    func testReviewRejectsHiddenNamesLineSeparatorsAndWindowsDevices() throws {
-        func checked(_ name: String) throws -> TransferBatch {
-            let file = TransferFileInfo(i: 0, name: name, size: 1, kind: .video, modified: 0)
-            let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: [file])
-            return try NearbyLink.checkedBatch(offer, supportsBatch: false)
-        }
-        for name in ["clip\u{2028}other.mov", "clip\u{2029}other.mov", ".\u{0301}hidden",
-                     "conin$", "ConOut$.mov", "AUX.\u{0301}mov", "com1.\u{0301}mov"] {
-            XCTAssertThrowsError(try checked(name), name)
-        }
-        for name in ["Concert.mov", "Cafe\u{0301}.mov", "COM10.mov", "CONOUT$2.mov"] {
-            XCTAssertEqual(try checked(name).plans.first?.file.name, name)
-        }
     }
 
     @MainActor
@@ -464,5 +796,97 @@ final class NearbyTransferTests: XCTestCase {
         transfer.confirm(UUID())
         XCTAssertEqual(transfer.status, message)
         XCTAssertTrue(message.contains("timed out"))
+    }
+
+    @MainActor
+    func testDismissalKeepsFinalReceiptInOnlyTheOwningWindow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        let session = AppSession(store: store)
+        let other = AppSession(store: store)
+        let transfer = session.nearby
+        transfer.busy = true
+        try transfer.beginFinalization()
+        let saving = transfer.status
+        transfer.sheetDismissed()
+        XCTAssertTrue(transfer.busy)
+        XCTAssertEqual(transfer.status, saving)
+        // Reopening before the receipt arrives must not start another session.
+        session.nearby.browse([])
+        XCTAssertTrue(session.nearby === transfer)
+        XCTAssertEqual(session.nearby.status, saving)
+        let file = root.appendingPathComponent("Received-final/cut.destinova")
+        transfer.finishReceiving(.init(files: [file], confirmed: false))
+        let result = transfer.status
+        transfer.sheetDismissed()
+        transfer.stop()
+        XCTAssertFalse(session.nearby.busy)
+        XCTAssertEqual(session.nearby.status, result)
+        XCTAssertTrue(result.contains("Received-final"))
+        XCTAssertTrue(result.contains("may not have received"))
+        XCTAssertFalse(result.contains(file.lastPathComponent))
+        XCTAssertEqual(session.nearby.received, [file])
+        XCTAssertTrue(other.nearby.received.isEmpty)
+        XCTAssertFalse(other.nearby.status.contains("Received-final"))
+    }
+
+    @MainActor
+    func testDelayedCancelAndDismissalKeepLostConfirmationWarning() throws {
+        let transfer = NearbyTransfer()
+        transfer.busy = true
+        try transfer.beginFinalization()
+        transfer.sheetDismissed()
+        transfer.stop()
+        XCTAssertTrue(transfer.busy)
+        transfer.finishSending(confirmed: false)
+        let warning = transfer.status
+        transfer.stop()
+        transfer.sheetDismissed()
+        XCTAssertFalse(transfer.busy)
+        XCTAssertTrue(warning.contains("Check the receiving device"))
+        XCTAssertEqual(transfer.status, warning)
+    }
+
+    @MainActor
+    func testDecliningOnlyTheCurrentPromptNeverSuggestsRetry() async throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        var stale = UUID()
+        for kind in [NearbyTransfer.Prompt.Kind.code, .offer] {
+            transfer.busy = true
+            let review = Task { try await transfer.ask("Confirm", kind: kind, timeout: .seconds(3)) }
+            while transfer.busy && transfer.question == nil { await Task.yield() }
+            let prompt = try XCTUnwrap(transfer.question)
+            transfer.decline(stale)
+            XCTAssertEqual(transfer.question?.id, prompt.id)
+            transfer.decline(prompt.id)
+            do {
+                try await review.value
+                XCTFail("Decline approved a transfer")
+            } catch is CancellationError {}
+            XCTAssertFalse(transfer.busy)
+            XCTAssertNil(transfer.question)
+            XCTAssertTrue(transfer.status.contains(kind == .code ? "Pairing declined" : "Offer declined"))
+            XCTAssertFalse(transfer.status.contains("resume"))
+            stale = prompt.id
+        }
+    }
+
+    @MainActor
+    func testDismissingAnOfferExpiresTheApproval() async throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        transfer.busy = true
+        let review = Task { try await transfer.ask("Receive cut.destinova?", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let old = try XCTUnwrap(transfer.question)
+        transfer.sheetDismissed()
+        transfer.confirm(old.id)
+        do {
+            try await review.value
+            XCTFail("Dismissal approved the transfer")
+        } catch is CancellationError {}
+        XCTAssertFalse(transfer.busy)
+        XCTAssertNil(transfer.question)
+        XCTAssertFalse(transfer.status.contains("cut.destinova"))
     }
 }

@@ -132,6 +132,13 @@ unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key
 
 /// As `write_bars`, at `fps` frames a second.
 unsafe fn write_bars_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key_every: Option<u32>, fps: u32) -> windows::core::Result<()> {
+    write_nv12_at(path, codec, w, h, frames, key_every, fps, |n| bars_nv12(n, w, h))
+}
+
+/// `frames` frames of video-range NV12 pictures (`picture(n)`) at `fps`, in `codec`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_nv12_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key_every: Option<u32>, fps: u32,
+                        picture: impl Fn(u32) -> Vec<u8>) -> windows::core::Result<()> {
     let _ = std::fs::remove_file(path);
     let mut attributes = None;
     MFCreateAttributes(&mut attributes, 1)?;
@@ -157,7 +164,7 @@ unsafe fn write_bars_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, 
     sink.SetInputMediaType(stream, &input, None)?;
     sink.BeginWriting()?;
     let hns = |n: u32| (n as u64 * 10_000_000 / fps as u64) as i64;
-    for n in 0..frames { write(&sink, stream, &bars_nv12(n, w, h), hns(n), hns(n + 1) - hns(n))?; }
+    for n in 0..frames { write(&sink, stream, &picture(n), hns(n), hns(n + 1) - hns(n))?; }
     sink.Finalize()
 }
 
@@ -759,20 +766,54 @@ pub fn stacked_check(report: &mut Report, folder: &Path) {
     };
     report.check("write the stacked clip", true, format!("{name} ({w}×{h}, {fps} fps, {seconds} s) in {took:.1} s{}",
         if refused.is_empty() { String::new() } else { format!("; not possible here: {}", refused.join("; ")) }));
-    report.step("stacked: decoding alone", |r| { stacked_decode(r, &path, fps); Ok(()) });
-    report.step("stacked: playing", |r| stacked_play(r, &media_dir, &path, (w, h, fps), name));
+    // Full frame under two half-size ones, each a second further into the file.
+    let layers = [Layer { at: 0.0, scale: 1.0, x: 0.0, y: 0.0 }, Layer { at: 1.0, scale: 0.5, x: -0.25, y: -0.25 },
+                  Layer { at: 2.0, scale: 0.5, x: 0.25, y: 0.25 }];
+    report.step("stacked: decoding alone", |r| { stacked_decode(r, "stacked", &path, fps, &layers); Ok(()) });
+    report.step("stacked: playing", |r| stacked_play(r, "stacked", &media_dir, &path, (w, h, fps), name, &layers));
 }
 
-/// The stacked layers' times (each a second further into the file) and their pictures' width while playing.
-fn stacked_layers() -> ([f64; 3], u32) { ([0.0, 1.0, 2.0], PREVIEW_WIDTH / 2) }
+/// The owner's case: a 1440p60 game recording with a facecam over it (a small layer of the same file at another
+/// moment, as a second recording would be), played at 60 fps. HEVC where Windows can write it, else H.264.
+pub fn facecam_check(report: &mut Report, folder: &Path) {
+    report.group("playback: 1440p60 with a facecam layer");
+    let media_dir = folder.join("media");
+    let path = media_dir.join("game-1440p60.mp4");
+    let (w, h, fps, seconds) = (2560u32, 1440u32, 60u32, 6u32);
+    let mut made = None;
+    let mut refused = vec![];
+    for (name, codec) in [("1440p60 HEVC", MFVideoFormat_HEVC), ("1440p60 H.264", MFVideoFormat_H264)] {
+        // SAFETY: Media Foundation calls on objects made there, on this thread.
+        match unsafe { write_bars_at(&path, &codec, w, h, seconds * fps, Some(fps), fps) } {
+            Ok(()) => { made = Some(name); break; }
+            Err(e) => refused.push(format!("{name}: {}", e.message())),
+        }
+    }
+    let Some(name) = made else {
+        report.check("write the 1440p60 clip", false, refused.join("; "));
+        return;
+    };
+    report.check("write the 1440p60 clip", true, format!("{name}, {seconds} s{}",
+        if refused.is_empty() { String::new() } else { format!("; not possible here: {}", refused.join("; ")) }));
+    let layers = [Layer { at: 0.0, scale: 1.0, x: 0.0, y: 0.0 }, Layer { at: 0.5, scale: 0.3, x: 0.33, y: 0.33 }];
+    report.step("facecam: decoding alone", |r| { stacked_decode(r, "facecam", &path, fps, &layers); Ok(()) });
+    report.step("facecam: playing", |r| stacked_play(r, "facecam", &media_dir, &path, (w, h, fps), name, &layers));
+}
 
-/// The three layers' pictures asked for as the preview asks (each output frame), with nothing drawn.
-fn stacked_decode(r: &mut Report, path: &Path, fps: u32) {
+/// A layer of a stacked check: where in the file it starts, and its size and place (as a clip's transform).
+struct Layer { at: f64, scale: f64, x: f64, y: f64 }
+
+/// The pictures' width while playing (the preview draws at half its width).
+const STACK_WIDTH: u32 = PREVIEW_WIDTH / 2;
+
+/// The layers' pictures asked for as the preview asks (each output frame), with nothing drawn.
+fn stacked_decode(r: &mut Report, tag: &str, path: &Path, fps: u32, layers: &[Layer]) {
     let server = FrameServer::new();
-    let (offsets, width) = stacked_layers();
+    let offsets: Vec<f64> = layers.iter().map(|l| l.at).collect();
+    let width = STACK_WIDTH;
     let at = |n: u64, o: f64| Time(Time::PER_SECOND * n as i64 / fps as i64) + Time::seconds(o);
     if wait_for(Duration::from_secs(30), || offsets.iter().all(|o| server.frame(path, at(0, *o), true, width).is_some_and(|f| f.time == at(0, *o))).then_some(())).is_none() {
-        r.check("stacked: decoding alone", false, "the first pictures never came");
+        r.check(&format!("{tag}: decoding alone"), false, "the first pictures never came");
         return;
     }
     let before = media::stats();
@@ -794,14 +835,14 @@ fn stacked_decode(r: &mut Report, path: &Path, fps: u32) {
     let secs = start.elapsed().as_secs_f64();
     let m = media::stats();
     let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
-    r.check("stacked: decoding alone", frames > 0,
-            format!("{late} of {frames} frames late ({:.1}%); {decoded} pictures decoded ({:.0} a second, {} needed); processor {:.0}% of one core; {} on the graphics chip, {} on the processor",
-                    late as f64 * 100.0 / frames.max(1) as f64, decoded as f64 / secs, 3 * fps, (cpu_seconds() - cpu) * 100.0 / secs,
-                    m.gpu_decoders, m.cpu_decoders));
+    r.check(&format!("{tag}: decoding alone"), frames > 0,
+            format!("{late} of {frames} frames late ({:.1}%); {decoded} pictures decoded ({:.0} a second, {} needed), {:.1} ms decoding and {:.1} ms handing over each; processor {:.0}% of one core; {} on the graphics chip, {} on the processor",
+                    late as f64 * 100.0 / frames.max(1) as f64, decoded as f64 / secs, layers.len() as u32 * fps, m.read_ms, m.picture_ms,
+                    (cpu_seconds() - cpu) * 100.0 / secs, m.gpu_decoders, m.cpu_decoders));
 }
 
-/// The three layers played through the preview's drawing thread at the file's frame rate.
-fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32, u32, u32), name: &str) -> Result<(), String> {
+/// The layers played through the preview's drawing thread at the file's frame rate.
+fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h, fps): (u32, u32, u32), name: &str, stack: &[Layer]) -> Result<(), String> {
     use crate::export::plan::Timeline;
     use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
     use editor_core::{Clip, FrameRate, Project, TrackKind};
@@ -814,15 +855,16 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let id = item.id;
     p.media.push(item);
     let mut tracks: Vec<_> = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id).collect();
-    while tracks.len() < 3 { tracks.push(p.add_track(TrackKind::Video)); }
-    let (offsets, width) = stacked_layers();
-    for (n, track) in tracks.iter().take(3).enumerate() {
+    while tracks.len() < stack.len() { tracks.push(p.add_track(TrackKind::Video)); }
+    let width = STACK_WIDTH;
+    let n_layers = stack.len();
+    for (layer, track) in stack.iter().zip(&tracks) {
         let mut c = Clip::new(id, Time::ZERO, Time::seconds(4.0));
-        c.source_start = Time::seconds(offsets[n]);
-        if n > 0 {
-            c.transform.scale = 0.5;
-            c.transform.x = if n == 1 { -0.25 } else { 0.25 };
-            c.transform.y = if n == 1 { -0.25 } else { 0.25 };
+        c.source_start = Time::seconds(layer.at);
+        if layer.scale != 1.0 {
+            c.transform.scale = layer.scale;
+            c.transform.x = layer.x;
+            c.transform.y = layer.y;
         }
         let i = p.tracks.iter().position(|t| t.id == *track).ok_or("no track")?;
         p.tracks[i].clips.push(c);
@@ -835,7 +877,7 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let at = |n: u64| Time(Time::PER_SECOND * n as i64 / fps as i64);
     let scene = |t: Time, layers| Scene { project: project.clone(), timeline: timeline.clone(), folder: media_dir.to_path_buf(),
                                           layers, canvas, time: t, read_back: false };
-    let exact = |layers: &[crate::ui::program::LayerInput], t: Time| layers.len() == 3
+    let exact = |layers: &[crate::ui::program::LayerInput], t: Time| layers.len() == n_layers
         && layers.iter().all(|l| l.picture.as_ref().is_some_and(|f| f.time == l.clip.source_time(t)));
     // The first frame decoded and drawn before the clock starts, as when play is pressed on a frame on screen.
     let first = wait_for(Duration::from_secs(30), || {
@@ -849,7 +891,7 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
         let layers = build_layers(&project, &timeline, at(0), media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let seen: Vec<String> = layers.iter().map(|l| format!("{:?} for {:.3} s", l.picture.as_ref().map(|f| f.time.as_seconds()),
                                                               l.clip.source_time(at(0)).as_seconds())).collect();
-        r.check("stacked: playing", false, format!("the first frame wasn't drawn within 30 s: {} layers, pictures {}; drawn on the {}",
+        r.check(&format!("{tag}: playing"), false, format!("the first frame wasn't drawn within 30 s: {} layers, pictures {}; drawn on the {}",
                                            layers.len(), seen.join(", "), program.renderer().unwrap_or_default().name));
         return Ok(());
     }
@@ -859,13 +901,21 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let (mut frames, mut current, mut got, mut pictures_in_time) = (0u32, u64::MAX, false, false);
     let (mut waiting_decode, mut waiting_draw) = (0u32, 0u32);
     let mut draw_ms: Vec<f64> = vec![];
+    let mut own_ms: Vec<f64> = vec![];
+    let mut wrong = 0u32;
     while start.elapsed().as_secs_f64() < 3.9 {
+        let began = Instant::now();
         let out = (start.elapsed().as_secs_f64() * fps as f64) as u64;
         let t = at(out);
         let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let pictures = exact(&layers, t);
         let k = Key::new(t, 1, canvas, &layers);
-        let on_time = pictures && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        let expected = crate::ui::program::made_from(&layers);
+        let on_time = pictures && match program.show(k, || scene(t, layers)) {
+            // A frame drawn from other pictures than this moment's: another moment shown for a refresh.
+            Shown::Ready(d) => { if d.made_from != expected { wrong += 1; } true }
+            Shown::Drawing => false,
+        };
         // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
         for a in 1..=4 {
             let ahead = at(out + a);
@@ -875,6 +925,8 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
                 program.prepare(k, || scene(ahead, layers));
             }
         }
+        // What the window's thread did for this refresh (asking for pictures, laying out, sending to be drawn).
+        own_ms.push(began.elapsed().as_secs_f64() * 1000.0);
         if out != current {
             if current != u64::MAX {
                 frames += 1;
@@ -895,15 +947,37 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
     let dropped = waiting_decode + waiting_draw;
     let (draw_median, draw_worst) = spread(draw_ms);
+    let (own_median, own_worst) = spread(own_ms);
     let info = program.renderer().unwrap_or_default();
-    r.check("stacked: dropped frames", frames > 0,
-            format!("{name}, three layers, {fps} fps out: {dropped} of {frames} frames dropped ({:.1}%): {waiting_decode} waiting for decoding, {waiting_draw} for drawing",
+    r.check(&format!("{tag}: every frame shown is its own moment's"), wrong == 0,
+            format!("{wrong} refreshes showed a frame drawn from other pictures than the moment's"));
+    r.check(&format!("{tag}: dropped frames"), frames > 0,
+            format!("{name}, {n_layers} layers, {fps} fps out: {dropped} of {frames} frames dropped ({:.1}%): {waiting_decode} waiting for decoding, {waiting_draw} for drawing",
                     dropped as f64 * 100.0 / frames.max(1) as f64));
-    r.check("stacked: where the time goes", frames > 0,
-            format!("decoding {decoded} pictures ({:.0} a second, {} needed), {} on the graphics chip, {} on the processor; drawing a frame median {draw_median:.1} ms, worst {draw_worst:.1} ms ({} ms a frame at {fps} fps) on the {} ({}×{}); processor {:.0}% of one core",
-                    decoded as f64 / secs, 3 * fps, m.gpu_decoders, m.cpu_decoders, 1000 / fps, info.name, canvas.width, canvas.height,
-                    (cpu_seconds() - cpu) * 100.0 / secs));
+    r.check(&format!("{tag}: where the time goes"), frames > 0,
+            format!("decoding {decoded} pictures ({:.0} a second, {} needed; {:.1} ms decoding and {:.1} ms handing over each), {} on the graphics chip, {} on the processor; the window's own work median {own_median:.1} ms, worst {own_worst:.1} ms a refresh; drawing a frame median {draw_median:.1} ms, worst {draw_worst:.1} ms ({} ms a frame at {fps} fps) on the {} ({}×{}); processor {:.0}% of one core",
+                    decoded as f64 / secs, n_layers as u32 * fps, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders, 1000 / fps, info.name,
+                    canvas.width, canvas.height, (cpu_seconds() - cpu) * 100.0 / secs));
     Ok(())
+}
+
+/// The editor window's processor time per frame (the 500-clip demo, 1920×1080, the mouse moving over it and the
+/// playhead moving on): laying out and painting it, and egui's tessellation; at 165 Hz a frame has 6 ms.
+pub fn ui_frame_check(report: &mut Report) {
+    report.group("the window: a frame's processor time");
+    report.step("window frame time", |r| {
+        let (update, tessellate, triangles) = crate::ui::frame_profile::editor_frame_times(150);
+        let summary = crate::ui::frame_profile::times_summary;
+        let whole: Vec<Duration> = update.iter().zip(&tessellate).map(|(a, b)| *a + *b).collect();
+        let mut ms: Vec<f64> = whole.iter().skip(10).map(|d| d.as_secs_f64() * 1000.0).collect();
+        ms.sort_by(f64::total_cmp);
+        let median = ms.get(ms.len() / 2).copied().unwrap_or(f64::NAN);
+        r.check("window frame time (500 clips)", median.is_finite(),
+                format!("{}; {}; {} ({triangles} triangles); 165 Hz leaves 6 ms a frame: {}",
+                        summary("laying out", &update), summary("tessellating", &tessellate), summary("both", &whole),
+                        if median <= 6.0 { "within it" } else { "OVER it" }));
+        Ok(())
+    });
 }
 
 /// `project` repeated back to back until it lasts `seconds`.
@@ -952,6 +1026,7 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
     let (mut memory_peak, mut memory_minute_two, mut memory_end) = (memory_start, None, memory_start);
     let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, i64::MIN, false);
     let (mut run, mut longest_run) = (0u32, 0u32);
+    let mut wrong = 0u32;
     let mut by_minute: Vec<(u32, u32)> = vec![];
     let mut clock = first;
     while start.elapsed().as_secs_f64() < seconds {
@@ -962,7 +1037,11 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
         let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let ready = exact(&layers, t);
         let k = Key::new(t, 1, canvas, &layers);
-        let on_time = ready && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        let expected = crate::ui::program::made_from(&layers);
+        let on_time = ready && match program.show(k, || scene(t, layers)) {
+            Shown::Ready(d) => { if d.made_from != expected { wrong += 1; } true }
+            Shown::Drawing => false,
+        };
         // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
         for a in 1..=3 {
             let ahead = Time((n + a) * frame.0);
@@ -1008,6 +1087,8 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
                     minutes.join(" "), server.budget() as f64 / (1 << 20) as f64));
     // The picture is always the frame the sound is in (never ahead of it); a late picture leaves the one before up.
     let frame_ms = frame.as_seconds() * 1000.0;
+    r.check("long play: every frame shown is its own moment's", wrong == 0,
+            format!("{wrong} refreshes showed a frame drawn from other pictures than the moment's"));
     r.check("long play: the picture against the sound", frames > 0,
             format!("the picture is the sound's own frame; at worst it stayed {longest_run} frame(s) behind ({:.0} ms)", longest_run as f64 * frame_ms));
     let sound = (clock - first).as_seconds();
@@ -1225,4 +1306,72 @@ fn smart_mixed_check(r: &mut Report, folder: &Path, source: &Path, codec: crate:
     r.check(&format!("{tag}: the encoded pictures are the source's, re-encoded"), encodes.0 > 5 && encodes.1 <= 4.0,
             format!("{} pictures compared, largest average difference {:.2} (of 255)", encodes.0, encodes.1));
     Ok(())
+}
+
+/// A plain SDR video of 16 grey bands (video range, as cameras and OBS record by default) decoded and drawn as
+/// the preview does: in memory (Windows' own conversion) and on the card (the hardware decoder's NV12 drawn by the
+/// card renderer). Each band must come out at the grey level it was written as, within 4 (the encoder's rounding):
+/// the owner's game footage showed far too dark.
+pub fn grey_ramp_check(report: &mut Report, folder: &Path) {
+    report.group("colour: a grey ramp video, decoded and drawn");
+    let path = folder.join("media").join("grey-ramp.mp4");
+    let (w, h, fps, bands) = (1280u32, 720u32, 30u32, 16u32);
+    let luma = |b: u32| (16 + (b * 219 + (bands - 1) / 2) / (bands - 1)) as u8;
+    let want: Vec<u8> = (0..bands).map(|b| ((luma(b) as f64 - 16.0) * 255.0 / 219.0).round() as u8).collect();
+    let picture = |_| {
+        let mut out = vec![128u8; (w * h * 3 / 2) as usize];
+        for y in 0..h { for x in 0..w { out[(y * w + x) as usize] = luma(x * bands / w); } }
+        out
+    };
+    // SAFETY: Media Foundation calls on objects made there, on this thread.
+    if let Err(e) = unsafe { write_nv12_at(&path, &MFVideoFormat_H264, w, h, 30, Some(fps), fps, picture) } {
+        report.check("write the grey ramp", false, e.message());
+        return;
+    }
+    // The bands' values along the middle row of an 8-bit frame (`bgra` or RGBA, the same for grey).
+    let measure = |pixels: &[u8], fw: u32, fh: u32| -> Vec<u8> {
+        (0..bands).map(|b| {
+            let (y, x0) = (fh / 2, (b * 2 + 1) * fw / (bands * 2));
+            let at = |x: u32| pixels[((y * fw + x) * 4 + 1) as usize] as u32;
+            ((at(x0 - 2) + at(x0) + at(x0 + 2)) / 3) as u8
+        }).collect()
+    };
+    let verdict = |r: &mut Report, name: &str, got: Vec<u8>, how: String| {
+        let worst = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(255);
+        r.check(name, worst <= 4, format!("{how}; bands {got:?}, written as {want:?} (off by up to {worst})"));
+    };
+    report.step("grey ramp: in memory", |r| {
+        let server = FrameServer::new();
+        let f = super::win::exact_frame(&server, &path, 0.5, w, fps)?;
+        if f.rgba.len() != (f.width * f.height * 4) as usize { return Err("no bytes".into()); }
+        verdict(r, "grey ramp: in memory", measure(&f.rgba, f.width, f.height), format!("{}×{}", f.width, f.height));
+        Ok(())
+    });
+    report.step("grey ramp: on the card", |r| {
+        use crate::render::gpu::{bench::{clip_with, layer}, LayerSource};
+        use crate::render::look::ClipLook;
+        use crate::render::lut::LutLibrary;
+        let mut g = match crate::render::gpu::headless(false) {
+            Ok(g) => g,
+            Err(e) => { r.skip("grey ramp: on the card", format!("no graphics card: {e}")); return Ok(()); }
+        };
+        let server = FrameServer::new();
+        if let Err(e) = server.send_to_card_or_why(g.device()) {
+            r.skip("grey ramp: on the card", format!("pictures can't stay on the card here: {e}"));
+            return Ok(());
+        }
+        let f = super::win::exact_frame(&server, &path, 0.5, w, fps)?;
+        let Some(card) = f.card.as_ref() else { return Err("the decoder gave bytes, not a picture on the card".into()) };
+        let (cw, ch) = (card.texture.width(), card.texture.height());
+        let luts = LutLibrary::new(None);
+        let plain = ClipLook::read(&clip_with(vec![], serde_json::json!({}), vec![], "normal"));
+        let tmp = crate::render::Image::new(cw as usize, ch as usize);
+        let mut l = layer(&tmp, &plain, &luts, (cw, ch));
+        l.source = LayerSource::Nv12Texture { texture: &card.texture, yuv: card.yuv };
+        let frame = g.render_frame(&[l], (cw, ch));
+        let mut bgra = vec![];
+        g.read_bgra(&frame, &mut bgra);
+        verdict(r, "grey ramp: on the card", measure(&bgra, cw, ch), format!("{cw}×{ch}, read as {:?}", card.yuv));
+        Ok(())
+    });
 }

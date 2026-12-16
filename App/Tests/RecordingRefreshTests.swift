@@ -1,0 +1,169 @@
+import AVFoundation
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class RecordingRefreshTests: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    override func setUpWithError() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func recording() async throws -> (ProjectStore, Project, MediaItem) {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Voices")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let file = root.appendingPathComponent("voice.m4a")
+        try SampleMedia.makeTone(at: file, seconds: 1)
+        let item = try await library.importFile(at: file)
+        project.media.append(item)
+        _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        try store.save(project)
+        return (store, project, item)
+    }
+
+    func testOpeningSkipsUnchangedRecordingButRejectsStaleCompletionAndMissingFile() async throws {
+        let (store, project, item) = try await recording()
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        await library.open([item])
+        let before = try XCTUnwrap(library.entry(item.id))
+        await library.open([item])
+        XCTAssertTrue(library.entry(item.id)?.asset === before.asset)
+        let url = library.url(item)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await library.open([item])
+        }
+        await cancelled.value
+        XCTAssertTrue(library.entry(item.id)?.asset === before.asset)
+        let updates = await library.checkSources([item], restoring: true)
+        let delayed = try XCTUnwrap(updates.first)
+        XCTAssertTrue(delayed.changed)
+        await library.open([item])
+        let after = try XCTUnwrap(library.entry(item.id))
+        XCTAssertNotEqual(after.fileIdentity, before.fileIdentity)
+        XCTAssertFalse(library.publish(delayed))
+        XCTAssertTrue(library.entry(item.id)?.asset === after.asset)
+        try FileManager.default.removeItem(at: url)
+        await library.open([item])
+        XCTAssertNil(library.entry(item.id))
+        XCTAssertNil(library.waveformSource(item))
+    }
+
+    @MainActor
+    func testRestoringIdenticalProjectRevalidatesSameNameAndClearsSourceDraft() async throws {
+        let (store, project, item) = try await recording()
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush(); store.thumbnailer.cancel(project.id) }
+        await model.open()
+        await model.fillMediaDetails()
+        let version = try XCTUnwrap(model.saveVersion(name: "Before"))
+        model.versionKeeper.flush()
+        let session = WorkspaceSourceSession()
+        XCTAssertTrue(session.open(item.id, model: model))
+        let before = try XCTUnwrap(model.library.entry(item.id))
+        let replacement = root.appendingPathComponent("replacement.m4a")
+        try SampleMedia.makeTone(at: replacement, seconds: 1, frequency: 880)
+        try Data(contentsOf: replacement).write(to: model.library.url(item), options: .atomic)
+        try await model.restoreVersion(version, asCopy: false)
+        let after = try XCTUnwrap(model.library.entry(item.id))
+        XCTAssertNotEqual(after.fileIdentity, before.fileIdentity)
+        XCTAssertNil(session.current(model))
+        XCTAssertTrue(model.sourceRecording(item.id) === after.asset)
+        XCTAssertTrue(session.open(item.id, model: model))
+    }
+
+    @MainActor
+    func testRapidRelinkUndoRedoKeepsLatestChoiceAndChecksOnlyTheRestoredAsset() async throws {
+        let (store, project, item) = try await recording()
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush(); store.thumbnailer.cancel(project.id) }
+        await model.open()
+        await model.fillMediaDetails()
+        let before = try XCTUnwrap(model.library.entry(item.id))
+        let file = root.appendingPathComponent("new.m4a")
+        try SampleMedia.makeTone(at: file, seconds: 1, frequency: 660)
+        let changes = await model.relink(mediaID: item.id, to: file) { _ in true }
+        XCTAssertNotNil(changes)
+        let next = try XCTUnwrap(model.library.entry(item.id))
+        try Data(contentsOf: file).write(to: model.library.url(item), options: .atomic)
+        model.undo()
+        model.redo()
+        XCTAssertTrue(model.library.entry(item.id)?.asset === next.asset)
+        model.undo()
+        let deadline = Date().addingTimeInterval(5)
+        while model.library.entry(item.id)?.asset === before.asset && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let refreshed = try XCTUnwrap(model.library.entry(item.id))
+        XCTAssertEqual(refreshed.asset.url, before.asset.url)
+        XCTAssertNotEqual(refreshed.fileIdentity, before.fileIdentity)
+        model.redo()
+        XCTAssertTrue(model.library.entry(item.id)?.asset === next.asset)
+    }
+
+    @MainActor
+    func testSourceAndHistoryDoNotSubstituteAnotherMicrophoneByIndex() async throws {
+        let (store, initial, item) = try await recording()
+        var project = initial, wrong = item
+        var stream = try XCTUnwrap(item.audioStreams?.first)
+        stream.trackID += 10
+        wrong.audioStreams = [stream]
+        project.media = [wrong]
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.library.open([item])
+        XCTAssertNil(model.sourceRecording(item.id))
+        let checks = await model.library.checkSources([wrong], restoring: true)
+        XCTAssertNil(try XCTUnwrap(checks.first).next)
+    }
+
+    @MainActor
+    func testThumbnailChangesAfterUndoAndSameFilenameReplacement() async throws {
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let cache = ThumbnailCache(library: library)
+        let a = root.appendingPathComponent("first.mov"), b = root.appendingPathComponent("next.mov")
+        try await SampleMedia.makeVideo(at: a, width: 320, height: 180, seconds: 1, color: SampleMedia.demoRed)
+        try await SampleMedia.makeVideo(at: b, width: 180, height: 320, seconds: 1, color: SampleMedia.demoBlue)
+        let first = try await library.importFile(at: a)
+        var second = try await library.importFile(at: b)
+        second.id = first.id
+        func thumbnail(_ item: MediaItem, at time: Time = .zero, exact: Bool = false) async throws -> CGImage {
+            let ready = expectation(description: "Thumbnail")
+            var image: CGImage?
+            if let known = cache.image(for: item, at: time, exact: exact, completion: { image = $0; ready.fulfill() }) {
+                image = known
+                ready.fulfill()
+            }
+            await fulfillment(of: [ready], timeout: 10)
+            return try XCTUnwrap(image)
+        }
+        let old = try await thumbnail(first)
+        XCTAssertGreaterThan(old.width, old.height)
+        let oldFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertGreaterThan(oldFrame.width, oldFrame.height)
+        await library.open([second])
+        let next = try await thumbnail(second)
+        XCTAssertLessThan(next.width, next.height)
+        let nextFrame = try await thumbnail(second, at: Time(seconds: 0.39), exact: true)
+        XCTAssertLessThan(nextFrame.width, nextFrame.height)
+        library.selectSource(first)
+        let undo = try await thumbnail(first, at: ThumbnailCache.step)
+        XCTAssertGreaterThan(undo.width, undo.height)
+        let undoFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertGreaterThan(undoFrame.width, undoFrame.height)
+        try Data(contentsOf: b).write(to: library.url(first), options: .atomic)
+        await library.open([first])
+        let changed = try await thumbnail(first)
+        XCTAssertLessThan(changed.width, changed.height)
+        let changedFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertLessThan(changedFrame.width, changedFrame.height)
+    }
+}

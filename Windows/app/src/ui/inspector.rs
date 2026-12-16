@@ -22,6 +22,9 @@ pub struct Inspector {
     title: TitleState,
     graphic: super::graphics_inspector::GraphicState,
     template: super::template_inspector::TemplateEditing,
+    /// "Remove background (cutout)…" was pressed this frame; the editor screen runs it (the models and the masker
+    /// are its).
+    pub wants_cutout: bool,
 }
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
@@ -58,9 +61,10 @@ impl Inspector {
                 ui.painter().rect_filled(r, 0, theme::SUNKEN);
                 ui.painter().vline(lane.min - 0.5, r.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
             }
-            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template);
+            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template, &mut self.wants_cutout);
             cards(ui, editor);
         });
+        widgets::fade_bottom(ui, &area);
         // The playhead across the small timeline.
         if let Some(lane) = lane {
             let span = (clip.end() - clip.start).as_seconds().max(1e-6);
@@ -140,7 +144,7 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
 }
 
 fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState,
-           template: &mut super::template_inspector::TemplateEditing) {
+           template: &mut super::template_inspector::TemplateEditing, wants_cutout: &mut bool) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };
@@ -259,7 +263,14 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 if mode != current { editor.edit("Blend mode", |p| p.set_blend_mode(mode, id)); }
             });
         });
-        fold(ui, "Masks", true, |ui| super::mask_controls::ui(ui, editor, clip, track.locked));
+        fold(ui, "Masks", true, |ui| {
+            super::mask_controls::ui(ui, editor, clip, track.locked);
+            // The subject cut out of its background (as the Clip menu's and the clip's right-click menu's).
+            let blocked = super::subject_masker::SubjectMasker::cutout_blocked(editor, Some(clip.id));
+            let r = widgets::flat_tool(ui, icons::SQUARE_USER, "Remove background (cutout)…", "Remove background (cutout)…", blocked.is_none(), true, None);
+            let r = match blocked { Some(why) => r.on_disabled_hover_text(why), None => r.on_hover_text("Cut the subject out of its background: click it on the Program monitor") };
+            if r.clicked() { *wants_cutout = true; }
+        });
         effects_ui(ui, editor, clip, track.locked);
     }
     if let Some(color) = editor_core::hdr::media_color(&item).filter(|c| c.is_hdr()) {

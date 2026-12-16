@@ -10,6 +10,7 @@ struct EditorView: View {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
     @State private var controlWindowID = UUID()
+    @State private var controlAnchor = EffectWindowAnchor()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
@@ -19,9 +20,9 @@ struct EditorView: View {
     @State private var showVoiceOver = false
     @State private var showProjectSettings = false
 
-    private enum Tab: String {
-        case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
-    }
+    private typealias Tab = WorkspaceSelection
+    @State private var showWorkspaces = false
+    @State private var previousWorkspace: WorkspaceConfiguration?
 
     @StateObject private var timelineZoom = TimelineZoom()
 
@@ -32,7 +33,17 @@ struct EditorView: View {
     @State private var inspectorTool: InspectorTool?
     @State private var activeMask: UUID?
     @State private var showRenderSettings = false
-    @State private var tab = Tab.project
+    // Remember navigation only after the user deliberately applies an iPad
+    // workspace. Seed each editor once so another window cannot switch its tab.
+    @AppStorage("workspace.appliedTab") private var appliedTab: String?
+    @State private var sessionTab: Tab?
+    private var tab: Tab {
+        get { sessionTab ?? Tab.restored(appliedTab, from: savedPanels) }
+        nonmutating set {
+            sessionTab = newValue
+            if appliedTab != nil { appliedTab = newValue.rawValue }
+        }
+    }
     @State private var showVersions = false
     @State private var showMixer = false
     @State private var cut: TransitionCut?
@@ -43,17 +54,35 @@ struct EditorView: View {
     @AppStorage("workspace.explicitLandscapeSplit") private var requestedLandscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
-    @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
-    @AppStorage("workspace.browserPercent") private var browserPercent = 42
+    @AppStorage("workspace.monitorPercent") private var storedMonitorPercent = 50
+    @AppStorage("workspace.browserPercent") private var storedBrowserPercent = 42
+
+    private var monitorPercent: Int { WorkspaceConfiguration.restoredMonitor(storedMonitorPercent) }
+    private var browserPercent: Int { WorkspaceConfiguration.restoredBrowser(storedBrowserPercent) }
+    private var monitorSize: Binding<Int> {
+        Binding(get: { monitorPercent }, set: { storedMonitorPercent = $0 })
+    }
+    private var browserSize: Binding<Int> {
+        Binding(get: { browserPercent }, set: { storedBrowserPercent = $0 })
+    }
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
+    @State private var sourceSession = WorkspaceSourceSession()
     @State private var panelReader = SavedPanelReader()
     private var savedPanels: SavedPanelReader.Snapshot { panelReader.read(dockData) }
     private var landscapeSplit: Bool { savedPanels.landscapeSplit(requested: requestedLandscapeSplit) }
     @State private var browsePhotos = true
     @State private var commandSheet: EditorCommandSheet?
+    @State private var showCaptions = false
     @State private var compactBrowser: Bool?
+    @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
+    @State private var programGuides: Set<ProgramGuide> = []
+
+    private var coversSource: Bool {
+        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer || showCaptions ||
+            showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
+    }
 
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
@@ -62,16 +91,18 @@ struct EditorView: View {
     var body: some View {
         GeometryReader { geometry in
             // Choose the device layout before reserving space for the fixed project bar.
-            let horizontal = geometry.size.width > geometry.size.height
+            let device = UIDevice.current.userInterfaceIdiom
+            let viewport = WorkspaceViewport(size: geometry.size, phone: device == .phone, pad: device == .pad,
+                                             compactSearchWidth: compactSearchWidth)
             let size = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - 44))
-            let sideBySide = horizontal && size.width >= 565 && UIDevice.current.userInterfaceIdiom == .phone
-            let docked = horizontal && UIDevice.current.userInterfaceIdiom == .pad && size.width >= 720
+            let sideBySide = viewport == .phoneColumns
+            let docked = viewport == .desktop
             let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
             let canvas = PanelLayout(size: size, rowFraction: CGFloat(monitorPercent) / 100,
                                      sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
             let width = PanelSplit.phoneWidth(size, fraction: canvas.rowFraction)
             let height = PanelSplit.programHeight(size, fraction: canvas.rowFraction)
-            let short = !sideBySide && size.height - height - 3 < PanelLayout.contentHeight(.sequence)
+            let short = viewport.scrollsSequence(in: canvas)
             // The browser and Program keep their columns when a different tab is selected.
             // Only a deliberate split or dock change adds a column.
             let separate = docked && landscapeSplit
@@ -108,6 +139,10 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
                                             mediaList
+                                                .onPreferenceChange(ProjectSearchActive.self) { active in
+                                                    compactSearchWidth = active && !sideBySide ? size.width : nil
+                                                }
+                                                .onDisappear { compactSearchWidth = nil }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
@@ -133,7 +168,7 @@ struct EditorView: View {
                 if !model.isDragging && !showVoiceOver {
                     PanelDividers(layout: canvas, panels: nil, phoneColumns: sideBySide,
                                   left: docked && (separate || !browserRight), right: docked && (separate || browserRight),
-                                  monitorPercent: $monitorPercent, browserPercent: $browserPercent)
+                                  monitorPercent: monitorSize, browserPercent: browserSize)
                 }
             }
 
@@ -146,9 +181,14 @@ struct EditorView: View {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .allowsHitTesting(!showVoiceOver)
-            .accessibilityHidden(showVoiceOver)
-            .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !model.isDragging, layout: canvas,
+            .onReceive(model.interfaceRequests) { request in
+                if let step = TimelineZoom.Step(actionID: request.actionID) {
+                    zoomSequence(step, docked: docked, arranged: arranged)
+                }
+            }
+            .allowsHitTesting(!showVoiceOver && !showWorkspaces)
+            .accessibilityHidden(showVoiceOver || showWorkspaces)
+            .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !showWorkspaces && !model.isDragging, layout: canvas,
                                        initial: startingPanels(separate: separate),
                                        standardWidth: savedPanels.custom == nil ? (separate ? sideWidth : browserWidth) : nil,
                                        commit: { arrangement = $0 }))
@@ -163,33 +203,53 @@ struct EditorView: View {
                 }
             }
             .clipped()
+            .overlay(alignment: .topTrailing) {
+                if docked && showWorkspaces {
+                    Color.black.opacity(0.18)
+                        .onTapGesture { showWorkspaces = false }
+                        .accessibilityHidden(true)
+                    WorkspaceChooser(current: currentWorkspace, previous: previousWorkspace,
+                                     apply: applyWorkspace, close: { showWorkspaces = false })
+                        .padding(6)
+                }
+            }
+            .onChange(of: arranged && arrangement.isVisible(.source)) { _, visible in
+                if !visible { sourceSession.playback.stop() }
+            }
+            .onChange(of: docked) { _, available in if !available { showWorkspaces = false } }
             .padding(.top, 44)
             .overlay(alignment: .top) {
-                projectBar(docked: docked, horizontal: horizontal, compact: sideBySide)
+                projectBar(viewport, width: geometry.size.width)
                     .disabled(model.isDragging)
             }
         }
-        .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
+        .modifier(ClipAttributeRequests(model: model, blocked: showWorkspaces || showVoiceOver || cut != nil))
         .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showRenderSettings) { RenderSettings(model: model) }
         .overlay(alignment: .topTrailing) {
             if model.isImporting {
                 MediaImportProgress(progress: model.pasteProgress.isRunning ? model.pasteProgress : model.galleryImport)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .background(WorkspaceStrip.surface)
+                    .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
                     .padding(8)
                     .padding(.top, 44)
             }
         }
-        .onChange(of: browserRight) { _, right in
-            guard savedPanels.custom != nil else { return }
-            arrangement.move(.project, to: right ? .right : .left, swap: true)
+        .onChange(of: coversSource) { _, covered in if covered { sourceSession.playback.stop() } }
+        .onChange(of: homeRequest) { _, _ in
+            sourceSession.playback.stop()
+            showWorkspaces = false
         }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
+        .onAppear { if sessionTab == nil { sessionTab = tab } }
+        .background(controlAnchor.frame(width: 0, height: 0))
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
+            sourceSession.playback.stop()
+            sourceSession = WorkspaceSourceSession()
             controlWindowID = UUID()
         }
         .preferredColorScheme(.dark)
@@ -240,9 +300,33 @@ struct EditorView: View {
             Text(model.message ?? "")
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
-                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
+                                 captions: $showCaptions,
+                                 blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
+    }
+
+    private func zoomSequence(_ step: TimelineZoom.Step, docked: Bool, arranged: Bool) {
+        guard !showVoiceOver, !showWorkspaces, !model.isDragging, model.project.duration > .zero else { return }
+        if arranged {
+            var next = arrangement
+            if next.dock(of: .sequence).flatMap({ next.active($0) }) != .sequence {
+                next.reveal(.sequence)
+            }
+            if next != arrangement { arrangement = next }
+        } else if !docked {
+            showTimeline()
+        }
+        model.player.pause()
+        timelineZoom.request(step, in: model)
+    }
+
+    private func showTimeline() {
+        tab = .timeline
+        if let panels = savedPanels.custom {
+            let next = panels.revealingCompactTimeline
+            if next != panels { arrangement = next }
+        }
     }
 
     private var arrangement: PanelArrangement {
@@ -250,19 +334,30 @@ struct EditorView: View {
         nonmutating set { dockData = (try? JSONEncoder().encode(newValue)) ?? Data() }
     }
 
+    private var currentWorkspace: WorkspaceConfiguration {
+        WorkspaceConfiguration(panels: savedPanels.custom, tab: tab, separate: landscapeSplit,
+                               timelineFirst: timelineFirst, browserRight: browserRight,
+                               monitorPercent: monitorPercent, browserPercent: browserPercent)
+    }
+
+    private func applyWorkspace(_ layout: WorkspaceConfiguration) {
+        guard layout.isValid else { return }
+        if currentWorkspace != layout { previousWorkspace = currentWorkspace }
+        // Keep the compact phone and portrait split independent of iPad presets.
+        requestedLandscapeSplit = layout.separate
+        browserRight = layout.browserRight
+        timelineFirst = layout.timelineFirst
+        storedMonitorPercent = layout.monitorPercent
+        storedBrowserPercent = layout.browserPercent
+        appliedTab = layout.tab.rawValue
+        sessionTab = layout.tab
+        if let panels = layout.panels { arrangement = panels }
+        else { dockData = Data() }
+        showWorkspaces = false
+    }
+
     private func startingPanels(separate: Bool) -> PanelArrangement {
-        if let panels = savedPanels.custom { return panels }
-        var panels = PanelArrangement()
-        let browser: PanelDock = browserRight ? .right : .left
-        if browserRight {
-            panels.move(.controls, to: .left)
-            panels.move(.project, to: .right)
-            panels.move(.effects, to: .right)
-        }
-        if !separate { panels.move(.controls, to: browser) }
-        if tab == .controls && !separate { panels.reveal(.controls) }
-        else { panels.reveal(tab == .effects || tab == .controls ? .effects : .project) }
-        return panels
+        currentWorkspace.arrangement(separate: separate)
     }
 
     private func startDocking(floating: Bool) {
@@ -279,29 +374,51 @@ struct EditorView: View {
         case .controls: tab = .controls
         case .project: tab = .project
         case .sequence, .program: tab = .timeline
+        case .source, .colour, .mixer, .captions, .transcript: break
         }
         if savedPanels.custom != nil { arrangement.reveal(pane) }
     }
 
+    private var sourceAction: OpenInSource? {
+        guard arrangement.dock(of: .source) != nil || arrangement.windows.contains(.source) else { return nil }
+        return OpenInSource { id in
+            guard let panels = savedPanels.custom,
+                  panels.dock(of: .source) != nil || panels.windows.contains(.source),
+                  sourceSession.open(id, model: model) else { return }
+            arrangement.reveal(.source)
+        }
+    }
+
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
-                              browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
+        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: monitorSize,
+                              browserPercent: browserSize, resizingEnabled: !model.isDragging && !showVoiceOver,
                               restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
-                mediaList
+                mediaList.environment(\.openInSource, sourceAction)
             case .program:
                 VStack(spacing: 0) {
-                    panelHeader("Program", note: resolution, panel: .monitor, arranged: true)
-                        .modifier(PanelToolbar(scroll: true))
-                        .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
-                        .background { WorkspaceStrip() }
+                    PanelToolbar(pane: .program, originalHeader: arrangement.usesOriginalHeader(.program)) { available in
+                        let compact = available < 120 || typeSize.isAccessibilitySize
+                        PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
+                                           resolution: compact ? nil : resolution)
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 16))
+                            .lineLimit(1)
+                            .frame(width: available, alignment: .trailing)
+                    }
+                    .background { WorkspaceStrip() }
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
             case .sequence:
                 sequence(docked: true, compact: false)
+            case .source: WorkspaceSource(model: model, session: sourceSession)
+            case .colour: WorkspaceColour(model: model)
+            case .mixer: WorkspaceMixer(model: model)
+            case .captions: WorkspaceCaptions(model: model)
+            case .transcript: WorkspaceTranscript(model: model)
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
@@ -309,6 +426,8 @@ struct EditorView: View {
                 }
             }
         }
+        .environment(\.workspaceColourVisible, arrangement.isVisible(.colour))
+        .environment(\.workspaceMixerPresented, $showMixer)
     }
 
     private func setSplit(_ enabled: Bool) {
@@ -320,7 +439,8 @@ struct EditorView: View {
 
     private func restorePanels() {
         dockData = Data()
-        tab = .project
+        appliedTab = nil
+        sessionTab = .project
     }
 
     private func restoreLayout() {
@@ -328,8 +448,8 @@ struct EditorView: View {
         setSplit(false)
         timelineFirst = false
         browserRight = false
-        monitorPercent = 50
-        browserPercent = 42
+        storedMonitorPercent = 50
+        storedBrowserPercent = 42
     }
 
     private var resolution: String {
@@ -351,18 +471,20 @@ struct EditorView: View {
         return true
     }
 
-    private func projectBar(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
-        HStack(spacing: 6) {
+    private func projectBar(_ viewport: WorkspaceViewport, width: CGFloat) -> some View {
+        let docked = viewport == .desktop
+        let showLabels = docked && !typeSize.isAccessibilitySize
+        return HStack(spacing: 6) {
             Button {
                 homeRequest.toggle()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "house.fill")
-                    if docked { Text("Home").font(.footnote.weight(.semibold)) }
+                    Image(systemName: "house.fill").font(.system(size: 17, weight: .medium))
+                    if showLabels { Text("Home").font(.footnote.weight(.semibold)) }
                 }
-                    .padding(.horizontal, docked ? 10 : 0)
+                    .padding(.horizontal, showLabels ? 10 : 0)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(Studio.sky.opacity(0.12), in: RoundedRectangle(cornerRadius: 9).inset(by: 4))
+                    .background(Studio.sky.opacity(0.12), in: Rectangle().inset(by: 4))
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Back to projects")
@@ -377,16 +499,22 @@ struct EditorView: View {
             Spacer(minLength: 0)
             // Side-by-side phones omit the Program header. Keep its quality control
             // directly reachable during playback instead of burying it in Layout.
-            if compact {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: resolution)
+            if viewport == .phoneColumns {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
+                                   resolution: typeSize.isAccessibilitySize ? nil : resolution)
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 17))
                     .lineLimit(1)
                 Divider().frame(height: 18)
             }
-            AutoCaptionButton(model: model, showsLabel: docked)
-                .disabled(showVoiceOver)
+            // One permanent anchor, even when the originating palette, dock
+            // or software keyboard is no longer on screen.
+            AutoCaptionButton(model: model, showsLabel: showLabels, editorWidth: width, presented: $showCaptions)
+                .font(.system(size: 17))
+                .disabled(showVoiceOver || showWorkspaces)
             Divider().frame(height: 18)
-            layoutMenu(docked: docked, horizontal: horizontal, compact: compact)
-                .disabled(showVoiceOver)
+            layoutMenu(viewport)
+                .disabled(showVoiceOver || showWorkspaces)
         }
         .tint(Studio.sky)
         .frame(height: 44)
@@ -394,21 +522,17 @@ struct EditorView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private func panelHeader(_ title: String, note: String, panel: Panel, arranged: Bool = false) -> some View {
+    private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
         let pane: EditorPane = panel == .monitor ? .program : .sequence
-        // Sequence only uses this header in the docked layout. Program also appears on phones.
-        let movable = savedPanels.custom == nil || (panel == .monitor && !arranged) || arrangement.usesOriginalHeader(pane)
         return HStack(spacing: 4) {
-            if movable {
-                WorkspaceTab(title: title, selected: true)
-                    .modifier(PanelTabDrag(pane: pane, fallback: panel.rawValue))
-                    .accessibilityLabel("Move \(title)")
-                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
-                    .accessibilityAddTraits(.isHeader)
-            }
+            WorkspaceTab(title: title, selected: true, adaptivePane: pane)
+                .modifier(PanelTabDrag(pane: pane, fallback: panel.rawValue))
+                .accessibilityLabel("Move \(title)")
+                .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             if panel == .monitor {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: note)
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: note)
                     .layoutPriority(1)
             } else {
                 Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -429,7 +553,7 @@ struct EditorView: View {
     private func inspector(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                WorkspaceTab(title: "Effect Controls", selected: true)
+                WorkspaceTab(title: "Effect Controls", selected: true, adaptivePane: .controls)
                     .modifier(PanelTabDrag(pane: .controls))
                     .accessibilityHint("Drag to move this panel.")
                     .accessibilityAddTraits(.isHeader)
@@ -437,7 +561,7 @@ struct EditorView: View {
                 Button {
                     setSplit(false)
                 } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    WorkspaceIcon(symbol: "xmark")
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
@@ -469,35 +593,28 @@ struct EditorView: View {
 
     private func tabs(first: Tab, separate: Bool = false) -> some View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
-        return GeometryReader { area in
-            let movable = first == .project
-            let narrow = area.size.width < 228 && !separate
-            HStack(spacing: 0) {
-                ForEach(items, id: \.self) { item in
-                    let paired = separate || (first == .timeline && splitEffects)
-                    let selectedEffect = tab == .effects || tab == .controls
-                    let active = item == first ? !selectedEffect : tab == item || (paired && selectedEffect)
-                    Button {
-                        switch item {
-                        case .effects: selectPane(.effects)
-                        case .controls: selectPane(.controls)
-                        case .project, .timeline: tab = item
-                        }
-                    } label: {
-                        let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
-                        let iconOnly = (narrow && (item != .effects || area.size.width < 160))
-                            || (typeSize.isAccessibilitySize && area.size.width < 420)
-                        WorkspaceTab(title: item.rawValue, selected: active,
-                                     compactSymbol: iconOnly ? symbol : nil)
+        let movable = first == .project
+        return HStack(spacing: 0) {
+            ForEach(items, id: \.self) { item in
+                let active = item.isSelected(for: tab, separateInspector: separate)
+                Button {
+                    switch item {
+                    case .effects, .controls: selectPane(item.pane)
+                    case .project: tab = item
+                    case .timeline: showTimeline()
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.rawValue)
-                    .accessibilityHint(movable ? "Drag to a divider to insert, a tab bar to group or a panel to swap." : "")
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .modifier(PanelTabDrag(pane: first == .project ? EditorPane(rawValue: item.rawValue) : nil))
+                } label: {
+                    WorkspaceTab(title: item.rawValue, selected: active, adaptivePane: item.pane)
                 }
+                .buttonStyle(.plain)
+                .help(item.rawValue)
+                .accessibilityLabel(item.rawValue)
+                .accessibilityHint(movable ? "Drag to a divider to insert, a tab bar to group or a panel to swap." : "")
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .modifier(PanelTabDrag(pane: movable ? item.pane : nil))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 44)
         .background { WorkspaceStrip() }
     }
@@ -556,6 +673,58 @@ struct EditorView: View {
     }
 
     private func sequenceHeader(docked: Bool) -> some View {
+        Group {
+            if docked && savedPanels.custom != nil {
+                PanelToolbar(pane: .sequence, originalHeader: arrangement.usesOriginalHeader(.sequence)) { width in
+                    HStack(spacing: 0) {
+                        let room = max(44, width - 44)
+                        ViewThatFits(in: .horizontal) {
+                            if !typeSize.isAccessibilitySize {
+                                HStack(spacing: 4) {
+                                    sequenceDuration
+                                    TimelineZoomButtons(zoom: timelineZoom)
+                                }
+                            }
+                            HStack(spacing: 4) {
+                                sequenceDuration
+                                compactZoom
+                            }
+                            compactZoom
+                        }
+                        .frame(width: room, alignment: .trailing)
+                        linkAction(reserve: width >= 88)
+                    }
+                }
+            } else {
+                standardSequenceHeader(docked: docked)
+            }
+        }
+        .disabled(model.isDragging)
+        .background { WorkspaceStrip() }
+    }
+
+    private var sequenceDuration: some View {
+        Text(timecode(model.project.duration))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilityLabel("Sequence duration")
+            .accessibilityValue(timecode(model.project.duration))
+    }
+
+    private var compactZoom: some View {
+        Menu {
+            Section("Duration " + timecode(model.project.duration)) { zoomActions }
+        } label: {
+            Image(systemName: "plus.magnifyingglass")
+                .font(.system(size: 16))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Timeline zoom")
+    }
+
+    private func standardSequenceHeader(docked: Bool) -> some View {
         HStack(spacing: 0) {
             if docked {
                 panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
@@ -579,25 +748,24 @@ struct EditorView: View {
             if !docked {
                 Button {
                     compactBrowser = !showBrowser
-                    tab = .timeline
+                    showTimeline()
                 } label: {
-                    Image(systemName: showBrowser ? "play.rectangle" : "photo.on.rectangle")
-                        .frame(width: 44, height: 44)
+                    WorkspaceIcon(symbol: showBrowser ? "play.rectangle" : "photo.on.rectangle")
                 }
                 .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
             }
-            if let clip = model.selectedClip, let location = model.project.locate(clip.id),
-               !model.project.tracks[location.track].locked {
-                ClipLinkAction(model: model, clip: clip, compact: true)
-            } else if !docked {
-                // The appearance of Link must not collapse tab titles into icons.
-                Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
-            }
+            linkAction(reserve: !docked)
         }
-        .disabled(model.isDragging)
-        .modifier(PanelToolbar(scroll: docked && savedPanels.custom != nil))
-        .padding(.trailing, docked && savedPanels.custom != nil && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
-        .background { WorkspaceStrip() }
+    }
+
+    @ViewBuilder private func linkAction(reserve: Bool) -> some View {
+        if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+           !model.project.tracks[location.track].locked {
+            ClipLinkAction(model: model, clip: clip, compact: true)
+        } else if reserve {
+            // Keep neighbouring buttons still when a clip is selected.
+            Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+        }
     }
 
     @State private var selectionModeProject: UUID?
@@ -621,11 +789,15 @@ struct EditorView: View {
         .accessibilityIdentifier("timeline.multiselect")
     }
 
+    @ViewBuilder private var zoomActions: some View {
+        Button("Zoom in timeline", systemImage: "plus") { timelineZoom.surface?.changeZoom(.wider) }
+        Button("Zoom out timeline", systemImage: "minus") { timelineZoom.surface?.changeZoom(.narrower) }
+        Button("Fit sequence", systemImage: "arrow.left.and.right") { timelineZoom.surface?.changeZoom(.fit) }
+    }
+
     private var zoomMenu: some View {
         Menu {
-            Button("Zoom in timeline", systemImage: "plus") { timelineZoom.surface?.changeZoom(.wider) }
-            Button("Zoom out timeline", systemImage: "minus") { timelineZoom.surface?.changeZoom(.narrower) }
-            Button("Fit sequence", systemImage: "arrow.left.and.right") { timelineZoom.surface?.changeZoom(.fit) }
+            zoomActions
         } label: {
             Label("Timeline zoom", systemImage: "plus.magnifyingglass").frame(minHeight: 44)
         }
@@ -636,9 +808,18 @@ struct EditorView: View {
             || model.pendingVoiceOvers > 0
     }
 
-    private func layoutMenu(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
-        Menu {
+    private func layoutMenu(_ viewport: WorkspaceViewport) -> some View {
+        let docked = viewport == .desktop
+        return Menu {
             if docked {
+                Button("Workspaces", systemImage: "rectangle.3.group") { showWorkspaces = true }
+                    .disabled(showVoiceOver || model.isDragging)
+                Menu("Show panel", systemImage: "rectangle.split.3x1") {
+                    ForEach(EditorPane.tools, id: \.self) { tool in
+                        Button(tool.rawValue) { arrangement.showTool(tool) }
+                    }
+                }
+                .disabled(showVoiceOver || model.isDragging)
                 if savedPanels.custom == nil {
                     Button("Arrange panels", systemImage: "square.grid.2x2") { startDocking(floating: false) }
                 } else {
@@ -686,20 +867,20 @@ struct EditorView: View {
                 }
             ))
             .disabled(docked && savedPanels.custom != nil)
-            Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
+            Toggle(viewport.orderTitle, isOn: $timelineFirst)
             if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
                 Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
-                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask)
+                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask, origin: controlAnchor.scene)
                     openWindow(value: controlWindowID)
                 }
                 .disabled(cannotLeaveProject)
             }
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
-            if !docked && !compact && showBrowser {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
+            if viewport == .rows && showBrowser {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: nil)
             }
-            Picker("Preview size", selection: $monitorPercent) {
+            Picker("Preview size", selection: monitorSize) {
                 if ![40, 50, 60].contains(monitorPercent) {
                     Text("\(monitorPercent)%").tag(monitorPercent)
                 }
@@ -711,9 +892,14 @@ struct EditorView: View {
             }
             .disabled(cannotLeaveProject)
             if docked {
-                Toggle("Browser on right", isOn: $browserRight)
+                // Only an explicit switch should move Project. Restoring a saved
+                // workspace already supplies every panel position.
+                Toggle("Browser on right", isOn: Binding(get: { browserRight }, set: { right in
+                    browserRight = right
+                    if savedPanels.custom != nil { arrangement.move(.project, to: right ? .right : .left, swap: true) }
+                }))
                 let separate = landscapeSplit || savedPanels.custom != nil
-                Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                Picker(separate ? "Side panel size" : "Browser width", selection: browserSize) {
                     if ![36, 42, 48].contains(browserPercent) {
                         Text(separate ? "Custom" : "\(browserPercent)%").tag(browserPercent)
                     }
@@ -733,7 +919,7 @@ struct EditorView: View {
             Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
                 .disabled(cannotLeaveProject)
         } label: {
-            Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
+            Image(systemName: "rectangle.3.group").font(.system(size: 17)).frame(width: 44, height: 44)
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Layout")
@@ -782,6 +968,9 @@ struct EditorView: View {
                     .background(Color.black)
                     .accessibilityLabel("Video preview")
                     .overlay {
+                        if !programGuides.isEmpty { ProgramGuideOverlay(guides: programGuides).equatable() }
+                    }
+                    .overlay {
                         if let activeMask {
                             MaskOverlay(model: model, player: model.player, maskID: activeMask)
                         } else {
@@ -810,12 +999,11 @@ struct EditorView: View {
     }
 
     private var mediaList: some View {
-        // A short Program row can leave just three points below both media bars.
-        // Keep one thumbnail row reachable without remounting a selection on resize.
         GeometryReader { area in
-            let height = max(area.size.height, 194)
-            ScrollView(height > area.size.height ? .vertical : [], showsIndicators: false) {
-                browserContent.frame(width: area.size.width, height: height)
+            let layout = MediaPanelLayout(size: area.size)
+            ScrollView(layout.contentHeight > area.size.height ? .vertical : [], showsIndicators: false) {
+                browserContent(layout)
+                    .frame(width: area.size.width, height: layout.contentHeight)
             }
         }
         .modifier(MediaDropTarget(model: model))
@@ -823,7 +1011,7 @@ struct EditorView: View {
 
     private func mediaTab(photos: Bool) -> some View {
         let selected = browsePhotos == photos
-        return ViewThatFits(in: .horizontal) {
+        return ViewThatFits {
             Text(photos ? "Gallery" : "Project media").fixedSize()
             Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
                 .font(.system(size: 16))
@@ -839,52 +1027,100 @@ struct EditorView: View {
         .contentShape(Rectangle())
     }
 
-    private var browserContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach([true, false], id: \.self) { photos in
-                    Button { browsePhotos = photos } label: {
-                        mediaTab(photos: photos)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(photos ? "Gallery" : "Project media")
-                    .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
-                }
-                Spacer(minLength: 0)
-                MediaPasteButton(model: model, identifier: "browser.paste")
-            }
-            Divider()
+    private func browserContent(_ layout: MediaPanelLayout) -> some View {
+        // Keep the same Photos selection, open bin and keyboard focus when resizing.
+        let inset = layout.projectInset
+        let rail = layout.rail && inset == 0
+        return VStack(spacing: 0) {
             if browsePhotos {
-                PhotoBrowser(model: model)
+                PhotoBrowser(model: model, minimum: layout.galleryMinimum, leadingInset: inset)
             } else {
-                ProjectBinBrowser(model: model) { projectGrid }
+                ProjectBinBrowser(model: model, leadingInset: inset) { projectGrid(compact: layout.compactTiles) }
+            }
+        }
+        .padding(.leading, rail ? 53 : 0)
+        .padding(.top, rail || inset > 0 ? 0 : 45)
+        .overlay(alignment: .topLeading) {
+            if rail {
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        mediaSources(rail: true)
+                        MediaPasteButton(model: model, identifier: "browser.paste", compact: true)
+                    }
+                }
+                .frame(width: 52)
+                .overlay(alignment: .trailing) { Rectangle().fill(Studio.line).frame(width: 1).allowsHitTesting(false) }
+            } else {
+                HStack(spacing: 0) {
+                    mediaSources(rail: false)
+                    Spacer(minLength: 0)
+                    MediaPasteButton(model: model, identifier: "browser.paste", compact: inset > 0 || layout.size.width < 208)
+                        .frame(width: inset > 0 ? 48 : nil)
+                    if inset > 0 { Divider().frame(height: 22) }
+                }
+                .frame(width: inset > 0 ? inset : nil, height: 45)
+                .overlay(alignment: .bottom) { Divider() }
             }
         }
         .background(WorkspaceStrip.surface)
     }
 
-    private var projectGrid: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
-                ForEach(model.project.media) { item in
-                    Button {
-                        if item.isEmptySequence {
-                            model.player.pause()
-                            model.openSequence(item.id)
-                        } else {
-                            model.place(item.id)
+    private func mediaSources(rail: Bool) -> some View {
+        ForEach([true, false], id: \.self) { photos in
+            Button { browsePhotos = photos } label: {
+                if rail {
+                    Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
+                        .font(.system(size: 16))
+                        .foregroundStyle(browsePhotos == photos ? Studio.sky : Studio.muted)
+                        .frame(width: 52, height: 44)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .leading) {
+                            if browsePhotos == photos { Rectangle().fill(Studio.sky).frame(width: 2) }
                         }
-                    } label: {
-                        MediaTile(model: model, item: item)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
-                    .disabled(item.isEmptySequence && !model.canManageSequences)
-                    .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
-                    .disabled(!model.isOpen || model.isDragging)
+                } else {
+                    mediaTab(photos: photos)
                 }
             }
-            .padding(10)
+            .buttonStyle(.plain)
+            .accessibilityLabel(photos ? "Gallery" : "Project media")
+            .accessibilityAddTraits(browsePhotos == photos ? .isSelected : [])
+            .help(photos ? "Gallery" : "Project media")
         }
+    }
+
+    private func projectGrid(compact: Bool) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 128 : 112), spacing: compact ? 6 : 10)],
+                      spacing: compact ? 3 : 12) {
+                ForEach(model.project.media) { item in
+                    HStack(spacing: 0) {
+                        projectItem(item, compact: compact)
+                        SourceOpenButton(id: item.id, media: item, name: item.name)
+                    }
+                }
+            }
+            .padding(.horizontal, compact ? 5 : 10)
+            .padding(.vertical, compact ? 0 : 10)
+        }
+    }
+
+    private func projectItem(_ item: MediaItem, compact: Bool) -> some View {
+        Button {
+            if item.isEmptySequence {
+                model.player.pause()
+                model.openSequence(item.id)
+            } else {
+                model.place(item.id)
+            }
+        } label: {
+            MediaTile(model: model, item: item, compact: compact)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
+        .disabled(item.isEmptySequence && !model.canManageSequences)
+        .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" :
+            (item.duration > .zero ? model.project.settings.frameRate.timecode(item.duration) : ""))
+        .disabled(!model.isOpen || model.isDragging)
+        .modifier(ProjectItemDrag(model: model, itemID: item.id, source: item))
     }
 }

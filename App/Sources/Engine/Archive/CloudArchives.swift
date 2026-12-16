@@ -51,15 +51,15 @@ enum CloudArchives {
     /// Copy an already prepared archive without consuming the file being shared.
     static func save(_ archive: URL) async throws -> URL {
         guard let folder = await folder() else { throw Failure.unavailable }
-        return try save(archive, in: folder)
+        return try await save(archive, in: folder)
     }
 
-    static func save(_ archive: URL, in folder: URL) throws -> URL {
+    static func save(_ archive: URL, in folder: URL) async throws -> URL {
         let scratch = try stagingFolder(for: folder, name: archive.lastPathComponent)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appendingPathComponent(archive.lastPathComponent)
         try FileManager.default.copyItem(at: archive, to: staged)
-        return try publish(staged, in: folder)
+        return try await publish(staged, in: folder).url
     }
 
     static func save(_ project: Project, from source: URL, in folder: URL, options: ArchiveOptions,
@@ -70,8 +70,8 @@ enum CloudArchives {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appendingPathComponent(name)
         let made = try await ProjectArchiver.export(project, from: source, to: staged, options: options, progress: progress)
-        let saved = try publish(made.url, in: folder)
-        return ArchiveExport(url: saved, manifest: made.manifest, notes: made.notes)
+        let saved = try await publish(made.url, in: folder)
+        return ArchiveExport(url: saved.url, manifest: made.manifest, notes: made.notes, publishedToken: saved.token)
     }
 
     private static func stagingFolder(for folder: URL, name: String) throws -> URL {
@@ -91,26 +91,23 @@ enum CloudArchives {
         }
     }
 
-    private static func publish(_ staged: URL, in folder: URL) throws -> URL {
+    private static func publish(_ staged: URL, in folder: URL) async throws -> (url: URL, token: String?) {
         try Task.checkCancellation()
         let target = folder.appendingPathComponent(staged.lastPathComponent, isDirectory: false)
-        var coordinationError: NSError?
-        var outcome: Result<URL, Error> = .failure(Failure.unavailable)
-        NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { url in
-            outcome = Result {
-                try Task.checkCancellation()
-                try checkName(url)
-                // A competing writer can arrive after a file-exists check. Let the filesystem arbitrate.
-                guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
-                    let code = errno
-                    if code == EEXIST { throw Failure.alreadyExists }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
-                }
-                return url
+        return try await ArchiveFileAccess.withFile(at: target, mode: .publish) { url in
+            try checkName(url)
+            try Task.checkCancellation()
+            // Capture the file we moved, even if a later sync reuses the path.
+            let handle = try FileHandle(forReadingFrom: staged)
+            defer { try? handle.close() }
+            // A competing writer can arrive after a file-exists check. Let the filesystem arbitrate.
+            guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                let code = errno
+                if code == EEXIST { throw Failure.alreadyExists }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
             }
+            return (url, MediaFileIdentity.readOnWorker(handle)?.renderToken)
         }
-        if let coordinationError { throw coordinationError }
-        return try outcome.get()
     }
 
     /// Keep the existing list API for callers that don't show an error.

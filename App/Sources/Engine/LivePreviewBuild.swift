@@ -3,7 +3,7 @@ import EditorCore
 /// One timeline build at a time. On a slow device a new drag may begin
 /// before an abandoned drag finishes, without a main-thread rebuild in between.
 struct LivePreviewBuild {
-    private var generation = 0
+    private(set) var generation = 0
     private(set) var busy = false
 
     mutating func invalidate() { generation &+= 1 }

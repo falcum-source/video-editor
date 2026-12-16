@@ -1,7 +1,6 @@
 # All the checks in one run, only for main (pushes to it, or started by hand under Actions → Checks):
 # - core: the editor core's tests on Linux (quick);
-# - app: the app built on a GitHub Mac and tested in the iPhone simulator (the app can't be built or run where it is
-#   written, so this is where it is found out whether it compiles; its screenshots are how the screens get seen).
+# - app: build once on a GitHub Mac, check iPad layouts and run the entire iPhone suite.
 # Pull requests and other branches start nothing: they used to start a Mac run on every push, and with many draft
 # pull requests the free Macs never got to main's (the owner asked for one check, Dec 15, 2026). The Windows app
 # has its own workflow (windows.yml).
@@ -16,138 +15,155 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 permissions:
-  # Write: the claim tag (see the Claim step).
-  contents: write
+  contents: read
 jobs:
   core:
     name: Core tests (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mac: ${{ steps.host.outputs.mac }}
     steps:
       - uses: actions/checkout@v4
       - name: Test the editor core
         working-directory: Core
         run: swift --version && swift test
+      - name: Choose an available Mac
+        id: host
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          # A capacity cancellation can leave a Mac job without a single
+          # step. Keep a working fallback long enough to verify a fix on
+          # the same host, then try Apple silicon again. Ignore superseded runs.
+          mac=macos-26
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          previous=$(gh api "$actions/workflows/checks.yml/runs?event=push&branch=main&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0:3][].id' || true)
+          for run in $previous; do
+            outcome=$(gh api "$actions/runs/$run/jobs" | jq -r '
+              [.jobs[] | select(any(.labels[]; startswith("macos-")))] |
+              if length == 0 then "retry"
+              elif all(.[]; .conclusion == "cancelled" and (.steps | length) == 0
+                       and (.labels | index("macos-15-intel") == null)) then "busy"
+              elif all(.[]; .conclusion == "failure" and (.steps | length) > 0
+                       and (.labels | index("macos-15-intel") != null)) then "fallback"
+              else "retry" end' || true)
+            if [[ "$outcome" == busy ]]; then mac=macos-15-intel; break; fi
+            if [[ "$outcome" != fallback ]]; then break; fi
+          done
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
   app:
     name: App build and simulator tests (Mac)
     needs: core
-    # Race Apple silicon images only. Intel reached 28 of 107 UI tests in 45 minutes
-    # and repeatedly claimed the job before a faster runner became available.
-    # Only the first Mac builds. Allow time for Xcode setup and the full UI suite.
-    strategy:
-      fail-fast: false
-      matrix:
-        mac: [macos-latest, macos-26, macos-15]
-    runs-on: ${{ matrix.mac }}
-    timeout-minutes: 60
+    runs-on: ${{ needs.core.outputs.mac }}
+    # Older Intel runners can take over an hour to finish the UI suite.
+    timeout-minutes: 210
     steps:
-      # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
-      - name: Claim the build
-        id: claim
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          set -uo pipefail
-          repo="$GITHUB_REPOSITORY"
-          tag="mac-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-test"
-          if gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
-            echo "won=true" >> "$GITHUB_OUTPUT"
-            echo "This Mac (${{ matrix.mac }}) does the build."
-          elif gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "Another Mac is already doing the build: nothing to do here."
-            exit 0
-          else
-            echo "::error::Couldn't make the claim tag $tag."
-            exit 1
-          fi
-          # Tidy up the claim tags of runs that have finished.
-          for ref in $(gh api "repos/$repo/git/matching-refs/tags/mac-claim/" --jq '.[].ref' 2>/dev/null); do
-            run=${ref#refs/tags/mac-claim/}
-            run=${run%%-*}
-            [ "$run" = "$GITHUB_RUN_ID" ] && continue
-            if [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status 2>/dev/null)" = completed ]; then
-              gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1 || true
-            fi
-          done
       - uses: actions/checkout@v4
-        if: steps.claim.outputs.won == 'true'
       # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
       - name: Newest Xcode
-        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 15
         run: |
           x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
           if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
-      - name: Install xcodegen
-        if: steps.claim.outputs.won == 'true'
-        # Xcode 26 ships without the Metal compiler; the effects' kernels need it.
-        run: brew install xcodegen && xcodebuild -downloadComponent MetalToolchain
+      - name: Install XcodeGen
+        # Homebrew builds from source on older Intel hosts. Use the same
+        # verified universal release and its setting presets on both hosts.
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Install the Metal compiler for the effects kernels
+        timeout-minutes: 10
+        run: xcodebuild -downloadComponent MetalToolchain
       - name: Make the Xcode project
-        if: steps.claim.outputs.won == 'true'
         # A branch from before the tests existed still makes a project.
         run: mkdir -p App/Tests App/UITests && cd App && xcodegen generate
-      - name: Pick the newest iPhone simulator
-        if: steps.claim.outputs.won == 'true'
+      - name: Pick compatible iPhone and iPad simulators
         run: |
-          xcodebuild -version
-          # A Mac can also hold an iOS that is newer than the selected Xcode can run: those are left out below.
-          SDK="$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || true)"
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
-          python3 - "$RUNNER_TEMP/devices.json" "$SDK" > "$RUNNER_TEMP/udid.txt" <<'PY'
-          import json, re, sys
-
-          with open(sys.argv[1]) as file:
-              runtimes = json.load(file)["devices"]
-          numbers = [int(n) for n in re.findall(r"\d+", sys.argv[2])]
-          # Without a second number, any 18.x (say) will do.
-          sdk = (numbers[0], numbers[1] if len(numbers) > 1 else 99) if numbers else None
-
-          phones = []
-          for runtime, devices in runtimes.items():
-              found = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)", runtime)
-              if not found:
-                  continue
-              version = (int(found.group(1)), int(found.group(2)))
-              for device in devices:
-                  name = device.get("name", "")
-                  if device.get("isAvailable", True) and name.startswith("iPhone") and device.get("udid"):
-                      # The highest number in the name: 17 for "iPhone 17 Pro".
-                      generation = max([int(n) for n in re.findall(r"\d+", name)] or [0])
-                      phones.append((version, generation, -len(name), name, device["udid"]))
-
-          if not phones:
-              sys.exit("No iPhone simulator is installed on this Mac.")
-          usable = [phone for phone in phones if sdk is None or phone[0] <= sdk] or phones
-          # The newest iOS; of its phones the newest, and of those the plain one (the shortest name), not a Pro.
-          version, _, _, name, udid = max(usable)
-          print(f"Using {name} with iOS {version[0]}.{version[1]} ({udid})", file=sys.stderr)
-          print(udid)
-          PY
-          echo "UDID=$(cat "$RUNNER_TEMP/udid.txt")" >> "$GITHUB_ENV"
-      - name: Build, then test in the simulator
-        if: steps.claim.outputs.won == 'true'
+          python3 App/Tools/SimulatorTests/devices.py "$RUNNER_TEMP/devices.json" "$SDK" >> "$GITHUB_ENV"
+      - name: Build the app and both test targets
+        id: build
         working-directory: App
-        env:
-          # So xcodebuild's lines arrive as they are written, not in bursts.
-          NSUnbufferedIO: "YES"
-        run: |
-          set -o pipefail
-          mkdir -p "$GITHUB_WORKSPACE/build"
-          LOG="$GITHUB_WORKSPACE/build/xcodebuild.log"
-          # The whole log is long: it goes to a file (kept below), and only errors and test results show here.
-          SHOW='error:|Test [Cc]ase .*(passed|failed)|Test [Ss]uite .*(passed|failed)|[*][*] [A-Z ]+ [*][*]'
-          xcodebuild test \
-            -project Editor.xcodeproj \
-            -scheme Editor \
-            -destination "id=$UDID" \
-            -resultBundlePath "$GITHUB_WORKSPACE/build/Editor.xcresult" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 \
-            | tee "$LOG" \
-            | { grep --line-buffered -E "$SHOW" || true; } \
-            || { echo "xcodebuild failed. The last 200 lines of its log:"; tail -n 200 "$LOG"; exit 1; }
+        run: bash Tools/SimulatorTests/run.sh build
+      - name: Check the iPad layout and controls
+        if: env.IPAD_UDID != ''
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh layout
+      - name: Extract the first iPad screenshots
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: bash App/Tools/SimulatorTests/tablet-results.sh layout
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        with:
+          name: ipad-layout
+          # A failed UI test adds a full-length recording. Keep the
+          # screenshots and the failure report small enough to open.
+          path: |
+            build/layout
+            !build/layout/*.mp4
+            !build/layout/*.mov
+          if-no-files-found: ignore
+      - name: Check the remaining workspaces on iPad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh ipad
+      - name: Keep iPad screenshots and test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: bash App/Tools/SimulatorTests/tablet-results.sh ipad
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        with:
+          name: ipad-screenshots
+          path: |
+            build/ipad
+            !build/ipad/*.mp4
+            !build/ipad/*.mov
+          if-no-files-found: ignore
+      - name: Keep separate iPad failure recordings
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-recordings
+          compression-level: 0
+          path: |
+            build/*/*.mp4
+            build/*/*.mov
+          if-no-files-found: ignore
+      - name: Shut down the tablet before starting the phone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: xcrun simctl shutdown "$IPAD_UDID" || echo "Tablet already stopped or unavailable"
+      - name: Test the engine on iPhone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh engine
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: engine-results
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+      - name: Run all remaining tests on iPhone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh iphone
       - name: Take the screenshots out of the test result
-        if: ${{ steps.claim.outputs.won == 'true' && always() }}
+        if: always()
         # The screenshots are an extra: a problem here must not turn a good build red.
         continue-on-error: true
         run: |
@@ -183,14 +199,14 @@ jobs:
           PY
           ls -l build/screenshots || true
       - name: Keep the screenshots
-        if: ${{ steps.claim.outputs.won == 'true' && always() }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
           path: build/screenshots
           if-no-files-found: ignore
       - name: Keep the build log
-        if: ${{ steps.claim.outputs.won == 'true' && always() }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: xcodebuild-log

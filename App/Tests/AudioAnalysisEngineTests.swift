@@ -157,6 +157,34 @@ final class AudioAnalysisEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCancelledOrSupersededAnalysisCannotJoinAnOpenDrag() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let before = model.project
+        XCTAssertTrue(model.audioAnalysis.begin(.beats))
+        let flag = model.audioAnalysis.flag
+        model.beginDrag()
+        let waiting = Task { @MainActor in await model.canApplyAudioAnalysis(flag) }
+        await Task.yield()
+        waiting.cancel()
+        let cancelled = await waiting.value
+        XCTAssertFalse(cancelled)
+        XCTAssertTrue(model.isDragging)
+        model.cancelDrag()
+        model.audioAnalysis.end()
+        XCTAssertTrue(model.audioAnalysis.begin(.sync))
+        let outdated = await model.canApplyAudioAnalysis(flag)
+        XCTAssertFalse(outdated)
+        let current = await model.canApplyAudioAnalysis(model.audioAnalysis.flag)
+        XCTAssertTrue(current)
+        model.cancelAudioAnalysis()
+        let stopped = await model.canApplyAudioAnalysis(model.audioAnalysis.flag)
+        XCTAssertFalse(stopped)
+        model.audioAnalysis.end()
+        XCTAssertEqual(model.project, before)
+    }
+
     func testDetectBeatsOnASteadyToneFindsNone() async throws {
         let model = try await openDemo()
         let tone = try XCTUnwrap(model.project.media.first { $0.name == "Tone" })

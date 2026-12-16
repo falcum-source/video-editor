@@ -145,4 +145,110 @@ final class CensorTransitionTests: XCTestCase {
             XCTAssertEqual(history.project, censored)
         }
     }
+
+    func testCorrectedWordsKeepOriginalOutOfEveryJoinAndRespectFades() throws {
+        var project = Project(name: "Correction")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(2), hasAudio: true)
+        project.media = [mic]
+        let id = try project.insert(media: mic.id, inTrack: project.audioTracks[0].id, at: .zero).id
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        func words(_ starts: [Double], duration: Double) -> [UUID: Transcript] {
+            let spoken = starts.map { TranscriptWord(text: "secret", start: seconds($0), duration: seconds(duration)) }
+            return [mic.id: Transcript(mediaID: mic.id, locale: "en", words: spoken)]
+        }
+        let original = words([0.75], duration: 0.5)
+        let first = try XCTUnwrap(project.censorHits(original, cleanup: cleanup).first)
+        try project.autoCensor(original, choices: [first.id: .mute], cleanup: cleanup, pitch: 880, level: 0.5)
+        let corrected = words([0.75, 1], duration: 0.25)
+        let prior = Set(project.previousCensors(corrected, cleanup: cleanup))
+        let hits = project.censorHits(corrected, cleanup: cleanup)
+        XCTAssertEqual(prior.count, 1)
+        XCTAssertEqual(hits.count, 2)
+        for sound in WordCensor.Sound.allCases {
+            var history = History(project)
+            let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, sound) })
+            let pcm = WordCensor.encode([0.2, 0.8], reverse: sound == .reverse)
+            let data = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, [0: pcm]) })
+            func apply(_ p: inout Project, removing: Set<PreviousCensor>) throws {
+                try p.autoCensor(corrected, choices: choices, cleanup: cleanup, pitch: 877, level: 0.5,
+                                 replacements: data, removing: removing)
+            }
+            XCTAssertThrowsError(try history.perform("Overlap") { try apply(&$0, removing: []) })
+            XCTAssertEqual(history.project, project)
+            try history.perform("Replace") { try apply(&$0, removing: prior) }
+            XCTAssertTrue(history.undo())
+            XCTAssertEqual(history.project, project)
+            XCTAssertTrue(history.redo())
+            for cut in [false, true] {
+                if cut { try history.perform("Cut") { _ = try $0.split(id, at: seconds(1)) } }
+                var lane = AudioLaneProgram()
+                for var clip in history.project.audioTracks[0].clips {
+                    clip.fadeIn = seconds(clip.duration.seconds / 2)
+                    clip.fadeOut = clip.fadeIn
+                    lane.add(clip)
+                }
+                for rate in [44_100, 48_000] {
+                    let frames = rate / 50
+                    let format = AudioFormat(sampleRate: Double(rate), channels: 2, maxFrames: frames)
+                    let renderer = AudioLaneRenderer(lane, format: format)
+                    // A voiced left channel, a silent right channel. Both must
+                    // become the same mono treatment across the entire join.
+                    var left = (0..<frames).map { Float(0.4 * cos(Double($0 - frames / 2) * 440 * .pi / Double(rate))) }
+                    var right = [Float](repeating: 0, count: frames)
+                    left.withUnsafeMutableBufferPointer { l in
+                        right.withUnsafeMutableBufferPointer { r in
+                            renderer.render([l.baseAddress!, r.baseAddress!], count: 2, frames: frames,
+                                            start: seconds(0.99), flicksPerSample: Double(Time.perSecond) / Double(rate))
+                        }
+                    }
+                    XCTAssertTrue(left == right, "Leaked original at \(rate) Hz, \(sound), cut \(cut)")
+                    let peak = left.map { abs($0) }.max() ?? 0
+                    if sound == .mute { XCTAssertEqual(peak, 0) } else { XCTAssertGreaterThan(peak, 0) }
+                    if cut { XCTAssertLessThanOrEqual(peak, 0.011, "Replacement bypassed clip fades") }
+                }
+            }
+        }
+    }
+
+    func testShortFragmentCannotPassOriginalSpeechAcrossACutOrIntoAnEcho() throws {
+        for start in [1.999, 1.601] { // One millisecond of the word on the left or the right.
+            var p = Project(name: "Short fragment")
+            let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(4), hasAudio: true)
+            p.media = [mic]
+            let clip = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero)
+            let word = TranscriptWord(text: "secret", start: seconds(start), duration: seconds(0.4))
+            let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word])]
+            let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+            let hits = p.censorHits(files, cleanup: rules)
+            XCTAssertEqual(hits.count, 1)
+            let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
+            try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1)
+            _ = try p.split(clip.id, at: seconds(2))
+            var lane = AudioLaneProgram()
+            for clip in p.audioTracks[0].clips { lane.add(clip) }
+            var delay = AudioEffect(kind: .delay)
+            delay.parameters["time"] = Animatable(value: 10)
+            delay.parameters["feedback"] = Animatable(value: 0)
+            delay.parameters["mix"] = Animatable(value: 1)
+            for effects in [[], [delay]] {
+                lane.stages = [.init(effects: effects, gain: 1, pan: 0)]
+                for rate in [44_100, 48_000] {
+                    let frames = rate / 20
+                    let format = AudioFormat(sampleRate: Double(rate), channels: 1, maxFrames: frames)
+                    let renderer = AudioLaneRenderer(lane, format: format)
+                    var samples = [Float](repeating: 0, count: frames)
+                    let cut = rate / 50
+                    for i in (cut - 20)..<(cut + 20) { samples[i] = 1 }
+                    // A separate click outside the word must still pass through the mixer.
+                    samples[cut + (start < 1.9 ? 300 : -300)] = 0.5
+                    samples.withUnsafeMutableBufferPointer {
+                        renderer.render([$0.baseAddress!], count: 1, frames: frames, start: seconds(1.98),
+                                        flicksPerSample: Double(Time.perSecond) / Double(rate))
+                    }
+                    XCTAssertEqual(samples.reduce(0) { $0 + abs($1) }, 0.5, accuracy: 0.001,
+                                   "Cut at \(start), \(rate) Hz, delay \(effects.count)")
+                }
+            }
+        }
+    }
 }
