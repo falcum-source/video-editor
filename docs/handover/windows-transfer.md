@@ -68,6 +68,13 @@ Both peers must include `"batch1"` in the hello features array to enable it. Oth
 
 For a two-file offer with sizes 1 and 4194305, have equal to `[{"i":0,"chunks":"AQ=="},{"i":1,"chunks":"AQ=="}]` leaves just one byte to send with f=1, c=1 and offset=4194304.
 
+## Interruption and retry
+
+- Decline a code or offer by closing the connection. Do not send a refusal record. Tie both acceptance and rejection to the visible prompt. A declined retry must reveal no cached progress, and leaves a previously accepted prefix untouched.
+- On restart, pair again and review the full offer before revealing any resume state. The iOS cache is private and the OS may evict it. Retry with the same file order, names, sizes, modified times, kinds and transfer UUID. Derive progress from the new receiver's reply, never from remembered trust or a saved project path.
+- iOS records local file identity at offer time and checks each open file before sending its bytes. Abort if a recording changes, even if the replacement has the same size and date. Keep local file IDs and paths out of the manifest. They do not change the v1 transfer ID.
+- Before accepting, check free space for the bytes still needed. If a write runs out of space, do not acknowledge it. Roll back the incomplete write, close the connection and keep the verified prefix for a future retry. Verify the full digest and flush the staged files before publishing.
+
 ## Noise handshake test vector
 
 For testing only, use the standard preamble and 32-byte private keys filled with 01 (sender static), 02 (receiver static), 03 (sender ephemeral), 04 (receiver ephemeral). Use handshake payloads empty, hex 01, hex 02 instead of hello JSON. Compare lowercase hex. The handshake nonce is **1** when encrypting the initiator static key in message 3. Message 2 already used nonce 0 for its payload under the same key. Reset to zero on the next MixKey.
