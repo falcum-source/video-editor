@@ -1239,6 +1239,7 @@ impl EditorScreen {
             ZoomIn => self.timeline.zoom_around_playhead(1.5, playhead),
             ZoomOut => self.timeline.zoom_around_playhead(1.0 / 1.5, playhead),
             ZoomFit => self.timeline.zoom_to_fit(e.project().duration()),
+            RenderSelection => { let said = self.render_cache.render_selection(e); e.show_message(said); }
             RenderInToOut | RenderAll => {
                 let said = self.render_cache.render(e, a == RenderInToOut);
                 e.show_message(said);
