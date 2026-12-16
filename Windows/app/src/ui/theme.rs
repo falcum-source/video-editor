@@ -131,7 +131,7 @@ impl From<Radius> for f32 {
 }
 impl std::ops::Add<u8> for Radius {
     type Output = u8;
-    fn add(self, n: u8) -> u8 { *self + n }
+    fn add(self, n: u8) -> u8 { corner(*self + n) }
 }
 impl std::ops::Sub<u8> for Radius {
     type Output = u8;
@@ -142,6 +142,9 @@ impl std::ops::Sub<u8> for Radius {
 pub const RADIUS: Radius = Radius(0);
 /// Corner radius of panels, cards, popups and windows.
 pub const PANEL_RADIUS: Radius = Radius(1);
+
+/// A corner radius written as a number in a drawing: as it is in Midnight blue, at most 2 in Dark.
+pub fn corner(n: u8) -> u8 { if rounded() { n } else { n.min(2) } }
 
 /// Rounded corners at all (Midnight blue): a few drawings with no radius of their own ask.
 pub fn rounded() -> bool { style_index() == 1 }

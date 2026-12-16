@@ -498,13 +498,13 @@ fn look_tile(ui: &mut egui::Ui, look: BuiltInLook, chosen: bool, width: f32) -> 
 fn tile(ui: &mut egui::Ui, title: &str, transform: impl Fn([f64; 3]) -> [f64; 3], chosen: bool, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, width * 0.55 + 24.0), egui::Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 5, if r.hovered() { theme::HOVER } else { theme::RAISED });
+    p.rect_filled(rect, crate::ui::theme::corner(5), if r.hovered() { theme::HOVER } else { theme::RAISED });
     let picture = Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(width - 10.0, width * 0.55 - 6.0));
     sample(p, picture, &transform);
     let words = if chosen { format!("{}  {title}", icons::CHECK) } else { title.to_string() };
     p.text(Pos2::new(rect.left() + 7.0, rect.bottom() - 11.0), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(12.5),
         if chosen { theme::ACCENT } else { *theme::TEXT });
-    if chosen { p.rect_stroke(rect, 5, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
+    if chosen { p.rect_stroke(rect, crate::ui::theme::corner(5), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, title));
     r
 }

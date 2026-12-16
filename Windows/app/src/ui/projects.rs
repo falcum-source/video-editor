@@ -359,7 +359,7 @@ impl ProjectsScreen {
             let (mark, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
             let p = ui.painter();
             widgets::gradient_rect(p, mark, 12.0, egui::Color32::from_rgb(44, 86, 138), egui::Color32::from_rgb(22, 44, 76));
-            p.rect_stroke(mark, 12, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
+            p.rect_stroke(mark, crate::ui::theme::corner(12), egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
             p.text(mark.center(), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(24.0), theme::ACCENT);
             ui.add_space(8.0);
             ui.vertical(|ui| {
@@ -406,7 +406,7 @@ impl ProjectsScreen {
                 let n = if self.query.trim().is_empty() { self.projects.len().to_string() } else { format!("{} of {}", self.visible().len(), self.projects.len()) };
                 let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), *theme::TEXT_DIM);
                 let (chip, _) = ui.allocate_exact_size(g.size() + egui::vec2(12.0, 4.0), Sense::hover());
-                ui.painter().rect_filled(chip, 9, theme::RAISED);
+                ui.painter().rect_filled(chip, crate::ui::theme::corner(9), theme::RAISED);
                 ui.painter().galley(chip.center() - g.size() / 2.0, g, *theme::TEXT_DIM);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(RichText::new(format!("{}  Search projects", icons::SEARCH)).color(theme::TEXT_FAINT))
@@ -726,7 +726,7 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     }
     let (ink, sub) = if primary { (*theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
-    p.rect_filled(tile, 9, if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
+    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
     p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { *theme::BG } else { theme::ACCENT });
     let x = tile.max.x + 14.0;
     p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);

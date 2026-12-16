@@ -108,8 +108,8 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         lanes.hline(lane.x_range(), lane.max.y - 0.5, Stroke::new(1.0_f32, LANE_LINE));
         // The header: a small card with a stripe of the track's colour down its left edge.
         let head = Rect::from_min_max(egui::pos2(a.headers.min.x, top), egui::pos2(a.headers.max.x, top + row.height)).shrink2(egui::vec2(4.0, 1.5));
-        headers.rect_filled(head, 5, theme::SURFACE);
-        headers.rect_stroke(head, 5, Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
+        headers.rect_filled(head, crate::ui::theme::corner(5), theme::SURFACE);
+        headers.rect_stroke(head, crate::ui::theme::corner(5), Stroke::new(1.0_f32, theme::LINE), StrokeKind::Inside);
         let stripe = Rect::from_min_max(head.min + egui::vec2(1.0, 4.0), egui::pos2(head.min.x + 3.0, head.max.y - 4.0));
         let silent = track.hidden || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track));
         headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if silent { 0.4 } else { 1.0 }));
@@ -245,7 +245,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         return;
     }
     let r = 5.0;
-    let radius = CornerRadius::same(5);
+    let radius = CornerRadius::same(crate::ui::theme::corner(5));
     // A soft gradient, lighter at the top, and a faint highlight along the top edge.
     // Narrow clips (a thousand fit on screen when zoomed out) skip the finishing touches that cost most to draw: the
     // gradient, the highlight and the name, which would be cut to a letter anyway.
@@ -308,7 +308,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         let x = rect.min.x.max(s.areas.lanes.min.x) + 8.0;
         // A "T" chip, then the words.
         let chip = Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), egui::vec2(16.0, 16.0));
-        inner.rect_filled(chip, 3, Color32::from_black_alpha(70));
+        inner.rect_filled(chip, crate::ui::theme::corner(3), Color32::from_black_alpha(70));
         inner.text(chip.center(), Align2::CENTER_CENTER, icons::TYPE, FontId::proportional(10.5), Color32::from_white_alpha(220));
         let at = egui::pos2(chip.max.x + 8.0, rect.center().y - galley.size().y / 2.0);
         inner.galley(at, galley, Color32::WHITE);
@@ -337,7 +337,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         // Clear of the fade handle in the top corner of the selected clip.
         let right = if pick == Pick::Selected { 22.0 } else { 0.0 };
         let chip = Rect::from_min_size(egui::pos2(rect.max.x - 24.0 - right, rect.min.y + 2.5), egui::vec2(19.0, strip - 5.0));
-        inner.rect_filled(chip, 3, Color32::from_rgb(150, 92, 210).gamma_multiply(if dim { 0.5 } else { 1.0 }));
+        inner.rect_filled(chip, crate::ui::theme::corner(3), Color32::from_rgb(150, 92, 210).gamma_multiply(if dim { 0.5 } else { 1.0 }));
         inner.text(chip.center(), Align2::CENTER_CENTER, "fx", theme::bold(9.5), Color32::WHITE);
         name_end = chip.min.x - 3.0;
     }
@@ -407,7 +407,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         Pick::None => Stroke::new(1.0_f32, Color32::from_black_alpha(150)),
     };
     // A chosen clip also gets a soft glow just outside it.
-    if pick == Pick::Selected { p.rect_stroke(rect.expand(1.5), 6, Stroke::new(2.0_f32, theme::AMBER.gamma_multiply(0.25)), StrokeKind::Outside); }
+    if pick == Pick::Selected { p.rect_stroke(rect.expand(1.5), crate::ui::theme::corner(6), Stroke::new(2.0_f32, theme::AMBER.gamma_multiply(0.25)), StrokeKind::Outside); }
     p.rect_stroke(rect, radius, outline, StrokeKind::Inside);
     if track.locked {
         inner.text(rect.right_top() + egui::vec2(-8.0, 9.0), Align2::RIGHT_CENTER, icons::LOCK, FontId::proportional(10.0), Color32::from_white_alpha(170));
@@ -490,7 +490,7 @@ fn transition_mark(p: &Painter, s: &Scene, rect: Rect, duration: Time) {
     let diag = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(245, 181, 68, 120));
     p.line_segment([mark.left_bottom(), mark.right_top()], diag);
     p.line_segment([mark.left_top(), mark.right_bottom()], diag);
-    p.rect_stroke(mark, 4, Stroke::new(1.5_f32, theme::AMBER), StrokeKind::Inside);
+    p.rect_stroke(mark, crate::ui::theme::corner(4), Stroke::new(1.5_f32, theme::AMBER), StrokeKind::Inside);
     // The badge sits low, clear of the fade handles along the top.
     let c = egui::pos2(rect.min.x, (rect.max.y - 10.0).max(rect.center().y));
     p.circle_filled(c, 9.5, Color32::from_black_alpha(140));
@@ -581,8 +581,8 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
             // The name on a small dark tag, so it reads over the ruler's numbers.
             let g = p.layout_no_wrap(m.name.clone(), FontId::proportional(10.5), colour);
             let tag = Rect::from_min_size(egui::pos2(x + 8.0, top - 1.0), g.size() + egui::vec2(8.0, 2.0));
-            p.rect_filled(tag, 3, theme::SUNKEN);
-            p.rect_stroke(tag, 3, Stroke::new(1.0_f32, colour.gamma_multiply(0.45)), StrokeKind::Inside);
+            p.rect_filled(tag, crate::ui::theme::corner(3), theme::SUNKEN);
+            p.rect_stroke(tag, crate::ui::theme::corner(3), Stroke::new(1.0_f32, colour.gamma_multiply(0.45)), StrokeKind::Inside);
             p.galley(tag.min + egui::vec2(4.0, 1.0), g, colour);
         }
         lanes.line_segment([egui::pos2(x, s.areas.lanes.min.y), egui::pos2(x, s.areas.lanes.max.y)], Stroke::new(1.0_f32, colour.gamma_multiply(0.22)));

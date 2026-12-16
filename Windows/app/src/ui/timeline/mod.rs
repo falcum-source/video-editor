@@ -378,8 +378,8 @@ impl Timeline {
             let at = egui::pos2((pos.x + 16.0).min(whole.max.x - galley.size().x - 14.0), (areas.ruler.max.y + 6.0).max(pos.y - 32.0));
             let r = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(9.0, 5.0));
             painter.rect_filled(r.translate(egui::vec2(0.0, 2.0)), 7, egui::Color32::from_black_alpha(110));
-            painter.rect_filled(r, 7, egui::Color32::from_rgba_unmultiplied(14, 18, 26, 240));
-            painter.rect_stroke(r, 7, egui::Stroke::new(1.0_f32, theme::ACCENT_MID), egui::StrokeKind::Inside);
+            painter.rect_filled(r, crate::ui::theme::corner(7), egui::Color32::from_rgba_unmultiplied(14, 18, 26, 240));
+            painter.rect_stroke(r, crate::ui::theme::corner(7), egui::Stroke::new(1.0_f32, theme::ACCENT_MID), egui::StrokeKind::Inside);
             painter.galley(at, galley, *theme::TEXT);
         }
         self.hover(ui, &response, editor, &rows, areas);
@@ -878,7 +878,7 @@ impl Timeline {
                         Hit::Clip { id, part } => {
                             if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
                                 let p = ui.painter().with_clip_rect(areas.lanes);
-                                p.rect_stroke(rect, 4, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
+                                p.rect_stroke(rect, crate::ui::theme::corner(4), egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
                             }
                             let over_fade = self.tool == Tool::Select && self.fade_handle_at(editor.project(), editor.selection, rows, areas, pos).is_some();
                             Some(match (self.tool, part) {
@@ -931,7 +931,7 @@ impl Timeline {
         if response.dnd_hover_payload::<super::effect_presets::PresetDrag>().is_some() && areas.lanes.contains(pos) {
             if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
                 if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
-                    ui.painter().with_clip_rect(areas.lanes).rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                    ui.painter().with_clip_rect(areas.lanes).rect_stroke(rect, crate::ui::theme::corner(4), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
                 }
             }
             ui.ctx().set_cursor_icon(CursorIcon::Copy);

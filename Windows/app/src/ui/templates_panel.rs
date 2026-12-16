@@ -75,7 +75,7 @@ impl TemplatesPanel {
                     else if n % 2 == 1 { p.rect_filled(rect, 0, theme::STRIPE); }
                     // A tile in the template's own colour, with its first letters.
                     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 6.0, rect.center().y - 14.0), egui::vec2(46.0, 28.0));
-                    p.rect_filled(tile, 3, colour(t.default_accent()).gamma_multiply(0.85));
+                    p.rect_filled(tile, crate::ui::theme::corner(3), colour(t.default_accent()).gamma_multiply(0.85));
                     let letters: String = t.title().split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
                     p.text(tile.center(), egui::Align2::CENTER_CENTER, letters, egui::FontId::proportional(12.0), Color32::WHITE);
                     p.text(egui::pos2(tile.max.x + 8.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, t.title(), egui::FontId::proportional(theme::TEXT_SIZE), *theme::TEXT);

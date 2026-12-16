@@ -242,6 +242,11 @@ pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Colo
 /// `gradient_rect` with each corner's own radius.
 pub fn gradient_rect_corners(p: &egui::Painter, rect: egui::Rect, corners: egui::epaint::CornerRadiusF32, top: Color32, bottom: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 { return; }
+    // Square corners in the Dark style.
+    let corners = if theme::rounded() { corners } else {
+        let c = |r: f32| r.min(2.0);
+        egui::epaint::CornerRadiusF32 { nw: c(corners.nw), ne: c(corners.ne), sw: c(corners.sw), se: c(corners.se) }
+    };
     let mut path = vec![];
     egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, corners);
     let colour = |y: f32| top.lerp_to_gamma(bottom, ((y - rect.min.y) / rect.height()).clamp(0.0, 1.0));

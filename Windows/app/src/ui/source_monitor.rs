@@ -548,7 +548,7 @@ impl SourceMonitor {
         let bar = Rect::from_min_size(egui::pos2(rect.min.x + 10.0, screen.max.y), egui::vec2(rect.width() - 20.0, bar_h));
         let x_of = |t: Time| if length > Time::ZERO { bar.min.x + bar.width() * (t.0 as f64 / length.0 as f64) as f32 } else { bar.min.x };
         let rail = Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 6.0));
-        painter.rect_filled(rail, 3, theme::RAISED);
+        painter.rect_filled(rail, crate::ui::theme::corner(3), theme::RAISED);
         // The file's clip markers (M here), as small pins on the bar.
         for m in super::marker_extras::clip_markers(&item) {
             let (colour, _) = super::timeline::marker_colour(m.color);
@@ -559,7 +559,7 @@ impl SourceMonitor {
         if let Some(range) = editor.project().source_range_of(media).filter(|_| editor.project().source_marks_of(media).is_some()) {
             // The marked part in the accent, with a bracket at each end.
             let marked = Rect::from_x_y_ranges(x_of(range.start)..=x_of(range.end()), rail.y_range());
-            painter.rect_filled(marked, 3, theme::ACCENT.gamma_multiply(0.5));
+            painter.rect_filled(marked, crate::ui::theme::corner(3), theme::ACCENT.gamma_multiply(0.5));
             let stroke = egui::Stroke::new(2.0_f32, theme::ACCENT);
             for (x, dir) in [(marked.min.x, 1.0), (marked.max.x, -1.0)] {
                 painter.line(vec![egui::pos2(x + 3.0 * dir, bar.min.y + 2.0), egui::pos2(x, bar.min.y + 2.0), egui::pos2(x, bar.max.y - 2.0), egui::pos2(x + 3.0 * dir, bar.max.y - 2.0)], stroke);

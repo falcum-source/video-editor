@@ -117,7 +117,7 @@ pub fn section(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 2.0), Sense::hover());
             let hovered = ui.rect_contains_pointer(rect);
             let p = ui.painter();
-            if hovered { p.rect_filled(rect, 3, theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, 3, theme::STRIPE); }
+            if hovered { p.rect_filled(rect, crate::ui::theme::corner(3), theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, crate::ui::theme::corner(3), theme::STRIPE); }
             let icon = if user { icons::STAR } else if timed { icons::SPARKLES } else { icons::DROPLET };
             p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE),
                 if user { theme::AMBER } else { theme::ACCENT });

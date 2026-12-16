@@ -1845,7 +1845,7 @@ impl EditorScreen {
         let over_timeline = ctx.input(|i| i.pointer.latest_pos()).and_then(|p| self.timeline.drop_time(p, self.editor.project()));
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint")));
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
-        painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect.shrink(4.0), crate::ui::theme::corner(3), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
             Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
@@ -1988,8 +1988,8 @@ fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
     let at = egui::pos2(frame.max.x - galley.size().x - 22.0, frame.min.y + 18.0);
     let badge = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(10.0, 6.0));
     painter.rect_filled(badge.translate(egui::vec2(0.0, 2.0)), 8, egui::Color32::from_black_alpha(100));
-    painter.rect_filled(badge, 8, egui::Color32::from_rgba_unmultiplied(14, 18, 26, 230));
-    painter.rect_stroke(badge, 8, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    painter.rect_filled(badge, crate::ui::theme::corner(8), egui::Color32::from_rgba_unmultiplied(14, 18, 26, 230));
+    painter.rect_stroke(badge, crate::ui::theme::corner(8), egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
     painter.galley(at, galley, theme::ACCENT);
 }
 

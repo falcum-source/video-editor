@@ -288,7 +288,7 @@ impl MediaBin {
                         let painter = ui.painter().clone();
                         painter.rect_filled(rect, theme::RADIUS, if selected { theme::ACCENT_DIM } else if hovered { theme::HOVER } else { theme::PANEL });
                         let picture = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(TILE_W - 8.0, PICTURE_H));
-                        painter.rect_filled(picture, 3, Color32::BLACK);
+                        painter.rect_filled(picture, crate::ui::theme::corner(3), Color32::BLACK);
                         // Where in the file the picture is from: its start (a subclip's range start), or under the pointer.
                         let length = item.duration;
                         let start = item.source_range.map(|r| r.start).unwrap_or(editor_core::Time::ZERO);

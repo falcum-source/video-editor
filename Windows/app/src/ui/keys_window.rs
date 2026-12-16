@@ -280,7 +280,7 @@ impl KeysWindow {
             let Some(key) = cap.key else {
                 // A key that can't have a command, or a modifier: drawn dim.
                 let held = matches!(cap.label, "Ctrl") && self.layer.ctrl || matches!(cap.label, "Shift") && self.layer.shift || matches!(cap.label, "Alt") && self.layer.alt;
-                ui.painter().rect_filled(rect, 4, if held { *theme::ACCENT_DIM } else { Color32Ext::dim() });
+                ui.painter().rect_filled(rect, crate::ui::theme::corner(4), if held { *theme::ACCENT_DIM } else { Color32Ext::dim() });
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, cap.label, egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_FAINT);
                 continue;
             };
@@ -292,10 +292,10 @@ impl KeysWindow {
             let selected = self.selected == Some(key);
             let fill = match here { Some(a) => kb::group_colour(a.group()).gamma_multiply(if r.hovered() { 0.75 } else { 0.55 }), None => if r.hovered() { *theme::HOVER } else { Color32Ext::free() } };
             let p = ui.painter();
-            p.rect_filled(rect, 4, fill);
-            if sharing { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::DANGER), egui::StrokeKind::Inside); }
-            else if selected { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
-            else if lit { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::AMBER), egui::StrokeKind::Inside); }
+            p.rect_filled(rect, crate::ui::theme::corner(4), fill);
+            if sharing { p.rect_stroke(rect, crate::ui::theme::corner(4), egui::Stroke::new(2.0_f32, theme::DANGER), egui::StrokeKind::Inside); }
+            else if selected { p.rect_stroke(rect, crate::ui::theme::corner(4), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
+            else if lit { p.rect_stroke(rect, crate::ui::theme::corner(4), egui::Stroke::new(2.0_f32, theme::AMBER), egui::StrokeKind::Inside); }
             p.text(rect.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, cap.label, egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT);
             if let Some(a) = here {
                 // Room for about one letter per 6 points on two lines.
@@ -322,7 +322,7 @@ impl KeysWindow {
         ui.horizontal_wrapped(|ui| {
             for g in kb::GROUPS {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 3, kb::group_colour(g).gamma_multiply(0.7));
+                ui.painter().rect_filled(rect, crate::ui::theme::corner(3), kb::group_colour(g).gamma_multiply(0.7));
                 ui.label(RichText::new(g).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                 ui.add_space(6.0);
             }

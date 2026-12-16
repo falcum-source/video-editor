@@ -146,7 +146,7 @@ impl LibraryPanel {
                         egui::FontId::proportional(theme::ICON_SIZE), if on { Color32::WHITE } else { theme::ACCENT });
                     // The waveform tile.
                     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 28.0, rect.center().y - 12.0), egui::vec2(72.0, 24.0));
-                    p.rect_filled(tile, 3, Color32::from_rgb(20, 40, 38));
+                    p.rect_filled(tile, crate::ui::theme::corner(3), Color32::from_rgb(20, 40, 38));
                     if let Some(length) = e.length {
                         if let Some((low, high)) = waveforms.peaks(&e.path, TimeRange::new(Time::ZERO, length), 36) {
                             for (i, (lo, hi)) in low.iter().zip(high.iter()).enumerate() {
