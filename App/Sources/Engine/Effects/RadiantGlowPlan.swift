@@ -22,7 +22,7 @@ struct RadiantGlowPlan {
     let screen: Bool
 
     init(_ effect: Effect, at time: Time, pixels: CGSize, pixelScale: CGFloat) {
-        func value(_ key: String) -> Double { effect.value(key, at: time) }
+        let value = EffectSample(effect, at: time)
         gain = exp2(value("exposure"))
         threshold = value("threshold")
         knee = value("smoothness") * threshold
