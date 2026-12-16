@@ -89,7 +89,16 @@ enum KeyframeTrack {
     // but never send the playhead to a different clip when stepping between visible keys.
     static func position(_ key: Keyframe, in clip: Clip) -> Time? {
         guard clip.speed > 0, key.time >= clip.sourceStart, key.time <= clip.sourceRange.end else { return nil }
-        return clip.timelineTime(atSource: key.time)
+        return timelineTime(key.time, in: clip)
+    }
+
+    /// Only called for verified in-trim source keys. A slow-motion inverse
+    /// can round a true end key a few flicks outside the timeline interval.
+    private static func timelineTime(_ source: Time, in clip: Clip) -> Time {
+        let time = clip.timelineTime(atSource: source)
+        if time > clip.end, clip.sourceTime(at: clip.end) == source { return clip.end }
+        if time < clip.start, clip.sourceTime(at: clip.start) == source { return clip.start }
+        return time
     }
 
     // Retiming and different settings can put multiple source keys on the same display frame.
@@ -139,6 +148,6 @@ enum KeyframeTrack {
                 source.insert(key.time)
             }
         }
-        return Set(source.lazy.map { clip.timelineTime(atSource: $0) })
+        return Set(source.lazy.map { timelineTime($0, in: clip) })
     }
 }

@@ -13,8 +13,15 @@ struct KeyframeDragSession {
     private let clip: UUID
     private let property: KeyframedProperty
 
+    /// A graph can outlive the inspector row that presented it. A linked
+    /// sound inspector still targets its own clip under a picture selection.
+    static func isFocused(_ model: EditorModel, clip: UUID) -> Bool {
+        guard !model.retired, let selected = model.selection else { return false }
+        return selected == clip || model.soundClip(of: selected)?.id == clip
+    }
+
     init?(_ model: EditorModel, clip: UUID, property: KeyframedProperty) {
-        guard !model.isDragging else { return nil }
+        guard !model.isDragging, Self.isFocused(model, clip: clip) else { return nil }
         model.player.pause()
         model.beginDrag()
         guard let token = model.activeDragToken else { return nil }
@@ -27,7 +34,7 @@ struct KeyframeDragSession {
     }
 
     func accepts(_ model: EditorModel, clip: UUID, property: KeyframedProperty) -> Bool {
-        owner === model && token == owner.activeDragToken && selection == owner.selection
+        owner === model && !model.retired && token == owner.activeDragToken && selection == owner.selection
             && self.clip == clip && self.property == property
             && model.project.settings.frameRate.snap(model.player.time) == frame
     }
