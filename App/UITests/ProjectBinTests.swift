@@ -58,7 +58,9 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 4))
         search.tap()
         search.typeText("Blue\n")
-        app.buttons["Save search"].tap()
+        let save = app.buttons["Save search"]
+        XCTAssertTrue(save.waitForHittable())
+        save.tap()
         app.alerts["New smart bin"].buttons["Save"].tap()
         let inspect = app.buttons["Manage Blue"]
         XCTAssertTrue(inspect.waitForExistence(timeout: 5))

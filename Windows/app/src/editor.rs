@@ -631,6 +631,16 @@ pub mod looks {
 
     pub use editor_core::effects::{Effect, EffectKind};
     pub use editor_core::keyframes::{keyframe_value, ClipProperty, Keyframe, Neighbours};
+    /// The keyframe graph and the motion path (editor_core: keyframe_graph.rs, keyframe_graph_edits.rs), for the
+    /// graph editor: `graph_samples` to draw, and `move_keyframes`, `set_keyframe_interpolation`,
+    /// `set_keyframe_handle_to`, `set_keyframe_handle`, `copy_keyframes` / `paste_keyframes`, `set_motion_path`,
+    /// `set_spatial_interpolation`, `set_motion_path_tangent`, `move_motion_path_point`, `set_motion_path_roving` and
+    /// `motion_path_graph` on `Project`, each through `Editor::edit` (or `drag_update` while dragging) as one undo
+    /// step.
+    #[allow(unused_imports)]
+    pub use editor_core::keyframe_graph::{HandleMode, KeyframeHandleSide, KeyframeInterpolation, PathPoint, SpatialInterpolation};
+    #[allow(unused_imports)]
+    pub use editor_core::keyframe_graph_edits::{KeyframeClipboard, KeyframeGraph, KeyframedProperty, MotionPathGraph};
 
     type EditResult<T> = Result<T, EditError>;
 

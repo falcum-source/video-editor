@@ -39,6 +39,11 @@ struct ProjectImportView: View {
                     } else if let preview {
                         review(preview)
                     } else {
+                        #if DEBUG
+                        if demoEDL != nil {
+                            Button("Preview sample EDL") { read(nil) }.frame(minHeight: 44)
+                        }
+                        #endif
                         Section("Export a timeline from your editor") {
                             LabeledContent("Final Cut Pro, LumaFusion or Resolve", value: "FCPXML")
                             LabeledContent("Premiere Pro or Resolve", value: "Final Cut Pro 7 XML")
@@ -50,12 +55,6 @@ struct ProjectImportView: View {
                         Label(preview == nil ? "Choose project file" : "Choose another file", systemImage: "folder")
                             .frame(minHeight: 44)
                     }
-                    #if DEBUG
-                    if preview == nil, ProcessInfo.processInfo.arguments.contains("-demo"),
-                       ProcessInfo.processInfo.environment["DemoImportEDL"] != nil {
-                        Button("Preview sample EDL") { read(nil) }.frame(minHeight: 44)
-                    }
-                    #endif
                 }
                 .disabled(reading)
                 .navigationTitle("Import Project")
@@ -126,6 +125,18 @@ struct ProjectImportView: View {
         }
     }
 
+    #if DEBUG
+    private var demoEDL: Data? {
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("-demo") else { return nil }
+        if let index = process.arguments.firstIndex(of: "-demoImportEDL"),
+           let encoded = process.arguments.dropFirst(index + 1).first {
+            return Data(base64Encoded: encoded)
+        }
+        return process.environment["DemoImportEDL"].map { Data($0.utf8) }
+    }
+    #endif
+
     private func read(_ url: URL?, rate: FrameRate? = nil) {
         guard !reading else { return }
         reading = true
@@ -136,8 +147,8 @@ struct ProjectImportView: View {
                     preview = try await model.previewProjectImport(from: url, frameRate: rate)
                 } else {
                     #if DEBUG
-                    if let sample = ProcessInfo.processInfo.environment["DemoImportEDL"] {
-                        preview = try ProjectImporter.importProject(data: Data(sample.utf8), fileName: "Demo.edl", frameRate: rate)
+                    if let sample = demoEDL {
+                        preview = try ProjectImporter.importProject(data: sample, fileName: "Demo.edl", frameRate: rate)
                     }
                     #endif
                 }

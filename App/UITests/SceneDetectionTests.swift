@@ -19,8 +19,7 @@ final class SceneDetectionTests: XCTestCase {
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
-        let settings = app.buttons["Clip settings"]
-        if settings.exists { settings.tap() }
+        app.revealClipActions()
         let detect = app.buttons["Scene edit detection"]
         let inspector = app.scrollViews.containing(.button, identifier: "Scene edit detection").firstMatch
         for _ in 0..<12 where !detect.isHittable {
@@ -40,7 +39,7 @@ final class SceneDetectionTests: XCTestCase {
         shots.tap()
         XCTAssertEqual(split.value as? String, "Off")
         XCTAssertEqual(shots.value as? String, "On")
-        let bin = app.descendants(matching: .any)["scene.newBin"]
+        let bin = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'scene.newBin' AND label BEGINSWITH 'New bin,'")).firstMatch
         XCTAssertTrue(bin.waitForExistence(timeout: 3))
         XCTAssertTrue(bin.label.contains("Red shots"))
         app.buttons["Analyse"].tap()

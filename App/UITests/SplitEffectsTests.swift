@@ -15,8 +15,7 @@ final class SplitEffectsTests: XCTestCase {
             XCTFail("No playable demo project")
             return
         }
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
@@ -38,12 +37,10 @@ final class SplitEffectsTests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
         }
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
         XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
         XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["Reset Saturation"].exists)
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
     }
 }

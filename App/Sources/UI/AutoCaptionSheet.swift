@@ -109,6 +109,9 @@ struct AutoCaptionSheet: View {
         return "Choose a language marked On device. This language needs Apple’s servers."
     }
 
+    // Compact presentations measured 42.25 pt for a 44 pt row. Keep the actual
+    // target at least 44 pt after the system scales the sheet.
+    private let controlHeight: CGFloat = 46
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private var busy: Bool { submitting || progress.isRunning }
@@ -127,12 +130,12 @@ struct AutoCaptionSheet: View {
                 if !busy && !regroup {
                     Button { editingStyle = true } label: {
                         Image(systemName: "slider.horizontal.3")
-                            .foregroundStyle(sky).frame(width: 44, height: 44).contentShape(Rectangle())
+                            .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Customize style")
                 }
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close")
                 .disabled(busy)
@@ -197,7 +200,7 @@ struct AutoCaptionSheet: View {
                     }
                 } label: {
                     Text(detection == nil ? "Cancel transcription" : "Cancel detection")
-                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .padding(.horizontal, 12).frame(minHeight: controlHeight)
                         .background(Color.white.opacity(0.07), in: .rect(cornerRadius: 5))
                 }
                 .disabled(cancelling || (detection == nil && !progress.isRunning))
@@ -257,7 +260,7 @@ struct AutoCaptionSheet: View {
                 Text(submitTitle)
                     .font(.subheadline.bold())
                     .foregroundStyle(slate)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: controlHeight)
                     .background(sky, in: .rect(cornerRadius: 10))
             }
             .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
@@ -282,7 +285,7 @@ struct AutoCaptionSheet: View {
             } message: { checked in
                 Text(checked.summary)
             }
-            .padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 6)
+            .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 4)
             .background(slate)
         }
     }
@@ -311,7 +314,7 @@ struct AutoCaptionSheet: View {
                 }
             }
             .toggleStyle(.switch).controlSize(.small)
-            .padding(.horizontal, 10).frame(minHeight: 44)
+            .padding(.horizontal, 10).frame(minHeight: controlHeight)
             .accessibilityIdentifier("captions.onDeviceOnly")
             .accessibilityHint("Also changes Transcript. When off, Apple may process speech on its servers.")
         }
@@ -323,11 +326,11 @@ struct AutoCaptionSheet: View {
             } else if pending == unreadable {
                 Button { unreadable = [] } label: {
                     Label("Couldn’t read microphones. Retry", systemImage: "arrow.clockwise")
-                        .foregroundStyle(sky).padding(.horizontal, 10).frame(minHeight: 44)
+                        .foregroundStyle(sky).padding(.horizontal, 10).frame(minHeight: controlHeight)
                 }
             } else {
                 ProgressView("Checking microphones…")
-                    .controlSize(.small).padding(.horizontal, 10).frame(minHeight: 44)
+                    .controlSize(.small).padding(.horizontal, 10).frame(minHeight: controlHeight)
                     .task(id: pending) {
                         // Discover legacy source tracks before the review snapshot and the speech prompt.
                         await model.fillAudioStreams(for: pending)
@@ -510,7 +513,7 @@ struct AutoCaptionSheet: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityLabel(name)
         .accessibilityValue(value)

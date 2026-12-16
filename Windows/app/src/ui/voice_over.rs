@@ -65,6 +65,11 @@ impl VoiceOver {
         if widgets::icon_button(ui, icons::CLOSE, "Cancel the recording and throw it away", true).clicked() { self.cancel(editor); }
     }
 
+    /// The key: starts recording at the playhead, or stops and keeps it.
+    pub fn toggle(&mut self, editor: &mut Editor, waveforms: &Waveforms) {
+        if self.is_recording() { self.stop(editor, waveforms); } else { self.start(editor); }
+    }
+
     fn start(&mut self, editor: &mut Editor) {
         if self.is_recording() { return; }
         self.stop_test();

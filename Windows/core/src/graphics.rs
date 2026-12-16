@@ -239,7 +239,7 @@ impl GraphicShape {
             let mut a = a.clone();
             a.value = key.clamp(a.value);
             let mut keys: Vec<Keyframe> = a.keyframes.iter()
-                .map(|k| Keyframe { time: k.time, value: key.clamp(k.value), easing: k.easing }).collect();
+                .map(|k| Keyframe { value: key.clamp(k.value), ..*k }).collect();
             keys.sort_by_key(|k| k.time);
             let mut unique: Vec<Keyframe> = vec![];
             for k in keys { if unique.last().map(|u| u.time) != Some(k.time) { unique.push(k); } }
@@ -527,7 +527,7 @@ impl Project {
         let mut a = shape.parameters.get(parameter.key()).cloned().unwrap_or_else(|| Animatable::constant(parameter.default_value()));
         if on == a.is_animated() { return Ok(()); }
         if on {
-            a.keyframes = vec![Keyframe { time: self.shape_keyframe_time(&clip, time)?, value: parameter.clamp(a.value), easing: Easing::Linear }];
+            a.keyframes = vec![Keyframe::new(self.shape_keyframe_time(&clip, time)?, parameter.clamp(a.value), Easing::Linear)];
         } else {
             let t = self.settings.frame_rate.snap(time).clamped(clip.start, clip.end());
             a.value = shape.value(parameter, clip.source_time(t));

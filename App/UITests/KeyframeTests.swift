@@ -4,6 +4,7 @@ import XCTest
 final class KeyframeTests: XCTestCase {
     @MainActor
     func testClipAndEffectDiamonds() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
@@ -31,11 +32,11 @@ final class KeyframeTests: XCTestCase {
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         app.buttons["Effect Controls"].tap()
         XCTAssertTrue(addKey.waitForExistence(timeout: 3))
-        app.sliders["Scale"].adjust(toNormalizedSliderPosition: 0.5)
+        dragInspectorSlider(app.sliders["Scale"], in: app, from: 0.25, to: 0.5)
         XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
         app.buttons["Previous Scale keyframe"].tap()
         let next = app.buttons["Next Scale keyframe"]
-        XCTAssertTrue(next.isEnabled)
+        XCTAssertTrue(next.waitForHittable())
         next.tap()
         app.buttons["Scale keyframe options"].tap()
         app.descendants(matching: .any)["Hold"].firstMatch.tap()
@@ -52,7 +53,7 @@ final class KeyframeTests: XCTestCase {
         self.add(list)
         rows.firstMatch.tap()
         XCTAssertTrue(next.waitForExistence(timeout: 3))
-        XCTAssertTrue(next.isEnabled)
+        XCTAssertTrue(next.waitForHittable())
         next.tap()
         app.buttons["Timeline"].tap()
         let timelineShot = XCTAttachment(screenshot: app.screenshot())
@@ -71,7 +72,7 @@ final class KeyframeTests: XCTestCase {
         self.add(controls)
         remove.tap()
         XCTAssertTrue(app.buttons["Add Radius keyframe"].waitForExistence(timeout: 3))
-        app.buttons["Undo"].tap()
+        undoInspectorEdit(app)
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
     }
 }

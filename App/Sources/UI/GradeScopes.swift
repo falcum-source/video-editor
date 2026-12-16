@@ -23,6 +23,7 @@ struct GradeScopes: View {
             .pickerStyle(.menu)
             .frame(minHeight: 44)
             .accessibilityLabel("Scope type")
+            .accessibilityIdentifier("grade.scopeType")
             ZStack {
                 Rectangle().fill(.black)
                 scopeGrid

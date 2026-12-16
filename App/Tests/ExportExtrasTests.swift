@@ -76,6 +76,22 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertEqual(url.pathExtension, "gif")
     }
 
+    func testTextSamplesFitContainerAndKeepAdjacentFrameBoundaries() throws {
+        for length in [7, 60 * 60 * 12] {
+            let frame = FrameRate.ntsc24.frame
+            let span = TimeRange(start: frame, duration: Time(seconds: Double(length)))
+            let gap = TimedText.Sample(text: "", range: span)
+            let cue = TimedText.Sample(text: "Next", range: TimeRange(start: span.end, duration: frame))
+            let scale = ExportTextTracks.timeScale(for: [gap, cue])
+            let blank = ExportTextTracks.timing(for: gap, scale: scale)
+            let next = ExportTextTracks.timing(for: cue, scale: scale)
+            XCTAssertLessThanOrEqual(blank.duration.value, Int64(UInt32.max))
+            XCTAssertEqual(Time(blank.duration), span.duration)
+            XCTAssertEqual(blank.presentationTimeStamp + blank.duration, next.presentationTimeStamp)
+            if length == 7 { XCTAssertEqual(Time(next.duration), frame) }
+        }
+    }
+
     func testTextTracksInTheVideo() async throws {
         let model = try await makeModel()
         defer { model.close() }

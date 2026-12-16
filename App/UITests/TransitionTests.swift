@@ -29,8 +29,8 @@ final class TransitionTests: XCTestCase {
         XCTAssertTrue(app.sliders["Transition length"].isHittable)
         let curve = app.buttons["Transition easing"]
         curve.tap()
-        let picker = app.buttons["Curve preset"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        let picker = app.descendants(matching: .any)["transition.curvePreset"].firstMatch
+        XCTAssertTrue(picker.waitForHittable())
         picker.tap()
         app.buttons["Ease out"].tap()
         let plot = XCTAttachment(screenshot: app.screenshot())
