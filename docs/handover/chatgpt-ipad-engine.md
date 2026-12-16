@@ -95,6 +95,16 @@ What `AudioLaneProgram` / `AudioEffectsTap` must do:
 
 The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
 
+## Waiting in `Core/` for the iPad engine: Lumetri curves and secondary
+`Core/Sources/EditorCore/ColorGrade.swift` has four more curves: `hueVsHue`, `hueVsLuma` (`HueCurve`),
+`lumaVsSaturation` and `saturationVsSaturation` (`LevelCurve`). The HSL secondary also has new fields:
+`maskPreview` (colour on grey, colour on black, white on black), `blur` (soften the key in the picture), and
+`contrast`, `temperature` and `tint` inside the range. Its eyedropper is `secondary.picked(from:)`. The compositor
+should draw them as `ColorCurves.apply` and `HSLSecondary.apply` do (those are the reference, number for number). It
+should blur the secondary's mask by `blur` × 2 % of the frame's height before mixing. The inspector needs the four
+curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
+these and look the same.
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.

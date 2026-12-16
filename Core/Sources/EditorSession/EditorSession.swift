@@ -251,6 +251,8 @@ public final class EditorSession {
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
         var rgb: [Double]?
+        /// Colours sampled in the picture (pickSecondary), each red, green, blue.
+        var colors: [[Double]]?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
@@ -826,6 +828,22 @@ public final class EditorSession {
             let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
             out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
                           vignetted.x, vignetted.y, vignetted.z]
+            // The curves and the HSL secondary on the same colour.
+            let curved = grade.curves.apply(c)
+            out.values! += [curved.x, curved.y, curved.z]
+            if let secondary = grade.secondary {
+                let keyed = secondary.apply(c)
+                out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
+            }
+            changes = false
+        case "pickSecondary":
+            let samples = try need(r.colors).map { SIMD3($0.count > 0 ? $0[0] : 0, $0.count > 1 ? $0[1] : 0, $0.count > 2 ? $0[2] : 0) }
+            let base = (try? need(r.grade))?.secondary ?? HSLSecondary()
+            if let s = base.picked(from: samples) {
+                out.values = [s.hue, s.hueRange, s.saturationLow, s.saturationHigh, s.lumaLow, s.lumaHigh]
+            } else {
+                out.values = []
+            }
             changes = false
 
         // The mixer (Mixer.swift).
