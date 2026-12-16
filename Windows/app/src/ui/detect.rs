@@ -113,6 +113,9 @@ impl DetectPanels {
         match scene {
             "detect-beats" => self.open(Action::DetectBeats, editor),
             "detect-scenes" => self.open(Action::SplitAtScenes, editor),
+            "dlg-highlights" => self.open(Action::FindHighlights, editor),
+            "dlg-shots" => self.open(Action::SourceShots, editor),
+            "dlg-facecam" => self.open(Action::Facecam, editor),
             "detect-silences" => {
                 self.open(Action::RemoveSilences, editor);
                 if let Some(d) = &mut self.silence {

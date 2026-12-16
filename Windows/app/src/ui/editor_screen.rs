@@ -247,6 +247,34 @@ impl EditorScreen {
                 }
             }
         }
+        // The dialogs, one scene each, for Windows/design/dialogs-before and -after.
+        if let Some(dialog) = scene.name.strip_prefix("dlg-") {
+            let first_video = self.editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips).next().map(|c| c.id);
+            if let Some(id) = first_video { super::multi_select::select_only(&mut self.editor, id); }
+            match dialog {
+                "preferences" => self.preferences.open(),
+                "project-settings" => self.project_settings.open(self.editor.project()),
+                "archive" => self.archive.open(),
+                "versions" => self.versions.open(),
+                "reframe-copy" => self.reframe_copy.open(),
+                "caches" => self.caches.open(&self.editor),
+                "rename" => self.rename_clip.start(&self.editor),
+                "stills-frame" => self.stills.open_frame(),
+                "stills-gif" => self.stills.open_gif(&self.editor),
+                "exchange" => self.exchange.open_editors(),
+                "chapters" => self.exchange.open_chapters(&self.editor),
+                "ducking" => self.ducking.open(&self.editor),
+                "models" => self.models.open(),
+                "subtitles" => self.analysis.captions.open_subtitle_export(&self.editor),
+                "speed" => self.speed = Some(100.0),
+                "workspace" => self.new_workspace = Some("My workspace".into()),
+                "about" => self.show_about = true,
+                "multicam" => { let ids: Vec<_> = self.editor.project().tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).take(2).collect(); self.multicam_dialog.open(&ids); }
+                "noise" => self.noise.start(&self.editor),
+                "masker" => self.masker.start(&mut self.editor),
+                _ => {}
+            }
+        }
         if scene.name == "readouts" { self.timeline.set_up_snap_demo(&self.editor); self.shuttle = 4.0; }
         if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
