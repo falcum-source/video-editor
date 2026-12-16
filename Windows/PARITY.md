@@ -68,7 +68,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | pasteAttributes / removeAttributes | missing | core only on `win-core-edits` (attributes.rs) | M after core lands | 3 |
 | groupSelection / ungroupSelection / groupedClips | partial: core + timeline + right-click menu on win-core-edits only; not on main | `win-core-edits` (editor.rs, ui/timeline/mod.rs) | done on branch | 3 |
 | replaceClip / replaceClipMatchingFrame / replaceMediaEverywhere / canReplaceClip | missing | core only on `win-core-edits` (replace.rs) | M after core lands | 3 |
-| setSlowMotionQuality (frame sampling / blending / optical flow) | missing UI; field in core, only used by render_cache/plan.rs; analysis/flow.rs exists for optical flow | ui/inspector.rs has no picker | S | 3 |
+| setSlowMotionQuality (frame sampling / blending / optical flow) | done in the export: export/tween.rs mixes a slowed clip's frames, render/flow.rs (processor) and render/gpu/flow.rs (card) find the motion; self-test "slow motion" | the preview still shows frame sampling | S | 3 |
 | edit.copy / cut / paste, media.paste (system clipboard media) | partial: clip copy/cut/paste yes; pasting pictures/video/sound from other apps no | `ui/clipboard.rs`, `ui/multi_select.rs`; core clipboard module in branch | S | 3 |
 | edit.pasteInsert (Cmd+Shift+V) | missing | none; core clipboard in `claude/win-core-edits` (unmerged) | S after core-edits | 3 |
 | edit.pasteAttributes / edit.removeAttributes | missing | none; core `attributes.rs` in `claude/win-core-edits` (unmerged, no UI) | M (attribute picker dialog) | 3 |

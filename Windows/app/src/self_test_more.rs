@@ -121,6 +121,9 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.group("Remove background models");
     report.step("cutout speed", cutout_speed_check);
 
+    report.group("slow motion");
+    report.step("optical flow in-between frame", slow_motion_check);
+
     super::extra::run_checks(folder, report, made);
 }
 
@@ -157,6 +160,38 @@ fn cutout_speed_check(r: &mut Report) -> Result<(), String> {
     {
         let _ = files;
         r.skip("cutout speed", "the cutout models run on Windows");
+    }
+    Ok(())
+}
+
+/// A slowed clip's in-between frame by optical flow: a checked square moving 32 pixels between two 1280 × 720
+/// frames must come out once, halfway (frame blending would leave two faint copies). On the graphics card when
+/// there is one, with the time it takes; the processor's for comparison.
+fn slow_motion_check(r: &mut Report) -> Result<(), String> {
+    use crate::render::flow::{self, Made};
+    let (w, h, side) = (1280, 720, 96);
+    let (a, b) = (flow::pattern(w, h, 400, 300, side), flow::pattern(w, h, 432, 300, side));
+    let want = 400.0 + 16.0 + (side as f64 - 1.0) / 2.0;
+    let check = |r: &mut Report, name: &str, out: &[u8], made: Made, seconds: f64| {
+        let (x, n) = flow::bright(out, w);
+        let whole = n >= side * side * 8 / 10;
+        r.check(name, made != Made::Blended && (x - want).abs() < 2.0 && whole,
+                format!("square's middle at {x:.1} (want {want:.1}), {n} bright pixels of {}, by {}, {:.0} ms", side * side, made.title(), seconds * 1000.0));
+    };
+    let started = Instant::now();
+    let (out, made) = flow::in_between_bgra(&a, &b, w, h, 0.5, true);
+    check(r, "in-between frame on the processor", &out, made, started.elapsed().as_secs_f64());
+    let card = crate::export::card_renderer()
+        .and_then(|g| crate::render::gpu::flow::FlowGpu::new(g.device().clone(), g.queue().clone()));
+    match card {
+        Some(gpu) => {
+            // The first run makes the card's pipelines ready; the second is the one timed.
+            let _ = gpu.in_between_bgra(&a, &b, w, h, 0.5, true);
+            let started = Instant::now();
+            let (out, made) = gpu.in_between_bgra(&a, &b, w, h, 0.5, true).ok_or("the frame didn't fit the card's buffers")?;
+            check(r, "in-between frame on the graphics card", &out, made, started.elapsed().as_secs_f64());
+        }
+        None => r.skip("in-between frame on the graphics card", "no hardware graphics card"),
     }
     Ok(())
 }
