@@ -57,6 +57,19 @@ pub struct Probe {
     pub has_audio: bool,
     /// A video's colour, as its file says (HDR: PQ or HLG); None when it says nothing or isn't a video.
     pub color: Option<editor_core::hdr::MediaColorInfo>,
+    /// The picture's and the sound's codec in words ("H.264", "AAC"); None when the file's type didn't say.
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+}
+
+/// Where `Probe::media_item` leaves the codecs until `take_codecs` moves them into the Project panel's details.
+const CODEC_KEYS: [&str; 2] = ["probedVideoCodec", "probedAudioCodec"];
+
+/// Takes the probed codecs off a new media item, as the details the Project panel shows.
+pub fn take_codecs(item: &mut editor_core::MediaItem) -> Option<editor_core::bins::MediaDetails> {
+    let video_codec = item.extra.remove(CODEC_KEYS[0]).and_then(|v| v.as_str().map(str::to_string));
+    let audio_codec = item.extra.remove(CODEC_KEYS[1]).and_then(|v| v.as_str().map(str::to_string));
+    (video_codec.is_some() || audio_codec.is_some()).then(|| editor_core::bins::MediaDetails { video_codec, audio_codec, ..Default::default() })
 }
 
 impl Probe {
@@ -67,6 +80,10 @@ impl Probe {
             height: self.height, frame_rate: self.frame_rate, has_audio: self.has_audio, extra: Default::default(),
         };
         if self.color.is_some_and(|c| c.is_hdr()) { editor_core::hdr::set_media_color(&mut item, self.color); }
+        // Kept with the item until it is added to the project, where the Project panel's details take them.
+        for (key, codec) in [(CODEC_KEYS[0], &self.video_codec), (CODEC_KEYS[1], &self.audio_codec)] {
+            if let Some(c) = codec { item.extra.insert(key.into(), c.clone().into()); }
+        }
         item
     }
 }
