@@ -37,6 +37,7 @@ mod projects;
 mod shortcuts;
 mod theme;
 mod timeline;
+pub use timeline::look::TimelineLook;
 mod titles;
 mod value_graph;
 mod voice_over;

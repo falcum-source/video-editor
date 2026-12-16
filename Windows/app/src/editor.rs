@@ -412,8 +412,12 @@ impl Editor {
         if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
         let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
+        // The codecs found when the files were read go to the Project panel's details, not into the saved item.
+        let mut items = items;
+        let details: Vec<_> = items.iter_mut().filter_map(|i| media::take_codecs(i).map(|d| (i.id, d))).collect();
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
+            for (id, d) in &details { p.set_details(Some(d.clone()), *id); }
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
             left_out = match wanted {
@@ -932,6 +936,23 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn probed_codecs_land_in_the_panel_details_not_the_saved_item() {
+        let mut e = temp_editor(Project::new("Codecs"));
+        let probe = media::Probe { kind: MediaKind::Video, duration: Time(2 * Time::PER_SECOND), width: 1920, height: 1080,
+            frame_rate: Some(FrameRate::FPS30), has_audio: true, color: None, video_codec: Some("HEVC".into()), audio_codec: Some("AAC".into()) };
+        let item = probe.media_item("clip".into(), "clip.mp4".into());
+        let id = item.id;
+        e.add_media(vec![item], None);
+        let shown = e.project().panel_items_matching(&Default::default(), Default::default());
+        let d = shown.iter().find(|i| i.id == id).and_then(|i| i.details.clone()).expect("details set");
+        assert_eq!((d.video_codec.as_deref(), d.audio_codec.as_deref()), (Some("HEVC"), Some("AAC")));
+        assert!(e.project().media_item(id).unwrap().extra.get("probedVideoCodec").is_none());
+        // One undo step takes the media and its details away together.
+        e.undo();
+        assert!(e.project().media_item(id).is_none());
     }
 
     #[test]

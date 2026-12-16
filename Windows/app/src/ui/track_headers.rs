@@ -68,6 +68,9 @@ impl HeaderState {
         }
     }
 
+    /// Every track back to unfolded (the heights are reset by the caller).
+    pub fn unfold_all(&mut self) { self.folded.clear(); }
+
     /// A height dragged by hand unfolds the track.
     pub fn resized(&mut self, id: Id) { self.folded.remove(&id); }
 

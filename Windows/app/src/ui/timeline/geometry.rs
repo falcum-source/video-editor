@@ -110,24 +110,25 @@ pub struct Row {
 
 /// The rows at their usual heights: see `sized_rows`.
 #[cfg(test)]
-pub fn rows(project: &Project) -> (Vec<Row>, f32) { sized_rows(project, |_| None) }
+pub fn rows(project: &Project) -> (Vec<Row>, f32) { sized_rows(project, 1.0, |_| None) }
 
 /// The rows: video tracks first with the top layer on top (the project lists them lowest first), then the audio
-/// tracks in order, each as tall as `height` says (dragged by hand) or its kind's usual height. Gives the rows and
+/// tracks in order, each as tall as `height` says (dragged by hand) or its kind's usual height times `scale` (the
+/// track size chosen in View > Timeline). Gives the rows and
 /// their total height.
-pub fn sized_rows(project: &Project, height: impl Fn(Id) -> Option<f32>) -> (Vec<Row>, f32) {
+pub fn sized_rows(project: &Project, scale: f32, height: impl Fn(Id) -> Option<f32>) -> (Vec<Row>, f32) {
     let mut out = vec![];
     let mut y = 0.0;
     let h = |i: usize, usual: f32| height(project.tracks[i].id).map_or(usual, clamp_row);
     let videos: Vec<usize> = (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Video).collect();
     for &i in videos.iter().rev() {
-        let height = h(i, VIDEO_ROW);
+        let height = h(i, clamp_row(VIDEO_ROW * scale));
         out.push(Row { track: i, top: y, height });
         y += height;
     }
     y += SECTION_GAP;
     for i in (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Audio) {
-        let height = h(i, AUDIO_ROW);
+        let height = h(i, clamp_row(AUDIO_ROW * scale));
         out.push(Row { track: i, top: y, height });
         y += height;
     }
@@ -275,13 +276,13 @@ mod tests {
         let mut p = Project::new("t");
         p.add_track(TrackKind::Audio);
         let v1 = p.tracks[0].id;
-        let (rows, total) = sized_rows(&p, |id| (id == v1).then_some(100.0));
+        let (rows, total) = sized_rows(&p, 1.0, |id| (id == v1).then_some(100.0));
         assert_eq!(rows[0].height, 100.0);
         assert_eq!(total, 100.0 + SECTION_GAP + 2.0 * AUDIO_ROW);
         assert_eq!(row_edge_at(&rows, 101.0).map(|r| r.track), Some(rows[0].track));
         assert_eq!(row_edge_at(&rows, 50.0), None);
         // Too small or too tall stays within the limits.
-        let (rows, _) = sized_rows(&p, |_| Some(2.0));
+        let (rows, _) = sized_rows(&p, 1.0, |_| Some(2.0));
         assert!(rows.iter().all(|r| r.height == MIN_ROW));
         assert_eq!(clamp_row(1000.0), MAX_ROW);
         assert_eq!(clamp_row(f32::NAN), VIDEO_ROW);
@@ -312,5 +313,19 @@ mod tests {
         assert_eq!(snap_move(secs(9.9), secs(3.0), &points, tol), (secs(10.0), Some(secs(10.0))));
         assert_eq!(snap_move(secs(16.9), secs(3.0), &points, tol), (secs(17.0), Some(secs(20.0))));
         assert_eq!(snap_move(secs(5.0), secs(3.0), &points, tol), (secs(5.0), None));
+    }
+
+    #[test]
+    fn track_size_presets_scale_the_usual_heights() {
+        let p = Project::new("x");
+        let (a, _) = sized_rows(&p, 1.0, |_| None);
+        let (b, _) = sized_rows(&p, 1.6, |_| None);
+        let (c, _) = sized_rows(&p, 0.7, |_| None);
+        assert!(!a.is_empty());
+        for ((a, b), c) in a.iter().zip(&b).zip(&c) { assert!(b.height > a.height && c.height < a.height && c.height >= MIN_ROW, "{a:?} {b:?} {c:?}"); }
+        // A height dragged by hand still wins over the preset.
+        let id = p.tracks[0].id;
+        let (d, _) = sized_rows(&p, 1.6, |i| (i == id).then_some(100.0));
+        assert!(d.iter().any(|r| r.height == 100.0));
     }
 }
