@@ -4,7 +4,8 @@
 
 use super::audio_fx::{EffectChain, Loudness};
 use super::{AudioLevels, ChannelLevel, ClipEffects, Frame, SoundClip};
-use editor_core::{FrameRate, Time};
+use editor_core::censor::WordCensor;
+use editor_core::{Clip, FrameRate, Time, TimeRange};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -453,7 +454,7 @@ impl Gain {
 /// What makes two clips sound the same apart from volume and fades: such a clip keeps its decoded sound when the
 /// mix changes, so turning a volume up while playing has no gap.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64, heard: (i64, i64) }
+pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64, heard: (i64, i64), censors: Vec<(i64, i64)> }
 
 impl VoiceKey {
     pub fn of(clip: &SoundClip) -> VoiceKey {
@@ -465,6 +466,7 @@ impl VoiceKey {
             source_start: clip.source_start.0,
             speed_bits: clip.speed.to_bits(),
             heard: (a.0, b.0),
+            censors: clip.censors.iter().map(|c| (c.timeline.start.0, c.timeline.duration.0)).collect(),
         }
     }
 }
@@ -704,6 +706,37 @@ impl Ring {
     }
 }
 
+/// One censored word as the mixer plays it: where it is heard on the timeline, how it is covered, and the
+/// replacement's samples (decoded once).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CensorSpan {
+    pub timeline: TimeRange,
+    pub censor: WordCensor,
+    pub samples: Vec<f32>,
+}
+
+impl CensorSpan {
+    /// The censors of a clip on one of its sound tracks, with where each is heard (those the clip doesn't play are
+    /// left out).
+    pub fn of_clip(clip: &Clip, stream: i64) -> Vec<CensorSpan> {
+        clip.censors().into_iter().filter(|c| c.stream == stream).filter_map(|c| {
+            let timeline = c.interval(clip)?;
+            (timeline.duration > Time::ZERO).then(|| { let samples = c.decoded(); CensorSpan { timeline, censor: c, samples } })
+        }).collect()
+    }
+
+    /// One frame of sound heard at timeline time `t`, covered if the word is being said: the original is faded
+    /// out and the bleep (or the replacement) put in, at `gain` (the clip's loudness then).
+    pub fn cover(spans: &[CensorSpan], t: Time, frame: &mut [f32], gain: f32) {
+        for s in spans {
+            if t < s.timeline.start || t >= s.timeline.end() { continue; }
+            let (keep, put) = s.censor.gains((t - s.timeline.start).as_seconds(), s.timeline.duration.as_seconds(), &s.samples);
+            for v in frame.iter_mut() { *v = *v * keep + put * gain; }
+            return;
+        }
+    }
+}
+
 /// A clip's audio effects while it plays: made by the feeder (it allocates), run by the sound thread.
 pub struct VoiceEffects {
     pub chain: EffectChain,
@@ -718,6 +751,8 @@ pub struct Voice {
     pub ring: Ring,
     /// Its effects; the sound thread only ever tries the lock (the feeder holds it briefly after an edit).
     pub effects: parking_lot::Mutex<Option<VoiceEffects>>,
+    /// The words of the clip that are covered (bleeped or silenced).
+    pub censors: Vec<CensorSpan>,
 }
 
 impl Voice {
@@ -761,8 +796,10 @@ pub fn mix_block(
         let got = voice.ring.pop(scratch, (b - at) as usize);
         let heard = &mut scratch[..got * ch];
         for (i, frame) in heard.chunks_exact_mut(ch).enumerate() {
-            let g = gain.at(time_of_frame(from, at + i as i64, rate));
+            let t = time_of_frame(from, at + i as i64, rate);
+            let g = gain.at(t);
             frame.iter_mut().for_each(|s| *s *= g);
+            if !voice.censors.is_empty() { CensorSpan::cover(&voice.censors, t, frame, g); }
         }
         if let Some(mut fx) = voice.effects.try_lock() {
             if let Some(fx) = fx.as_mut() {
@@ -1142,7 +1179,7 @@ mod tests {
         let from = Time::ZERO;
         let mut c = clip(0.2, 0.5); // frames 2..7
         c.volume = 0.5;
-        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16), effects: Default::default() });
+        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16), effects: Default::default(), censors: vec![] });
         voice.ring.push(&[1.0; 5]);
         let voices = vec![(voice.clone(), Gain::of(&c))];
         let mut out = vec![0.0; 4];
@@ -1152,7 +1189,7 @@ mod tests {
         mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new());
         assert_eq!(out, vec![0.5, 0.5, 0.5, 0.0]);
         // A voice whose sound arrives late is skipped forward to the right frame.
-        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default() });
+        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default(), censors: vec![] });
         let voices = vec![(late.clone(), Gain::of(&clip(0.0, 1.0)))];
         mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new()); // nothing decoded yet: silence
         assert_eq!(out, vec![0.0; 4]);
@@ -1182,5 +1219,32 @@ mod tests {
         assert_eq!(split_stream_path(p), (p.to_path_buf(), 0));
         // Something that only looks alike is left alone.
         assert_eq!(split_stream_path(Path::new("a?stream=x")), (PathBuf::from("a?stream=x"), 0));
+    }
+
+    #[test]
+    fn a_censored_word_is_covered_and_the_rest_is_left_alone() {
+        use editor_core::censor::CensorSound;
+        let span = |sound| CensorSpan {
+            timeline: TimeRange::new(Time::seconds(1.0), Time::seconds(0.5)),
+            censor: WordCensor { source: TimeRange::new(Time::seconds(1.0), Time::seconds(0.5)), stream: 0, sound, pitch: 1000.0, level: 1.0, replacement: None },
+            samples: vec![],
+        };
+        // Outside the word nothing changes.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(0.9), &mut frame, 1.0);
+        assert_eq!(frame, [0.5, 0.5]);
+        // Silence, in the middle of the word.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(1.25), &mut frame, 1.0);
+        assert_eq!(frame, [0.0, 0.0]);
+        // A bleep takes the original's place: not the original any more, and not silent (a quarter second in, at
+        // 1000 Hz, the sine is at its start).
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Bleep)], Time::seconds(1.2503), &mut frame, 1.0);
+        assert!(frame[0] != 0.5 && frame[0].abs() > 0.1, "{frame:?}");
+        // The ends fade, so there is no click: right at the start most of the original is still there.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(1.0), &mut frame, 1.0);
+        assert!(frame[0] > 0.4, "{frame:?}");
     }
 }

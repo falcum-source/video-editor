@@ -216,6 +216,8 @@ pub struct SoundClip {
     pub effects: Option<Arc<ClipEffects>>,
     /// Its track's place in the project, for the track meters.
     pub track: usize,
+    /// The censored words on this sound track of the clip.
+    pub censors: Arc<Vec<maths::CensorSpan>>,
 }
 
 /// A clip's audio effects, as playback runs them.
@@ -231,7 +233,7 @@ impl SoundClip {
     pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
         SoundClip {
             path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
-            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0,
+            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0, censors: Default::default(),
         }
     }
 
@@ -273,6 +275,7 @@ pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
                 mix: h.mix,
                 effects: effects.clone(),
                 track: h.track,
+                censors: Arc::new(maths::CensorSpan::of_clip(clip, s)),
             }).collect()
         })
         .collect();
