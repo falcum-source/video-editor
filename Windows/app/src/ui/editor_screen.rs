@@ -393,6 +393,17 @@ impl EditorScreen {
                 self.monitor_guides.add_middle(size, false);
                 self.maximized = Some(Panel::Program);
             }
+            // Remove background: choosing the subject, with a selection shown (the rest dimmed) and one hovered.
+            "cutout-select" => {
+                if let Some(v) = self.editor.project().tracks.iter().find(|t| t.kind == editor_core::TrackKind::Video)
+                    .and_then(|t| t.clips.iter().find(|c| self.editor.project().media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)))
+                    .map(|c| (c.id, c.start)) {
+                    self.editor.selection = Some(v.0);
+                    self.editor.seek(v.1 + editor_core::Time::seconds(0.5));
+                    self.masker.cut_out(&mut self.editor);
+                    self.masker.set_up_demo(&mut self.editor);
+                }
+            }
             // The first, navy look (Preferences > Appearance > Style).
             "midnight" => crate::prefs::use_for_now(crate::prefs::Prefs { interface_style: crate::prefs::InterfaceStyle::MidnightBlue, ..crate::prefs::get() }),
             "project-settings" => {
@@ -949,10 +960,10 @@ impl EditorScreen {
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
                 widgets::tool_divider(ui);
-                // A group of its exact size, centred in the row: a framed group laid out right to left otherwise
-                // sits at the row's top and runs into the zoom figure beside it.
+                // A group of its exact size (the three buttons, nothing round them), centred in the row: laid out right to
+                // left otherwise it sits at the row's top and runs into the zoom figure beside it.
                 let button = theme::CONTROL.max(theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x);
-                let size = egui::vec2(3.0 * button + 2.0 + 4.0, theme::CONTROL + 4.0);
+                let size = egui::vec2(3.0 * button + 2.0 * 2.0, theme::CONTROL);
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     widgets::tool_group(ui, |ui| {
                         for (action, icon) in [(Action::ZoomOut, icons::ZOOM_OUT), (Action::ZoomFit, icons::FIT), (Action::ZoomIn, icons::ZOOM_IN)] {

@@ -145,7 +145,7 @@ fn cutout_speed_check(r: &mut Report) -> Result<(), String> {
         let backend = masks::backend().map_err(|e| e.to_string())?;
         let fixture = cutout::fixture::Fixture::constant(1280, 720, FrameRate::FPS30, 5);
         let cancel = CancelToken::new();
-        let prompt = Prompt { include: vec![(0.5, 0.45)], exclude: vec![], corrected: None };
+        let prompt = Prompt { include: vec![(0.5, 0.45)], exclude: vec![], corrected: None, bbox: None };
         let started = Instant::now();
         let (mut tracker, _) = backend.start(&fixture.frame(0), Time::ZERO, &prompt, false, &cancel).map_err(|e| e.to_string())?;
         let first = started.elapsed().as_secs_f64();
