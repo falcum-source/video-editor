@@ -38,7 +38,9 @@ mod windows_writer;
 mod windows_smart;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
-pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
+pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, draw_frames, time_export, Kept, Media, PatternMedia, VideoSource};
+// And the Effects tab's previews (ui/effect_previews.rs).
+pub(crate) use sound::SoundSource;
 pub(crate) use picture::Picture;
 #[cfg(windows)]
 pub(crate) use picture::quarter_turns;
