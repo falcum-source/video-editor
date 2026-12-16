@@ -119,7 +119,8 @@ enum TimelineTranscriber {
         var onDevice: Bool
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
-        var firstPossibleGap: Time? = nil
+        var possibleGaps: [TimeRange] = []
+        var firstPossibleGap: Time? { possibleGaps.first?.start }
     }
 
     /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
@@ -298,6 +299,11 @@ enum TimelineTranscriber {
             if presence.mayHaveSpeech, let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first)
+                if first.isEmpty && attempts.isEmpty {
+                    // A short final chunk cannot be shortened again. Still protect
+                    // any existing transcript when speech here was not recognised.
+                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, offset: chunk.range.start)
+                }
                 var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
                 for (index, attempt) in attempts.enumerated() {
                     try Task.checkCancellation()
@@ -324,7 +330,7 @@ enum TimelineTranscriber {
                     }
                 }
                 if !retries.isEmpty {
-                    pieces[i].words = SpeechPass.recovered(retries, before: first, duration: chunk.range.duration)
+                    pieces[i].words = SpeechPass.recovered(retries, retaining: first, duration: chunk.range.duration)
                 }
             }
             try? FileManager.default.removeItem(at: url)
@@ -333,13 +339,9 @@ enum TimelineTranscriber {
         }
         try Task.checkCancellation()
         let words = SpeechPass.join(pieces)
-        var cursor = 0
-        let gap = gaps.sorted { $0.start < $1.start }.first { range in
-            while cursor < words.count && words[cursor].end <= range.start { cursor += 1 }
-            return cursor == words.count || words[cursor].start >= range.end
-        }
+        let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, firstPossibleGap: gap?.start)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved)
     }
 
     // MARK: Steps
