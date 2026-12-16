@@ -2,14 +2,27 @@ import EditorCore
 import SwiftUI
 import UIKit
 
+extension EditorModel {
+    var keyboardReady: Bool {
+        isOpen && !retired && !isDragging && !isImporting && !isRecordingVoiceOver &&
+            !exporter.isExporting && message == nil
+    }
+
+    var commandTarget: EditorCommandTarget {
+        EditorCommandTarget(editor: ObjectIdentifier(self), project: rootProject, path: timelinePath,
+                            primary: selection, selection: selectedClipIDs)
+    }
+}
+
 struct EditorKeyboard: ViewModifier {
     let model: EditorModel
     let enabled: Bool
+    var scope: EditorCommandScope = .sequence
     let run: (String) -> Void
 
     func body(content: Content) -> some View {
         content.background {
-            EditorKeyTarget(model: model, shortcuts: model.shortcuts, enabled: enabled, run: run)
+            EditorKeyTarget(model: model, shortcuts: model.shortcuts, enabled: enabled, scope: scope, run: run)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
         }
@@ -20,15 +33,19 @@ private struct EditorKeyTarget: UIViewRepresentable {
     let model: EditorModel
     @ObservedObject var shortcuts: ShortcutSettings
     let enabled: Bool
+    let scope: EditorCommandScope
     let run: (String) -> Void
 
     func makeUIView(context: Context) -> EditorKeyResponder {
-        let view = EditorKeyResponder(frame: .zero)
-        view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
-        return view
+        EditorKeyResponder(frame: .zero)
     }
 
     func updateUIView(_ view: EditorKeyResponder, context: Context) {
+        if view.scope != scope {
+            view.scope = scope
+            view.pasteConfiguration = scope == .sequence
+                ? UIPasteConfiguration(acceptableTypeIdentifiers: EditorModel.pasteableTypeIdentifiers) : nil
+        }
         view.model = model
         view.run = enabled ? run : nil
         let singleClip = model.selectedClipIDs.count == 1
@@ -65,10 +82,34 @@ enum ClipEnableShortcut {
     }
 }
 
+@MainActor
+enum EditorTextFocus {
+    // Search only the touched window. A text field in a different scene can
+    // still be first responder, even for a second editor of the same project.
+    static func responder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for child in view.subviews {
+            if let active = responder(in: child) { return active }
+        }
+        return nil
+    }
+
+    // Do not change the inspected clip under an unfinished
+    // IME composition or a field that refuses to resign (for example validation).
+    enum Handoff { case idle, blocked, ended }
+
+    static func leaveField(in view: UIView) -> Handoff {
+        guard let active = responder(in: view), let input = active as? UITextInput else { return .idle }
+        guard input.markedTextRange == nil, active.resignFirstResponder() else { return .blocked }
+        return .ended
+    }
+}
+
 // A sibling of the editor controls, never an ancestor of a text field. When a
 // field takes focus this view leaves the responder chain, including for Space.
 private final class EditorKeyResponder: UIView {
     weak var model: EditorModel?
+    var scope: EditorCommandScope?
     var run: ((String) -> Void)?
     var bindings: ShortcutMap?
     var singleClip = false
@@ -77,7 +118,8 @@ private final class EditorKeyResponder: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         let center = NotificationCenter.default
-        for name in [UIWindow.didBecomeKeyNotification, UITextField.textDidEndEditingNotification,
+        for name in [UIWindow.didBecomeKeyNotification, UIScene.didActivateNotification,
+                     UITextField.textDidEndEditingNotification,
                      UITextView.textDidEndEditingNotification] {
             center.removeObserver(self, name: name, object: nil)
             if window != nil {
@@ -88,12 +130,17 @@ private final class EditorKeyResponder: UIView {
     }
 
     @objc private func resume(_ notification: Notification) {
-        guard let view = notification.object as? UIView, view === window || view.window === window else { return }
+        guard let window else { return }
+        if let scene = notification.object as? UIWindowScene {
+            guard scene === window.windowScene else { return }
+        } else {
+            guard let view = notification.object as? UIView, view === window || view.window === window else { return }
+        }
         updateFocus()
     }
 
     override var canBecomeFirstResponder: Bool {
-        guard run != nil, let window, window.isKeyWindow,
+        guard run != nil, model?.keyboardReady == true, let window, window.isKeyWindow,
               window.windowScene?.activationState == .foregroundActive else { return false }
         return window.rootViewController?.presentedViewController == nil
     }
@@ -118,12 +165,8 @@ private final class EditorKeyResponder: UIView {
                 }
                 return
             }
-            if self.canBecomeFirstResponder && !self.hasFocus(in: window) { self.becomeFirstResponder() }
+            if self.canBecomeFirstResponder && EditorTextFocus.responder(in: window) == nil { self.becomeFirstResponder() }
         }
-    }
-
-    private func hasFocus(in view: UIView) -> Bool {
-        view.isFirstResponder || view.subviews.contains { hasFocus(in: $0) }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -140,7 +183,7 @@ private final class EditorKeyResponder: UIView {
     }
 
     private func accepts(_ id: String, from sender: Any?) -> Bool {
-        guard isFirstResponder, canBecomeFirstResponder else { return false }
+        guard isFirstResponder, canBecomeFirstResponder, scope?.accepts(id) == true else { return false }
         // UIKit can still offer its default keys after the user reassigns them.
         guard let command = sender as? UIKeyCommand else { return true }
         return matches(command, id: id)
@@ -157,18 +200,30 @@ private final class EditorKeyResponder: UIView {
 
     override func paste(_ sender: Any?) {
         guard accepts("media.paste", from: sender), let model, model.canPaste else { return }
-        Task { @MainActor in await model.paste() }
+        let target = model.commandTarget
+        let change = UIPasteboard.general.changeCount
+        Task { @MainActor [weak self] in
+            guard self?.accepts("media.paste", from: nil) == true, self?.model === model,
+                  target == model.commandTarget, change == UIPasteboard.general.changeCount else { return }
+            await model.paste()
+        }
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
-        guard isFirstResponder, canBecomeFirstResponder, let model, !itemProviders.isEmpty else { return }
+        guard accepts("media.paste", from: nil), let model, !itemProviders.isEmpty else { return }
         // Consume only what UIKit handed us for this paste, without rereading the clipboard.
-        Task { @MainActor in await model.pasteMedia(itemProviders) }
+        let target = model.commandTarget
+        Task { @MainActor [weak self] in
+            guard self?.accepts("media.paste", from: nil) == true, self?.model === model,
+                  target == model.commandTarget else { return }
+            await model.pasteMedia(itemProviders)
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
         guard isFirstResponder, canBecomeFirstResponder, let model else { return nil }
         let keys = model.keyCommands(action: #selector(invoke(_:)))
+        if scope == .inspector { return keys.filter { currentID($0) != nil } }
         for command in keys {
             guard let id = command.propertyList as? String, let action = model.action(id),
                   action.parameter?.required == true else { continue }
@@ -187,7 +242,7 @@ private final class EditorKeyResponder: UIView {
     }
 
     @objc private func toggleClip(_ command: UIKeyCommand) {
-        guard isFirstResponder, canBecomeFirstResponder, let model else { return }
+        guard scope == .sequence, isFirstResponder, canBecomeFirstResponder, let model else { return }
         ClipEnableShortcut.perform(in: model, bindings: model.shortcuts.map)
     }
 
@@ -200,7 +255,7 @@ private final class EditorKeyResponder: UIView {
     }
 
     private func currentID(_ command: UIKeyCommand) -> String? {
-        guard let id = command.propertyList as? String, matches(command, id: id) else { return nil }
+        guard let id = command.propertyList as? String, scope?.accepts(id) == true, matches(command, id: id) else { return nil }
         return id
     }
 

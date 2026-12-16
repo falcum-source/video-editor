@@ -260,21 +260,36 @@ extension EditorModel {
         return labelSpeaker(byMedia, speaker: speaker, name: name, naming: naming)
     }
 
+    private struct SpeakerSelectionError: LocalizedError {
+        var errorDescription: String? { "Check the selected words and speaker, then try again." }
+    }
+
     private func speakerSelectionChanged() -> Bool {
-        message = "Check the selected words and speaker, then try again."
+        message = SpeakerSelectionError().errorDescription
         return false
     }
 
-    private func labelSpeaker(_ byMedia: [UUID: Set<Int>], speaker: Int?,
-                              name: String?, naming: Set<UUID>) -> Bool {
-        if let speaker, !(0..<64).contains(speaker) { return speakerSelectionChanged() }
+    /// The panel already resolved all timeline appearances. Validate its
+    /// frozen selection before and after the worker stages the changed files.
+    @MainActor
+    func assignReviewedSpeaker(_ byMedia: [UUID: Set<Int>], speaker: Int?, name: String?,
+                               naming: Set<UUID>, stillCurrent: @MainActor () -> Bool) async throws {
+        guard stillCurrent() else { throw CancellationError() }
+        guard let changes = speakerChanges(byMedia, speaker: speaker, name: name, naming: naming)
+        else { throw SpeakerSelectionError() }
+        try await transcripts.saveReviewed(changes, edited: byMedia, stillCurrent: stillCurrent)
+    }
+
+    private func speakerChanges(_ byMedia: [UUID: Set<Int>], speaker: Int?,
+                                name: String?, naming: Set<UUID>) -> [UUID: Transcript]? {
+        if let speaker, !(0..<64).contains(speaker) { return nil }
         let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !byMedia.isEmpty, naming.isSubset(of: byMedia.keys),
-              naming.isEmpty || (speaker != nil && !clean.isEmpty) else { return speakerSelectionChanged() }
+              naming.isEmpty || (speaker != nil && !clean.isEmpty) else { return nil }
         var changes: [UUID: Transcript] = [:]
         for (id, indices) in byMedia {
             guard var file = transcripts.transcript(id), !indices.isEmpty,
-                  indices.allSatisfy({ file.words.indices.contains($0) }) else { return speakerSelectionChanged() }
+                  indices.allSatisfy({ file.words.indices.contains($0) }) else { return nil }
             if let speaker {
                 while file.speakers.count <= speaker { file.speakers.append("Speaker \(file.speakers.count + 1)") }
                 if naming.contains(id) { file.speakers[speaker] = clean }
@@ -285,6 +300,13 @@ extension EditorModel {
             }
             changes[id] = file
         }
+        return changes
+    }
+
+    private func labelSpeaker(_ byMedia: [UUID: Set<Int>], speaker: Int?,
+                              name: String?, naming: Set<UUID>) -> Bool {
+        guard let changes = speakerChanges(byMedia, speaker: speaker, name: name, naming: naming)
+        else { return speakerSelectionChanged() }
         do {
             // The batch checks every original before installing any replacement and
             // publishes once. A stale recording must not leave the others relabelled.

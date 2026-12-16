@@ -8,6 +8,7 @@ struct TimelineMediaSlice: Sendable {
     let left: CGFloat
     let right: CGFloat
     let scale: TimelineScale
+    var transitions: [TimeRange] = []
 
     private func time(_ index: Int, of count: Int) -> Time {
         // Round once, at the requested position. Interpolating between
@@ -24,27 +25,19 @@ struct TimelineMediaSlice: Sendable {
     /// A column straddling a speed key consumes the whole mapped interval.
     func spans(columns: Int, visit: (Int, TimeRange) -> Void) {
         let timeline = TimeRange(start: time(0, of: columns), end: time(columns, of: columns))
-        var previous = clip.sourceTime(at: timeline.start)
-        guard let keys = clip.speedRamp, !clip.freeze, !timeline.isEmpty else {
-            visit(columns, TimeRange(start: previous, end: clip.sourceTime(at: timeline.end)))
-            return
-        }
-        let start = timeline.start - clip.start
-        var first = 0, key = 0
+        var clock = PlaybackSourceClock(clip, rate: scale.rate, transitions: transitions)
+        var previous = clock.sourceTime(at: timeline.start)
+        var first = 0
         while first < columns {
             if Task.isCancelled { return }
-            let local = time(first, of: columns) - clip.start
-            while key < keys.count, keys[key].time <= local { key += 1 }
             let end: Int
-            if key == keys.count {
+            if clock.straightUntil >= timeline.end || timeline.isEmpty {
                 end = columns
-            } else if key == 0 || keys[key - 1].easing == .hold || keys[key - 1].speed == keys[key].speed {
-                let span = min(timeline.duration, keys[key].time - start)
-                end = max(first + 1, Int(span.seconds / timeline.duration.seconds * Double(columns)))
             } else {
-                end = first + 1
+                let span = clock.straightUntil - timeline.start
+                end = max(first + 1, Int(span.seconds / timeline.duration.seconds * Double(columns)))
             }
-            let next = sample(end, of: columns)
+            let next = clock.sourceTime(at: time(end, of: columns))
             visit(end - first, TimeRange(start: previous, end: next))
             previous = next
             first = end

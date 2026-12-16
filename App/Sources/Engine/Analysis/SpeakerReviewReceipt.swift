@@ -32,7 +32,16 @@ struct SpeakerReviewReceipt: Sendable {
         #endif
     }
 
+    struct DocumentHash: Sendable {
+        fileprivate let bytes: Data
+        init(_ data: Data) { bytes = SpeakerReviewReceipt.digest(data) }
+    }
+
     init?(_ url: URL, source: String?, data: Data, count: Int) {
+        self.init(url, source: source, hash: DocumentHash(data), count: count)
+    }
+
+    init?(_ url: URL, source: String?, hash: DocumentHash, count: Int) {
         guard let stamp = MediaFileIdentity.readOnWorker(url) else { return nil }
         let project = url.deletingLastPathComponent().deletingLastPathComponent()
         let recording: URL?
@@ -52,7 +61,7 @@ struct SpeakerReviewReceipt: Sendable {
         // A fresh take or rewritten transcript invalidates even identical words.
         let header = [directory.lastPathComponent, url.lastPathComponent, stamp.renderToken,
                       media?.renderToken ?? "-"].joined(separator: "/")
-        binding = Self.digest(Data(header.utf8) + Self.digest(data))
+        binding = Self.digest(Data(header.utf8) + hash.bytes)
     }
 
     var currentDocument: Bool {

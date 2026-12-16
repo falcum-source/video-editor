@@ -124,18 +124,58 @@ final class TimelineClipDrawingTests: XCTestCase {
         for reversed in [false, true] {
             clip.reversed = reversed
             let slice = TimelineMediaSlice(clip: clip, left: left, right: right, scale: scale)
-            for count in [1, 7, 129, 2048] {
-                var column = 0
-                slice.spans(columns: count) { length, range in
-                    for i in 0...length {
-                        let position = left + CGFloat(column + i) / CGFloat(count) * (right - left)
-                        let expected = clip.sourceTime(at: Time(seconds: Double(position / scale.pointsPerSecond)))
-                        let sampled = range.start + range.duration.scaled(by: Double(i) / Double(length))
-                        XCTAssertLessThanOrEqual(abs((sampled - expected).flicks), 3)
+            assertFollowsComposition(slice)
+        }
+    }
+
+    private func assertFollowsComposition(_ slice: TimelineMediaSlice, accuracy: Int64 = 3,
+                                           file: StaticString = #filePath, line: UInt = #line) {
+        let clip = slice.clip, scale = slice.scale
+        let start = slice.transitions.map(\.start).min() ?? clip.start
+        let end = slice.transitions.map(\.end).max() ?? clip.end
+        let length = Time(seconds: 40)
+        let step = Time(flicks: scale.rate.frame.flicks * TimeRemapRenderer.stepFrames)
+        let pieces = clip.remapPieces(before: clip.start - start, after: end - clip.end,
+                                     mediaLength: length, step: step, holdFrame: scale.rate.frame)
+        for count in [1, 7, 129, 2048] {
+            var column = 0
+            slice.spans(columns: count) { span, range in
+                for i in 0...span {
+                    let x = slice.left + CGFloat(column + i) / CGFloat(count) * (slice.right - slice.left)
+                    let time = Time(seconds: Double(x / scale.pointsPerSecond))
+                    XCTAssertEqual(slice.sample(column + i, of: count), clip.sourceTime(at: time), file: file, line: line)
+                    guard let part = pieces.first(where: { $0.timeline.contains(time) || $0.timeline.end == time }) else {
+                        return XCTFail("No composition piece at \(time)", file: file, line: line)
                     }
-                    column += length
+                    let fraction = (time - part.timeline.start).seconds / part.timeline.duration.seconds
+                    let point = part.source.start + part.source.duration.scaled(by: fraction)
+                    let expected = part.reversedFile ? length - point : point
+                    let sampled = range.start + range.duration.scaled(by: Double(i) / Double(span))
+                    XCTAssertLessThanOrEqual(abs((sampled - expected).flicks), accuracy, file: file, line: line)
                 }
-                XCTAssertEqual(column, count)
+                column += span
+            }
+            XCTAssertEqual(column, count, file: file, line: line)
+        }
+    }
+
+    func testWaveformFollowsActualStretchesOnBothSidesOfTrimmedRamp() {
+        func t(_ seconds: Double) -> Time { Time(seconds: seconds) }
+        var clip = Clip(mediaID: UUID(), start: t(10), duration: t(1))
+        clip.sourceStart = t(4)
+        clip.speedRamp = [SpeedKey(time: t(-0.15), speed: 4), SpeedKey(time: t(0.1), speed: 0.1),
+                          SpeedKey(time: t(0.25), speed: 4), SpeedKey(time: t(1.35), speed: 0.25)]
+        let handles = [TimeRange(start: t(9.92), end: t(10.08)), TimeRange(start: t(10.9), end: t(11.1))]
+        for rate in [FrameRate.fps24, .ntsc30, .fps60] {
+            let scale = TimelineScale(rate: rate, duration: clip.end, pointsPerSecond: 2048)
+            for reversed in [false, true] {
+                clip.reversed = reversed
+                for here in [[], handles] {
+                    let slice = TimelineMediaSlice(clip: clip, left: scale.x(clip.start), right: scale.x(clip.end),
+                                                   scale: scale, transitions: here)
+                    // Rounding a column to one timeline tick can span four source ticks at 4x.
+                    assertFollowsComposition(slice, accuracy: 4)
+                }
             }
         }
     }

@@ -219,4 +219,40 @@ final class TranscriptParagraphTests: XCTestCase {
         let source = TranscriptDocument(timeline: timeline, source: id, files: [id: file], rate: .fps30)
         XCTAssertNil(source.playingWord(at: Time(seconds: 2)))
     }
+
+    func testPartialConfirmationMatchesFullRebuildAcrossRepeatsCutsAndReverse() {
+        let a = UUID(), b = UUID()
+        let words = (0..<8).map {
+            TranscriptWord(text: "Word", start: Time(seconds: Double($0)), duration: Time(seconds: 1), speaker: 0)
+        }
+        let first = Transcript(mediaID: a, locale: "en", words: words)
+        let second = Transcript(mediaID: b, locale: "en", words: words)
+        let clip = Clip(mediaID: a, start: .zero, duration: Time(seconds: 8))
+        var reverse = Clip(mediaID: a, start: Time(seconds: 8), duration: Time(seconds: 8))
+        reverse.reversed = true
+        let other = Clip(mediaID: b, start: Time(seconds: 16), duration: Time(seconds: 8))
+        let timeline = clip.timelineWords(first, trackID: UUID())
+            + reverse.timelineWords(first, trackID: UUID()).filter { $0.index != 5 }
+            + other.timelineWords(second, trackID: UUID())
+        let inferred = [a: Set(words.indices), b: Set(words.indices)]
+        for source in [a, nil] {
+            let initial = TranscriptDocument(timeline: timeline, source: source, files: [a: first, b: second],
+                                             rate: .fps30, inferred: inferred)
+            for part in initial.detected {
+                for start in part {
+                    for end in start...part.upperBound {
+                        let selected = start...end
+                        var expected = initial, fast = initial, pending = inferred
+                        for (id, indices) in initial.sourceWords(in: selected) {
+                            pending[id]?.subtract(indices)
+                        }
+                        expected.updateDetected(pending)
+                        fast.confirmDetected(selected)
+                        XCTAssertEqual(fast.detected, expected.detected)
+                        XCTAssertEqual(fast.id, initial.id)
+                    }
+                }
+            }
+        }
+    }
 }

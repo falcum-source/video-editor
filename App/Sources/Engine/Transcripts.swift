@@ -5,7 +5,7 @@ import Foundation
 
 /// Keep the recognition route with the words in one atomic file. Older readers ignore
 /// this optional key. A transcript without a recorded route keeps automatic selection.
-struct StoredTranscript: Codable {
+struct StoredTranscript: Codable, Sendable {
     /// Active transcripts have exactly one UUID filename. A neighbouring
     /// backup or rejected edit is never a second source of microphone choices.
     static func fileID(_ name: String) -> UUID? {
@@ -326,14 +326,15 @@ final class TranscriptStore: ObservableObject {
 
     /// A transcript is still usable if the private receipt is missing or
     /// damaged. Never use such words as confirmed training or audition examples.
-    private func bindReview(_ value: Transcript, source: String?, data: Data, restoring: Bool = false) {
+    private func bindReview(_ value: Transcript, source: String?, data: Data = Data(),
+                            hash: SpeakerReviewReceipt.DocumentHash? = nil, restoring: Bool = false) {
         let id = value.mediaID
         guard value.words.contains(where: { $0.speaker != nil }) else {
             reviews[id] = nil
             inferredSpeakerWords[id] = nil
             return
         }
-        let review = SpeakerReviewReceipt(file(id), source: source, data: data, count: value.words.count)
+        let review = SpeakerReviewReceipt(file(id), source: source, hash: hash ?? .init(data), count: value.words.count)
         reviews[id] = review
         if restoring {
             let pending = review?.pending(value.words) ?? Self.labelled(value)
@@ -442,7 +443,7 @@ final class TranscriptStore: ObservableObject {
         let keep = confirmed.contains(transcript.mediaID) && route == routes[transcript.mediaID]
         let record = try StoredTranscript(transcript, streams: route, confirmed: keep, source: sources[transcript.mediaID])
         let data = try record.encoded()
-        _ = try checkedOriginal(transcript.mediaID)
+        try checkCurrent([transcript.mediaID])
         try data.write(to: file(transcript.mediaID), options: .atomic)
         updateGuesses(transcript, streams: record.streams, inferred: false)
         bindReview(transcript, source: record.source, data: data)
@@ -452,7 +453,13 @@ final class TranscriptStore: ObservableObject {
     }
 
     func checkCurrent(_ mediaIDs: Set<UUID>) throws {
-        for id in mediaIDs { _ = try checkedOriginal(id) }
+        for id in mediaIDs {
+            // The receipt is bound to the loaded sidecar, recording and
+            // confirmation file. An unchanged triple needs no JSON decoding.
+            if let review = reviews[id] {
+                guard review.current else { throw StaleTranscript() }
+            } else { _ = try checkedOriginal(id) }
+        }
     }
 
     private struct StaleTranscript: LocalizedError {
@@ -478,7 +485,10 @@ final class TranscriptStore: ObservableObject {
         guard let expected = all[id] else { throw StaleTranscript() }
         let review = reviews[id]
         try await Task.detached(priority: .userInitiated) {
-            guard review?.current != false else { throw StaleTranscript() }
+            if let review {
+                guard review.current else { throw StaleTranscript() }
+                return
+            }
             _ = try Self.checkedOriginal(at: url, expected: expected, source: source,
                                          streams: streams, confirmed: chosen)
         }.value
@@ -510,38 +520,118 @@ final class TranscriptStore: ObservableObject {
         if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: result) ?? .EIO) }
     }
 
-    /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
+    private struct Replacement: Sendable {
+        let destination: URL
+        let expected: Transcript?
+        let streams: [Int]?
+        let confirmed: Bool
+        let review: SpeakerReviewReceipt?
+        let next: StoredTranscript
+    }
+
+    private struct Staged: Sendable {
+        let original: MediaFileIdentity?
+        let replacement: MediaFileIdentity
+        let hash: SpeakerReviewReceipt.DocumentHash?
+    }
+
+    private func replacements(_ changes: [UUID: Transcript], streams: [UUID: [Int]] = [:],
+                              chosen: Set<UUID> = []) throws -> [UUID: Replacement] {
+        var result: [UUID: Replacement] = [:]
+        for (id, value) in changes {
+            guard id == value.mediaID else { throw StaleTranscript() }
+            let route = streams[id]?.sorted() ?? routes[id]
+            let keep = (chosen.contains(id) && streams[id] != nil) || (confirmed.contains(id) && route == routes[id])
+            let next = try StoredTranscript(value, streams: route, confirmed: keep, source: sources[id])
+            result[id] = Replacement(destination: file(id), expected: all[id], streams: routes[id],
+                                     confirmed: confirmed.contains(id), review: reviews[id], next: next)
+        }
+        return result
+    }
+
+    private func makeStagingFolder() throws -> URL {
+        // Create here so a delayed worker cannot recreate a deleted project.
+        let staging = folder.appendingPathComponent(".speakers-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        return staging
+    }
+
+    /// Only prepare files here. An editor may close, relink or change its
+    /// selection while the worker encodes a whole podcast for a one-word edit.
+    private static func stage(_ plan: [UUID: Replacement], at staging: URL) throws -> [UUID: Staged] {
+        var result: [UUID: Staged] = [:]
+        for (id, row) in plan {
+            try Task.checkCancellation()
+            let destination = row.destination
+            let owner = MediaFileIdentity.readOnWorker(destination)
+            let original: Data?
+            if let review = row.review {
+                guard review.current else { throw StaleTranscript() }
+                original = try Data(contentsOf: destination)
+            } else {
+                original = try checkedOriginal(at: destination, expected: row.expected, source: row.next.source,
+                                               streams: row.streams, confirmed: row.confirmed)
+            }
+            if let original {
+                guard owner != nil else { throw StaleTranscript() }
+                try original.write(to: staging.appendingPathComponent(destination.lastPathComponent))
+            }
+            let url = staging.appendingPathComponent(id.uuidString)
+            let data = try row.next.encoded()
+            try Task.checkCancellation()
+            try data.write(to: url)
+            guard let stamp = MediaFileIdentity.readOnWorker(url) else { throw StaleTranscript() }
+            let hash = row.next.value.words.contains { $0.speaker != nil } ? SpeakerReviewReceipt.DocumentHash(data) : nil
+            result[id] = Staged(original: owner, replacement: stamp, hash: hash)
+        }
+        return result
+    }
+
     func saveDetected(_ changes: [UUID: Transcript], streams: [UUID: [Int]] = [:],
                       chosen: Set<UUID> = [], inferred: Bool = false,
                       editedSpeakers: [UUID: Set<Int>] = [:]) throws {
         guard !changes.isEmpty else { return }
+        let plan = try replacements(changes, streams: streams, chosen: chosen)
+        let folder = try makeStagingFolder()
+        let staged: [UUID: Staged]
+        do { staged = try Self.stage(plan, at: folder) }
+        catch { try? FileManager.default.removeItem(at: folder); throw error }
+        try install(plan, staged, at: folder, inferred: inferred, edited: editedSpeakers)
+    }
+
+    @MainActor
+    func saveReviewed(_ changes: [UUID: Transcript], edited: [UUID: Set<Int>],
+                      stillCurrent: @MainActor () -> Bool) async throws {
+        try Task.checkCancellation()
+        let version = reviewRevision, plan = try replacements(changes), folder = try makeStagingFolder()
+        let worker = Task.detached(priority: .userInitiated) { try Self.stage(plan, at: folder) }
+        let staged: [UUID: Staged]
+        do {
+            staged = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            guard stillCurrent(), version == reviewRevision else { throw StaleTranscript() }
+        } catch { try? FileManager.default.removeItem(at: folder); throw error }
+        try install(plan, staged, at: folder, inferred: false, edited: edited)
+    }
+
+    /// Publish the entire set only after every write and freshness check succeeds.
+    private func install(_ plan: [UUID: Replacement], _ staged: [UUID: Staged], at staging: URL,
+                         inferred: Bool, edited: [UUID: Set<Int>]) throws {
         let fm = FileManager.default
-        // Project archives skip hidden folders, including backups retained after a failed rollback.
-        let staging = folder.appendingPathComponent(".speakers-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         var retainBackup = false
         defer { if !retainBackup { try? fm.removeItem(at: staging) } }
-        var next = confirmed
-        var encoded: [UUID: Data] = [:]
-        for (id, value) in changes {
-            let destination = file(id)
-            if let original = try checkedOriginal(id) {
-                try original.write(to: staging.appendingPathComponent(destination.lastPathComponent))
-            }
-            guard id == value.mediaID else { throw StaleTranscript() }
-            if let route = streams[id] {
-                if chosen.contains(id) { next.insert(id) }
-                else if route.sorted() != routes[id] { next.remove(id) }
-            }
-            let record = try StoredTranscript(value, streams: streams[id] ?? routes[id], confirmed: next.contains(id),
-                                              source: sources[id])
-            let data = try record.encoded()
-            if value.words.contains(where: { $0.speaker != nil }) { encoded[id] = data }
-            try data.write(to: staging.appendingPathComponent(id.uuidString))
+        for (id, row) in plan {
+            guard let stage = staged[id], row.review?.current != false,
+                  row.destination == file(id), row.next.source == sources[id],
+                  MediaFileIdentity.readOnWorker(row.destination) == stage.original,
+                  MediaFileIdentity.readOnWorker(staging.appendingPathComponent(id.uuidString)) == stage.replacement
+            else { throw StaleTranscript() }
         }
         var installed: [UUID] = []
         do {
-            for id in changes.keys {
+            for id in plan.keys {
                 let destination = file(id)
                 let replacement = staging.appendingPathComponent(id.uuidString)
                 if all[id] != nil {
@@ -568,14 +658,14 @@ final class TranscriptStore: ObservableObject {
             }
             throw error
         }
-        for (id, file) in changes {
-            let route = streams[id]?.sorted() ?? routes[id]
-            updateGuesses(file, streams: route, inferred: inferred, edited: editedSpeakers[id] ?? [])
-            bindReview(file, source: sources[id], data: encoded[id] ?? Data())
-            routes[id] = route
+        for (id, row) in plan {
+            let record = row.next
+            updateGuesses(record.value, streams: record.streams, inferred: inferred, edited: edited[id] ?? [])
+            bindReview(record.value, source: record.source, hash: staged[id]?.hash)
+            routes[id] = record.streams
+            if record.confirmed { confirmed.insert(id) } else { confirmed.remove(id) }
         }
-        confirmed = next
-        all.merge(changes) { _, detected in detected }
+        all.merge(plan.mapValues { $0.next.value }) { _, detected in detected }
     }
 
     // The copied filename identifies a particular recording across versions and

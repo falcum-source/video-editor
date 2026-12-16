@@ -76,6 +76,7 @@ extension EditorModel {
             try? files.removeItem(at: destination)
             throw error
         }
+        store.conflicts.clear(conflictOwner)
         voiceOverRecovery.committed(copy, copyOf: snapshot.id)
         return id
     }

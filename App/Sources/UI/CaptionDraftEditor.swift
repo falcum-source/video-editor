@@ -10,6 +10,7 @@ struct CaptionDraftEditor: View {
     let go: () -> Void
     @State private var text: String
     @State private var problem: String?
+    @State private var saving = false
 
     init(model: EditorModel, row: CaptionDraft, back: @escaping () -> Void, go: @escaping () -> Void) {
         self.model = model
@@ -48,10 +49,15 @@ struct CaptionDraftEditor: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle())
                     Button {
-                        do {
-                            try model.reviewCaption(row, text: text)
-                            back()
-                        } catch { problem = error.localizedDescription }
+                        guard !saving else { return }
+                        saving = true
+                        Task { @MainActor in
+                            defer { saving = false }
+                            do {
+                                try await model.reviewCaption(row, text: text)
+                                back()
+                            } catch { problem = error.localizedDescription }
+                        }
                     } label: {
                         Text(changed ? "Save caption" : "Keep wording")
                             .bold().foregroundStyle(.black)
@@ -74,6 +80,7 @@ struct CaptionDraftEditor: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)
         }
+        .disabled(saving)
         .scrollDismissesKeyboard(.interactively)
     }
 }

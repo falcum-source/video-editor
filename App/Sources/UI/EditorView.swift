@@ -81,8 +81,12 @@ struct EditorView: View {
     @State private var programGuides: Set<ProgramGuide> = []
 
     private var coversSource: Bool {
-        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer || showCaptions ||
-            showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
+        blocksSequenceCommands || showVoiceOver || showCaptions || commandSheet != nil
+    }
+
+    private var blocksSequenceCommands: Bool {
+        showWorkspaces || showRenderSettings || showVersions || showTranscript || showMixer ||
+            showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil
     }
 
     private var showBrowser: Bool {
@@ -301,7 +305,7 @@ struct EditorView: View {
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
                                  captions: $showCaptions,
-                                 blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
+                                 blocked: blocksSequenceCommands || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
     }

@@ -260,4 +260,64 @@ final class SpeakerRescanTests: XCTestCase {
         XCTAssertNil(imported.confirmSpeaker(0, in: id, words: [0]))
         XCTAssertEqual(imported.inferredSpeakerWords[id], [0])
     }
+
+    @MainActor
+    func testDelayedSpeakerSaveRequiresTheSameSelectionAndWindow() async throws {
+        let id = UUID(), store = TranscriptStore(folder: folder)
+        let words = (0..<12).map {
+            TranscriptWord(text: "Word", start: Time(seconds: Double($0)), duration: Time(seconds: 1), speaker: 0)
+        }
+        let original = Transcript(mediaID: id, locale: "en", words: words)
+        try store.saveDetected([id: original], streams: [id: [1]], chosen: [id], inferred: true)
+        var changed = original
+        changed.words[1].speaker = 2
+        do {
+            try await store.saveReviewed([id: changed], edited: [id: [1]]) { false }
+            XCTFail("The timeline or selection changed before publication")
+        } catch {}
+        XCTAssertEqual(store.transcript(id), original)
+        let other = TranscriptStore(folder: folder)
+        do {
+            try await store.saveReviewed([id: changed], edited: [id: [1]]) {
+                XCTAssertNotNil(other.confirmSpeaker(0, in: id, words: [4]))
+                return true
+            }
+            XCTFail("A different window confirmed words during staging")
+        } catch {}
+        let latest = TranscriptStore(folder: folder)
+        XCTAssertEqual(latest.transcript(id), original)
+        XCTAssertEqual(latest.inferredSpeakerWords[id], Set(words.indices).subtracting([4]))
+        try await latest.saveReviewed([id: changed], edited: [id: [1]]) { true }
+        let reopened = TranscriptStore(folder: folder)
+        XCTAssertEqual(reopened.transcript(id), changed)
+        XCTAssertEqual(reopened.confirmedMicrophones[id], [1])
+        XCTAssertEqual(reopened.inferredSpeakerWords[id], Set(words.indices).subtracting([1, 4]))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix(".speakers-") })
+    }
+
+    @MainActor
+    func testCancelledOrLocallySupersededReviewNeverPublishes() async throws {
+        let id = UUID(), store = TranscriptStore(folder: folder)
+        let word = TranscriptWord(text: "Test", start: .zero, duration: Time(seconds: 1), speaker: 1)
+        let original = Transcript(mediaID: id, locale: "en", words: [word])
+        try store.saveDetected([id: original], inferred: true)
+        var changed = original
+        changed.words[0].speaker = 0
+        let task = Task { @MainActor in
+            try await store.saveReviewed([id: changed], edited: [id: [0]]) { true }
+        }
+        task.cancel()
+        do { try await task.value; XCTFail("Closing the panel must cancel publication") }
+        catch is CancellationError {}
+        do {
+            try await store.saveReviewed([id: changed], edited: [id: [0]]) {
+                XCTAssertNotNil(store.confirmSpeaker(1, in: id, words: [0]))
+                return true
+            }
+            XCTFail("Local speaker confirmation changed")
+        } catch {}
+        let current = TranscriptStore(folder: folder)
+        XCTAssertEqual(current.transcript(id), original)
+        XCTAssertNil(current.inferredSpeakerWords[id])
+    }
 }

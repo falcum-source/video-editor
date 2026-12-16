@@ -218,6 +218,7 @@ struct AutoCaptionSheet: View {
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(432), .large])
         .presentationCornerRadius(18)
         .interactiveDismissDisabled(busy)
+        .task { await model.restoreCaptionDrafts() }
         .task {
             guard !loadedLanguages else { return }
             #if DEBUG
@@ -319,6 +320,7 @@ struct AutoCaptionSheet: View {
         let rate = model.project.settings.frameRate
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
+                if let warning = progress.draftWarning { Text(warning).foregroundStyle(.orange) }
                 Text(progress.reviewDrafts.isEmpty ?
                      "Tap a range to check for missed speech. Try another track or language if words are missing." :
                      "Draft lines are already on the timeline. Speech recognition didn’t confirm every word. Check each line before sharing.")
@@ -383,7 +385,7 @@ struct AutoCaptionSheet: View {
                     .accessibilityIdentifier("captions.gap.\(start)")
                     .accessibilityHint("Closes Auto captions and moves the playhead to the start.")
                 }
-                Text("Reopen this list in Auto captions. Other timeline edits, switching sequences or leaving the project clear the list.")
+                Text("Reopen Auto captions on this device to review unchanged draft lines. Gap reminders clear on edits, switching sequences or leaving.")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -429,6 +431,7 @@ struct AutoCaptionSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 presets(width: layout.tileWidth)
                 VStack(spacing: 0) {
+                    if let warning = progress.draftWarning { Text(warning).foregroundStyle(.orange) }
                     if trackID == nil, plan.source == .audio, progress.reviewCount > 0 {
                         Button { reviewingGaps = true } label: {
                             HStack {

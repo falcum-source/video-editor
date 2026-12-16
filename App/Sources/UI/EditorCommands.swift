@@ -14,13 +14,18 @@ struct EditorCommands: ViewModifier {
     @Binding var voiceOver: Bool
     @Binding var captions: Bool
     let blocked: Bool
-    @State private var pending: (String, ActionArgument?)?
+    private enum Choice {
+        case command(String, ActionArgument?)
+        case paste([NSItemProvider])
+    }
+
+    @State private var pending: (target: EditorCommandTarget, choice: Choice)?
     @State private var importing = false
     @Environment(\.scenePhase) private var phase
 
     private var available: Bool {
         phase == .active && !blocked && !voiceOver && !captions && !importing && sheet == nil &&
-            model.message == nil && !model.isDragging && !model.isImporting && model.isOpen
+            model.keyboardReady
     }
 
     func body(content: Content) -> some View {
@@ -50,8 +55,11 @@ struct EditorCommands: ViewModifier {
             .sheet(item: $sheet, onDismiss: runPending) { target in
                 switch target {
                 case .palette(let inputID):
-                    CommandPalette(model: model, input: inputID.flatMap { model.action($0) }) { id, argument in
-                        pending = (id, argument)
+                    CommandPalette(model: model, input: inputID.flatMap { model.action($0) }, paste: { providers in
+                        pending = (model.commandTarget, .paste(providers))
+                        sheet = nil
+                    }) { id, argument in
+                        pending = (model.commandTarget, .command(id, argument))
                         sheet = nil
                     }
                 case .exchange(let format): EditorExchangeSheet(model: model, format: format)
@@ -72,7 +80,16 @@ struct EditorCommands: ViewModifier {
     private func runPending() {
         guard let command = pending else { return }
         pending = nil
-        run(command.0, command.1)
+        guard available, command.target == model.commandTarget else { return }
+        switch command.choice {
+        case let .command(id, argument):
+            run(id, argument)
+        case let .paste(providers):
+            Task { @MainActor in
+                guard available, command.target == model.commandTarget else { return }
+                await model.pasteMedia(providers)
+            }
+        }
     }
 
     private func run(_ id: String, _ argument: ActionArgument?) {

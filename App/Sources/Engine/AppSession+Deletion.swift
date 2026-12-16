@@ -10,11 +10,12 @@ struct ProjectDeletion: Equatable {
     let damaged: Bool
 
     enum Failure: LocalizedError {
-        case open, newer, recording, exporting, damaged, failed
+        case open, conflict, newer, recording, exporting, damaged, failed
 
         var errorDescription: String? {
             switch self {
             case .open: return "Close this project in the other window before deleting it."
+            case .conflict: return "An unsaved timeline needs this project. Recover a copy or discard the draft at the top of Projects first."
             case .newer: return "A newer version of the app saved this project. Update the app to manage it."
             case .recording: return "This project has an unfinished voice-over. Recover or discard the take before deleting it."
             case .exporting: return "An export needs this project. Wait for it to finish or cancel it in Export queue. If the queue couldn’t save, tap Retry save there."
@@ -29,6 +30,10 @@ extension AppSession {
     @MainActor
     func reviewDeletion(_ id: UUID, name: String, excluding owner: EditorModel? = nil) throws -> ProjectDeletion {
         guard !store.isEditing(id, excluding: owner) else { throw ProjectDeletion.Failure.open }
+        guard !store.conflicts.protects(id) else {
+            store.conflicts.refresh()
+            throw ProjectDeletion.Failure.conflict
+        }
         guard !store.exportSources.needsProject(id) else { throw ProjectDeletion.Failure.exporting }
         let folder = store.folder(id)
         let file = folder.appendingPathComponent("project.json")
