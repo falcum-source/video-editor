@@ -20,7 +20,16 @@ final class EditorModel: ObservableObject {
     /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
     let mediaManager: MediaManager
     /// Heavy stretches rendered ahead of time; see EditorModel+RenderCache.swift. Observe it for the render bar.
-    lazy var renderCache = RenderCacheController(model: self)
+    private(set) var loadedRenderCache: RenderCacheController?
+    var renderCache: RenderCacheController {
+        get {
+            if let loadedRenderCache { return loadedRenderCache }
+            let cache = RenderCacheController(model: self)
+            loadedRenderCache = cache
+            return cache
+        }
+        set { loadedRenderCache = newValue }
+    }
 
     @Published private(set) var history: History
     /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
@@ -231,7 +240,9 @@ final class EditorModel: ObservableObject {
             self.thumbnails.trim()
             self.waveforms.trim()
             self.analysisAudio.removeAll()
-            if self.isOpen { self.renderCache.trimMemory() }
+            // A warning must never create a cache, scan its files or start
+            // a render timer in a queue-only editor.
+            self.loadedRenderCache?.trimMemory()
         }
         player.$isPlaying.removeDuplicates().sink { [weak self] playing in
             // Sent before the value changes: looked at once it has.
@@ -717,7 +728,9 @@ final class EditorModel: ObservableObject {
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
     /// While playing, it waits until playing stops.
     func rebuildPlayer() {
-        guard mediaIsOpen else { return }
+        // Reverse preparation runs for queued exports too, and may finish
+        // after an editor was released. Only a live editor has a preview.
+        guard mediaIsOpen, !exportOnly, !retired else { return }
         guard dragStart == nil else {
             shown = nil   // built when the drag ends
             return
