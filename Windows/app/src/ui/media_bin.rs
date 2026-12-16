@@ -33,6 +33,12 @@ pub struct MediaBin {
     sort: MediaSort,
     /// Sorted by codec (the core has no such key): ascending or not. Overrides `sort` for the items.
     codec_sort: Option<bool>,
+    /// Search filters: kinds (empty: all), used or not, and colour labels.
+    categories: std::collections::BTreeSet<MediaCategory>,
+    usage: UsageFilter,
+    label_filter: std::collections::BTreeSet<MediaLabel>,
+    /// List columns the person turned off (kept in the preferences; read at the first frame).
+    hidden: Option<std::collections::HashSet<Col>>,
     selected: Option<Id>,
     /// The media item whose properties window is open.
     info: Option<Id>,
@@ -93,7 +99,8 @@ impl MediaBin {
 
     /// True when the Import button was pressed.
     /// For the build's screenshots (DESTINOVA_DEMO_SCENE "project-list", "project-icons").
-    pub(super) fn set_up_demo(&mut self, list: bool) { self.icons = !list; self.sort = MediaSort { key: MediaSortKey::Duration, ascending: false }; }
+    pub(super) fn set_up_demo(&mut self, list: bool) {
+        self.hidden = Some(Default::default()); self.icons = !list; self.sort = MediaSort { key: MediaSortKey::Duration, ascending: false }; }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> bool {
         let mut import = false;
@@ -117,11 +124,14 @@ impl MediaBin {
         });
         ui.add_space(4.0);
         self.breadcrumb(ui, editor);
-        let searching = !self.filter.trim().is_empty();
+        self.load_columns();
+        self.filter_bar(ui);
+        let searching = self.is_filtering();
         let rows = self.rows(editor.project(), searching);
         // Column headings, as in a desktop file list; a click sorts by that column (again: the other way round).
         let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
-        let columns = visible_columns(head.width(), self.icons);
+        let columns = visible_columns(head.width(), self.hidden_columns());
+        let columns: &[Col] = &columns;
         let slots = column_slots(head, columns);
         {
             let p = ui.painter();
@@ -207,6 +217,14 @@ impl MediaBin {
                             paint_row(ui, rect, n, hovered, false, icon, kind_colour(item.kind), name, item.label, "", selected, slots_width(columns));
                             let cell_slots = column_slots(rect, columns);
                             for (c, slot) in &cell_slots {
+                                if *c == Col::Label {
+                                    if let Some(l) = item.label {
+                                        let chip = egui::pos2(slot.min.x + 9.0, rect.center().y);
+                                        ui.painter().circle_filled(chip, 4.5, label_colour(l));
+                                        ui.painter().text(chip + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, l.title(), egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                                    }
+                                    continue;
+                                }
                                 ui.painter().text(egui::pos2(slot.max.x - 4.0, rect.center().y), egui::Align2::RIGHT_CENTER, c.cell(item, rate),
                                     if *c == Col::Length { theme::timecode(10.5) } else { egui::FontId::proportional(theme::SMALL_SIZE) }, theme::TEXT_DIM);
                             }
@@ -294,7 +312,11 @@ impl MediaBin {
                                 painter.vline(p.x.clamp(picture.min.x, picture.max.x), picture.y_range(), egui::Stroke::new(1.0_f32, theme::ACCENT));
                             }
                         }
-                        if let Some(l) = item.label { painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(TILE_W, 3.0)), 0, label_colour(l)); }
+                        if let Some(l) = item.label {
+                            painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(TILE_W, 3.0)), 0, label_colour(l));
+                            painter.circle_filled(picture.right_top() + egui::vec2(-8.0, 8.0), 4.5, label_colour(l));
+                            painter.circle_stroke(picture.right_top() + egui::vec2(-8.0, 8.0), 4.5, egui::Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+                        }
                         let text = if item.kind == MediaKind::Image { "Still".to_string() } else { widgets::time_text(rate, item.duration) };
                         painter.text(picture.max - egui::vec2(3.0, 3.0), egui::Align2::RIGHT_BOTTOM, text, egui::FontId::monospace(9.5), theme::TEXT);
                         if missing { painter.circle_filled(picture.min + egui::vec2(8.0, 8.0), 3.0, theme::DANGER); }
@@ -346,7 +368,7 @@ impl MediaBin {
     fn rows_by_core(&self, p: &Project, searching: bool) -> Vec<Row> {
         let mut rows = vec![];
         if searching {
-            let filter = MediaFilter { text: self.filter.clone(), ..Default::default() };
+            let filter = self.media_filter();
             rows.extend(p.panel_items_matching(&filter, self.sort).into_iter().filter(|i| i.kind != MediaKind::Title).map(Row::Item));
             return rows;
         }
@@ -409,11 +431,12 @@ impl MediaBin {
     }
 
     fn column_on(&self, c: Col) -> bool {
-        match c.key() { Some(k) => self.codec_sort.is_none() && self.sort.key == k, None => self.codec_sort.is_some() }
+        match c.key() { Some(k) => self.codec_sort.is_none() && self.sort.key == k, None => c == Col::Codec && self.codec_sort.is_some() }
     }
 
     /// A click on a column's heading: sort by it, or the other way round when it already is.
     fn sort_by(&mut self, c: Col) {
+        if c == Col::Audio { return; }
         match c.key() {
             Some(key) => {
                 let again = self.column_on(c);
@@ -424,7 +447,88 @@ impl MediaBin {
         }
     }
 
+    fn is_filtering(&self) -> bool {
+        !self.filter.trim().is_empty() || !self.categories.is_empty() || self.usage != UsageFilter::Any || !self.label_filter.is_empty()
+    }
+
+    fn media_filter(&self) -> MediaFilter {
+        MediaFilter { text: self.filter.clone(), categories: self.categories.clone(), usage: self.usage, labels: self.label_filter.clone(), ..Default::default() }
+    }
+
+    fn hidden_columns(&self) -> &std::collections::HashSet<Col> {
+        static NONE: std::sync::OnceLock<std::collections::HashSet<Col>> = std::sync::OnceLock::new();
+        self.hidden.as_ref().unwrap_or_else(|| NONE.get_or_init(Default::default))
+    }
+
+    /// The columns turned off, from the preferences (the first frame).
+    fn load_columns(&mut self) {
+        if self.hidden.is_some() { return; }
+        let saved = crate::prefs::get().project_columns_off;
+        let all = [Col::Length, Col::Size, Col::Rate, Col::Codec, Col::Audio, Col::Date, Col::Label, Col::Used];
+        self.hidden = Some(match saved {
+            Some(ids) => all.into_iter().filter(|c| ids.iter().any(|i| i == c.id())).collect(),
+            None => Col::OFF_AT_FIRST.into_iter().collect(),
+        });
+    }
+
+    fn set_column(&mut self, c: Col, on: bool) {
+        let hidden = self.hidden.get_or_insert_with(Default::default);
+        if on { hidden.remove(&c); } else { hidden.insert(c); }
+        let ids: Vec<String> = Col::SHOWN.iter().filter(|c| hidden.contains(c)).map(|c| c.id().to_string()).collect();
+        let mut prefs = crate::prefs::get();
+        prefs.project_columns_off = Some(ids);
+        let _ = crate::prefs::set(prefs);
+    }
+
+    /// Kind, use and label chips under the search box; each narrows what the list shows, the project over.
+    fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let mut chip = |ui: &mut egui::Ui, text: &str, on: bool, tip: &str| {
+                let r = ui.add(egui::Button::new(RichText::new(text).size(theme::SMALL_SIZE)).selected(on).min_size(egui::vec2(0.0, 22.0)));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, tip));
+                r.on_hover_text(tip).clicked()
+            };
+            let kinds: [(&str, &[MediaCategory], &str); 4] = [
+                ("Video", &[MediaCategory::Video], "Show only video"), ("Audio", &[MediaCategory::Audio], "Show only sound"),
+                ("Stills", &[MediaCategory::Picture, MediaCategory::Gif, MediaCategory::Graphic], "Show only pictures, GIFs and graphics"),
+                ("Sequences", &[MediaCategory::Sequence], "Show only nested sequences")];
+            for (text, cats, tip) in kinds {
+                let on = cats.iter().all(|c| self.categories.contains(c));
+                if chip(ui, text, on, tip) { for c in cats { if on { self.categories.remove(c); } else { self.categories.insert(*c); } } }
+            }
+            ui.separator();
+            for (text, u, tip) in [("Used", UsageFilter::Used, "Show only media that is on a timeline"), ("Unused", UsageFilter::Unused, "Show only media that is on no timeline")] {
+                let on = self.usage == u;
+                if chip(ui, text, on, tip) { self.usage = if on { UsageFilter::Any } else { u }; }
+            }
+            ui.separator();
+            for l in MediaLabel::ALL {
+                let on = self.label_filter.contains(l);
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), Sense::click());
+                ui.painter().circle_filled(rect.center(), if on { 7.0 } else { 5.0 }, label_colour(*l));
+                if on { ui.painter().circle_stroke(rect.center(), 8.5, egui::Stroke::new(1.5_f32, Color32::WHITE)); }
+                widgets::focus_ring(ui, &r, rect);
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Show only {} items", l.title())));
+                if r.on_hover_text(format!("Show only {} items", l.title())).clicked() { if on { self.label_filter.remove(l); } else { self.label_filter.insert(*l); } }
+            }
+            if self.is_filtering() && chip(ui, "Clear", false, "Remove the search and every filter") {
+                self.filter.clear();
+                self.categories.clear();
+                self.usage = UsageFilter::Any;
+                self.label_filter.clear();
+            }
+        });
+    }
+
     fn sort_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Columns", |ui| {
+            for c in Col::SHOWN {
+                let on = !self.hidden_columns().contains(&c);
+                if widgets::menu_check(ui, c.title(), "", on) { self.set_column(c, !on); }
+            }
+        });
+        ui.separator();
         if widgets::menu_check(ui, "Codec", if let Some(a) = self.codec_sort { if a { "▴" } else { "▾" } } else { "" }, self.codec_sort.is_some()) { self.sort_by(Col::Codec); }
         for key in [MediaSortKey::Name, MediaSortKey::DateAdded, MediaSortKey::Duration, MediaSortKey::Kind, MediaSortKey::Usage, MediaSortKey::Rating, MediaSortKey::Label] {
             let on = self.codec_sort.is_none() && self.sort.key == key;
@@ -606,19 +710,42 @@ impl MediaBin {
 }
 
 /// The columns of the list besides the name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Col { Name, Length, Size, Rate, Codec, Used }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Col { Name, Length, Size, Rate, Codec, Audio, Date, Label, Used }
 
 impl Col {
+    /// In the order they are drawn.
+    const SHOWN: [Col; 8] = [Col::Length, Col::Size, Col::Rate, Col::Codec, Col::Audio, Col::Date, Col::Label, Col::Used];
+    /// The order they leave in when the panel is narrow: the first goes first.
+    const DROP: [Col; 8] = [Col::Date, Col::Audio, Col::Codec, Col::Label, Col::Rate, Col::Used, Col::Size, Col::Length];
+    /// Off until the person turns them on.
+    const OFF_AT_FIRST: [Col; 2] = [Col::Audio, Col::Date];
+
     fn title(self) -> &'static str {
-        match self { Col::Name => "Name", Col::Length => "Length", Col::Size => "Size", Col::Rate => "Rate", Col::Codec => "Codec", Col::Used => "Used" }
+        match self {
+            Col::Name => "Name", Col::Length => "Length", Col::Size => "Size", Col::Rate => "Rate", Col::Codec => "Codec",
+            Col::Audio => "Audio", Col::Date => "Added", Col::Label => "Label", Col::Used => "Used",
+        }
+    }
+    /// The word the preferences keep it under.
+    fn id(self) -> &'static str {
+        match self {
+            Col::Name => "name", Col::Length => "length", Col::Size => "size", Col::Rate => "rate", Col::Codec => "codec",
+            Col::Audio => "audio", Col::Date => "date", Col::Label => "label", Col::Used => "used",
+        }
     }
     fn width(self) -> f32 {
-        match self { Col::Name => 0.0, Col::Length => 78.0, Col::Size => 74.0, Col::Rate => 56.0, Col::Codec => 58.0, Col::Used => 44.0 }
+        match self {
+            Col::Name => 0.0, Col::Length => 78.0, Col::Size => 74.0, Col::Rate => 56.0, Col::Codec => 58.0, Col::Audio => 50.0,
+            Col::Date => 82.0, Col::Label => 80.0, Col::Used => 44.0,
+        }
     }
     fn key(self) -> Option<MediaSortKey> {
-        match self { Col::Name => Some(MediaSortKey::Name), Col::Length => Some(MediaSortKey::Duration), Col::Size => Some(MediaSortKey::Resolution),
-                     Col::Rate => Some(MediaSortKey::FrameRate), Col::Used => Some(MediaSortKey::Usage), Col::Codec => None }
+        match self {
+            Col::Name => Some(MediaSortKey::Name), Col::Length => Some(MediaSortKey::Duration), Col::Size => Some(MediaSortKey::Resolution),
+            Col::Rate => Some(MediaSortKey::FrameRate), Col::Used => Some(MediaSortKey::Usage), Col::Date => Some(MediaSortKey::DateAdded),
+            Col::Label => Some(MediaSortKey::Label), Col::Codec | Col::Audio => None,
+        }
     }
     /// What an item shows in this column; a dash where it has no such thing (a picture has no length or rate).
     fn cell(self, item: &PanelItem, project_rate: editor_core::FrameRate) -> String {
@@ -628,9 +755,29 @@ impl Col {
             Col::Size => if item.width > 0 && item.height > 0 { format!("{}×{}", item.width, item.height) } else { "—".into() },
             Col::Rate => item.frame_rate.map(widgets::rate_number).unwrap_or_else(|| "—".into()),
             Col::Codec => codec_text(item),
+            Col::Audio => if item.has_audio || item.kind == MediaKind::Audio { "Yes".into() } else { "—".into() },
+            Col::Date => item.details.as_ref().and_then(|d| d.added).map(date_text).unwrap_or_else(|| "—".into()),
+            Col::Label => item.label.map(|l| l.title().to_string()).unwrap_or_default(),
             Col::Used => item.usage_count.to_string(),
         }
     }
+}
+
+/// "2026-12-16" for seconds since 1970 (UTC), without a calendar library.
+fn date_text(seconds: f64) -> String {
+    if !seconds.is_finite() { return "—".into(); }
+    let days = (seconds / 86_400.0).floor() as i64;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn codec_text(item: &PanelItem) -> String {
@@ -638,11 +785,15 @@ fn codec_text(item: &PanelItem) -> String {
     d.and_then(|d| d.video_codec.clone()).or_else(|| d.and_then(|d| d.audio_codec.clone())).filter(|c| !c.is_empty()).unwrap_or_else(|| "—".into())
 }
 
-/// The columns that fit in `width`, keeping the name at least 120 points; the least useful go first when it is narrow.
-fn visible_columns(width: f32, _icons: bool) -> &'static [Col] {
-    const ORDER: [&[Col]; 6] = [&[Col::Length, Col::Size, Col::Rate, Col::Codec, Col::Used], &[Col::Length, Col::Size, Col::Rate, Col::Used],
-        &[Col::Length, Col::Size, Col::Used], &[Col::Length, Col::Size], &[Col::Length], &[]];
-    ORDER.iter().copied().find(|set| width - set.iter().map(|c| c.width()).sum::<f32>() >= 120.0).unwrap_or(&[])
+/// The columns to show in `width`: those not turned off, fewer when the panel is narrow (the name keeps at least 120
+/// points; the least useful leave first).
+fn visible_columns(width: f32, hidden: &std::collections::HashSet<Col>) -> Vec<Col> {
+    let mut shown: Vec<Col> = Col::SHOWN.iter().copied().filter(|c| !hidden.contains(c)).collect();
+    while width - slots_width(&shown) < 120.0 {
+        let Some(drop) = Col::DROP.iter().copied().find(|c| shown.contains(c)) else { break };
+        shown.retain(|c| *c != drop);
+    }
+    shown
 }
 
 fn slots_width(columns: &[Col]) -> f32 { columns.iter().map(|c| c.width()).sum() }
@@ -736,17 +887,50 @@ mod tests {
     }
 
     #[test]
-    fn columns_drop_from_the_right_as_the_panel_narrows() {
-        assert_eq!(visible_columns(600.0, false).len(), 5);
-        assert_eq!(visible_columns(120.0, false).len(), 0);
-        let mut last = 99;
-        for w in (100..700).step_by(10) {
-            let n = visible_columns(w as f32, false).len();
-            assert!(n <= last.max(n));
-            let set = visible_columns(w as f32, false);
-            assert!(w as f32 - slots_width(set) >= 120.0 || set.is_empty());
-            last = n;
+    fn columns_drop_as_the_panel_narrows_and_follow_what_is_turned_off() {
+        let off: std::collections::HashSet<Col> = Col::OFF_AT_FIRST.into_iter().collect();
+        assert_eq!(visible_columns(700.0, &off).len(), 6);
+        assert_eq!(visible_columns(120.0, &off).len(), 0);
+        for w in (100..900).step_by(10) {
+            let set = visible_columns(w as f32, &off);
+            assert!(w as f32 - slots_width(&set) >= 120.0 || set.is_empty());
         }
+        // The date leaves first when it is on and the panel narrows; a turned-off column never shows.
+        let none = std::collections::HashSet::new();
+        assert!(visible_columns(900.0, &none).contains(&Col::Date));
+        assert!(!visible_columns(520.0, &none).contains(&Col::Date));
+        assert!(!visible_columns(900.0, &off).contains(&Col::Audio));
+        // Length is the last to go.
+        assert_eq!(visible_columns(210.0, &none), vec![Col::Length]);
+    }
+
+    #[test]
+    fn dates_read_as_year_month_day() {
+        assert_eq!(date_text(0.0), "1970-01-01");
+        assert_eq!(date_text(951_782_400.0), "2000-02-29");
+        assert_eq!(date_text(1_765_843_200.0), "2025-12-16");
+        assert_eq!(date_text(-86_400.0), "1969-12-31");
+        assert_eq!(date_text(f64::NAN), "—");
+    }
+
+    #[test]
+    fn filters_narrow_the_list_by_kind_use_and_label() {
+        let p = project();
+        let mut bin = MediaBin::default();
+        let items = |b: &MediaBin| b.rows(&p, b.is_filtering()).into_iter().filter(|r| matches!(r, Row::Item(_))).count();
+        let all = items(&bin);
+        assert!(all >= 3);
+        bin.categories.insert(MediaCategory::Audio);
+        assert!(items(&bin) < all && items(&bin) >= 1);
+        bin.categories.clear();
+        bin.usage = UsageFilter::Unused;
+        assert!(items(&bin) <= all);
+        bin.usage = UsageFilter::Any;
+        bin.label_filter.insert(MediaLabel::ALL[0]);
+        assert_eq!(items(&bin), 0, "nothing in the demo carries that label");
+        assert!(bin.is_filtering());
+        bin.label_filter.clear();
+        assert!(!bin.is_filtering());
     }
 
     #[test]

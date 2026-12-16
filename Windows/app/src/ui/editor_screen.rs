@@ -87,6 +87,7 @@ pub struct EditorScreen {
     exchange: super::exchange_dialog::ExchangeDialog,
     ducking: super::ducking_dialog::DuckingDialog,
     noise: super::ducking_dialog::NoiseLearner,
+    remix: super::remix::RemixDialog,
     masker: super::subject_masker::SubjectMasker,
     models: super::model_download::ModelDownload,
     markers_panel: super::markers_panel::MarkersPanel,
@@ -163,7 +164,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), remix: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -202,6 +203,7 @@ impl EditorScreen {
         if scene.name == "library" { self.workspaces.focus(Panel::Library); }
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
+        if scene.name == "remix" { self.remix.set_up_demo(&mut self.editor); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
@@ -254,7 +256,15 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
-            "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
+            "project-list" => {
+                self.maximized = Some(Panel::Project);
+                self.bin.set_up_demo(true);
+                // Two items carry labels, so the colour chips show.
+                let ids: Vec<editor_core::Id> = self.editor.project().panel_items().iter().map(|i| i.id).take(2).collect();
+                for (id, l) in ids.into_iter().zip([editor_core::bins::MediaLabel::ALL[0], editor_core::bins::MediaLabel::ALL[3]]) {
+                    self.editor.apply_change("Demo label", |p| p.set_label(Some(l), &[id]).map_err(|e| e.to_string()));
+                }
+            }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
             // A sound file in the Source monitor: its waveform (the demo's file is missing, so it says it is reading).
@@ -344,6 +354,7 @@ impl EditorScreen {
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
+        self.remix.ui(ctx, &mut self.editor);
         self.masker.ui(ctx, &mut self.editor);
         self.models.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
@@ -366,7 +377,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_working() || self.models.is_open() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.remix.is_open() || self.noise.is_running() || self.masker.is_working() || self.models.is_open() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -925,7 +936,10 @@ impl EditorScreen {
         let p = self.editor.project();
         let at = self.editor.playhead();
         if let Some(c) = self.editor.selected_clip().filter(|c| anywhere || c.range().contains(at)) { return Some(c.clone()); }
-        p.tracks.iter().rev().filter(|t| t.kind == TrackKind::Video).find_map(|t| t.clip_at(at)).cloned()
+        // The top targeted video track with a clip there (any targeted track when only sound ones have one).
+        let tracks = self.timeline.targets.looked_at(p);
+        tracks.iter().rev().filter(|t| t.kind == TrackKind::Video).find_map(|t| t.clip_at(at))
+            .or_else(|| tracks.iter().filter(|t| t.kind == TrackKind::Audio).find_map(|t| t.clip_at(at))).cloned()
     }
 
     /// Match frame (F): the clip under the playhead's file in the Source monitor, on the frame the timeline shows.
@@ -1019,6 +1033,7 @@ impl EditorScreen {
             GetCutoutModels => crate::analysis::model_download::OFFERED,
             PrepareRemoveBackground => !self.masker.is_running() && self.editor.selection.is_some_and(|c| super::subject_masker::SubjectMasker::can_prepare(&self.editor, c)),
             ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
+            RemixMusic => !self.remix.is_running() && super::remix::RemixDialog::remixable(&self.editor).is_some(),
             AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
             Split | SplitAll | Export | ExportFrame | ExportGif | ExportForEditors | NextEdit | PreviousEdit => !p.is_empty(),
             OpenArchive => false,
@@ -1163,6 +1178,7 @@ impl EditorScreen {
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
             AutoDuck => self.ducking.open(&self.editor),
+            RemixMusic => self.remix.open(&mut self.editor),
             ReduceNoise => self.noise.start(&self.editor),
             PrepareRemoveBackground => self.masker.start(&mut self.editor),
             GetCutoutModels => if crate::analysis::model_download::OFFERED { self.models.open() },
@@ -1196,7 +1212,9 @@ impl EditorScreen {
                 let board = self.clipboard.clone();
                 let mut pasted = vec![];
                 let (name, mode) = if a == PasteInsert { ("Paste insert", editor_core::PlaceMode::Ripple) } else { ("Paste", editor_core::PlaceMode::Overwrite) };
-                if e.edit(name, |p: &mut Project| board.paste_with(p, playhead, None, mode).map(|ids| pasted = ids)) {
+                // Onto the targeted tracks (the track headers' name badges), as in Premiere.
+                let (video, audio) = self.timeline.targets.paste_tracks(e.project());
+                if e.edit(name, |p: &mut Project| board.paste_on(p, playhead, video, audio, mode).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
                     let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
                     super::multi_select::select(e, pasted);
@@ -1271,7 +1289,8 @@ impl EditorScreen {
             }
             NextEdit | PreviousEdit => {
                 let direction = if a == NextEdit { EditDirection::Next } else { EditDirection::Previous };
-                if let Some(t) = e.project().edit_point(direction, playhead) { e.pause(); e.seek(t); }
+                // Cuts on the targeted tracks only (all of them when none is targeted), as in Premiere.
+                if let Some(t) = self.timeline.targets.edit_point(e.project(), direction, playhead) { e.pause(); e.seek(t); }
             }
             NextMarker => e.go_to_marker(true),
             PreviousMarker => e.go_to_marker(false),

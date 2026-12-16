@@ -30,6 +30,9 @@ pub trait VideoSource {
     /// The current frame when it stays on the graphics card (zero-copy decoding): drawn by the GPU renderer in
     /// preference to `picture`, which may then be None.
     fn card(&self) -> Option<&crate::media::CardFrame> { None }
+    /// The current frame as decoded (straight RGBA, and its 10 bits for an HDR file), when the source has it: the
+    /// card renderer takes it as it is, so `picture` (converted on the processor) isn't needed for the card.
+    fn frame(&self) -> Option<&crate::media::Frame> { None }
 }
 
 /// Opens what the export reads.
@@ -407,6 +410,7 @@ impl<'a> Drawer<'a> {
             Visual::Video(v) => {
                 v.advance(clip.source_time(t));
                 if let Some(c) = v.card() { return Some((GpuPicture::Video(clip.id), (c.texture.width(), c.texture.height()))); }
+                if let Some(f) = v.frame() { return Some((GpuPicture::Video(clip.id), (f.width, f.height))); }
                 let p = v.picture()?;
                 Some((GpuPicture::Video(clip.id), (p.width, p.height)))
             }
@@ -445,6 +449,11 @@ impl<'a> Drawer<'a> {
                     Some(Visual::Video(v)) => {
                         if let Some(c) = v.card() {
                             LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
+                        } else if let Some(f) = v.frame() {
+                            match &f.deep {
+                                Some(deep) => LayerSource::Rgba16 { size: (f.width, f.height), pixels: deep },
+                                None => LayerSource::Rgba8 { size: (f.width, f.height), pixels: &f.rgba, bgra: false, premultiplied: false },
+                            }
                         } else {
                             let pic = v.picture()?;
                             match &pic.deep {
