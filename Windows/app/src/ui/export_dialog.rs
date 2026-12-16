@@ -845,7 +845,7 @@ pub(super) fn duration_text(seconds: f64) -> String {
 }
 
 /// "850 KB", "12 MB", "1.4 GB".
-fn bytes_text(bytes: f64) -> String {
+pub(super) fn bytes_text(bytes: f64) -> String {
     const MB: f64 = 1_000_000.0;
     if bytes < MB { format!("{:.0} KB", (bytes / 1000.0).max(1.0)) }
     else if bytes < 1000.0 * MB { format!("{:.0} MB", bytes / MB) }
