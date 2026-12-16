@@ -103,9 +103,13 @@ struct ProjectSaveConflict: ViewModifier {
                 }
                 Button("Keep editing", role: .cancel) {}
             } message: {
-                Text(removed
-                     ? "Keep your edits as a new project. You’ll need to relink missing media."
-                     : "Save this window’s edits as a new project. The other version stays intact. Relink any missing media in the copy.")
+                if model.conflictBackupFailed {
+                    Text("The latest edits couldn’t be backed up. Keep this window open, check storage and save a copy before closing the app.")
+                } else {
+                    Text(removed
+                         ? "Keep your edits as a new project. You’ll need to relink missing media."
+                         : "Save this window’s edits as a new project. The other version stays intact. Relink any missing media in the copy.")
+                }
             }
             .alert("Couldn’t save the copy", isPresented: $failed) {
                 Button("OK") {}

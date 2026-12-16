@@ -4,6 +4,9 @@ import SwiftUI
 struct ProjectsView: View {
     @ObservedObject var session: AppSession
     @State private var recovering: ProjectRecovery?
+    @ObservedObject private var drafts: ConflictDrafts
+    @State private var restoringDraft: ConflictDrafts.Entry?
+    @State private var discardingDraft: ConflictDrafts.Entry?
     @ObservedObject private var store: ProjectStore
     @StateObject private var library: EditorModel
     @State private var creating = false
@@ -20,6 +23,7 @@ struct ProjectsView: View {
     init(session: AppSession) {
         self.session = session
         self.store = session.store
+        self.drafts = session.store.conflicts
         // Covers and import previews share one model without opening or saving a project.
         _library = StateObject(wrappedValue: EditorModel(project: Project(name: "Library"), store: session.store))
     }
@@ -28,6 +32,11 @@ struct ProjectsView: View {
         let lastID = session.lastProjectID
         NavigationStack {
             ScrollView {
+                ForEach(drafts.available) { entry in
+                    ConflictRecoveryCard(entry: entry, recover: { restoringDraft = entry },
+                                         discard: { discardingDraft = entry })
+                        .padding(.horizontal)
+                }
                 ForEach(session.recoveries) { item in
                     ProjectRecoveryCard(item: item, recover: { recovering = item },
                                         dismiss: { session.dismissRecovery(item) },
@@ -46,7 +55,7 @@ struct ProjectsView: View {
                     ProgressView(recovering == nil ? "Duplicating project…" : "Checking recovery…")
                         .padding(24)
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                } else if store.summaries.isEmpty && session.recoveries.isEmpty {
+                } else if store.summaries.isEmpty && session.recoveries.isEmpty && drafts.available.isEmpty {
                     ContentUnavailableView("No projects", systemImage: "film",
                                            description: Text("Use New Project to start editing."))
                 }
@@ -78,6 +87,17 @@ struct ProjectsView: View {
                 }
             }
         }
+        .disabled(restoringDraft != nil)
+        .overlay {
+            if restoringDraft != nil {
+                VStack {
+                    ProgressView("Recovering timeline…")
+                    Button("Cancel") { restoringDraft = nil }.frame(minHeight: 44)
+                }
+                .padding()
+                .background(.regularMaterial, in: .rect(cornerRadius: 8))
+            }
+        }
         .sheet(isPresented: $transferring, onDismiss: { session.nearby.sheetDismissed() }) {
             NearbySheet(transfer: session.nearby)
         }
@@ -100,6 +120,26 @@ struct ProjectsView: View {
         .onAppear { ProjectRecoveryCard.previewIfRequested(in: session) }
         #endif
         .disabled(copying != nil || recovering != nil)
+        .onAppear { drafts.refresh() }
+        .task(id: restoringDraft) {
+            guard let entry = restoringDraft else { return }
+            defer { if !Task.isCancelled, restoringDraft == entry { restoringDraft = nil } }
+            do {
+                let id = try await drafts.recover(entry, in: store)
+                if !Task.isCancelled, session.current == nil { open(id) }
+            } catch {
+                if !Task.isCancelled { problem = "Draft kept. " + error.localizedDescription }
+            }
+        }
+        .alert("Discard unsaved timeline?", isPresented: presented($discardingDraft), presenting: discardingDraft) { entry in
+            Button("Discard draft", role: .destructive) {
+                do { try drafts.discard(entry) }
+                catch { drafts.refresh(); problem = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            Text("Delete the unsaved edits to “\(entry.name ?? "Untitled")”? The saved project stays intact.")
+        }
         .task(id: recovering) {
             guard let item = recovering else { return }
             defer { recovering = nil }
