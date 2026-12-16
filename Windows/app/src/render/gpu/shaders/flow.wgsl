@@ -158,3 +158,23 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>) {
     let b = sample_b(x + (1.0 - P.mix) * m.x, y + (1.0 - P.mix) * m.y);
     pic_out[id.y * P.pw + id.x] = pack4x8unorm((a + (b - a) * P.mix) / 255.0);
 }
+
+// Motion blur along the movement (`render::flow::smear`): picture a smeared along the field, centred on each
+// pixel. Here `mix` is the scale from the field to the shutter's travel, `use_field` the most reads and `pad` the
+// longest smear (an f32's bits).
+@compute @workgroup_size(16, 16)
+fn smear(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.pw || id.y >= P.ph) { return; }
+    var v = vector_at(f32(id.x), f32(id.y)) * P.mix;
+    let max_len = bitcast<f32>(P.pad);
+    let len = length(v);
+    if (len > max_len) { v = v * (max_len / len); }
+    let taps = clamp(u32(ceil(min(len, max_len) / 1.5)), 1u, max(P.use_field, 1u));
+    if (taps <= 1u) { pic_out[id.y * P.pw + id.x] = pic_a[id.y * P.pw + id.x]; return; }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < taps; i++) {
+        let t = (f32(i) + 0.5) / f32(taps) - 0.5;
+        sum += sample_a(f32(id.x) + v.x * t, f32(id.y) + v.y * t);
+    }
+    pic_out[id.y * P.pw + id.x] = pack4x8unorm(sum / f32(taps) / 255.0);
+}

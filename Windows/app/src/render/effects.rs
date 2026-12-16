@@ -65,9 +65,8 @@ pub fn apply(effect: &Effect, img: &mut Image, c: &EffectContext) {
     let px = |key: &str| v(key) as f32 * c.pixel_scale;
     let (w, h) = (img.width as f32, img.height as f32);
     match effect.kind {
-        // The clip's own movement is blurred where it is placed (`place::motion_blurred`). Blurring the movement
-        // inside the picture needs optical flow between two decoded frames, which the iPad gets from Vision; there
-        // is nothing like it here yet, so a quality 2 or 3 motion blur blurs only the clip's own movement.
+        // The clip's own movement is blurred where it is placed (`place::motion_blurred`); the movement inside the
+        // picture (quality 2 or 3) when its frames are read, from the frame before (`export::flow_blur`).
         EffectKind::MotionBlur => {}
 
         EffectKind::GaussianBlur => {
