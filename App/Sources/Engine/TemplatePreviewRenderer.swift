@@ -87,7 +87,7 @@ actor TemplatePreviewRenderer {
                 title = graphic.words(title, atClipTime: time, clipDuration: duration)
             }
             if !title.text.isEmpty {
-                let state = title.layout(at: time, clipDuration: duration)
+                let state = GameDialogue.frame(title, at: time, clipDuration: duration)
                 if let text = TitleRenderer.shared.image(title, size: size, state: state) {
                     layer = text.composited(over: layer).cropped(to: frame)
                 }

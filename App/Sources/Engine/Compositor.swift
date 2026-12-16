@@ -578,8 +578,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         case .title(let content):
             // Its animation runs on the clip's own clock (see `TitleContent.layout`).
             return TitleRenderer.shared.image(content, size: size, preview: preview) {
-                content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
-                               wordClockOffset: layer.clip.sourceStart)
+                GameDialogue.frame(content, at: time - layer.clip.start, clipDuration: layer.clip.duration,
+                                   wordClockOffset: layer.clip.sourceStart)
             }
         case .animated(let url, let animation):
             let frame = animation.frameIndex(at: layer.clip.sourceTime(at: time))
@@ -593,7 +593,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             if let title {
                 let words = graphic.words(title, atClipTime: clipTime, clipDuration: clip.duration)
                 let drawn = TitleRenderer.shared.image(words, size: size, preview: preview && graphic.counter == nil) {
-                    words.layout(at: clipTime, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
+                    GameDialogue.frame(words, at: clipTime, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
                 }
                 if let drawn {
                     picture = drawn.composited(over: picture).cropped(to: CGRect(origin: .zero, size: size))

@@ -12,6 +12,7 @@ final class CaptionProgress: ObservableObject {
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
     @Published private(set) var isPlacing = false
+    @Published private(set) var isFollowing = false
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
     /// retry leaves the earlier review available. An edit or sequence switch
@@ -46,14 +47,15 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
+    func attach<T>(_ job: Task<T, Error>, placing: Bool = false, following: Bool = false) {
         isPlacing = placing
+        isFollowing = following
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
 
     /// A reporter that can be called from any thread; it only moves the bar forward.
-    func reporter() -> (Double) -> Void {
+    func reporter() -> @Sendable (Double) -> Void {
         let run = self.run
         return { [weak self] value in
             DispatchQueue.main.async {
@@ -73,6 +75,7 @@ final class CaptionProgress: ObservableObject {
     func end() {
         cancelJob = nil
         isPlacing = false
+        isFollowing = false
         isRunning = false
         fraction = 0
     }

@@ -53,9 +53,12 @@ enum CaptionTimelineBounds {
         return result
     }
 
-    static func add(_ captions: [TimedCaption], style: CaptionStyle, to project: inout Project) throws {
+    @discardableResult
+    static func add(_ captions: [TimedCaption], style: CaptionStyle, to project: inout Project) throws -> UUID {
         let id = try project.addCaptions(timed: captions, style: style)
+        GameDialogue.finish(in: &project, trackID: id, style: style)
         ensureVisible(trackID: id, in: &project)
+        return id
     }
 
     /// The first frame of a fade is transparent. Restyling can bring a fade
@@ -65,7 +68,7 @@ enum CaptionTimelineBounds {
         let frame = project.settings.frameRate.frame
         for index in project.tracks[track].clips.indices {
             let clip = project.tracks[track].clips[index]
-            guard let title = clip.title else { continue }
+            guard let title = clip.title, !GameDialogue.matches(title) else { continue }
             let entrance = title.animation.inStyle
             let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .punch
             if clip.duration <= frame || (revealsWords && title.words.last.map({ $0.start - clip.sourceStart >= clip.duration - frame }) == true) {

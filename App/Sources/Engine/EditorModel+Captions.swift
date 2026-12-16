@@ -19,8 +19,11 @@ extension EditorModel {
     func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
                           listenTo choice: CaptionAudioChoice = .automatic,
                           onDeviceOnly: Bool = CaptionSpeechPrivacy.localOnly(),
-                          hiding previous: [Track] = [], reviewInSheet: Bool = false) async -> Bool {
+                          hiding previous: [Track] = [], reviewInSheet: Bool = false,
+                          followSpeaker: Bool = false) async -> Bool {
         var style = style
+        let dialogue = GameDialogue.matches(style.title)
+        let tracking = dialogue && followSpeaker
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -74,8 +77,10 @@ extension EditorModel {
             // A second try (everything) has the bar's second half.
             let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
             let job = Task {
-                try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly,
-                                                      watchPrivacy: true) { report(from + part * $0) }
+                try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly || dialogue,
+                                                      watchPrivacy: true, gameDialogue: dialogue) {
+                    report((from + part * $0) * (tracking ? 0.75 : 1))
+                }
             }
             progress.attach(job)
             do {
@@ -122,7 +127,7 @@ extension EditorModel {
             return false
         }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
-        let added = await prepareCaptions(request, heard: words)
+        let added = await prepareCaptions(request, heard: words, followSpeaker: tracking)
         guard added else {
             retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
@@ -149,7 +154,7 @@ extension EditorModel {
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's
     /// `style` to `generateCaptions(style:)` or `restyleCaptions(trackID:style:)`.
-    static var captionPresets: [CaptionPreset] { CaptionStyle.presets }
+    static var captionPresets: [CaptionPreset] { CaptionStyle.presets + [GameDialogue.preset] }
 
     /// Gives every caption on a track another look at once (one undo step, "Caption style"): the style's `title`
     /// look and `verticalPosition`; the words and their timing stay. False, with `message`, when the track has no
@@ -158,6 +163,7 @@ extension EditorModel {
     func restyleCaptions(trackID: UUID, style: CaptionStyle) -> Bool {
         let done = edit("Caption style") { project in
             try project.restyleCaptions(trackID: trackID, style: style)
+            GameDialogue.finish(in: &project, trackID: trackID, style: style, fresh: false)
             CaptionTimelineBounds.ensureVisible(trackID: trackID, in: &project)
         }
         if !done { message = "Couldn't change the captions' style." }
@@ -167,7 +173,12 @@ extension EditorModel {
     /// The selected title (or caption) with another look, keeping its words and their timing. One undo step.
     func setSelectedTitleLook(_ look: TitleContent) {
         guard let id = selection, let title = project.clip(id)?.title else { return }
-        edit("Title style") { try $0.setTitle(id, title.withLook(of: look)) }
+        var result = title.withLook(of: look)
+        if GameDialogue.matches(result) {
+            let ink = GameDialogue.matches(title) ? title.outline : nil
+            GameDialogue.apply(ink ?? GameDialogue.color(for: GameDialogue.primary(in: title)), to: &result)
+        }
+        edit("Title style") { try $0.setTitle(id, result) }
     }
 
     /// Stops making captions; `generateCaptions` then returns false and nothing is added.
@@ -204,12 +215,12 @@ extension EditorModel {
     /// The panel and command both run the expensive placement off the main actor.
     @MainActor
     func generateTranscriptCaptions(style: CaptionStyle, allowPartial: Bool = false,
-                                    hiding previous: [Track] = []) async -> Bool {
+                                    hiding previous: [Track] = [], followSpeaker: Bool = false) async -> Bool {
         guard !isGone, !Task.isCancelled, captionProgress.begin() else { return false }
         defer { captionProgress.end() }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
                                         files: transcripts.all)
-        return await prepareCaptions(request, allowPartial: allowPartial)
+        return await prepareCaptions(request, allowPartial: allowPartial, followSpeaker: followSpeaker)
     }
 
     var savedCaptionWords: [TimelineWord] {
@@ -222,16 +233,44 @@ extension EditorModel {
 
     @MainActor
     private func prepareCaptions(_ request: CaptionGeneration, heard: [TranscribedWord] = [],
-                                 allowPartial: Bool = false) async -> Bool {
+                                 allowPartial: Bool = false, followSpeaker: Bool = false) async -> Bool {
         let progress = captionProgress
         let worker = Task.detached(priority: .userInitiated) {
             try request.prepare(heard: heard, allowPartial: allowPartial)
         }
         progress.attach(worker, placing: true)
         do {
-            let result = try await withTaskCancellationHandler {
+            var result = try await withTaskCancellationHandler {
                 try await worker.value
             } onCancel: { worker.cancel() }
+            var placementNote: String?
+            var tracked: DialogueTracking.Result?
+            if followSpeaker, GameDialogue.matches(request.style.title), let id = result.newTrackID {
+                guard !isGone, !Task.isCancelled, !progress.isCancelled else { return false }
+                guard request.isCurrent(in: project, path: timelinePath, transcripts: transcripts.all) else {
+                    message = "The timeline or transcript changed. Generate captions again."
+                    return false
+                }
+                let prepared = result.project
+                let report = progress.reporter()
+                let start = request.files == nil ? 0.75 : 0
+                let tracking = Task { [library] in
+                    try await DialogueTracking.follow(project: prepared, trackID: id, library: library) {
+                        report(start + (1 - start) * $0)
+                    }
+                }
+                progress.attach(tracking, placing: true, following: true)
+                let placement = try await withTaskCancellationHandler {
+                    try await tracking.value
+                } onCancel: { tracking.cancel() }
+                tracked = placement
+                result.project = placement.project
+                if placement.limited {
+                    placementNote = "Tracked \(placement.followed) of \(placement.total) captions. Unscanned shots use bottom centre."
+                } else if placement.followed == 0 {
+                    placementNote = "Captions added at bottom centre. No clear subject to follow."
+                }
+            }
             while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled {
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -241,12 +280,15 @@ extension EditorModel {
                 guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
                 try await transcripts.checkForAudition(id)
             }
+            try await tracked?.validate(in: library)
             guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
             guard !isDragging, request.isCurrent(in: project, path: timelinePath, transcripts: transcripts.all) else {
                 message = "The timeline or transcript changed. Generate captions again."
                 return false
             }
-            return publishCaptions(result)
+            let published = publishCaptions(result)
+            if published, let placementNote { message = placementNote }
+            return published
         } catch {
             if !isGone, !Task.isCancelled, !progress.isCancelled, !(error is CancellationError) {
                 message = error.localizedDescription
@@ -277,7 +319,18 @@ extension EditorModel {
     /// place. One undo step ("Caption speaker").
     @discardableResult
     func setCaptionSpeaker(_ clipID: UUID, speaker: Int?, style: CaptionStyle? = nil) -> Bool {
-        proEdit("Caption speaker") { try $0.setCaptionSpeaker(clipID, speaker: speaker, style: style) }
+        proEdit("Caption speaker") { project in
+            guard let title = project.clip(clipID)?.title, GameDialogue.matches(title) else {
+                try project.setCaptionSpeaker(clipID, speaker: speaker, style: style)
+                return
+            }
+            // Reassign only the speaker and ink. A style change here would
+            // reset the tracked position or restore a fade on a direct cut.
+            try project.setCaptionSpeaker(clipID, speaker: speaker)
+            guard var changed = project.clip(clipID)?.title else { throw Project.LookError.notATitle }
+            GameDialogue.apply(GameDialogue.ink(speaker, style: style ?? GameDialogue.preset.style), to: &changed)
+            try project.setTitle(clipID, changed)
+        }
     }
 
     /// The captions track an action works on: the selected caption's track, else the top captions track.
