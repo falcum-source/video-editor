@@ -17,10 +17,10 @@ final class BeatSnapTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let timeline = app.scrollViews["editor.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.appears(within: 5))
         let tone = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Tone,'")).firstMatch
         if !tone.isHittable { timeline.swipeUp() }
-        XCTAssertTrue(tone.waitForExistence(timeout: 5))
+        XCTAssertTrue(tone.appears(within: 5))
         tone.tap()
         app.buttons["Effect Controls"].tap()
         let audio = app.buttons["Audio settings"]
@@ -28,11 +28,11 @@ final class BeatSnapTests: XCTestCase {
 
         // The demo uses a continuous tone. Verify the controls without assuming a detected tempo.
         let detect = app.buttons["beats.detect"]
-        XCTAssertTrue(detect.waitForExistence(timeout: 5))
+        XCTAssertTrue(detect.appears(within: 5))
         let inspector = app.scrollViews.containing(.button, identifier: "beats.detect").firstMatch
         if !detect.isHittable { inspector.swipeUp(velocity: .slow) }
         let toggle = app.switches["beats.snap"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+        XCTAssertTrue(toggle.appears(within: 3))
         XCTAssertEqual(toggle.value as? String, "0")
         toggle.tap()
         XCTAssertEqual(toggle.value as? String, "1")
@@ -46,7 +46,7 @@ final class BeatSnapTests: XCTestCase {
         if !tools.isHittable { inspector.swipeUp(velocity: .slow) }
         tools.tap()
         let tempo = app.sliders["Preferred tempo"]
-        XCTAssertTrue(tempo.waitForExistence(timeout: 5))
+        XCTAssertTrue(tempo.appears(within: 5))
         tempo.adjust(toNormalizedSliderPosition: 0.5)
         let settings = XCTAttachment(screenshot: app.screenshot())
         settings.name = "Beat cut settings"

@@ -61,7 +61,7 @@ final class GraphicRenderer {
 
         var region = CGRect.null
         for (shape, state) in zip(graphic.shapes, states) where state.opacity > 0.001 && state.reveal > 0.0001 {
-            region = region.union(GraphicRenderer.bounds(shape, state, frameHeight: size.height))
+            region = region.union(GraphicRasterBounds.rect(shape, state, frameHeight: size.height))
         }
         region = region.intersection(frame).integral
         guard !region.isNull, region.width >= 1, region.height >= 1 else { return clear }
@@ -85,17 +85,6 @@ final class GraphicRenderer {
     }
 
     // MARK: Drawing
-
-    /// Where a shape can paint, its stroke and shadow included (editor coordinates, y down).
-    private static func bounds(_ shape: GraphicShape, _ s: ShapeState, frameHeight: CGFloat) -> CGRect {
-        let half = hypot(s.width, max(s.height, 0)) / 2
-        var margin = s.strokeWidth
-        if let shadow = shape.shadow {
-            margin += (shadow.radius * 3 + max(abs(shadow.offsetX), abs(shadow.offsetY))) * Double(frameHeight)
-        }
-        let r = CGFloat(half + margin + 2)
-        return CGRect(x: s.centerX - Double(r), y: s.centerY - Double(r), width: Double(2 * r), height: Double(2 * r))
-    }
 
     private static func cgColor(_ c: RGBA) -> CGColor { UIColor(c).cgColor }
 

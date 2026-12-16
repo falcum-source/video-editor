@@ -34,11 +34,11 @@ final class ProjectImportTests: XCTestCase {
         sample.tap()
         let save = app.buttons["Save as new project"]
         let rate = app.descendants(matching: .any)["import.frameRate"].firstMatch
-        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        XCTAssertTrue(rate.appears(within: 5))
         // Form only creates visible rows. Reveal the notes before reading their full labels.
         let note = app.descendants(matching: .any)["import.note.0"].firstMatch
         if !note.exists { app.swipeUp() }
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.appears(within: 5))
         XCTAssertTrue(note.label.contains("24 frames per second was assumed"), note.label)
         capture(app, "Review EDL")
         if !rate.isHittable { app.swipeDown() }
@@ -57,19 +57,19 @@ final class ProjectImportTests: XCTestCase {
         if !save.isHittable { app.swipeUp() }
         XCTAssertTrue(save.waitForHittable())
         save.tap()
-        XCTAssertTrue(app.buttons["Locate drive.mov"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Locate drive.mov"].appears(within: 5))
         XCTAssertTrue(app.buttons["Find all in folder"].exists)
         XCTAssertTrue(app.staticTexts["/Footage/drive.mov"].exists)
         capture(app, "Relink media")
         app.buttons["Projects"].tap()
         let options = app.buttons["Options for Road test"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.appears(within: 5))
         options.tap()
         app.buttons["Relink media"].tap()
         XCTAssertTrue(app.buttons["Locate drive.mov"].waitForExistence(timeout: 5))
         capture(app, "Resume relinking from library")
         app.buttons["Open project"].tap()
-        XCTAssertTrue(app.buttons["Layout"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Layout"].appears(within: 5))
     }
 
     @MainActor

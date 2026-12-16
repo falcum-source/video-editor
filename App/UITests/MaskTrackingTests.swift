@@ -17,16 +17,16 @@ final class MaskTrackingTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         let masks = app.buttons["Masks settings"]
         if masks.waitForExistence(timeout: 2) { masks.tap() }
         let faces = app.buttons["Blur faces"]
-        XCTAssertTrue(faces.waitForExistence(timeout: 5))
+        XCTAssertTrue(faces.appears(within: 5))
         faces.tap()
         let pixelate = app.buttons["Pixelate"]
-        XCTAssertTrue(pixelate.waitForExistence(timeout: 5))
+        XCTAssertTrue(pixelate.appears(within: 5))
         pixelate.tap()
         XCTAssertTrue(pixelate.isSelected)
         XCTAssertTrue(app.buttons["Find and cover faces"].isEnabled)
@@ -40,11 +40,11 @@ final class MaskTrackingTests: XCTestCase {
         app.buttons["Add mask"].tap()
         app.buttons["Rectangle"].tap()
         let treatment = app.buttons["Mask treatment"]
-        XCTAssertTrue(treatment.waitForExistence(timeout: 5))
+        XCTAssertTrue(treatment.appears(within: 5))
         treatment.tap()
         app.buttons["Blur"].tap()
         let strength = app.sliders["Mask strength"]
-        XCTAssertTrue(strength.waitForExistence(timeout: 5))
+        XCTAssertTrue(strength.appears(within: 5))
         let originalStrength = strength.value as? String
         XCTAssertNotNil(originalStrength)
         dragInspectorSlider(strength, in: app, from: 0.2, to: 0.5)
@@ -53,13 +53,13 @@ final class MaskTrackingTests: XCTestCase {
         undoInspectorEdit(app, expecting: "Mask treatment")
         XCTAssertTrue(app.sliders["Mask strength"].waitForNonExistence(timeout: 5))
         let addKey = app.buttons["Add Mask Position X keyframe"]
-        XCTAssertTrue(addKey.waitForExistence(timeout: 5))
+        XCTAssertTrue(addKey.appears(within: 5))
         addKey.tap()
         let tracking = app.buttons["Track mask"]
-        XCTAssertTrue(tracking.waitForExistence(timeout: 5))
+        XCTAssertTrue(tracking.appears(within: 5))
         tracking.tap()
         let follow = app.switches["Follow size"]
-        XCTAssertTrue(follow.waitForExistence(timeout: 5))
+        XCTAssertTrue(follow.appears(within: 5))
         XCTAssertTrue(app.buttons["Start tracking"].isEnabled)
         let earlier = app.switches["Include earlier source frames"]
         XCTAssertTrue(earlier.exists)
@@ -73,8 +73,8 @@ final class MaskTrackingTests: XCTestCase {
         add(shot)
 
         app.buttons["Close"].tap()
-        XCTAssertTrue(app.buttons["Remove Mask Position X keyframe"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Remove Mask Position X keyframe"].appears(within: 5))
         app.buttons["Undo"].tap()
-        XCTAssertTrue(addKey.waitForExistence(timeout: 5))
+        XCTAssertTrue(addKey.appears(within: 5))
     }
 }

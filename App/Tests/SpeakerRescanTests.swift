@@ -125,4 +125,33 @@ final class SpeakerRescanTests: XCTestCase {
         try store.archiveForRelink(id, from: "a.mov", restoring: "other.mov")
         XCTAssertNil(store.inferredSpeakerWords[id])
     }
+
+    func testConfirmingDetectedWordsIsSessionOnlyLocalAndReversible() throws {
+        let store = TranscriptStore(folder: folder)
+        let words = [0, 1, 1].enumerated().map {
+            TranscriptWord(text: "word", start: Time(seconds: Double($0.offset)),
+                           duration: Time(seconds: 1), speaker: $0.element)
+        }
+        let a = Transcript(mediaID: UUID(), locale: "en", words: words)
+        let b = Transcript(mediaID: UUID(), locale: "en", words: words)
+        let id = a.mediaID
+        try store.saveDetected([id: a, b.mediaID: b], streams: [id: [1]], chosen: [id], inferred: true)
+        let url = folder.appendingPathComponent(id.uuidString + ".json")
+        let before = try Data(contentsOf: url)
+        XCTAssertNil(store.confirmSpeaker(0, in: id, words: [0, 1]))
+        XCTAssertNil(store.confirmSpeaker(1, in: id, words: [1, 3]))
+        let token = try XCTUnwrap(store.confirmSpeaker(1, in: id, words: [1, 2]))
+        XCTAssertEqual(store.inferredSpeakerWords[id], [0])
+        XCTAssertNil(store.confirmSpeaker(1, in: id, words: [2]))
+        XCTAssertEqual(store.inferredSpeakerWords[b.mediaID], [0, 1, 2])
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(store.confirmedMicrophones[id], [1])
+        XCTAssertTrue(store.undoConfirmation(token))
+        XCTAssertFalse(store.undoConfirmation(token))
+        XCTAssertEqual(store.inferredSpeakerWords[id], [0, 1, 2])
+        let last = try XCTUnwrap(store.confirmSpeaker(1, in: id, words: [1]))
+        try store.saveDetected([id: a], editedSpeakers: [id: [1, 2]])
+        XCTAssertFalse(store.undoConfirmation(last))
+        XCTAssertEqual(store.inferredSpeakerWords[id], [0])
+    }
 }

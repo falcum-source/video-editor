@@ -17,10 +17,10 @@ final class PictureLayoutTests: XCTestCase {
         app.buttons["Effect Controls"].tap()
         app.buttons["Motion settings"].tap()
         let layouts = app.buttons["Picture layouts"]
-        XCTAssertTrue(layouts.waitForExistence(timeout: 4))
+        XCTAssertTrue(layouts.appears(within: 4))
         layouts.tap()
         let mode = app.buttons["layout.mode"]
-        XCTAssertTrue(mode.waitForExistence(timeout: 4))
+        XCTAssertTrue(mode.appears(within: 4))
         for name in ["Split screen", "Facecam", "Picture in picture"] {
             mode.tap()
             app.buttons[name].tap()
@@ -34,7 +34,7 @@ final class PictureLayoutTests: XCTestCase {
         apply.tap()
         XCTAssertTrue(apply.waitForNonExistence(timeout: 4))
         let scale = app.textFields["Scale value"]
-        XCTAssertTrue(scale.waitForExistence(timeout: 4))
+        XCTAssertTrue(scale.appears(within: 4))
         XCTAssertNotEqual(scale.value as? String, "100")
         app.buttons["Undo"].tap()
         XCTAssertEqual(scale.value as? String, "100")

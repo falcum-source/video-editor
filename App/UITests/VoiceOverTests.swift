@@ -45,5 +45,9 @@ final class VoiceOverTests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(mic.waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
+        mic.tap()
+        XCTAssertTrue(record.waitForHittable())
+        app.buttons["Back to projects"].tap()
+        XCTAssertTrue(app.buttons["Open Demo"].waitForExistence(timeout: 5))
     }
 }

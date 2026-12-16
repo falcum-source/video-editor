@@ -77,3 +77,23 @@ For testing only, use the standard preamble and 32-byte private keys filled with
 - Receiver transport key `b5b137a6f2200c7d458fbe6b9b7472d7104c1ea67d80118b3111fdf522286807`
 
 The full responder frame payload and expected sender reply are in App/Tests/NearbyCryptoTests.swift.
+
+## Pairing and transport test vector
+
+Continue from the keys and handshake hash above. For this test only, S is 32 bytes of hex 05 and R is 32 bytes of hex 1c. The sender commitment is `92e4908d15187ff583851bda973853c4ab1744d0c3458aa97356d97aaf0739d0`. Display **077509**, including the first zero.
+
+These frames include the four-byte length. Encrypt byte 01 followed by compact UTF-8 JSON with keys sorted alphabetically, no spaces or newline. For the confirmations use exactly `{"ok":true,"t":"pair.confirm"}`. Either peer can confirm first. Continue each direction’s own counter. For counter 1 the nonce bytes are `000000000100000000000000`.
+
+- Sender 0, pair.commit — `0000006b2effe80277a5b405fac8113d7d70268c3af300ce16125e2e4e17632506440c32eb4570650c89505e8267f66077444b5b3fab280024ff459f4c4904b490e475aa744e96e1ae2673036d074d90bf73e940caf105d2cf816bbefa6686298a976eb7a509ef2341a5df17a60526`
+- Receiver 0, pair.nonce — `0000006aa49b1709125b96c040ba6b401fa202107fc11e12ac78af9aae0770c46c3d1dcd6b9d980cef144ae054508ea9b4d1ff245380d6db6457f304f00cd3836490bb92136e6e4a77536ae2288ac48fb2e5c67cc663aba73c6d54fd39690c18117ba525a985c4e67ae84c7bbd56`
+- Sender 1, pair.reveal — `0000006b29b995331b329292bdc8154029ee419064b2e32cc0fdc380786efaf9dc889a24068313540253862352c802cbfaa2b8ea71f83e63136667d61d014f3636a8bf300ce9374606bdb5cdab8bee8b9990219a169cb4f2203686ece5dd4f2228fc6743e56d06095c16dfb4a04c82`
+- Receiver 1, pair.confirm — `0000002fd25400c51734cecfacc23ecd529b45949f47efa6f24d5c7fcd5ce07400f8451c6a11c3c6a0ebd24677bd5895a7849a`
+- Sender 2, pair.confirm — `0000002fe340a1482f4fbdd63516bbfa534016e1caadc373dea91d7b8a0a56217c726b86445efd466452f1c3682a72117e1776`
+
+The matching Swift test is `NearbyCryptoTests.testTransportPairingVectorsAndLeadingZero`. For a resume test, offer five files of 0, 1, 65519, 4194304 and 4194305 bytes in this order. For each file, repeat bytes 00 through ff and truncate to size. Drop the connection after acknowledging chunk 0 of file 4. Pair again with fresh keys and the same offer. With all acknowledged chunks intact, expect this `have` value.
+
+```json
+[{"i":1,"chunks":"AQ=="},{"i":2,"chunks":"AQ=="},{"i":3,"chunks":"AQ=="},{"i":4,"chunks":"AQ=="}]
+```
+
+Only file 4, chunk 1 at offset 4194304 remains. Its body is one byte, hex 00. Both sides must still include all five digests in the final comparison.

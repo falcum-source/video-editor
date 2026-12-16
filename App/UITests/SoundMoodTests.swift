@@ -14,10 +14,10 @@ final class SoundMoodTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let timeline = app.scrollViews["editor.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.appears(within: 5))
         let tone = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Tone,'")).firstMatch
         if !tone.isHittable { timeline.swipeUp() }
-        XCTAssertTrue(tone.waitForExistence(timeout: 5))
+        XCTAssertTrue(tone.appears(within: 5))
         tone.tap()
         app.buttons["Effect Controls"].tap()
         let audio = app.buttons["Audio settings"]
@@ -32,12 +32,12 @@ final class SoundMoodTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = previous }
         let app = openAudio()
         let button = app.buttons["Enhance voice"]
-        XCTAssertTrue(button.waitForExistence(timeout: 3))
+        XCTAssertTrue(button.appears(within: 3))
         let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
         for _ in 0..<4 where !button.isHittable { inspector.swipeUp(velocity: .slow) }
         button.tap()
         let strength = app.sliders["audio.enhanceVoice.strength"]
-        XCTAssertTrue(strength.waitForExistence(timeout: 3))
+        XCTAssertTrue(strength.appears(within: 3))
         if !strength.isHittable { inspector.swipeUp(velocity: .slow) }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Enhance voice controls"
@@ -53,14 +53,14 @@ final class SoundMoodTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = previous }
         let app = openAudio()
         let menu = app.buttons["audio.moods"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        XCTAssertTrue(menu.appears(within: 3))
         let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
         for _ in 0..<4 where !menu.isHittable { inspector.swipeUp(velocity: .slow) }
         menu.tap()
         app.buttons["Muffled"].tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Underwater'")).firstMatch.tap()
         let amount = app.sliders["audio.mood.amount"]
-        XCTAssertTrue(amount.waitForExistence(timeout: 3))
+        XCTAssertTrue(amount.appears(within: 3))
         for _ in 0..<4 where !amount.isHittable { inspector.swipeUp(velocity: .slow) }
         XCTAssertTrue(amount.isHittable)
         let before = try XCTUnwrap(amount.value as? String)

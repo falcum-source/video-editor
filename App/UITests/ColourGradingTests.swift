@@ -15,7 +15,7 @@ final class ColourGradingTests: XCTestCase {
         }
         restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         let grading = app.buttons["Colour grading"].firstMatch
@@ -23,7 +23,7 @@ final class ColourGradingTests: XCTestCase {
         grading.tap()
         let tool = app.descendants(matching: .any)["grade.tool"].firstMatch
         let luma = app.sliders["Luma"].firstMatch
-        XCTAssertTrue(luma.waitForExistence(timeout: 5))
+        XCTAssertTrue(luma.appears(within: 5))
         let originalLuma = luma.value as? String
         XCTAssertNotNil(originalLuma)
         dragInspectorSlider(luma, in: app, from: 0.5, to: 0.65)
@@ -37,7 +37,7 @@ final class ColourGradingTests: XCTestCase {
         tool.tap()
         app.buttons["Curves"].tap()
         let remove = app.buttons["Remove curve point"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 4))
+        XCTAssertTrue(remove.appears(within: 4))
         let addPoint = app.buttons["Add curve point"]
         scrollInspectorTo(addPoint, in: app)
         addPoint.tap()
@@ -48,7 +48,7 @@ final class ColourGradingTests: XCTestCase {
         tool.tap()
         app.buttons["HSL secondary"].tap()
         let mask = app.switches["Show HSL mask"].firstMatch
-        XCTAssertTrue(mask.waitForExistence(timeout: 4))
+        XCTAssertTrue(mask.appears(within: 4))
         scrollInspectorTo(mask, in: app)
         mask.tap()
         XCTAssertTrue(app.buttons["Hide HSL mask"].waitForExistence(timeout: 4))
@@ -62,7 +62,7 @@ final class ColourGradingTests: XCTestCase {
         scrollInspectorTo(references, in: app)
         references.tap()
         let green = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Green' AND label CONTAINS ' · '")).firstMatch
-        XCTAssertTrue(green.waitForExistence(timeout: 4))
+        XCTAssertTrue(green.appears(within: 4))
         green.tap()
         XCTAssertTrue(app.buttons["Remove match"].waitForExistence(timeout: 12))
         let strength = app.sliders["Match strength"]

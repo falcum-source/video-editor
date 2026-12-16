@@ -29,6 +29,8 @@ enum CompositionBuilder {
         var mixes: [AVMutableAudioMixInputParameters] = []
         /// The composition track each video clip was put on.
         var laneOf: [UUID: CMPersistentTrackID] = [:]
+        var maskSources: [UUID: Int] = [:]
+        let pipeline = color ?? project.colorPipeline()
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
         /// Clips whose motion blur measures movement in the picture: the track that plays it a frame behind.
@@ -37,6 +39,13 @@ enum CompositionBuilder {
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
         let protectedAudio = project.censoredMediaIDs
+        // Every caption gets a media entry. Look up its index once instead
+        // of scanning the whole bin per clip and again per render segment.
+        let mediaIndices = Dictionary(project.media.indices.lazy.map { (project.media[$0].id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        func mediaItem(_ id: UUID) -> MediaItem? {
+            mediaIndices[id].map { project.media[$0] }
+        }
 
         for (trackIndex, track) in flat.tracks.enumerated() {
             // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
@@ -64,7 +73,7 @@ enum CompositionBuilder {
             for clip in track.clips where clip.isEnabled {
                 let into = incoming[clip.id], outOf = outgoing[clip.id]
                 if into != nil { lane ^= 1 }
-                guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
+                guard let item = mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
                       let media = resolver.entry(item.id) else { continue }
                 // How far the clip plays past its edges for its transitions.
                 let before = into.map { clip.start - $0.window.start } ?? .zero
@@ -78,6 +87,13 @@ enum CompositionBuilder {
                     }
                     if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
                         laneOf[clip.id] = to.trackID
+                        // Use the same asset as the inserted track, even if a relink races this build.
+                        if let revision = media.fileIdentity,
+                           clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
+                            maskSources[clip.id] = Compositor.pictureKey(clip, url: media.asset.url, revision: revision,
+                                                                         reverseReady: reversedCopy?.video != nil,
+                                                                         pipeline: pipeline)
+                        }
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
                             for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
                             reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
@@ -165,16 +181,23 @@ enum CompositionBuilder {
             if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
         }
 
+        var stillTickets: [UUID: StillTicket] = [:]
         func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
             let clip = layer.clip
-            guard let item = project.mediaItem(clip.mediaID) else { return nil }
+            guard let item = mediaItem(clip.mediaID) else { return nil }
             let source: FrameLayer.Source
             switch item.kind {
             case .image:
                 if let animation = item.animation, animation.isAnimated {
                     source = .animated(library.url(item), animation)
                 } else {
-                    source = .still(library.url(item))
+                    let url = library.url(item)
+                    let ticket = stillTickets[item.id] ?? StillTicket()
+                    stillTickets[item.id] = ticket
+                    source = .still(url, ticket: ticket)
+                    if clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
+                        maskSources[clip.id] = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
+                    }
                 }
             case .title:
                 guard let title = clip.title else { return nil }
@@ -191,7 +214,7 @@ enum CompositionBuilder {
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id], previous: previousOf[clip.id])
+                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskSource: maskSources[clip.id] ?? 0)
         }
 
         var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
@@ -207,7 +230,6 @@ enum CompositionBuilder {
         }
 
         let videoComposition = AVMutableVideoComposition()
-        let pipeline = color ?? project.colorPipeline()
         videoComposition.customVideoCompositorClass = Compositor.compositorClass(for: pipeline)
         videoComposition.renderSize = CGSize(width: project.settings.width, height: project.settings.height)
         videoComposition.frameDuration = project.settings.frameRate.frameCM

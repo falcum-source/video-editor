@@ -1,4 +1,5 @@
 import EditorCore
+import Foundation
 
 /// Opening older projects fills bin metadata in the background. That work can finish
 /// while recognition is running. Check the edit and audio sources without depending
@@ -26,7 +27,23 @@ enum CaptionInputs {
         return !ids.isEmpty && ids.allSatisfy(available.contains)
     }
 
-    static func match(_ current: Project, _ snapshot: Project) -> Bool {
+    /// The picker chooses timeline strips. The mix then reads streams by
+    /// index, so a replacement file with reordered tracks could send a
+    /// different microphone to recognition. Check only the routed recordings.
+    static func unverifiedRecording(in listening: Project, matches: (MediaItem) -> Bool) -> MediaItem? {
+        let flat = listening.flattenedForPlayback()
+        let routed = Set(flat.tracks.filter { !flat.mixPaths(for: $0).isEmpty }.map(\.id))
+        var checked = Set<UUID>()
+        for (clip, track) in flat.transcribedClips() where routed.contains(track) {
+            guard clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                  checked.insert(clip.mediaID).inserted, let item = flat.mediaItem(clip.mediaID),
+                  item.kind == .audio || item.kind == .video else { continue }
+            if !matches(item) { return item }
+        }
+        return nil
+    }
+
+    static func match(_ current: Project, _ snapshot: Project, allowingDiscovery: Bool = false) -> Bool {
         guard current.id == snapshot.id, current.focusedSequence == snapshot.focusedSequence,
               current.settings == snapshot.settings, current.tracks == snapshot.tracks,
               current.nested == snapshot.nested, current.masterVolume == snapshot.masterVolume,
@@ -36,7 +53,8 @@ enum CaptionInputs {
         for (now, before) in zip(current.media, snapshot.media) {
             guard now.id == before.id, now.fileName == before.fileName, now.kind == before.kind,
                   now.duration == before.duration, now.hasAudio == before.hasAudio else { return false }
-            if used.contains(now.id) && now.audioStreams != before.audioStreams { return false }
+            if used.contains(now.id), now.audioStreams != before.audioStreams,
+               !(allowingDiscovery && before.audioStreams == nil) { return false }
         }
         return true
     }

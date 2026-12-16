@@ -19,10 +19,10 @@ final class AutoDuckTests: XCTestCase {
         if !a1.isHittable { timeline.swipeUp() }
         a1.tap()
         let duck = app.buttons["Auto duck"].firstMatch
-        XCTAssertTrue(duck.waitForExistence(timeout: 4))
+        XCTAssertTrue(duck.appears(within: 4))
         duck.tap()
         let apply = app.buttons["Apply ducking"].firstMatch
-        XCTAssertTrue(apply.waitForExistence(timeout: 4))
+        XCTAssertTrue(apply.appears(within: 4))
         XCTAssertFalse(apply.isEnabled)
         capture("Auto duck needs a second audio track", app)
         app.navigationBars.buttons["Cancel"].tap()
@@ -38,16 +38,16 @@ final class AutoDuckTests: XCTestCase {
         app.buttons["Show media browser"].tap()
         app.buttons["Project media"].tap()
         let tone = app.buttons["Add Tone at playhead"]
-        XCTAssertTrue(tone.waitForExistence(timeout: 5))
+        XCTAssertTrue(tone.appears(within: 5))
         tone.tap()
         app.buttons["Show preview"].tap()
         let a2 = app.buttons.matching(NSPredicate(format: "label == 'A2 track controls'")).firstMatch
-        XCTAssertTrue(a2.waitForExistence(timeout: 4))
+        XCTAssertTrue(a2.appears(within: 4))
         if !a2.isHittable { timeline.swipeUp() }
         a2.tap()
-        XCTAssertTrue(duck.waitForExistence(timeout: 4))
+        XCTAssertTrue(duck.appears(within: 4))
         duck.tap()
-        XCTAssertTrue(apply.waitForExistence(timeout: 4))
+        XCTAssertTrue(apply.appears(within: 4))
         XCTAssertTrue(apply.isEnabled)
         app.sliders["Lower music by"].adjust(toNormalizedSliderPosition: 0.6)
         capture("Auto duck controls", app)
@@ -55,7 +55,7 @@ final class AutoDuckTests: XCTestCase {
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
                                               object: app.navigationBars["Auto duck"])
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 30), .completed)
-        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Undo"].appears(within: 4))
         app.buttons["Undo"].tap()
         XCTAssertTrue(app.buttons["Redo"].isEnabled)
         XCTAssertTrue(a2.exists)

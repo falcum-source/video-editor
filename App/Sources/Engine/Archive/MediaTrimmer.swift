@@ -5,6 +5,31 @@ import Foundation
 /// A passthrough copy for the archive and XML/EDL exporters. nil keeps the original with a
 /// warning. A changed or unverifiable audio route must never be packaged as a successful trim.
 enum MediaTrimmer {
+    // AVAssetExportSession is not Sendable. Only expose starting and cancelling
+    // to the handler, and serialize them so a pre-start cancellation cannot be lost.
+    private final class Passthrough: @unchecked Sendable {
+        private let session: AVAssetExportSession
+        private let lock = NSLock()
+        private var started = false
+
+        init(_ session: AVAssetExportSession) { self.session = session }
+
+        func run() async throws {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    lock.withLock {
+                        guard !Task.isCancelled else { done.resume(); return }
+                        started = true
+                        session.exportAsynchronously { done.resume() }
+                    }
+                }
+            } onCancel: {
+                if self.lock.withLock({ self.started }) { self.session.cancelExport() }
+            }
+            try Task.checkCancellation()
+        }
+    }
+
     struct StreamMismatch: LocalizedError {
         let name: String
         var errorDescription: String? {
@@ -41,15 +66,10 @@ enum MediaTrimmer {
         session.outputFileType = type
         session.timeRange = range.cm
         session.shouldOptimizeForNetworkUse = false
-        try Task.checkCancellation()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously { done.resume() }
-            }
-        } onCancel: {
-            session.cancelExport()
+        try await Passthrough(session).run()
+        if (session.error as? AVError)?.code == .diskFull {
+            throw CocoaError(.fileWriteOutOfSpace)
         }
-        try Task.checkCancellation()
         guard session.status == .completed else { return nil }
         let copy = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let copied = try await streams(of: copy, item: item)

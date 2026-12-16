@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreGraphics
 import EditorCore
-import ImageIO
 
 /// Small pictures of media files for the timeline's clips. Used from the main thread.
 final class ThumbnailCache {
@@ -15,6 +14,7 @@ final class ThumbnailCache {
     private let queue = DispatchQueue(label: "editor.thumbnails", qos: .utility)
     // Only touched on the main thread.
     private var generators: [UUID: AVAssetImageGenerator] = [:]
+    private var generation = 0
     /// Who is waiting for each picture being made, so it is made once however often it is asked for.
     private var waiting: [String: [(CGImage?) -> Void]] = [:]
 
@@ -36,7 +36,7 @@ final class ThumbnailCache {
             return nil
         }
         let index: Int64 = item.kind == .image ? 0 : max(0, time.flicks / ThumbnailCache.step.flicks)
-        let key = item.id.uuidString + "#" + String(index)
+        let key = item.id.uuidString + "#" + String(index) + "#" + String(generation) + "#" + item.fileName
         if let made = cache.object(forKey: key as NSString) { return made }
         if var others = waiting[key] {
             others.append(completion)
@@ -57,10 +57,12 @@ final class ThumbnailCache {
     }
 
     private func make(_ item: MediaItem, index: Int64, key: String) {
+        guard waiting[key] != nil else { return }
         if item.kind == .image {
             let url = library.url(item)
+            let animated = item.animation?.isAnimated == true
             queue.async { [weak self] in
-                let picture = ThumbnailCache.still(url)
+                let picture = StillImage.decode(url, side: Int(ThumbnailCache.height * 2), animated: animated)
                 DispatchQueue.main.async { self?.finish(key, picture) }
             }
             return
@@ -80,6 +82,10 @@ final class ThumbnailCache {
         for generator in generators.values { generator.cancelAllCGImageGeneration() }
         generators.removeAll()
         cache.removeAllObjects()
+        generation &+= 1
+        let pending = waiting
+        waiting.removeAll()
+        for callbacks in pending.values { for callback in callbacks { callback(nil) } }
     }
 
     /// A memory warning: the pictures go (the timeline asks again for those it shows); the generators of files
@@ -109,18 +115,8 @@ final class ThumbnailCache {
     }
 
     private func finish(_ key: String, _ picture: CGImage?) {
+        guard let callbacks = waiting.removeValue(forKey: key) else { return }
         if let picture = picture { cache.setObject(picture, forKey: key as NSString, cost: picture.bytesPerRow * picture.height) }
-        let callbacks = waiting.removeValue(forKey: key) ?? []
         for callback in callbacks { callback(picture) }
-    }
-
-    private static func still(_ url: URL) -> CGImage? {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(height * 2),
-        ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }

@@ -12,15 +12,14 @@ extension AppSession {
     func exportArchive(_ id: UUID, options: ArchiveOptions = ArchiveOptions(),
                        progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveExport {
         let project = try projectForArchive(id)
-        let url = try ProjectArchiver.temporaryURL(for: project.name)
-        return try await ProjectArchiver.export(project, from: store.folder(id), to: url, options: options) { value in
+        return try await ProjectArchiver.forSharing(project, from: store.folder(id), options: options) { value in
             Task { @MainActor in progress(value) }
         }
     }
 
     @MainActor
     private func projectForArchive(_ id: UUID) throws -> Project {
-        if let current, current.project.id == id { current.saveNow() }
+        if let current, current.project.id == id, !current.ownsSavedSource() || !current.saveNow() { throw SessionError.unsaved }
         guard let project = store.savedProject(id) else { throw ArchiveFailure.nothingToShare }
         return project
     }
@@ -34,7 +33,9 @@ extension AppSession {
     @discardableResult
     func importArchive(url: URL, progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
         let root = store.root
-        let result = try await Task.detached(priority: .userInitiated) { () throws -> ArchiveImport in
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) { () throws -> ArchiveImport in
+            try Task.checkCancellation()
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var coordinationError: NSError?
@@ -49,7 +50,12 @@ extension AppSession {
             }
             if let coordinationError { throw coordinationError }
             return try outcome.get()
-        }.value
+        }
+        let result = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
         store.reload()
         return result
     }

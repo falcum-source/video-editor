@@ -35,6 +35,8 @@ final class PlayheadClock: ObservableObject {
 /// a second. Display-rate playhead: `clock` (or `$time`, which sends every change).
 final class PlayerEngine: ObservableObject {
     let player: AVPlayer
+    /// Reattach before a live grade edit seeks the replacement composition.
+    var scopeDrawingChanged: (() -> Void)?
     /// The playhead. While playing it follows the player (about 60 times a second, so the timeline scrolling
     /// under it is as smooth as a 60 fps picture); a seek sets it at once. `$time` sends every change; the
     /// player itself announces it less often while playing (see above).
@@ -83,7 +85,8 @@ final class PlayerEngine: ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
-    private var loadedLayout: [Int64] = []
+    private var loadedLayout = Layout()
+    private weak var loadedItem: AVPlayerItem?
     /// The loaded timeline's drawing as built, at the project's size; the player gets a copy at the preview size.
     private var fullComposition: AVVideoComposition?
     /// The preview picture's size on the screen in pixels (`setViewPixelSize`), for `PreviewQuality.auto`.
@@ -167,15 +170,21 @@ final class PlayerEngine: ObservableObject {
 
     /// Shows a newly built timeline and keeps the playhead where it was (at the new end if the timeline got
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
-    func load(_ built: BuiltTimeline?) {
+    /// Only an ordinary project edit allows reuse. Explicit media refreshes must reopen even the same URL.
+    func load(_ built: BuiltTimeline?, allowingReuse: Bool = false) {
+        let layout = built.map { Self.layout(of: $0.composition) } ?? Layout()
+        if allowingReuse, let built, update(built, layout: layout) { return }
+
         let wasPlaying = isPlaying
         discardSeeks()
         player.pause()
 
         guard let built = built else {
-            loadedLayout = []
+            loadedLayout = Layout()
+            loadedItem = nil
             fullComposition = nil
             player.replaceCurrentItem(with: nil)
+            scopeDrawingChanged?()
             drawingSize = nil
             setPlaying(false)
             duration = .zero
@@ -195,8 +204,10 @@ final class PlayerEngine: ObservableObject {
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
         duration = built.duration
-        loadedLayout = PlayerEngine.layout(of: built.composition)
+        loadedLayout = layout
+        loadedItem = item
         player.replaceCurrentItem(with: item)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.stop()
 
@@ -213,13 +224,18 @@ final class PlayerEngine: ObservableObject {
     /// nothing changes, when the timeline is laid out differently: `load` it instead.
     @discardableResult
     func update(_ built: BuiltTimeline) -> Bool {
-        guard let item = player.currentItem, built.duration == duration,
-              !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
+        update(built, layout: Self.layout(of: built.composition))
+    }
+
+    private func update(_ built: BuiltTimeline, layout: Layout) -> Bool {
+        guard let item = player.currentItem, item === loadedItem, item.status != .failed,
+              built.duration == duration, !loadedLayout.values.isEmpty, layout == loadedLayout else { return false }
         // An inspector edit can refresh the drawing during a deferred size change.
         let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize
         fullComposition = built.videoComposition
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         item.audioMix = built.audioMix
@@ -229,9 +245,16 @@ final class PlayerEngine: ObservableObject {
         return true
     }
 
+    private struct Layout: Equatable {
+        var values: [Int64] = []
+        // Compare the actual source URLs, including the order in which each stream is inserted.
+        var sources: [URL] = []
+    }
+
     /// The composition's tracks and their pieces (which file, which part of it, where on the timeline), as
     /// numbers. The new drawing and mix point at tracks by their ids, so these must match for `update`.
-    private static func layout(of composition: AVComposition) -> [Int64] {
+    private static func layout(of composition: AVComposition) -> Layout {
+        var sources: [URL] = []
         var out: [Int64] = []
         for track in composition.tracks {
             out.append(Int64(track.trackID))
@@ -243,11 +266,15 @@ final class PlayerEngine: ObservableObject {
                     out.append(Int64(t.timescale))
                 }
                 out.append(piece.isEmpty ? -1 : Int64(piece.sourceTrackID))
-                out.append(Int64(piece.sourceURL?.path.hashValue ?? 0))
+                if !piece.isEmpty {
+                    // Never trust an unidentified segment for reuse.
+                    guard let url = piece.sourceURL else { return Layout() }
+                    sources.append(url)
+                }
             }
             out.append(Int64.min)  // the end of a track
         }
-        return out
+        return Layout(values: out, sources: sources)
     }
 
     // Buffering is transient. Only a genuine pause should tear down the display link
@@ -524,6 +551,7 @@ final class PlayerEngine: ObservableObject {
         previewSizeWaits = false
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(full)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         if !isPlaying { seek(to: time) }
