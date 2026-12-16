@@ -14,7 +14,7 @@ struct PlainPlayback: Equatable {
 
     init?(_ clip: Clip, track: Int32, orientation: UInt32, original: CGFloat) {
         guard clip.opacity == 1, clip.fadeIn == .zero, clip.fadeOut == .zero,
-              clip.effects.isEmpty, clip.masks.isEmpty, clip.stabilization == nil,
+              !clip.effects.contains(where: \.enabled), clip.masks.isEmpty, clip.stabilization == nil,
               clip.blendMode == .normal, clip.color.isIdentity,
               clip.keyframes.opacity.isEmpty, clip.keyframes.rotation.isEmpty, clip.keyframes.scale.isEmpty,
               clip.keyframes.x.isEmpty, clip.keyframes.y.isEmpty, clip.keyframes.motionPath == nil,
