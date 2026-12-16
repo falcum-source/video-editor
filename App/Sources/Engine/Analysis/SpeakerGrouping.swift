@@ -186,21 +186,32 @@ struct SpeakerReading: Sendable {
         let sources = Dictionary(grouping: supported.keys, by: \.mediaID)
         let independent = Set(sources.filter { $0.value.count >= 2 }.keys)
         // A brief reply may not reach the minimum for grouping by mic.
-        // If all corrections belong to one mic, pitch similarity alone
-        // cannot extend one of those IDs to a different mic.
+        // Pitch cannot extend the only corrected mic's names to another
+        // mic. When multiple mics have distinct corrections, a pitch match
+        // also cannot override that local evidence on a corrected mic.
         func checked(_ labels: [Int?]) -> [Int?] {
             guard independent.isEmpty, byMic.count > 1 else { return labels }
-            guard let mic = words.first(where: { $0.speaker != nil })?.reading.microphone else { return labels }
+            var corrections: [SpeakerMicrophone: Set<Int>] = [:]
             var known = Set<Int>()
             for word in words {
                 guard let id = word.speaker else { continue }
-                guard word.reading.microphone == mic else { return labels }
+                guard let mic = word.reading.microphone else { return labels }
+                corrections[mic, default: []].insert(id)
                 known.insert(id)
             }
+            guard !known.isEmpty else { return labels }
+            let single = corrections.count == 1
+            if !single {
+                // A shared name or a shared mic is not an exclusive route.
+                guard corrections.count == known.count,
+                      corrections.values.allSatisfy({ $0.count == 1 }) else { return labels }
+            }
             var result = labels
-            for (other, indices) in byMic where other != mic {
+            for (mic, indices) in byMic {
+                guard single || corrections[mic] != nil else { continue }
                 for i in indices where words[i].speaker == nil {
-                    if let id = labels[i], known.contains(id) { result[i] = nil }
+                    guard let id = labels[i], known.contains(id), corrections[mic]?.contains(id) != true else { continue }
+                    result[i] = nil
                 }
             }
             return result
