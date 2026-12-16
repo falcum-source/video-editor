@@ -63,6 +63,43 @@ final class RemixRequestTests: XCTestCase {
         }
     }
 
+    func testRepeatedRemixPlansOnlyPlayableSamplesOnUnlinkedMovieTrack() throws {
+        var (project, clip) = timeline()
+        let song = Self.song()
+        let duration = Time(seconds: 23.1)
+        project.media[0].kind = .video
+        project.media[0].duration = duration
+        for index in [1, 2] {
+            project.tracks[index].clips[0].duration = project.settings.frameRate.floor(duration)
+        }
+        let game = project.tracks[2]
+        var samples: [Float] = []
+        for start in stride(from: 0, to: song.samples.count, by: 1024) {
+            let buffer = song.samples[start..<min(start + 1024, song.samples.count)]
+            let alignment = try XCTUnwrap(AnalysisSampleAlignment(
+                pts: Double(start) / song.sampleRate, rate: song.sampleRate, length: duration.seconds,
+                written: samples.count, frames: buffer.count))
+            XCTAssertEqual(alignment.gap, 0)
+            let range = alignment.accepted
+            samples.append(contentsOf: buffer[(start + range.lowerBound)..<(start + range.upperBound)])
+        }
+        let playable = AnalysisSignal(sampleRate: song.sampleRate, samples: samples)
+        XCTAssertEqual(playable.duration.seconds, duration.seconds, accuracy: 1 / song.sampleRate)
+        var id = clip.id
+        for seconds in [12.1, 36.1] {
+            let request = try RemixRequest(project, clipID: id, target: .duration(Time(seconds: seconds)))
+            let (plan, _) = try request.plan(playable, settings: .init(), budget: 256e6,
+                                             progress: { _ in }, cancelled: { false })
+            let ids = try project.applyMusicRemix(plan, to: id)
+            id = try XCTUnwrap(ids.last)
+            let actual = try XCTUnwrap(project.clip(id)).end - clip.start
+            XCTAssertEqual(actual.seconds, plan.duration.seconds, accuracy: 1.5 * project.settings.frameRate.frame.seconds)
+            XCTAssertEqual(actual.seconds, seconds, accuracy: plan.beat.seconds)
+            XCTAssertEqual(project.tracks[2], game)
+            XCTAssertTrue(project.problems().isEmpty)
+        }
+    }
+
     func testRejectChangedTrackFileMarksAndLockButKeepUnrelatedEdits() throws {
         var (p, clip) = timeline()
         p.inPoint = Time(seconds: 1)
@@ -124,6 +161,9 @@ final class RemixRequestTests: XCTestCase {
         XCTAssertEqual(try align(-0.01, 0).skip, 110)
         XCTAssertEqual(try align(1, 11_024).gap, 0)
         XCTAssertEqual(try align(1, 11_026).skip, 0)
+        XCTAssertEqual(try align(24.2, 264_500).gap, 100)
+        XCTAssertTrue(try align(24.2, 264_500).accepted.isEmpty)
+        XCTAssertEqual(try align(24 - 0.02, 264_380).accepted, 0..<220)
         XCTAssertNil(AnalysisSampleAlignment(pts: .infinity, rate: 11_025, length: 24, written: 0, frames: 1024))
     }
 

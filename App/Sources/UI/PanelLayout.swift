@@ -40,10 +40,13 @@ struct PanelLayout: Equatable {
         return upper.union(bottom)
     }
 
+    // Compress gutters too during the zero-height part of a window resize.
+    private func stackGap(_ total: CGFloat) -> CGFloat { min(3, max(0, total / 3)) }
+
     func stackHeight(_ top: PanelDock, in panels: PanelArrangement, total: CGFloat, percent: Int) -> CGFloat {
         let stack = panels.column(top)
         guard stack.count == 2 else { return total }
-        let usable = max(0, total - 3)
+        let usable = max(0, total - stackGap(total))
         let upper = minimumHeight(top, in: panels)
         let lower = minimumHeight(stack[1], in: panels)
         // When the window shrinks, first protect the smaller set of controls.
@@ -62,14 +65,27 @@ struct PanelLayout: Equatable {
             }.max() ?? 0
         }
         if minima.reduce(0, +) > available {
-            // Cap the tallest rows first. Switching straight to equal thirds at the
-            // threshold can move the Sequence header by 70 points in one resize tick.
-            var remaining = available
+            // Share the shortage per pane, not per column. At 330 pt a stacked
+            // Project and Effects need 181 pt together. Sequence can scroll in the
+            // remaining 146 pt. Cap each share at its minimum for a continuous resize.
+            let stacked = groups[0].contains { panels.column($0).count == 2 }
+            let gap = stacked ? stackGap(available) : 0
+            var remaining = available - gap
             var result = minima
-            for (offset, index) in minima.indices.sorted(by: { minima[$0] < minima[$1] }).enumerated() {
-                let share = remaining / CGFloat(minima.count - offset)
-                result[index] = min(minima[index], share)
+            if stacked {
+                let half = (minima[0] - gap) / 2
+                result[0] = half
+                result.append(half)
+            }
+            let order = result.indices.sorted { result[$0] < result[$1] }
+            for (offset, index) in order.enumerated() {
+                let share = remaining / CGFloat(order.count - offset)
+                result[index] = min(result[index], share)
                 remaining -= result[index]
+            }
+            if stacked {
+                let second = result.removeLast()
+                result[0] += second + gap
             }
             return result
         }
@@ -91,7 +107,8 @@ struct PanelLayout: Equatable {
             ? 220 : 208
         let side = standardWidth ?? min(max(sideMinimum, width * sideFraction), width / 3)
         let count = [!top.isEmpty, middle, bottom].filter { $0 }.count
-        let available = max(0, size.height - 3 * CGFloat(max(0, count - 1)))
+        let rowGap = min(3, size.height / CGFloat(max(1, 2 * count - 1)))
+        let available = max(0, size.height - rowGap * CGFloat(max(0, count - 1)))
         var height: CGFloat
         if top.isEmpty { height = 0 }
         else if standardWidth != nil && count == 2 {
@@ -113,7 +130,7 @@ struct PanelLayout: Equatable {
         }
         if middle {
             let preceding = timelineFirst ? lower : height
-            rects[.middle] = CGRect(x: 0, y: preceding > 0 ? preceding + 3 : 0, width: size.width, height: centre)
+            rects[.middle] = CGRect(x: 0, y: preceding > 0 ? preceding + rowGap : 0, width: size.width, height: centre)
         }
         var x: CGFloat = 0
         for dock in top {
@@ -125,9 +142,10 @@ struct PanelLayout: Equatable {
             let stack = panels.column(dock)
             if stack.count == 2 {
                 let first = stackHeight(dock, in: panels, total: height, percent: panels.stackPercent(dock))
+                let gap = stackGap(height)
                 rects[dock] = CGRect(x: x, y: y, width: w, height: first)
-                rects[stack[1]] = CGRect(x: x, y: y + min(height, first + 3),
-                                         width: w, height: max(0, height - first - 3))
+                rects[stack[1]] = CGRect(x: x, y: y + min(height, first + gap),
+                                         width: w, height: max(0, height - first - gap))
             } else {
                 rects[dock] = CGRect(x: x, y: y, width: w, height: height)
             }

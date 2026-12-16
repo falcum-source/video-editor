@@ -659,6 +659,18 @@ final class AudioStreamEngineTests: XCTestCase {
 
 extension AudioStreamEngineTests {
     @MainActor
+    func testAnalysisStopsAtLastPictureWhenSecondTrackRunsOver() async throws {
+        let movie = try await gameRecording(micSeconds: 2.7)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
+        let item = try await library.importFile(at: movie)
+        XCTAssertEqual(item.duration.seconds, 2, accuracy: 0.05)
+        let cache = AnalysisAudioCache(library: library)
+        let read = await cache.signal(for: item, stream: 1, cancel: AnalysisCancelFlag(), progress: { _ in })
+        let signal = try XCTUnwrap(read)
+        XCTAssertEqual(signal.duration.seconds, item.duration.seconds, accuracy: 1 / signal.sampleRate)
+    }
+
+    @MainActor
     func testRemixUsesTheSongOnTrackTwoAndUndoKeepsTheGameGrid() async throws {
         let url = root.appendingPathComponent("song.m4a")
         try autoreleasepool {

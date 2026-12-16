@@ -102,4 +102,30 @@ final class TranscriptParagraphTests: XCTestCase {
         XCTAssertEqual(doc.paragraph(containing: 0...7), 0...9)
         XCTAssertFalse(doc.separatesCleared)
     }
+
+    func testHighlightFollowsOverlappingSpeechAndLeavesPausesEmpty() {
+        let id = UUID()
+        let text = ["你好", "👩🏽‍💻", "مَرْحَبًا", "שָׁלוֹם", "cafe\u{301}"]
+        let timing = [(1, 6), (2, 1), (2, 3), (4, 0), (8, 1)]
+        let words = zip(text, timing).map { value, span in
+            TranscriptWord(text: value, start: Time(seconds: Double(span.0)), duration: Time(seconds: Double(span.1)))
+        }
+        let file = Transcript(mediaID: id, locale: "zh", words: words)
+        let clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 10))
+        let timeline = clip.timelineWords(file, trackID: UUID())
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: [id: file], rate: .fps30)
+        XCTAssertEqual(doc.words.map(\.text), text)
+        let expected: [Int?] = [nil, 0, 1, 2, 2, 0, 0, nil, 4, nil]
+        for i in expected.indices.reversed() {
+            XCTAssertEqual(doc.playingWord(at: Time(seconds: Double(i))), expected[i], "Seek to \(i)")
+        }
+        for i in text.indices {
+            let range = doc.ranges[i]
+            XCTAssertEqual((doc.text as NSString).substring(with: range), text[i])
+            XCTAssertEqual(doc.tapSelection(at: NSMaxRange(range) - 1), i...i)
+        }
+        XCTAssertEqual(doc.selection(NSUnionRange(doc.ranges[1], doc.ranges[4])), 1...4)
+        let source = TranscriptDocument(timeline: timeline, source: id, files: [id: file], rate: .fps30)
+        XCTAssertNil(source.playingWord(at: Time(seconds: 2)))
+    }
 }
