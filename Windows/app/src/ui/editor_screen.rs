@@ -261,6 +261,8 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            // The Effects tab filling the window, for its previews.
+            "effects-browser" => self.maximized = Some(Panel::Effects),
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
