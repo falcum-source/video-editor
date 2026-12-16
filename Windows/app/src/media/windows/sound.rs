@@ -294,13 +294,27 @@ impl Drop for TaskMem {
     }
 }
 
+/// Set when the speakers chosen in Preferences change.
+static OUTPUT_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Tells the player to open the speakers Preferences now names, when playback next starts.
+pub fn output_changed() { OUTPUT_CHANGED.store(true, Ordering::Release); }
+
 impl Device {
     fn open() -> Result<Device> {
         com::ensure();
         // SAFETY: standard WASAPI set-up; the mix format is read without assuming alignment and freed after use.
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            // The speakers chosen in Preferences; the default ones when none is chosen or it isn't there any more.
+            let chosen = crate::prefs::get().audio_output.filter(|id| !id.is_empty());
+            let endpoint = match chosen.and_then(|id| {
+                let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+                devices.GetDevice(windows::core::PCWSTR(wide.as_ptr())).ok()
+            }) {
+                Some(device) => device,
+                None => devices.GetDefaultAudioEndpoint(eRender, eConsole)?,
+            };
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
             let mix = TaskMem(client.GetMixFormat()?);
             if mix.0.is_null() { return Err(E_FAIL.into()); }
@@ -432,6 +446,8 @@ fn out_thread(shared: &Shared) {
                 shared.wake.wait_for(&mut ctl, Duration::from_secs(1));
             }
         };
+        // New speakers chosen in Preferences: the old ones are let go and the new ones opened for this playback.
+        if OUTPUT_CHANGED.swap(false, Ordering::AcqRel) { device = None; failed_at = None; }
         if device.is_none() && failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
             device = Device::open().ok();
             if device.is_none() { failed_at = Some(Instant::now()); }

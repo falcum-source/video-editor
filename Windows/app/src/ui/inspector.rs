@@ -57,7 +57,7 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
             };
             row(ui, "Size", format!("{} × {}", s.width, s.height));
             row(ui, "Frame rate", widgets::rate_text(s.frame_rate));
-            row(ui, "Length", s.frame_rate.timecode(p.duration()));
+            row(ui, "Length", widgets::time_text(s.frame_rate, p.duration()));
             row(ui, "Clips", p.tracks.iter().map(|t| t.clips.len()).sum::<usize>().to_string());
         });
     });
@@ -99,11 +99,11 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         .inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            let times = format!("{}  –  {}", rate.timecode(clip.start), rate.timecode(clip.end()));
+            let times = format!("{}  –  {}", widgets::time_text(rate, clip.start), widgets::time_text(rate, clip.end()));
             ui.add(egui::Label::new(RichText::new(times).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT)).truncate())
                 .on_hover_text("Where the clip starts and ends on the timeline");
             if timed {
-                ui.add(egui::Label::new(RichText::new(format!("From {} in the media", rate.timecode(clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("From {} in the media", widgets::time_text(rate, clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
             }
         });
     ui.add_space(8.0);
