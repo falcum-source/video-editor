@@ -331,12 +331,13 @@ impl eframe::App for StudioApp {
         self.drawn += 1;
     }
 
-    /// The presses of `--click` / `--right-click`, each a press and a release on its frame.
+    /// The presses of `--click` / `--right-click`, each a press and a release on its frame (`--hover` only moves).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         for c in self.clicks.iter().filter(|c| c.frame == self.drawn) {
             let pos = egui::pos2(c.x, c.y);
             let button = if c.right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             raw.events.push(egui::Event::PointerMoved(pos));
+            if !c.press { continue; }
             for pressed in [true, false] {
                 raw.events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
             }

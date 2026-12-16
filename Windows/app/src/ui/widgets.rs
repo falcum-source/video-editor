@@ -87,21 +87,117 @@ pub fn toggle(ui: &mut Ui, icon: &str, label: &str, on: bool, size: f32) -> Resp
     r.on_hover_text(label)
 }
 
+/// Room at the left of every menu row for a tick, so the words of all rows (ticked or not, submenus too) line up.
+const MENU_GUTTER: f32 = 26.0;
+/// A menu row's height; the highlight also covers half the gap above and below, so hovered rows touch.
+const MENU_ROW: f32 = 22.0;
+
+/// One row of a menu, drawn the way Windows editors draw them: a gutter for a tick, the words, the shortcut set
+/// against the right edge in small grey type, and a blue band across the whole menu while hovered. Rows that
+/// can't be used now are greyed out and don't light up.
+fn menu_row(ui: &mut Ui, tick: Option<bool>, text: &str, shortcut: &str, enabled: bool) -> Response {
+    let colour = if enabled { theme::TEXT } else { theme::TEXT_FAINT };
+    let words = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(theme::TEXT_SIZE), colour);
+    let keys = (!shortcut.is_empty()).then(|| ui.painter().layout_no_wrap(shortcut.to_owned(), FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM));
+    let width = MENU_GUTTER + words.size().x + keys.as_ref().map_or(0.0, |k| 36.0 + k.size().x) + 12.0;
+    let r = ui.allocate_response(egui::vec2(width, MENU_ROW), if enabled { Sense::click() } else { Sense::hover() });
+    let rect = r.rect;
+    let lit = enabled && (r.hovered() || r.has_focus());
+    let p = ui.painter();
+    if lit {
+        p.rect_filled(rect.expand2(egui::vec2(0.0, ui.spacing().item_spacing.y / 2.0)), theme::RADIUS - 1, theme::HIGHLIGHT);
+    }
+    if tick == Some(true) {
+        let at = egui::pos2(rect.left() + MENU_GUTTER / 2.0, rect.center().y);
+        p.text(at, egui::Align2::CENTER_CENTER, icons::CHECK, FontId::proportional(theme::LABEL_SIZE), if lit { Color32::WHITE } else { theme::ACCENT });
+    }
+    let text_colour = if lit { Color32::WHITE } else { colour };
+    p.galley_with_override_text_color(egui::pos2(rect.left() + MENU_GUTTER, rect.center().y - words.size().y / 2.0), words, text_colour);
+    if let Some(keys) = keys {
+        let key_colour = if lit { Color32::from_rgb(196, 214, 238) } else if enabled { theme::TEXT_DIM } else { Color32::from_rgb(70, 78, 96) };
+        p.galley_with_override_text_color(egui::pos2(rect.right() - 10.0 - keys.size().x, rect.center().y - keys.size().y / 2.0), keys, key_colour);
+    }
+    match tick {
+        Some(on) => r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, text)),
+        None => r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text)),
+    }
+    r
+}
+
 /// A menu item with its shortcut at the right, greyed out when it can't be used. Gives true when chosen (the menu
 /// closes itself).
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
-    let mut b = Button::new(text).min_size(egui::vec2(0.0, theme::CONTROL - 2.0));
-    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).size(theme::SMALL_SIZE).color(theme::TEXT_FAINT)); }
-    let r = ui.add_enabled(enabled, b);
-    r.clicked()
+    menu_row(ui, None, text, shortcut, enabled).clicked() && enabled
 }
 
 /// A menu item that is on or off (View → panels), with a tick when on.
 pub fn menu_check(ui: &mut Ui, text: &str, shortcut: &str, on: bool) -> bool {
-    let caption = format!("{}  {text}", if on { icons::CHECK } else { "    " });
-    let mut b = Button::new(caption).min_size(egui::vec2(0.0, theme::CONTROL - 2.0));
-    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).size(theme::SMALL_SIZE).color(theme::TEXT_FAINT)); }
-    ui.add(b).clicked()
+    menu_row(ui, Some(on), text, shortcut, true).clicked()
+}
+
+/// A menu item that opens a submenu to its right: its words line up with the other rows', a small arrow at the right
+/// edge, and the same blue band while hovered or open.
+pub fn submenu<R>(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let gutter = egui::Atom::custom(ui.next_auto_id().with("gutter"), egui::vec2(MENU_GUTTER - ui.spacing().button_padding.x - ui.spacing().icon_spacing, 0.0));
+    let arrow = RichText::new(icons::RIGHT).size(theme::SMALL_SIZE).color(theme::TEXT_DIM);
+    let button = Button::new((gutter, RichText::new(text).size(theme::TEXT_SIZE))).right_text(arrow).min_size(egui::vec2(0.0, MENU_ROW))
+        .corner_radius(theme::RADIUS - 1);
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for state in [&mut w.hovered, &mut w.open, &mut w.active] {
+            state.weak_bg_fill = theme::HIGHLIGHT;
+            state.bg_stroke = egui::Stroke::NONE;
+            state.fg_stroke.color = Color32::WHITE;
+        }
+        ui.visuals_mut().override_text_color = None;
+        let (_, inner) = egui::containers::menu::SubMenuButton::from_button(button).ui(ui, add);
+        inner.map(|i| i.inner)
+    }).inner
+}
+
+/// A small grey heading inside a menu, over a group of choices (View > Timeline), lined up with the rows' words.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(MENU_GUTTER);
+        ui.label(spaced(&text.to_uppercase(), theme::bold(10.0), theme::TEXT_FAINT, 0.8));
+    });
+}
+
+/// A number as Premiere shows it in its panels: blue digits with no box, a dotted line under them while the pointer is
+/// over them; drag sideways to change it, double-click to type.
+pub fn scrub(ui: &mut Ui, drag: egui::DragValue) -> Response {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        s.drag_value_text_style = egui::TextStyle::Monospace;
+        s.visuals.override_text_color = Some(theme::ACCENT);
+        for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
+            w.weak_bg_fill = Color32::TRANSPARENT;
+            w.bg_fill = Color32::TRANSPARENT;
+            w.bg_stroke = egui::Stroke::NONE;
+        }
+        s.spacing.button_padding.x = 2.0;
+        let r = ui.add(drag);
+        if r.hovered() || r.dragged() {
+            let y = r.rect.center().y + 7.0;
+            let mut x = r.rect.min.x + 2.0;
+            while x < r.rect.max.x - 2.0 {
+                ui.painter().hline(egui::Rangef::new(x, (x + 2.0).min(r.rect.max.x - 2.0)), y, egui::Stroke::new(1.0_f32, theme::ACCENT));
+                x += 4.0;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        r
+    }).inner
+}
+
+/// The name at the left of a settings row (Effect Controls, Preferences): grey, in a column of fixed width so the
+/// controls after it line up; cut short with "…" if it doesn't fit.
+pub fn row_name(ui: &mut Ui, name: &str, width: f32) {
+    let (cell, _) = ui.allocate_exact_size(egui::vec2(width, theme::ROW), Sense::hover());
+    let mut job = LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width - 4.0);
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
 }
 
 /// Words with room between the letters, as in the panels' small headings and on title clips.
