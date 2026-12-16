@@ -14,6 +14,8 @@ import os
 /// The audio thread only ever *tries* the lock: when the screen is reading just then, that block's numbers are
 /// left out (a 20 Hz meter doesn't miss them). Nothing here allocates on the audio thread.
 final class AudioMeterBus: @unchecked Sendable {
+    let monitor = MixerMonitor()
+
     fileprivate struct Reading {
         var peak: (Float, Float) = (0, 0)
         var squares: (Double, Double) = (0, 0)

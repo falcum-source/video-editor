@@ -38,7 +38,7 @@ struct MixerPass {
     let rate: FrameRate
     private(set) var points: [(time: Time, value: Double)] = []
 
-    private var looped = false
+    private(set) var looped = false
 
     init(rate: FrameRate) { self.rate = rate }
 
@@ -74,17 +74,31 @@ struct MixerTouch {
 
     private var target: (strip: MixStrip, parameter: MixAutomationParameter)?
 
-    mutating func begin(rate: FrameRate, strip: MixStrip, parameter: MixAutomationParameter) {
+    private var monitoring: (bus: MixerMonitor, token: UUID)?
+
+    mutating func begin(rate: FrameRate, strip: MixStrip, parameter: MixAutomationParameter, monitor: MixerMonitor? = nil) {
         guard pass == nil else { return }
         target = (strip, parameter)
         pass = MixerPass(rate: rate)
+        if let monitor { monitoring = (monitor, monitor.begin()) }
     }
 
     mutating func record(_ value: Double, at time: Time) {
+        guard let target, value.isFinite else { return }
         pass?.record(value, at: time)
+        if pass?.looped == true { stopMonitoring(); return }
+        if let monitoring {
+            monitoring.bus.set(value, strip: target.strip, parameter: target.parameter, token: monitoring.token)
+        }
+    }
+
+    private mutating func stopMonitoring() {
+        if let monitoring { monitoring.bus.end(monitoring.token) }
+        monitoring = nil
     }
 
     mutating func cancel() {
+        stopMonitoring()
         pass = nil
         target = nil
     }

@@ -72,6 +72,7 @@ private struct FaderAutomation: View {
         let keys = model.project.mixAutomation(parameter, of: strip)
         let at = rate.snap(player.time)
         let selected = keys.contains { $0.time == at }
+        let silent = volume && (keys.isEmpty ? base == 0 : keys.allSatisfy { $0.value == 0 })
         let pass = touch.pass
         let value = pass?.points.last?.value ?? model.project.mixAutomationValue(parameter, strip: strip, at: at) ?? base
         VStack(spacing: 0) {
@@ -131,8 +132,7 @@ private struct FaderAutomation: View {
                         }
                     }
                     .disabled(pass != nil)
-                    Text(armed ? "Play and drag to record. Release to save the pass, then replay to hear it."
-                               : "Adjust while paused to write a keyframe. Arm Touch to record during playback.")
+                    Text(instructions(silent: silent))
                         .font(.footnote).foregroundStyle(Studio.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -147,9 +147,22 @@ private struct FaderAutomation: View {
         .onChange(of: player.isPlaying) { _, playing in
             if !playing { finish() }
         }
+        .onChange(of: at) { previous, current in
+            // End a stationary hold on the previous lap, even if the
+            // fader's only movement was at the start of the loop.
+            if previous > current, touch.pass?.points.last != nil {
+                finishPass(at: previous)
+            }
+        }
         .onChange(of: strip) { _, _ in touch.cancel() }
         .onChange(of: parameter) { _, _ in touch.cancel() }
         .onDisappear { touch.cancel() }
+    }
+
+    private func instructions(silent: Bool) -> String {
+        if !armed { return "Adjust while paused to write a keyframe. Arm Touch to record during playback." }
+        if silent { return "This fader stays at zero. Write a nonzero key while paused to hear live changes." }
+        return "Play and drag to hear changes on active routes. Release to save the pass."
     }
 
     private func slider(_ value: Double) -> some View {
@@ -162,7 +175,8 @@ private struct FaderAutomation: View {
             touch.record(raw, at: player.time)
         })
         let recording = InspectorSlider.Recording(begin: {
-            touch.begin(rate: rate, strip: strip, parameter: parameter)
+            touch.begin(rate: rate, strip: strip, parameter: parameter,
+                        monitor: armed && player.isPlaying ? model.audioMeters.bus.monitor : nil)
         }, finish: finish, cancel: { touch.cancel() })
         return HStack {
             InspectorSlider(model: model, label: "\(channel) \(parameter.rawValue)", reading: volume ? db : pan,
@@ -172,8 +186,10 @@ private struct FaderAutomation: View {
         }
     }
 
-    private func finish() {
-        guard let points = touch.finish(at: player.time, strip: strip, parameter: parameter) else { return }
+    private func finish() { finishPass(at: player.time) }
+
+    private func finishPass(at time: Time) {
+        guard let points = touch.finish(at: time, strip: strip, parameter: parameter) else { return }
         player.pause()
         model.writeMixAutomation(points, parameter: parameter, strip: strip)
     }

@@ -58,7 +58,8 @@ enum CompositionBuilder {
             // The mixer (MixRouting.swift): every way the track's sound reaches the master, its output and its
             // sends, none when it isn't heard. Each gets lanes of its own (a send plays the clips a second time),
             // whose taps run the path's stages: track effects, fader and pan, send level, submixes, master.
-            let paths = AudioPath.plan(flat.mixPaths(for: track), track: track, metered: meters != nil)
+            let paths = AudioPath.plan(flat.mixPaths(for: track), track: track, metered: meters != nil,
+                                       sends: flat.mix.track(track.id)?.sends ?? [])
             // Per path, audio lanes 0 and 1 as above for the first (or only) stream a clip plays; a clip playing
             // several streams of its file (`Clip.allAudioStreams`) puts its k-th on lane `lane + 2k`
             // (AudioStreams.swift). Every stream lane goes through the path's taps like any other.
@@ -257,10 +258,16 @@ struct AudioPath {
     /// Multiplies the clips' volume curves.
     let rampGain: Double
 
-    static func plan(_ paths: [MixPath], track: Track, metered: Bool) -> [AudioPath] {
+    var postFaderSend = false
+
+    static func plan(_ paths: [MixPath], track: Track, metered: Bool, sends: [AudioSend] = []) -> [AudioPath] {
         let clipEffects = track.clips.contains { $0.censors != nil || $0.audioEffects.contains(where: \.enabled) }
         return paths.map { path -> AudioPath in
-            guard !metered, !clipEffects else { return AudioPath(path: path, rampGain: 1) }
+            if metered {
+                let post = sends.contains { $0.id == path.send && !$0.preFader }
+                return AudioPath(path: path, rampGain: 1, postFaderSend: post)
+            }
+            guard !clipEffects else { return AudioPath(path: path, rampGain: 1) }
             let folded = path.foldingGains()
             return AudioPath(path: folded.path, rampGain: folded.gain)
         }
@@ -279,7 +286,9 @@ struct AudioPath {
             return AudioLaneProgram.Stage(
                 effects: stage.effects, gain: Float(gain), pan: pan, meterSlot: slot,
                 gainAutomation: stage.gainKeyframes.count > 1 ? Animatable(value: gain, keyframes: stage.gainKeyframes) : nil,
-                panAutomation: stage.panKeyframes.count > 1 ? Animatable(value: pan, keyframes: stage.panKeyframes) : nil
+                panAutomation: stage.panKeyframes.count > 1 ? Animatable(value: pan, keyframes: stage.panKeyframes) : nil,
+                // Pre-fader sends share a track identity but bypass its controls.
+                liveStrip: meters != nil && (stage.metered || postFaderSend) ? stage.strip : nil
             )
         }
     }
