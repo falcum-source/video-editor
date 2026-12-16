@@ -1,14 +1,18 @@
-//! A value's graph under its row in Effect Controls, as Premiere's: the value across the whole clip with its
-//! keyframes, drawn in the shape of their easing, and the curves between them. Drag a keyframe up or down to change
-//! its value and left or right to move it (on frames, never past its neighbours; hold Shift to keep its time). Click
-//! one to put the playhead on it, double-click to open its curve. Click elsewhere to move the playhead. "Speed"
-//! shows how fast the value changes instead. Each drag is one undo step.
+//! A value's graph under its row in Effect Controls, as Premiere's: the value across the whole clip as it plays (the
+//! core's `graph_samples`), its keyframes drawn by their interpolation, and the Bézier handles of their curves. Drag a
+//! keyframe up or down to change its value and left or right to move it (on frames, never past its neighbours; hold
+//! Shift to keep its time). Drag a handle to shape the curve: how fast it leaves or reaches the keyframe and how far
+//! that reaches (Ctrl or Alt breaks it from the other side). Right-click a keyframe for its interpolation (Linear,
+//! Bezier, Auto Bezier, Continuous Bezier, Hold, Ease In, Ease Out, Easy Ease); click one to put the playhead on it,
+//! double-click to open its curve. Click elsewhere to move the playhead. "Speed" shows how fast the value changes
+//! instead. Each drag is one undo step.
 
 use super::keyframes::{self, KeyShape, Target};
 use super::theme;
 use crate::editor::looks;
 use crate::editor::Editor;
-use editor_core::{Clip, EditError, Easing, Id as ClipId, Project, Time};
+use editor_core::keyframe_graph::{KeyframeHandleSide, KeyframeInterpolation};
+use editor_core::{Clip, EditError, Easing, Id as ClipId, Project, Time, TimeRange};
 use egui::{pos2, vec2, Color32, Id, Pos2, Rect, RichText, Sense, Stroke};
 
 const HEIGHT: f32 = 104.0;
@@ -26,7 +30,19 @@ struct State {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Drag { index: usize, from: Time, value: f64, easing: Easing, low: f64, high: f64 }
+struct Drag {
+    index: usize,
+    /// The keyframe's timeline time and value when the drag began.
+    from: Time,
+    value: f64,
+    /// The view then.
+    low: f64,
+    high: f64,
+    /// A handle being dragged, or None for the keyframe.
+    side: Option<KeyframeHandleSide>,
+    /// The value under the pointer when the drag began.
+    grabbed: f64,
+}
 
 fn state_id(clip: &Clip, target: Target) -> Id { Id::new(("value-graph", clip.id, target)) }
 
@@ -65,7 +81,6 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
     let keys = target.keys(clip);
     let (min, max) = target.range(clip);
     let rate = editor.project().settings.frame_rate;
-    let frame = editor.project().frame();
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -100,40 +115,34 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
 
     let (rect, background) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, theme::RADIUS, theme::BG);
+    painter.rect_filled(rect, 0, theme::BG);
     let plot = rect.shrink2(vec2(8.0, 10.0));
     let span = (clip.end() - clip.start).0.max(1) as f64;
     let x_of = |t: Time| plot.left() + plot.width() * ((t - clip.start).0 as f64 / span) as f32;
     let t_of = |x: f32| clip.start + Time((((x - plot.left()) / plot.width()) as f64 * span).round() as i64);
-    let value_at = |t: Time| {
-        let v = looks::keyframe_value(&keys, clip.source_time(t), target.plain_value(clip));
-        if v.is_finite() { v.max(min).min(max) } else { v }
-    };
 
-    // The curve, one point every two pixels; in Speed, the change between points over their time.
+    // The curve as it plays (with the keyframes' Bézier handles), one sample every two pixels plus every keyframe.
+    let property = target.property();
     let columns = ((plot.width() / 2.0) as usize).max(2);
-    let times: Vec<Time> = (0..=columns).map(|i| t_of(plot.left() + plot.width() * i as f32 / columns as f32)).collect();
-    let values: Vec<f64> = times.iter().map(|&t| value_at(t)).collect();
-    let samples: Vec<(Time, f64)> = match s.mode {
-        Mode::Value => times.iter().copied().zip(values.iter().copied()).collect(),
-        Mode::Speed => times.windows(2).zip(values.windows(2)).map(|(t, v)| {
-            let seconds = (t[1] - t[0]).0 as f64 / Time::PER_SECOND as f64;
-            // A held keyframe jumps: no speed to draw there.
-            let jumps = keys.windows(2).any(|k| k[0].easing == Easing::Hold
-                && looks::key_position(&k[1], clip).is_some_and(|b| t[0] < b && b <= t[1]));
-            let speed = if seconds > 0.0 && !jumps { (v[1] - v[0]) / seconds } else { f64::NAN };
-            (Time((t[0].0 + t[1].0) / 2), speed)
-        }).collect(),
+    let graph = editor.project().graph_samples(&property, clip.id, TimeRange::new(clip.start, clip.end() - clip.start), columns).ok();
+    let samples: Vec<(Time, f64)> = match (&graph, s.mode) {
+        (Some(g), Mode::Value) => g.samples.iter().map(|x| (x.time, x.value)).collect(),
+        (Some(g), Mode::Speed) => g.samples.iter().map(|x| (x.time, x.speed)).collect(),
+        (None, _) => vec![(clip.start, target.plain_value(clip)), (clip.end(), target.plain_value(clip))],
     };
+    let along_path = graph.as_ref().is_some_and(|g| g.shows_path_distance);
 
-    // How far up and down: the values drawn, with room. It stays put while a keyframe is dragged.
+    // How far up and down: the curve and its handles, with room. It stays put while something is dragged.
     let (low, high) = match s.drag {
         Some(d) => (d.low, d.high),
         None => {
-            let finite = samples.iter().map(|s| s.1).filter(|v| v.is_finite());
-            let (mut low, mut high) = finite.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+            let (mut low, mut high) = match (&graph, s.mode) {
+                (Some(g), Mode::Value) => g.value_bounds,
+                (Some(g), Mode::Speed) => g.speed_bounds,
+                (None, _) => (target.plain_value(clip), target.plain_value(clip)),
+            };
             if s.mode == Mode::Speed { low = low.min(0.0); high = high.max(0.0); }
-            if !low.is_finite() { low = 0.0; high = 1.0; }
+            if !low.is_finite() || !high.is_finite() { low = 0.0; high = 1.0; }
             let pad = ((high - low) * 0.12).max((max - min).abs().min(1.0) * 0.05).max(1e-6);
             (low - pad, high + pad)
         }
@@ -145,19 +154,19 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
     painter.hline(plot.x_range(), plot.top(), Stroke::new(1.0_f32, theme::LINE.gamma_multiply(0.6)));
     painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0_f32, theme::LINE.gamma_multiply(0.6)));
     if s.mode == Mode::Speed { painter.hline(plot.x_range(), y_of(0.0), Stroke::new(1.0_f32, theme::LINE)); }
-    let words = |v: f64| match s.mode { Mode::Value => show(v), Mode::Speed => format!("{}/s", show(v)) };
+    let words = |v: f64| match (s.mode, along_path) {
+        (Mode::Value, false) => show(v),
+        (Mode::Value, true) => format!("{v:.2} along the path"),
+        (Mode::Speed, _) => format!("{}/s", if along_path { format!("{v:.2}") } else { show(v) }),
+    };
     let font = egui::FontId::proportional(9.5);
     painter.text(pos2(rect.left() + 3.0, rect.top() + 1.0), egui::Align2::LEFT_TOP, words(high), font.clone(), theme::TEXT_DIM);
     painter.text(pos2(rect.left() + 3.0, rect.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, words(low), font.clone(), theme::TEXT_DIM);
 
-    // The line, broken where there is nothing to draw.
-    let mut run: Vec<Pos2> = vec![];
     let line = Stroke::new(1.6_f32, theme::ACCENT);
-    for (t, v) in &samples {
-        if v.is_finite() { run.push(pos2(x_of(*t), y_of(*v).clamp(plot.top() - 8.0, plot.bottom() + 8.0))); }
-        else if run.len() > 1 { painter.add(egui::Shape::line(std::mem::take(&mut run), line)); } else { run.clear(); }
-    }
-    if run.len() > 1 { painter.add(egui::Shape::line(run, line)); }
+    let points: Vec<Pos2> = samples.iter().filter(|(_, v)| v.is_finite())
+        .map(|(t, v)| pos2(x_of(*t), y_of(*v).clamp(plot.top() - 8.0, plot.bottom() + 8.0))).collect();
+    if points.len() > 1 { painter.add(egui::Shape::line(points, line)); }
 
     // The playhead.
     let now = rate.snap(editor.playhead());
@@ -165,22 +174,62 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
         painter.vline(x_of(now), rect.y_range(), Stroke::new(1.0_f32, theme::PLAYHEAD));
     }
 
-    // The keyframes: drag, click, double-click.
     let id = state_id(clip, target);
-    let positions: Vec<Option<Time>> = keys.iter().map(|k| looks::key_position(k, clip).map(|t| rate.snap(t))).collect();
     let mut over_key = false;
-    for (i, key) in keys.iter().enumerate() {
-        let Some(at) = positions[i] else { continue };
-        let y = match s.mode { Mode::Value => y_of(key.value.max(min).min(max)), Mode::Speed => y_of(0.0) };
+    let graph_keys = graph.as_ref().map(|g| g.keyframes.clone()).unwrap_or_default();
+    let speed_at = |t: Time| samples.iter().min_by_key(|(x, _)| (x.0 - t.0).abs()).map_or(0.0, |s| s.1);
+    let break_handles = ui.input(|i| i.modifiers.command || i.modifiers.alt);
+
+    // The handles first (value graph only), so a keyframe on top of its handle is still the keyframe.
+    if s.mode == Mode::Value {
+        for (i, key) in graph_keys.iter().enumerate() {
+            let centre = pos2(x_of(key.time), y_of(key.value));
+            for (side, handle) in [(KeyframeHandleSide::Incoming, key.in_handle), (KeyframeHandleSide::Outgoing, key.out_handle)] {
+                let Some(h) = handle else { continue };
+                let end = pos2(x_of(h.time), y_of(h.value).clamp(plot.top() - 6.0, plot.bottom() + 6.0));
+                let r = ui.interact(Rect::from_center_size(end, vec2(12.0, 12.0)), id.with(("handle", i, side == KeyframeHandleSide::Incoming)), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, format!("{name} keyframe {} handle", i + 1)));
+                let hot = r.hovered() || r.dragged();
+                painter.line_segment([centre, end], Stroke::new(1.0_f32, theme::AMBER.gamma_multiply(0.8)));
+                painter.circle(end, if hot { 4.5 } else { 3.5 }, if hot { theme::ACCENT_FILL } else { theme::AMBER }, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+                if r.drag_started() {
+                    editor.pause();
+                    editor.begin_drag();
+                    s.drag = Some(Drag { index: i, from: key.time, value: key.value, low, high, side: Some(side), grabbed: 0.0 });
+                }
+                if let (true, Some(d)) = (r.dragged(), s.drag.filter(|d| d.index == i && d.side == Some(side))) {
+                    if let Some(p) = r.interact_pointer_pos() {
+                        let (t, v) = (t_of(p.x), v_of(p.y));
+                        let property = property.clone();
+                        let _ = editor.drag_update(move |pr| pr.set_keyframe_handle_to(&property, clip.id, d.from, side, t, v, break_handles));
+                    }
+                }
+                if r.drag_stopped() { editor.end_drag("Keyframe handle"); s.drag = None; }
+            }
+        }
+    }
+
+    // The keyframes: drag to move (time and value), click to go to one, double-click for its curve, right-click for
+    // how it goes on.
+    for (i, key) in graph_keys.iter().enumerate() {
+        let at = key.time;
+        let y = match s.mode { Mode::Value => y_of(key.value), Mode::Speed => y_of(speed_at(at)) };
         let centre = pos2(x_of(at), y.clamp(plot.top(), plot.bottom()));
         let r = ui.interact(Rect::from_center_size(centre, vec2(16.0, 16.0)), id.with(("key", i)), Sense::click_and_drag());
         let r = r.on_hover_cursor(egui::CursorIcon::Grab);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true,
-            format!("{name} keyframe {} at {}, {}", i + 1, crate::ui::widgets::time_text(rate, at), show(key.value))));
+            format!("{name} keyframe {} at {}, {}", i + 1, crate::ui::widgets::time_text(rate, at), words(key.value))));
         over_key |= r.hovered();
-        let active = r.hovered() || r.dragged() || s.drag.is_some_and(|d| d.index == i);
+        let active = r.hovered() || r.dragged() || s.drag.is_some_and(|d| d.index == i && d.side.is_none());
         let fill = if active { theme::ACCENT_FILL } else { theme::ACCENT };
-        keyframes::paint_key(&painter, centre, if active { 6.5 } else { 5.5 }, KeyShape::of(key.easing), fill, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+        let shape = match key.interpolation {
+            Some(KeyframeInterpolation::Hold) => KeyShape::Hold,
+            Some(KeyframeInterpolation::EaseIn | KeyframeInterpolation::EaseOut | KeyframeInterpolation::EasyEase) => KeyShape::Eased,
+            Some(KeyframeInterpolation::Bezier | KeyframeInterpolation::AutoBezier | KeyframeInterpolation::ContinuousBezier) => KeyShape::Custom,
+            _ => KeyShape::Linear,
+        };
+        keyframes::paint_key(&painter, centre, if active { 6.5 } else { 5.5 }, shape, fill, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
         if r.double_clicked() {
             editor.pause();
             editor.seek(at);
@@ -189,22 +238,34 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
             editor.pause();
             editor.seek(at);
         }
+        r.context_menu(|ui| {
+            ui.set_min_width(170.0);
+            ui.label(RichText::new("Temporal interpolation").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+            for kind in KeyframeInterpolation::ALL {
+                let on = key.interpolation == Some(kind);
+                if ui.button(format!("{}  {}", if on { super::icons::CHECK } else { "    " }, kind.title())).clicked() {
+                    let property = property.clone();
+                    editor.edit("Keyframe interpolation", move |p| p.set_keyframe_interpolation(kind, &property, clip.id, &[at]));
+                    ui.close();
+                }
+            }
+        });
         if r.drag_started() {
             editor.pause();
             editor.begin_drag();
-            s.drag = Some(Drag { index: i, from: at, value: key.value, easing: key.easing, low, high });
+            let grabbed = r.interact_pointer_pos().map_or(0.0, |p| v_of(p.y));
+            s.drag = Some(Drag { index: i, from: at, value: key.value, low, high, side: None, grabbed });
         }
-        if let (true, Some(d)) = (r.dragged(), s.drag.filter(|d| d.index == i)) {
+        if let (true, Some(d)) = (r.dragged(), s.drag.filter(|d| d.index == i && d.side.is_none())) {
             if let Some(pointer) = r.interact_pointer_pos() {
                 let shift = ui.input(|i| i.modifiers.shift);
-                // On frames, inside the clip, at least a frame from the keyframes either side.
-                let earliest = positions[..i].iter().rev().flatten().next().map_or(clip.start, |&t| t + frame);
-                let latest = positions[i + 1..].iter().flatten().next().map_or(clip.end(), |&t| t - frame);
-                let to = if shift || earliest > latest { d.from } else { rate.snap(t_of(pointer.x)).clamped(earliest, latest).clamped(clip.start, clip.end()) };
-                let value = match s.mode { Mode::Value => v_of(pointer.y).max(min).min(max), Mode::Speed => d.value };
-                let _ = editor.drag_update(move_key(target, clip.id, d.from, to, value, d.easing));
+                // On frames; the core keeps it inside the clip and between its neighbours (a step it refuses isn't taken).
+                let offset = if shift { Time::ZERO } else { rate.snap(t_of(pointer.x)) - d.from };
+                let delta = match s.mode { Mode::Value if !along_path => v_of(pointer.y) - d.grabbed, _ => 0.0 };
+                let property = property.clone();
+                let _ = editor.drag_update(move |p| p.move_keyframes(&property, clip.id, &[d.from], offset, delta).map(|_| ()));
                 painter.text(centre + vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM,
-                    format!("{}  {}", crate::ui::widgets::time_text(rate, to), show(value)), font.clone(), theme::TEXT);
+                    format!("{}  {}", crate::ui::widgets::time_text(rate, d.from + offset), words((d.value + delta).max(min).min(max))), font.clone(), theme::TEXT);
             }
         }
         if r.drag_stopped() {
@@ -220,7 +281,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
             editor.seek(rate.snap(t_of(p.x)).clamped(clip.start, clip.end()));
         }
     }
-    let background = background.on_hover_text("Drag a keyframe: up and down for its value, sideways for its time (Shift keeps the time). Double-click one for its curve.");
+    let background = background.on_hover_text("Drag a keyframe: up and down for its value, sideways for its time (Shift keeps the time). \
+        Drag a handle to shape the curve (Ctrl breaks it from the other side). Right-click a keyframe for its interpolation; double-click for its curve.");
     background.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("{name} graph")));
     put(ui.ctx(), clip, target, s);
     ui.add_space(4.0);
