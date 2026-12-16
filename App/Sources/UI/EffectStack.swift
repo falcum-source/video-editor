@@ -16,12 +16,33 @@ struct EffectBrowser: View {
         self.revealControls = revealControls
     }
 
+    @State private var page = EffectPreviewCategory.video
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption2) private var captionWidth = EffectPreviewGrid.minimum
     @State private var grid = EffectPreviewGrid(width: 121, scaledMinimum: EffectPreviewGrid.minimum, accessibility: false)
 
     var body: some View {
-        StudioHeading("Video effects")
+        Menu {
+            Picker("Effect category", selection: $page) {
+                ForEach(EffectPreviewCategory.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(page.rawValue.uppercased()).font(.caption2.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .foregroundStyle(Studio.muted)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Effect category")
+        .accessibilityValue(page.rawValue)
+        .accessibilityIdentifier("effect.category")
         previews
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) { menus }
@@ -37,7 +58,7 @@ struct EffectBrowser: View {
         let accessibility = typeSize.isAccessibilitySize
         let column = GridItem(.flexible(minimum: 44), spacing: EffectPreviewGrid.gap, alignment: .top)
         return LazyVGrid(columns: Array(repeating: column, count: grid.columns), spacing: 6) {
-            ForEach(EffectPreviewGrid.kinds, id: \.self) { kind in
+            ForEach(page.kinds, id: \.self) { kind in
                 tile(kind)
             }
         }
@@ -116,7 +137,7 @@ struct EffectBrowser: View {
                     .accessibilityHidden(true)
                 Text(grid.caption(kind))
                     .font(.caption2.weight(.medium))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.9)
                     .fixedSize(horizontal: false, vertical: true)
@@ -126,8 +147,18 @@ struct EffectBrowser: View {
         }
         .buttonStyle(.plain)
         .disabled(clipID == nil)
-        .help(title)
+        .contextMenu {
+            Button("Add \(title)", systemImage: "plus") { add(kind) }
+                .disabled(clipID == nil)
+        } preview: {
+            Image(kind.previewAsset)
+                .resizable()
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .frame(width: 240)
+        }
+        .help("Add \(title) · Hold for a larger preview")
         .accessibilityLabel("Add \(title)")
+        .accessibilityHint("Adds this effect and opens Effect Controls.")
         .accessibilityIdentifier("effect.add.\(kind.rawValue)")
     }
 }
@@ -140,12 +171,22 @@ extension EffectKind {
 struct EffectStack: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
+    let reader: ScrollViewProxy
+    let viewport: CGFloat
+    private struct Start: Hashable { let id: UUID }
     @State private var destination: UUID?
     @State private var expanded: UUID?
 
     var body: some View {
-        ForEach(Array(clip.effects.enumerated()), id: \.element.id) { index, effect in
-            card(effect, index: index)
+        VStack(spacing: 4) {
+            ForEach(Array(clip.effects.enumerated()), id: \.element.id) { index, effect in
+                card(effect, index: index)
+            }
+        }
+        .onChange(of: expanded) { _, id in
+            // With no anchor SwiftUI scrolls only the distance required, so
+            // adding a second effect needn't push the first one out of reach.
+            if let id { reader.scrollTo(Start(id: id)) }
         }
         .onChange(of: clip.effects.map(\.id), initial: true) { previous, current in
             if previous == current {
@@ -247,6 +288,15 @@ struct EffectStack: View {
             }
         }
         .background(WorkspaceStrip.surface)
+        .background(alignment: .top) {
+            // Bound the target to the header and first parameter. A whole
+            // expanded card can be much taller than a landscape inspector.
+            if !folded {
+                Color.clear.frame(height: min(180, max(0, viewport - 2)))
+                    .id(Start(id: effect.id))
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             Rectangle()
                 .strokeBorder(destination == effect.id ? Studio.sky : Studio.line)
