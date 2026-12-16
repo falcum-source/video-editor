@@ -14,52 +14,48 @@ import os
 /// The audio thread only ever *tries* the lock: when the screen is reading just then, that block's numbers are
 /// left out (a 20 Hz meter doesn't miss them). Nothing here allocates on the audio thread.
 final class AudioMeterBus: @unchecked Sendable {
-    static let maxSlots = 256
-
-    struct Slot {
+    fileprivate struct Reading {
         var peak: (Float, Float) = (0, 0)
         var squares: (Double, Double) = (0, 0)
         var frames = 0
         /// The lane's weighted mean square over its last 400 ms (BS.1770 momentary), already K-weighted.
         var momentaryPower = 0.0
-        /// nil: the master (the finished lane).
-        var strip: MixStrip? = nil
     }
 
-    private let lock: UnsafeMutablePointer<os_unfair_lock>
-    private let slots: UnsafeMutablePointer<Slot>
-    private var used = 0
+    /// The tap owns its slot for its whole lifetime. Live preview builds
+    /// (including cancelled ones) must never reuse another tap's meter.
+    final class Slot: @unchecked Sendable {
+        fileprivate let strip: MixStrip?
+        fileprivate let lock: UnsafeMutablePointer<os_unfair_lock>
+        fileprivate var reading = Reading()
 
-    init() {
-        lock = .allocate(capacity: 1)
-        lock.initialize(to: os_unfair_lock())
-        slots = .allocate(capacity: Self.maxSlots)
-        slots.initialize(repeating: Slot(), count: Self.maxSlots)
+        fileprivate init(_ strip: MixStrip?) {
+            self.strip = strip == .master ? nil : strip
+            lock = .allocate(capacity: 1)
+            lock.initialize(to: os_unfair_lock())
+        }
+
+        deinit {
+            lock.deinitialize(count: 1)
+            lock.deallocate()
+        }
     }
 
-    deinit {
-        slots.deallocate()
-        lock.deallocate()
-    }
+    private struct Entry { weak var slot: Slot? }
+    private let registry = NSLock()
+    private var entries: [Entry] = []
 
-    /// A slot for one lane of a new timeline (made when the timeline is built, on the main thread); nil when all
-    /// are taken (that lane then isn't metered). Slots go round: an old timeline's lane still playing for a
-    /// moment shares one with the new one.
-    func slot(for strip: MixStrip? = nil) -> Int? {
-        os_unfair_lock_lock(lock)
-        defer { os_unfair_lock_unlock(lock) }
-        let s = used % Self.maxSlots
-        used += 1
-        slots[s] = Slot()
-        slots[s].strip = strip == .master ? nil : strip
-        return s
+    func slot(for strip: MixStrip? = nil) -> Slot {
+        let made = Slot(strip)
+        registry.withLock { entries.append(Entry(slot: made)) }
+        return made
     }
 
     /// From the audio thread: one processed block of a lane. `channels` 1 (counted on both sides) or 2+ (the
     /// first two are left and right).
-    func add(slot: Int, channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
+    func add(slot: Slot, channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
              momentaryPower: Double) {
-        guard count > 0, frames > 0, slot >= 0, slot < Self.maxSlots else { return }
+        guard count > 0, frames > 0 else { return }
         var peak: (Float, Float) = (0, 0)
         var squares: (Double, Double) = (0, 0)
         for side in 0..<2 {
@@ -72,12 +68,12 @@ final class AudioMeterBus: @unchecked Sendable {
             }
             if side == 0 { peak.0 = p; squares.0 = s } else { peak.1 = p; squares.1 = s }
         }
-        guard os_unfair_lock_trylock(lock) else { return }
-        slots[slot].peak = (max(slots[slot].peak.0, peak.0), max(slots[slot].peak.1, peak.1))
-        slots[slot].squares = (slots[slot].squares.0 + squares.0, slots[slot].squares.1 + squares.1)
-        slots[slot].frames += frames
-        slots[slot].momentaryPower = momentaryPower
-        os_unfair_lock_unlock(lock)
+        guard os_unfair_lock_trylock(slot.lock) else { return }
+        slot.reading.peak = (max(slot.reading.peak.0, peak.0), max(slot.reading.peak.1, peak.1))
+        slot.reading.squares = (slot.reading.squares.0 + squares.0, slot.reading.squares.1 + squares.1)
+        slot.reading.frames += frames
+        slot.reading.momentaryPower = momentaryPower
+        os_unfair_lock_unlock(slot.lock)
     }
 
     /// Takes what came in since the last call (the main thread, about 20 times a second): the master, and each
@@ -91,21 +87,26 @@ final class AudioMeterBus: @unchecked Sendable {
         }
         var master = Sum()
         var strips: [MixStrip: Sum] = [:]
-        os_unfair_lock_lock(lock)
-        for i in 0..<Self.maxSlots where slots[i].frames > 0 {
-            let s = slots[i]
-            var sum = s.strip.map { strips[$0] ?? Sum() } ?? master
+        let live = registry.withLock {
+            entries.removeAll { $0.slot == nil }
+            return entries.compactMap(\.slot)
+        }
+        for slot in live {
+            // Only the snapshot and reset contend with this lane. Registry
+            // cleanup and strip aggregation never hold the audio lock.
+            os_unfair_lock_lock(slot.lock)
+            let s = slot.reading
+            slot.reading = Reading()
+            os_unfair_lock_unlock(slot.lock)
+            guard s.frames > 0 else { continue }
+            var sum = slot.strip.map { strips[$0] ?? Sum() } ?? master
             sum.peak = (sum.peak.0 + s.peak.0, sum.peak.1 + s.peak.1)
             // Each lane's mean square, added as power.
             sum.squares = (sum.squares.0 + s.squares.0 / Double(s.frames), sum.squares.1 + s.squares.1 / Double(s.frames))
             sum.power += s.momentaryPower
             sum.frames = max(sum.frames, s.frames)
-            if let strip = s.strip { strips[strip] = sum } else { master = sum }
-            let keep = s.strip
-            slots[i] = Slot()
-            slots[i].strip = keep
+            if let strip = slot.strip { strips[strip] = sum } else { master = sum }
         }
-        os_unfair_lock_unlock(lock)
         func db(_ linear: Double) -> Double { linear > 0 ? max(AudioLevels.floor, 20 * log10(linear)) : AudioLevels.floor }
         func levels(_ sum: Sum, loudness: Bool) -> AudioLevels {
             guard sum.frames > 0 else { return .silent }

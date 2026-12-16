@@ -270,7 +270,7 @@ struct AudioPath {
     /// lane's own `meterSlot`).
     func stages(meters: AudioMeterBus?) -> [AudioLaneProgram.Stage] {
         path.stages.map { stage -> AudioLaneProgram.Stage in
-            var slot: Int? = nil
+            var slot: AudioMeterBus.Slot? = nil
             if let meters, stage.metered, let strip = stage.strip, strip != .master { slot = meters.slot(for: strip) }
             // One point replaces the static setting everywhere. Keep it on the
             // vectorized path, reserving per-sample work for moving controls.

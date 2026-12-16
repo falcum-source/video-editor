@@ -72,7 +72,7 @@ struct AudioLaneProgram: Sendable {
         let gain: Float
         let pan: Double
         /// The strip's slot in `meters` (track and submix strips during playback); nil: not metered here.
-        var meterSlot: Int? = nil
+        var meterSlot: AudioMeterBus.Slot? = nil
 
         var gainAutomation: Animatable? = nil
         var panAutomation: Animatable? = nil
@@ -89,7 +89,7 @@ struct AudioLaneProgram: Sendable {
     /// Where the lane's levels go for the meters (`AudioMeterBus`), during playback.
     var meters: AudioMeterBus? = nil
     /// The master meter's slot (the lane's level after everything, with its loudness).
-    var meterSlot: Int? = nil
+    var meterSlot: AudioMeterBus.Slot? = nil
 
     var isEmpty: Bool { pieces.isEmpty }
     /// Whether the lane needs an effects tap at all: effects, gain over 1, a mixer stage that does something, or
