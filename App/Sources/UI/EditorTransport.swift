@@ -14,9 +14,10 @@ struct EditorTransport: View {
         GeometryReader { area in
             let layout = TransportLayout(width: area.size.width, markers: !points.isEmpty,
                                          multicam: model.project.nested.contains { $0.multicam != nil })
-            TransportButtons(model: model, playing: playing, markers: markers, layout: layout,
+            let expanded = layout.fitsNavigation && typeSize <= .large && UIDevice.current.userInterfaceIdiom == .pad
+            TransportButtons(model: model, playing: playing, markers: markers, layout: layout, expanded: expanded,
                              compact: PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize) {
-                clockAndRange
+                clockAndRange(expanded: expanded)
             }
             .frame(height: area.size.height)
         }
@@ -29,25 +30,35 @@ struct EditorTransport: View {
         }
     }
 
-    private var clockAndRange: some View {
+    private func clockAndRange(expanded: Bool) -> some View {
         HStack(spacing: 0) {
-            TransportTimecode(rate: model.project.settings.frameRate, clock: player.clock)
-                .overlay(alignment: .bottom) {
-                    if let range = model.markedRange, model.project.duration > .zero {
-                        let duration = model.project.duration.seconds
-                        let left = min(1, max(0, range.start.seconds / duration))
-                        let right = min(1, max(left, range.end.seconds / duration))
-                        GeometryReader { area in
-                            Capsule().fill(Studio.gold)
-                                .frame(width: max(2, area.size.width * CGFloat(right - left)))
-                                .offset(x: min(area.size.width - 2, area.size.width * CGFloat(left)))
-                        }
-                        .frame(height: 2)
-                        .background(Studio.line)
-                        .offset(y: 5)
-                        .accessibilityHidden(true)
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                TransportTimecode(rate: model.project.settings.frameRate, clock: player.clock)
+                if expanded {
+                    Text(model.project.settings.frameRate.timecode(model.project.duration))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Studio.muted)
+                        .accessibilityLabel("Sequence duration")
+                        .accessibilityValue(model.project.settings.frameRate.timecode(model.project.duration))
                 }
+            }
+            .frame(width: expanded ? 92 : nil, alignment: .leading)
+            .overlay(alignment: .bottom) {
+                if let range = model.markedRange, model.project.duration > .zero {
+                    let duration = model.project.duration.seconds
+                    let left = min(1, max(0, range.start.seconds / duration))
+                    let right = min(1, max(left, range.end.seconds / duration))
+                    GeometryReader { area in
+                        Capsule().fill(Studio.gold)
+                            .frame(width: max(2, area.size.width * CGFloat(right - left)))
+                            .offset(x: min(area.size.width - 2, area.size.width * CGFloat(left)))
+                    }
+                    .frame(height: 2)
+                    .background(Studio.line)
+                    .offset(y: 5)
+                    .accessibilityHidden(true)
+                }
+            }
             TransportRangeButton(model: model)
                 .disabled(!model.isOpen || model.isDragging || model.project.isEmpty || model.isRecordingVoiceOver)
         }
@@ -99,12 +110,15 @@ private struct TransportButtons<Clock: View>: View {
     private var player: PlayerEngine { model.player }
 
     let layout: TransportLayout
+    let expanded: Bool
     let compact: Bool
     @ViewBuilder let clock: () -> Clock
 
     var body: some View {
         Group {
-            if compact {
+            if expanded {
+                navigation
+            } else if compact {
                 scrolling
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -126,6 +140,49 @@ private struct TransportButtons<Clock: View>: View {
             }
         }
         .disabled(model.isDragging)
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 0) {
+            clock()
+            if layout.multicam { MulticamSwitch(model: model) }
+            Spacer(minLength: 0)
+            if layout.markers {
+                jump(forward: false)
+                jump(forward: true)
+            }
+            undo
+            redo
+        }
+        .padding(.horizontal, 8)
+        .overlay {
+            HStack(spacing: 0) {
+                start
+                edit(forward: false)
+                step(forward: false)
+                play
+                step(forward: true)
+                edit(forward: true)
+                control("Go to end", "forward.end.fill") {
+                    player.pause()
+                    model.editorSeek(model.project.duration)
+                }
+            }
+            .disabled(!model.isOpen || model.project.isEmpty || model.isRecordingVoiceOver)
+        }
+    }
+
+    private func edit(forward: Bool) -> some View {
+        control(forward ? "Next edit" : "Previous edit", forward ? "chevron.right.2" : "chevron.left.2") {
+            player.pause()
+            model.jumpToEdit(forward ? .next : .previous)
+        }
+    }
+
+    private func step(forward: Bool) -> some View {
+        control(forward ? "Step forward one frame" : "Step back one frame", forward ? "chevron.right" : "chevron.left") {
+            model.stepFrame(forward ? 1 : -1)
+        }
     }
 
     private var scrolling: some View {
@@ -163,8 +220,8 @@ private struct TransportButtons<Clock: View>: View {
         control(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill") {
             if model.editorIsPlaying { player.pause() } else { model.editorPlay() }
         }
-        .foregroundStyle(Studio.sky)
-        .background(Studio.sky.opacity(0.10), in: Circle().inset(by: 3))
+        .foregroundStyle(expanded ? Studio.canvas : Studio.sky)
+        .background(Studio.sky.opacity(expanded ? 1 : 0.10), in: Circle().inset(by: expanded ? 5 : 3))
         .accessibilityIdentifier("editor.play")
         .disabled(!model.isOpen || model.project.isEmpty)
     }
@@ -201,5 +258,6 @@ private struct TransportButtons<Clock: View>: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
+        .help(title)
     }
 }

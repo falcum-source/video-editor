@@ -16,6 +16,7 @@ struct ClipEditMenu: View {
     let inline: Bool
     let wide: Bool
     let showsTitles: Bool
+    let compactActions: Bool
 
     private var expanded: Bool { inline && typeSize <= .large }
     private let quick = ["edit.cut", "edit.copy", "media.paste", "edit.duplicate"]
@@ -51,14 +52,21 @@ struct ClipEditMenu: View {
                                 perform(id)
                             }
                         } label: {
-                            Label(action.title, systemImage: action.symbol)
-                                .labelStyle(.titleAndIcon)
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+                            Group {
+                                if compactActions {
+                                    Image(systemName: action.symbol).font(.system(size: 14, weight: .medium))
+                                } else {
+                                    Label(action.title, systemImage: action.symbol)
+                                        .labelStyle(.titleAndIcon)
+                                        .font(.caption)
+                                        .padding(.horizontal, 10)
+                                }
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .accessibilityLabel(action.title)
+                        .help(action.title)
                         .accessibilityHint(action.summary)
                         .accessibilityIdentifier("clips.\(id)")
                         .disabled(id == "media.paste" ? !pasteAvailable : !action.isEnabled(model))
