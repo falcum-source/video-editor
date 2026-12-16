@@ -110,7 +110,12 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         with:
           name: ipad-layout
-          path: build/layout
+          # A failed UI test adds a full-length recording. Keep the
+          # screenshots and the failure report small enough to open.
+          path: |
+            build/layout
+            !build/layout/*.mp4
+            !build/layout/*.mov
           if-no-files-found: ignore
       - name: Check the remaining workspaces on iPad
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
@@ -124,7 +129,20 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         with:
           name: ipad-screenshots
-          path: build/ipad
+          path: |
+            build/ipad
+            !build/ipad/*.mp4
+            !build/ipad/*.mov
+          if-no-files-found: ignore
+      - name: Keep separate iPad failure recordings
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-recordings
+          compression-level: 0
+          path: |
+            build/*/*.mp4
+            build/*/*.mov
           if-no-files-found: ignore
       - name: Shut down the tablet before starting the phone
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
