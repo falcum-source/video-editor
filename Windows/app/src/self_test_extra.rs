@@ -1226,12 +1226,15 @@ fn easing_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
         let out = folder.join(format!("export-easing-{}.mp4", name.replace(' ', "-")));
         run_export(r, &format!("easing export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
         let server = FrameServer::new();
-        // Frame 14 of the colour patch at 0.45 s (halfway through the fade): how much of its red there is.
+        // Opacity mixes in linear light, as Core Image does (render/mod.rs), so shares are worked out there. The frame
+        // shown at 0.45 s is frame 13, at 0.4333 s: 0.4815 of the way through the 0.9 s fade.
         let f = exact_frame(&server, &out, 0.45, SRC_W, SRC_FPS)?;
-        let c = pixel(&f, 100, 100);
-        let share = c[0] as f64 / 200.0;
-        let want = easing.progress(0.5);
-        r.check(&format!("easing: {name}, halfway through the fade"), (share - want).abs() < 0.12, format!("red {} → {share:.2} of full, the curve says {want:.2}", c[0]));
+        let src = exact_frame(&server, &made.files.video, 0.45, SRC_W, SRC_FPS)?;
+        let lin = |v: u8| { let x = v as f64 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } };
+        let (c, full) = (pixel(&f, 100, 100), pixel(&src, 100, 100));
+        let share = lin(c[0]) / lin(full[0]).max(1e-6);
+        let want = easing.progress((13.0 / 30.0) / 0.9);
+        r.check(&format!("easing: {name}, halfway through the fade"), (share - want).abs() < 0.1, format!("red {} of {} → {share:.2} of full in linear light, the curve says {want:.2}", c[0], full[0]));
         seen.push(share);
     }
     r.check("easing: the two curves give clearly different middle frames", seen.len() == 2 && (seen[0] - seen[1]).abs() > 0.2, format!("{seen:?}"));

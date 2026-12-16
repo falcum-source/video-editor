@@ -72,7 +72,7 @@ impl AudioEffectKind {
             AudioEffectKind::Equalizer => { const P: &[Parameter] = &[p("low", -24.0, 24.0, 0.0), p("mid", -24.0, 24.0, 0.0),
                                             p("midFrequency", 200.0, 5000.0, 1000.0), p("high", -24.0, 24.0, 0.0)]; P }
             AudioEffectKind::HighPass => { const P: &[Parameter] = &[p("frequency", 20.0, 2000.0, 80.0)]; P }
-            AudioEffectKind::LowPass => { const P: &[Parameter] = &[p("frequency", 500.0, 20000.0, 8000.0)]; P }
+            AudioEffectKind::LowPass => { const P: &[Parameter] = &[p("frequency", 50.0, 20000.0, 8000.0)]; P }
             AudioEffectKind::Compressor => { const P: &[Parameter] = &[p("threshold", -60.0, 0.0, -18.0), p("ratio", 1.0, 20.0, 4.0),
                                              p("attack", 0.1, 200.0, 10.0), p("release", 10.0, 2000.0, 150.0),
                                              p("makeup", 0.0, 24.0, 0.0)]; P }
@@ -481,5 +481,18 @@ mod tests {
         assert!(!chain.retune(&[effect("reverb", json!({}))]));
         assert!(!chain.retune(&[]));
         chain.reset();
+    }
+
+    /// The settings the app plays must have the ranges and defaults the core (and so the iPad) saves: a range
+    /// narrower than the core's would silently change what a saved value sounds like.
+    #[test]
+    fn settings_agree_with_the_core() {
+        for kind in AudioEffectKind::ALL {
+            let core = editor_core::audio_effects::audio_effect_kind(kind.name()).unwrap_or_else(|| panic!("{} isn't in the core", kind.name()));
+            for p in kind.parameters() {
+                let c = core.param(p.key).unwrap_or_else(|| panic!("{}.{} isn't in the core", kind.name(), p.key));
+                assert_eq!((p.min, p.max, p.default), (c.min, c.max, c.default), "{}.{}", kind.name(), p.key);
+            }
+        }
     }
 }
