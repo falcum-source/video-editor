@@ -110,7 +110,7 @@ struct MusicLengthPanel: View {
                 .pickerStyle(.segmented)
                 .frame(minHeight: 44)
                 .disabled(running)
-                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Keyframes won’t carry over.")
+                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Remove clip keyframes first.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
                 if running {
