@@ -324,6 +324,8 @@ impl<'a> Context<'a> {
         for i in 1..clips.len() {
             let Some(transition) = clips[i].transition_in else { continue };
             if clips[i - 1].end() != clips[i].start { continue; }
+            // A switched-off clip on either side plays no transition (Project::played_transitions).
+            if !clips[i - 1].enabled || !clips[i].enabled { continue; }
             let free = clips[i].start - clips[i - 1].start.max(last_end.unwrap_or(Time::ZERO));
             let mut d = rate.floor(transition.duration.min(clips[i - 1].duration).min(clips[i].duration).min(Time(free.0 * 2 + 1)));
             while d > Time::ZERO && rate.floor(Time(d.0 / 2)) > free { d -= frame; }

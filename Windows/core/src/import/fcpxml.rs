@@ -143,12 +143,15 @@ struct Reader<'a> {
     effects: HashMap<&'a str, &'a XmlNode>,
     media: HashMap<&'a str, &'a XmlNode>,
     builder: ImportBuilder,
+    /// The compound clips' sequences being read, so one that holds itself isn't read for ever.
+    reading: std::collections::HashSet<String>,
 }
 
 impl<'a> Reader<'a> {
     fn new(root: &'a XmlNode) -> Reader<'a> {
         let mut r = Reader { root, formats: HashMap::new(), assets: HashMap::new(), effects: HashMap::new(),
-                             media: HashMap::new(), builder: ImportBuilder::new(String::new(), ProjectSettings::default()) };
+                             media: HashMap::new(), builder: ImportBuilder::new(String::new(), ProjectSettings::default()),
+                             reading: Default::default() };
         for resources in root.children_named("resources") {
             for res in &resources.children {
                 let Some(id) = res.attr("id") else { continue };
@@ -259,7 +262,8 @@ impl<'a> Reader<'a> {
             "asset-clip" => self.asset_clip(el, start, duration, ctx, transition, &label),
             "clip" | "video" | "audio" => self.plain_clip(el, start, duration, ctx, transition, &label),
             "title" => self.title(el, start, duration, ctx, transition),
-            "ref-clip" | "sync-clip" | "mc-clip" => self.container(el, start, duration, ctx, transition, &label),
+            "ref-clip" => self.compound_clip(el, start, duration, ctx, transition, &label),
+            "sync-clip" | "mc-clip" => self.container(el, start, duration, ctx, transition, &label),
             "audition" => {
                 // The first clip of an audition is the one in use.
                 return el.children.iter().find(|c| is_item(&c.name)).and_then(|pick| self.item(pick, offset, ctx, transition));
@@ -344,10 +348,11 @@ impl<'a> Reader<'a> {
         };
         let local_start = rational(el.attr("start")).unwrap_or(a.start);
         let enable = el.attr("srcEnable").unwrap_or("all");
-        let (source, speed) = self.timing(el, local_start, duration, label);
+        let (source, speed, reversed) = self.timing(el, local_start, duration, label);
         let mut raw = RawClip::new(Some(a.key.clone()), None, label.into(), start, duration);
         raw.source_start = source - a.start;
         raw.speed = speed;
+        raw.reversed = reversed;
         raw.transition_in = transition;
         self.adjustments(el, &mut raw, label, local_start);
         let as_video = a.video && enable != "audio";
@@ -372,7 +377,7 @@ impl<'a> Reader<'a> {
             return None;
         };
         let local_start = rational(el.attr("start")).unwrap_or(if el.name == "clip" { Time::ZERO } else { a.start });
-        let (timed, speed) = self.timing(el, local_start, duration, label);
+        let (timed, speed, reversed) = self.timing(el, local_start, duration, label);
         let mut source = timed;
         if el.name == "clip" {
             // The piece's own `offset` is where it sits in the clip's time; its `start` where it starts in the file.
@@ -383,6 +388,7 @@ impl<'a> Reader<'a> {
         let mut raw = RawClip::new(Some(a.key.clone()), None, label.into(), start, duration);
         raw.source_start = source - a.start;
         raw.speed = speed;
+        raw.reversed = reversed;
         raw.transition_in = transition;
         self.adjustments(el, &mut raw, label, local_start);
         if el.name == "clip" {
@@ -416,12 +422,13 @@ impl<'a> Reader<'a> {
     }
 
     /// Where in its file a clip starts and how fast it plays, from its `timeMap` (speed changes) if it has one.
-    fn timing(&mut self, el: &XmlNode, local_start: Time, duration: Time, label: &str) -> (Time, f64) {
-        let Some(map) = el.child("timeMap") else { return (local_start, 1.0) };
+    /// Where a clip starts in its file, its speed, and whether it plays backwards (a time map going down).
+    fn timing(&mut self, el: &XmlNode, local_start: Time, duration: Time, label: &str) -> (Time, f64, bool) {
+        let Some(map) = el.child("timeMap") else { return (local_start, 1.0, false) };
         let mut points: Vec<(Time, Time)> = map.children_named("timept")
             .filter_map(|p| Some((rational(p.attr("time"))?, rational(p.attr("value"))?))).collect();
         points.sort_by_key(|p| p.0);
-        if points.len() < 2 { return (points.first().map_or(local_start, |p| p.1), 1.0); }
+        if points.len() < 2 { return (points.first().map_or(local_start, |p| p.1), 1.0, false); }
         let value = |t: Time| -> Time {
             let mut i = 0;
             while i < points.len() - 2 && points[i + 1].0 <= t { i += 1; }
@@ -441,8 +448,7 @@ impl<'a> Reader<'a> {
             }
         }
         if slopes.len() > 1 { self.builder.warn(format!("The speed ramp on {label} was brought in as one steady speed.")); }
-        if speed < 0.0 { self.builder.warn(format!("{label} plays backwards in the original; it plays forwards here.")); }
-        (if speed < 0.0 { b } else { a }, ImportTime::speed(speed))
+        (if speed < 0.0 { b } else { a }, ImportTime::speed(speed), speed < 0.0)
     }
 
     /// Volume, opacity and position, where simple; anything else is named in a warning.
@@ -558,7 +564,67 @@ impl<'a> Reader<'a> {
         transition_kind_named(&name, &mut self.builder)
     }
 
-    /// Compound, synchronised and multicam clips: their contents are laid out on the timeline in their place.
+    /// A compound clip: its sequence read once into a nested sequence of its own, and a clip of it here.
+    fn compound_clip(&mut self, el: &'a XmlNode, start: Time, duration: Time, ctx: Context, transition: Option<Transition>,
+                     label: &str) -> Option<Added> {
+        let found = el.attr("ref").and_then(|r| self.media.get(r).map(|m| (r, *m)))
+            .and_then(|(r, m)| m.child("sequence").and_then(|seq| seq.child("spine").map(|spine| (r, m, seq, spine))));
+        let Some((reference, resource, seq, spine)) = found else {
+            self.builder.warn(format!("The compound clip {label} is missing its contents; it was left out."));
+            return None;
+        };
+        let key = format!("sequence:{reference}");
+        // A compound clip's own timeline starts at its sequence's start timecode.
+        let tc = rational(seq.attr("tcStart")).unwrap_or(Time::ZERO);
+        if !self.builder.has_media(&key) {
+            if self.reading.contains(&key) {
+                self.builder.warn(format!("The compound clip {label} holds itself; it was left out."));
+                return None;
+            }
+            self.reading.insert(key.clone());
+            let outer_video = std::mem::take(&mut self.builder.video);
+            let outer_audio = std::mem::take(&mut self.builder.audio);
+            let outer_markers = std::mem::take(&mut self.builder.markers);
+            self.walk_spine(spine, Context { map: Mapping::new(Time::ZERO, tc), lane: 0, window: None }, 0);
+            let name = resource.attr("name").filter(|n| !n.is_empty()).unwrap_or("Compound clip").to_string();
+            let has_video = self.builder.video.values().any(|t| !t.clips.is_empty());
+            let has_audio = self.builder.audio.values().any(|t| !t.clips.is_empty())
+                || self.builder.video.values().any(|t| t.clips.iter().any(|c| {
+                    !c.muted && c.media.as_ref().and_then(|m| self.builder.media_for(m)).and_then(|d| d.has_audio) == Some(true)
+                }));
+            let video = std::mem::replace(&mut self.builder.video, outer_video);
+            let audio = std::mem::replace(&mut self.builder.audio, outer_audio);
+            self.builder.markers = outer_markers;
+            self.builder.sequences.push(SequenceDraft { key: key.clone(), name: name.clone(), video, audio });
+            self.reading.remove(&key);
+            let mut d = MediaDraft::new(key.clone(), name, String::new());
+            d.kind = Some(MediaKind::Sequence);
+            d.duration = rational(seq.attr("duration"));
+            d.width = self.builder.settings.width;
+            d.height = self.builder.settings.height;
+            d.frame_rate = Some(self.builder.settings.frame_rate);
+            d.has_audio = Some(has_audio);
+            d.has_video = Some(has_video);
+            self.builder.add_media(d);
+        }
+        let draft = self.builder.media_for(&key);
+        let has_video = draft.and_then(|d| d.has_video).unwrap_or(true);
+        let has_audio = draft.and_then(|d| d.has_audio).unwrap_or(false);
+        let local_start = rational(el.attr("start")).unwrap_or(tc);
+        let enable = el.attr("srcEnable").unwrap_or("all");
+        let (source, speed, reversed) = self.timing(el, local_start, duration, label);
+        let mut raw = RawClip::new(Some(key), None, label.into(), start, duration);
+        raw.source_start = source - tc;
+        raw.speed = speed;
+        raw.reversed = reversed;
+        raw.transition_in = transition;
+        self.adjustments(el, &mut raw, label, local_start);
+        let as_video = has_video && enable != "audio";
+        if as_video { raw.muted = raw.muted || enable == "video" || !has_audio; }
+        self.add(raw, as_video, ctx)
+    }
+
+    /// Synchronised and multicam clips: their contents are laid out on the timeline in their place.
     fn container(&mut self, el: &'a XmlNode, start: Time, duration: Time, ctx: Context, transition: Option<Transition>,
                  label: &str) -> Option<Added> {
         let local_start = rational(el.attr("start")).unwrap_or(Time::ZERO);
@@ -574,20 +640,6 @@ impl<'a> Reader<'a> {
                     inner.map = Mapping::new(inner.map.at(offset), first_offset.unwrap_or(offset));
                     self.walk_spine(spine, inner, ctx.lane);
                 }
-            }
-            "ref-clip" => {
-                let found = el.attr("ref").and_then(|r| self.media.get(r)).and_then(|m| m.child("sequence"))
-                    .and_then(|seq| seq.child("spine").map(|spine| (seq, spine)));
-                let Some((seq, spine)) = found else {
-                    self.builder.warn(format!("The compound clip {label} is missing its contents; it was left out."));
-                    return None;
-                };
-                inner.map.local = local_start;
-                // A compound clip's own timeline starts at its sequence's start timecode.
-                let tc = rational(seq.attr("tcStart")).unwrap_or(Time::ZERO);
-                if rational(el.attr("start")).is_none() { inner.map.local = tc; }
-                self.walk_spine(spine, inner, ctx.lane);
-                self.builder.warn("Compound clips were opened up: their contents are on the timeline as separate clips.");
             }
             _ => {
                 // mc-clip
