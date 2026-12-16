@@ -12,6 +12,8 @@ import Foundation
 /// The opened reversed copies of a project's files (for the timeline builder). Safe from any thread.
 final class ReversedMedia {
     struct Copy {
+        /// A regenerated reverse can have the same URL and track numbers.
+        let loadID = UUID()
         let video: AVAssetTrack?
         let audio: AVAssetTrack?
         /// Kept open: a track doesn't keep its file's asset alive.

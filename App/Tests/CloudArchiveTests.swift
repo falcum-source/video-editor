@@ -28,6 +28,21 @@ final class CloudArchiveTests: XCTestCase {
         XCTAssertTrue(result.notes.contains { $0.contains("Sunrise") })
     }
 
+    func testCloudReplacementCannotBeSavedOrSharedAsTheEarlierArchive() async throws {
+        let project = Project(name: "Trip")
+        let archive = try await CloudArchives.save(project, from: source, in: folder, options: ArchiveOptions())
+        let file = PublishedFile(url: archive.url, token: try XCTUnwrap(archive.publishedToken))
+        let prepared = try await VerifiedShare.prepare([file])
+        try Data("changed".utf8).write(to: archive.url, options: .atomic)
+        try withExtendedLifetime(prepared) {
+            XCTAssertEqual(try ProjectArchiver.readManifest(XCTUnwrap(prepared.urls.first)).projectID, project.id)
+        }
+        do {
+            _ = try await VerifiedShare.prepare([file])
+            XCTFail("A changed public path could be shared")
+        } catch VerifiedShare.Failure.changed {}
+    }
+
     func testDuplicatePreservesExistingBytes() async throws {
         try await assertDuplicate(at: target)
     }

@@ -162,6 +162,7 @@ extension NearbyLink {
     struct Receipt {
         let files: [URL]
         let confirmed: Bool
+        var tokens: [String] = []
     }
 
     typealias WriteChunk = (FileHandle, Data) throws -> Void
@@ -241,11 +242,12 @@ extension NearbyLink {
         try manager.moveItem(at: root, to: folder)
         // The entire verified batch is now visible in Files. A lost reply must not prompt a second copy.
         let files = offer.files.map { folder.appendingPathComponent($0.name) }
+        let tokens = verified.map(\.renderToken)
         do {
             try await send(.complete(.init(transfer: id)))
-            return Receipt(files: files, confirmed: true)
+            return Receipt(files: files, confirmed: true, tokens: tokens)
         } catch {
-            return Receipt(files: files, confirmed: false)
+            return Receipt(files: files, confirmed: false, tokens: tokens)
         }
     }
 

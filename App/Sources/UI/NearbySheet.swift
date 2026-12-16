@@ -57,11 +57,10 @@ struct NearbySheet: View {
                             Button("Cancel", role: .cancel) { transfer.stop() }
                         }
                     } else {
-                        if !transfer.received.isEmpty {
+                        if let receipt = transfer.receipt, receipt.files.count == receipt.tokens.count {
+                            let files = zip(receipt.files, receipt.tokens).map { PublishedFile(url: $0, token: $1) }
                             privacy
-                            ShareLink(items: transfer.received, preview: { file in
-                                SharePreview(file.lastPathComponent, image: Image(systemName: "doc"))
-                            }) {
+                            VerifiedShareButton(files: files) {
                                 Label("Share received files", systemImage: "square.and.arrow.up")
                             }
                         }

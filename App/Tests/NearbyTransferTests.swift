@@ -216,6 +216,7 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertLessThan(retry.sent, 10_000)
         XCTAssertEqual(receipt.files.map(\.lastPathComponent), ["clip.mov", "CLIP 2.mov"])
         XCTAssertEqual(try receipt.files.map { try Data(contentsOf: $0) }, bytes)
+        XCTAssertEqual(receipt.tokens, receipt.files.compactMap { MediaFileIdentity.readOnWorker($0)?.renderToken })
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: documents.path).count, 1)
     }
 

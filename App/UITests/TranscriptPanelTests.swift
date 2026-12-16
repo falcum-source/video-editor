@@ -77,6 +77,37 @@ final class TranscriptPanelTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testSearchSurvivesKeyboardDismissalAndCloseReturnsToHomeBar() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = previous }
+        let app = openTranscript(["-demo", "-demoSpeakers", "-UIPreferredContentSizeCategoryName",
+                                  "UICTContentSizeCategoryAccessibilityM"])
+        let field = app.textFields["Find words"]
+        XCTAssertTrue(field.waitForHittable())
+        field.tap()
+        field.typeText("you hear")
+        let hide = app.buttons["transcript.hideKeyboard"]
+        XCTAssertTrue(hide.waitForHittable())
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 3))
+        XCTAssertEqual((field.value as? String)?.lowercased(), "you hear")
+        XCTAssertTrue(app.buttons["Review matches"].appears(within: 5))
+        device.orientation = .landscapeLeft
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForHittable())
+        XCTAssertEqual((field.value as? String)?.lowercased(), "you hear")
+        capture(app, "Short transcript with large text")
+        close.tap()
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.waitForHittable())
+        home.tap()
+        XCTAssertTrue(app.buttons["Open Demo"].appears(within: 10))
+    }
+
+    @MainActor
     func testReviewPhraseWithoutDeletingUncheckedWords() {
         continueAfterFailure = false
         let app = openTranscript(["-demo", "-demoSpeakers"])

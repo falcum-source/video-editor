@@ -24,6 +24,8 @@ struct TranscriptPanel: View {
     @State private var documentInput: Input?
     @State private var selection: ClosedRange<Int>?
     @State private var query = ""
+    @FocusState private var searching: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var jumpToFirstMatch = false
     @State private var matches: [ClosedRange<Int>] = []
     @State private var match = 0
@@ -79,28 +81,15 @@ struct TranscriptPanel: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 4) {
-                if progress.isRunning {
-                    ProgressView("Transcribing speech…", value: progress.fraction)
-                    Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
-                } else {
-                    options
-                    if changedCensoredAudio {
-                        Button("Transcript changed. Review censored audio") { censor = true }
-                            .frame(minHeight: 44)
-                    }
-                    Divider()
-                    if let document, documentInput == input {
-                        if document.words.isEmpty {
-                            instructions
-                        } else {
-                            reader(document)
-                        }
-                    } else {
-                        ProgressView().frame(maxHeight: .infinity)
-                    }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            GeometryReader { area in
+                let layout = TranscriptPanelLayout(viewport: area.size, largeText: typeSize.isAccessibilitySize)
+                ScrollView {
+                    contents(layout)
+                        .frame(maxWidth: .infinity, minHeight: area.size.height)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("transcript.panel")
             }
             .disabled(starting && !progress.isRunning)
             .padding(.horizontal, 12)
@@ -111,6 +100,15 @@ struct TranscriptPanel: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.disabled(starting || progress.isRunning)
+                }
+                if searching {
+                    ToolbarItem(placement: .principal) {
+                        Button { searching = false } label: {
+                            Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Hide keyboard")
+                        .accessibilityIdentifier("transcript.hideKeyboard")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -229,6 +227,32 @@ struct TranscriptPanel: View {
         }
     }
 
+    private func contents(_ layout: TranscriptPanelLayout) -> some View {
+        VStack(spacing: 4) {
+            if progress.isRunning {
+                ProgressView("Transcribing speech…", value: progress.fraction)
+                Button("Cancel transcription") { model.cancelTranscription() }.frame(minHeight: 44)
+            } else {
+                options
+                if changedCensoredAudio {
+                    Button("Transcript changed. Review censored audio") { censor = true }
+                        .frame(minHeight: 44)
+                }
+                Divider()
+                if let document, documentInput == input {
+                    if document.words.isEmpty {
+                        instructions
+                    } else {
+                        reader(document, layout: layout)
+                    }
+                } else {
+                    ProgressView().frame(maxHeight: .infinity)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            }
+        }
+    }
+
     private var savedStreams: [Int] {
         source.flatMap { store.sourceStreams($0) } ?? []
     }
@@ -256,10 +280,14 @@ struct TranscriptPanel: View {
         return nil
     }
 
+    private var optionLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+    }
+
     private var options: some View {
         let canListen = source != nil || !model.untranscribedMedia.isEmpty
         return VStack(spacing: 2) {
-            HStack(spacing: 6) {
+            optionLayout {
                 Picker("Transcript source", selection: $source) {
                     Text("Timeline").tag(nil as UUID?)
                     ForEach(model.project.media.filter { $0.hasAudio && ($0.kind == .video || $0.kind == .audio) }) { item in
@@ -309,7 +337,7 @@ struct TranscriptPanel: View {
     }
 
     private var speechOptions: some View {
-        HStack(spacing: 8) {
+        optionLayout {
             Menu {
                 ForEach(languages) { option in
                     Button {
@@ -338,18 +366,20 @@ struct TranscriptPanel: View {
             .accessibilityLabel("Speech language")
             .accessibilityValue(speechLanguage?.name ?? "Choose language")
             if savedStreams.isEmpty {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("On-device only")
-                    Text("Shared with Auto captions")
-                        .font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("On-device only")
+                        Text("Shared with Auto captions")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .accessibilityHidden(true)
+                    Toggle("On-device only", isOn: $onDeviceOnly)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("transcript.onDeviceOnly")
+                        .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
                 }
-                .accessibilityHidden(true)
-                Toggle("On-device only", isOn: $onDeviceOnly)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier("transcript.onDeviceOnly")
-                    .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("On-device only", systemImage: "lock.fill")
@@ -388,22 +418,20 @@ struct TranscriptPanel: View {
     }
 
     private var instructions: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
-                Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
-                    .font(.headline)
-                Text("Choose a file or the timeline and select the spoken language.")
-                Text("Select words, then choose Assign speaker in Word options to label the voices.")
-                if source == nil && model.untranscribedMedia.isEmpty {
-                    Text("No words found. Add a clip with speech or choose a source file.")
-                }
+        VStack(spacing: 12) {
+            Image(systemName: "text.quote").font(.title).foregroundStyle(sky)
+            Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
+                .font(.headline)
+            Text("Choose a file or the timeline and select the spoken language.")
+            Text("Select words, then choose Assign speaker in Word options to label the voices.")
+            if source == nil && model.untranscribedMedia.isEmpty {
+                Text("No words found. Add a clip with speech or choose a source file.")
             }
-            .font(.subheadline)
-            .multilineTextAlignment(.center)
-            .foregroundStyle(.secondary)
-            .padding()
         }
+        .font(.subheadline)
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.secondary)
+        .padding()
     }
 
     @MainActor
@@ -469,7 +497,7 @@ struct TranscriptPanel: View {
         })
     }
 
-    private func reader(_ doc: TranscriptDocument) -> some View {
+    private func reader(_ doc: TranscriptDocument, layout: TranscriptPanelLayout) -> some View {
         VStack(spacing: 4) {
             if reviewingSpeakers {
                 TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
@@ -478,10 +506,10 @@ struct TranscriptPanel: View {
                     reviewingSpeakers = false
                 }
             } else {
-                searchBar(doc)
+                searchBar(doc, stacked: layout.stackSearch)
             }
             TranscriptReader(model: model, document: doc, selection: readerSelection(in: doc))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: layout.minimumReaderHeight, maxHeight: .infinity)
             if reviewingSpeakers {
                 if let selection, doc.words.indices.contains(selection.upperBound) {
                     confirmationActions(selection, in: doc)
@@ -504,46 +532,56 @@ struct TranscriptPanel: View {
         }
     }
 
-    private func searchBar(_ doc: TranscriptDocument) -> some View {
-        HStack(spacing: 2) {
+    private func searchBar(_ doc: TranscriptDocument, stacked: Bool) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        return layout {
             TextField("Find words", text: searchText)
+                .focused($searching)
                 .submitLabel(.search)
+                .onSubmit { searching = false }
+                .onKeyPress(.escape) {
+                    searching = false
+                    return .handled
+                }
                 .padding(.horizontal, 8).frame(minHeight: 44)
                 .background(card, in: .rect(cornerRadius: 5))
-            if query.isEmpty {
-                Button {
-                    model.player.pause()
-                    reviewSpeakers = doc.usedByFile
-                    reviewFilter = .all
-                    if selection == nil {
-                        if doc.separatesCleared { reviewFilter = .unresolved }
-                        else if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
-                        else if !doc.detected.isEmpty { reviewFilter = .detected }
-                        selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
-                        if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
-                    }
-                    reviewingSpeakers = true
-                } label: {
-                    Label("Speakers", systemImage: "person.2").font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44).padding(.horizontal, 6)
-                }.accessibilityLabel("Review speakers")
-            } else if !query.isEmpty {
-                if source == nil, !matches.isEmpty {
+            HStack(spacing: 2) {
+                if query.isEmpty {
                     Button {
-                        review(doc, runs: matches, term: query, ripple: true)
+                        model.player.pause()
+                        reviewSpeakers = doc.usedByFile
+                        reviewFilter = .all
+                        if selection == nil {
+                            if doc.separatesCleared { reviewFilter = .unresolved }
+                            else if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
+                            else if !doc.detected.isEmpty { reviewFilter = .detected }
+                            selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
+                            if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
+                        }
+                        reviewingSpeakers = true
                     } label: {
-                        Image(systemName: "checklist").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Review matches")
-                }
-                Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)").font(.caption.monospacedDigit())
-                ForEach([-1, 1], id: \.self) { step in
-                    Button {
-                        jump(match + step, in: doc)
-                    } label: {
-                        Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                        Label("Speakers", systemImage: "person.2").font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44).padding(.horizontal, 6)
+                    }.accessibilityLabel("Review speakers")
+                } else {
+                    if source == nil, !matches.isEmpty {
+                        Button {
+                            review(doc, runs: matches, term: query, ripple: true)
+                        } label: {
+                            Image(systemName: "checklist").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Review matches")
                     }
-                    .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
-                    .disabled(matches.isEmpty)
+                    Text(matches.isEmpty ? "0" : "\(match + 1)/\(matches.count)")
+                        .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                    ForEach([-1, 1], id: \.self) { step in
+                        Button {
+                            jump(match + step, in: doc)
+                        } label: {
+                            Image(systemName: step < 0 ? "chevron.up" : "chevron.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(step < 0 ? "Previous match" : "Next match")
+                        .disabled(matches.isEmpty)
+                    }
                 }
             }
         }
