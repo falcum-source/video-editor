@@ -26,9 +26,9 @@ struct SecondaryEyedropper: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.plain)
-        if let playhead {
-            let onClip = clip.range.contains(playhead)
-            let time = onClip ? playhead : clip.start + clip.duration.scaled(by: 0.5)
+        if let sampledTime = playhead {
+            let onClip = clip.range.contains(sampledTime)
+            let time = onClip ? sampledTime : clip.start + clip.duration.scaled(by: 0.5)
             VStack(spacing: 4) {
                 if let sample {
                     Image(decorative: sample.image, scale: 1)

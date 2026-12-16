@@ -62,9 +62,12 @@ final class ClipAppearanceUITests: XCTestCase {
         let label = app.buttons["Clip label"]
         XCTAssertTrue(label.waitForHittable())
         label.tap()
-        let teal = app.buttons.matching(NSPredicate(format: "identifier == 'clip.label.teal' OR label == 'Teal'")).firstMatch
+        let teal = app.buttons["clip.label.teal"]
         XCTAssertTrue(teal.waitForHittable())
+        assertMinimumTouchTarget(teal)
+        XCTAssertTrue(app.buttons["clip.label.none"].isSelected)
         teal.tap()
+        XCTAssertTrue(teal.waitForNonExistence(timeout: 5))
         XCTAssertEqual(label.value as? String, "Teal")
         app.buttons["Disable clip"].tap()
         XCTAssertTrue(app.buttons["Enable clip"].waitForExistence(timeout: 5))

@@ -16,7 +16,8 @@ struct MixerFader<StaticControl: View>: View {
             Button { open() } label: {
                 Image(systemName: count == 0 ? "diamond" : "diamond.fill")
                     .foregroundStyle(count == 0 ? Studio.sky : Studio.gold)
-                    .frame(width: 44, height: 44)
+                    // Keep the diamond above 44 screen points in inset phone sheets.
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Automate \(channel) \(parameter.rawValue)")
@@ -60,7 +61,7 @@ private struct FaderAutomation: View {
     let parameter: MixAutomationParameter
     let base: Double
     @Environment(\.dismiss) private var dismiss
-    @State private var pass: MixerPass?
+    @State private var touch = MixerTouch()
     @State private var clearing = false
     @State private var armed = false
 
@@ -71,6 +72,7 @@ private struct FaderAutomation: View {
         let keys = model.project.mixAutomation(parameter, of: strip)
         let at = rate.snap(player.time)
         let selected = keys.contains { $0.time == at }
+        let pass = touch.pass
         let value = pass?.points.last?.value ?? model.project.mixAutomationValue(parameter, strip: strip, at: at) ?? base
         VStack(spacing: 0) {
             HStack {
@@ -145,7 +147,9 @@ private struct FaderAutomation: View {
         .onChange(of: player.isPlaying) { _, playing in
             if !playing { finish() }
         }
-        .onDisappear { finish() }
+        .onChange(of: strip) { _, _ in touch.cancel() }
+        .onChange(of: parameter) { _, _ in touch.cancel() }
+        .onDisappear { touch.cancel() }
     }
 
     private func slider(_ value: Double) -> some View {
@@ -153,34 +157,25 @@ private struct FaderAutomation: View {
         let range = volume ? -60...Mixer.decibels(Mixer.volumeRange.upperBound) : Mixer.panRange
         let db = value == 0 ? "−∞ dB" : String(format: "%.1f dB", Mixer.decibels(value))
         let pan = abs(value) < 0.005 ? "Centre" : "\(value < 0 ? "L" : "R") \(Int((abs(value) * 100).rounded()))"
+        let binding = Binding<Double>(get: { position }, set: { next in
+            let raw = volume ? (next <= -60 ? 0 : Mixer.gain(decibels: next)) : next
+            touch.record(raw, at: player.time)
+        })
+        let recording = InspectorSlider.Recording(begin: {
+            touch.begin(rate: rate, strip: strip, parameter: parameter)
+        }, finish: finish, cancel: { touch.cancel() })
         return HStack {
-            Slider(value: Binding(get: { position }, set: { next in
-                let raw = volume ? (next <= -60 ? 0 : Mixer.gain(decibels: next)) : next
-                if pass != nil {
-                    pass?.record(raw, at: player.time)
-                } else if !player.isPlaying {
-                    model.writeMixAutomation([(player.time, raw)], parameter: parameter, strip: strip)
-                }
-            }), in: range, onEditingChanged: { active in
-                if active { pass = MixerPass(rate: rate) }
-                else { finish() }
-            })
-            .frame(minHeight: 44)
-            .accessibilityLabel("\(channel) \(parameter.rawValue)")
-            .accessibilityValue(volume ? db : pan)
-            .accessibilityIdentifier("mixer.fader.value")
-            .disabled(player.isPlaying && !armed)
+            InspectorSlider(model: model, label: "\(channel) \(parameter.rawValue)", reading: volume ? db : pan,
+                            value: binding, limits: range, identifier: "mixer.fader.value", recording: recording)
+                .disabled(player.isPlaying && !armed)
             Text(volume ? db : pan).monospacedDigit().frame(minWidth: 72, alignment: .trailing)
         }
     }
 
     private func finish() {
-        guard var completed = pass else { return }
-        pass = nil
-        guard let last = completed.points.last else { return }
-        completed.record(last.value, at: player.time)
+        guard let points = touch.finish(at: player.time, strip: strip, parameter: parameter) else { return }
         player.pause()
-        model.writeMixAutomation(completed.points, parameter: parameter, strip: strip)
+        model.writeMixAutomation(points, parameter: parameter, strip: strip)
     }
 
     private func jump(_ frame: EditorCore.Keyframe?, forward: Bool) -> some View {

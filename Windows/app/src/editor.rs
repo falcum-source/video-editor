@@ -70,6 +70,10 @@ pub struct Editor {
     view: Option<Project>,
     /// When the next backup copy is due (crate::autosave, Preferences → General).
     backups: crate::autosave::BackupClock,
+    /// The sound of scrubbing and shuttling (media::scrub_sound) for the project as it is; made when first needed
+    /// after a change. `scrub_on`: the sound player is playing it.
+    scrub_feed: Option<media::scrub_sound::FeedHandle>,
+    scrub_on: bool,
 }
 
 impl Editor {
@@ -84,7 +88,7 @@ impl Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: Default::default(), play_around: None, message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
-            backups: Default::default(),
+            backups: Default::default(), scrub_feed: None, scrub_on: false,
         }
     }
 
@@ -442,6 +446,7 @@ impl Editor {
     pub fn play(&mut self) {
         let end = self.project().duration();
         if end <= Time::ZERO { return; }
+        self.scrub_on = false;
         if self.playhead >= end - self.project().frame() { self.playhead = Time::ZERO; }
         self.sound_given = media::sound_mix(self.project(), &store::media_folder(&self.folder));
         self.audio.play(self.sound_given.clone(), self.playhead);
@@ -469,6 +474,45 @@ impl Editor {
         self.playhead = start;
         self.play();
         self.play_around = (self.playing && stop > start).then_some((stop, back));
+    }
+
+    /// Dragging the playhead: a short grain of the sound at `t` (when Audio scrubbing is on and nothing plays).
+    pub fn scrub_sound(&mut self, t: Time) {
+        if self.playing || !crate::prefs::get().audio_scrubbing { return; }
+        self.scrub_feed().scrub(t);
+        self.start_scrub_sound();
+    }
+
+    /// Shuttling (J, L, K with J or L) at `rate` with the playhead at `t`: the sound at that speed, backwards when
+    /// negative, as Preferences > Audio says (pitch kept or sped up).
+    pub fn shuttle_sound(&mut self, rate: f64, t: Time) {
+        if self.playing { return; }
+        let sound = crate::prefs::get().shuttle_sound;
+        self.scrub_feed().shuttle(rate, sound, t);
+        self.start_scrub_sound();
+    }
+
+    /// Scrubbing or shuttling has stopped: its sound too.
+    pub fn quiet(&mut self) {
+        if !self.scrub_on { return; }
+        self.scrub_on = false;
+        if let Some(f) = &self.scrub_feed { f.0.quiet(); }
+        if !self.playing { self.audio.stop(); }
+    }
+
+    fn scrub_feed(&mut self) -> Arc<media::scrub_sound::ScrubFeed> {
+        if self.scrub_feed.is_none() {
+            let open: Arc<media::scrub_sound::Opener> = Arc::new(|p: &std::path::Path, t: Time| media::open_sound_source(p, t));
+            let project = Arc::new(self.project().clone());
+            self.scrub_feed = Some(media::scrub_sound::FeedHandle(media::scrub_sound::ScrubFeed::new(project, store::media_folder(&self.folder), open)));
+        }
+        self.scrub_feed.as_ref().map(|f| f.0.clone()).expect("made above")
+    }
+
+    fn start_scrub_sound(&mut self) {
+        if self.scrub_on { return; }
+        if let Some(f) = self.scrub_feed.as_ref().map(|f| f.0.clone()) { self.audio.scrub(f); }
+        self.scrub_on = true;
     }
 
     pub fn toggle_play(&mut self) { if self.playing { self.pause() } else { self.play() } }
@@ -629,6 +673,10 @@ impl Editor {
     /// After every change: the selection, the sound and the saving follow the project.
     fn changed(&mut self) {
         if !self.sequence_path.is_empty() { self.refresh_view(); }
+        // Scrubbing sound is mixed again from the project as it now is.
+        if self.scrub_feed.take().is_some() {
+            if self.scrub_on { self.scrub_on = false; if !self.playing { self.audio.stop(); } }
+        }
         if let Some(id) = self.selection { if self.project().clip(id).is_none() { self.selection = None; } }
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
         self.backups.changed(crate::prefs::get().autosave_minutes);

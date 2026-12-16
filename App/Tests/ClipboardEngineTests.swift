@@ -86,6 +86,61 @@ final class ClipboardEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOfflineCompoundPasteRenewsInnerClipsOnceAndKeepsMediaRelinkable() async throws {
+        let store = makeStore()
+        var source = try store.create(name: "Offline")
+        let item = MediaItem(name: "Camera", kind: .video, fileName: "missing.mov", duration: Time(seconds: 3),
+                             width: 1280, height: 720, frameRate: .fps30, hasAudio: true)
+        source.media = [item]
+        let video = try source.insert(media: item.id, inTrack: source.videoTracks[0].id, at: .zero)
+        let audio = try XCTUnwrap(source.linkedSound(of: video))
+        let effect = try source.addEffect(.gaussianBlur, to: video.id)
+        let compound = try source.nest(clipIDs: [video.id])
+        let sequence = try XCTUnwrap(source.clip(compound)?.mediaID)
+        let board = try ClipClipboard.decode(source.copy(clips: [compound]).encoded())
+        let target = try store.create(name: "Target")
+        let model = EditorModel(project: target, store: store)
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            store.thumbnailer.cancel(target.id)
+        }
+
+        let pasted = await model.pasteClips(board, at: .zero)
+        XCTAssertTrue(pasted)
+        XCTAssertEqual(model.selectedClip?.mediaID, sequence)
+        let missing = await model.missingMediaFiles()
+        XCTAssertEqual(missing.map(\.id), [item.id])
+        XCTAssertEqual(model.unlinkedMedia.map(\.id), [item.id])
+        let inner = try XCTUnwrap(model.rootProject.focused(on: sequence))
+        let picture = try XCTUnwrap(inner.videoTracks.first?.clips.first)
+        let sound = try XCTUnwrap(inner.linkedSound(of: picture))
+        XCTAssertNotEqual(picture.id, video.id)
+        XCTAssertNotEqual(sound.id, audio.id)
+        XCTAssertNotEqual(picture.linkID, video.linkID)
+        XCTAssertEqual(picture.mediaID, item.id)
+        XCTAssertEqual(sound.mediaID, item.id)
+        XCTAssertEqual(picture.effects.first?.kind, .gaussianBlur)
+        XCTAssertNotEqual(picture.effects.first?.id, effect.id)
+
+        // A second use of the same sequence must keep its inner edit targets.
+        let again = await model.pasteClips(board, at: item.duration)
+        XCTAssertTrue(again)
+        XCTAssertEqual(model.rootProject.nested.count, 1)
+        XCTAssertEqual(model.rootProject.focused(on: sequence)?.clip(picture.id), picture)
+        var replacement = item
+        replacement.fileName = "online.mov"
+        let (linked, _) = try await EditorModel.relinkProposal(model.rootProject, mediaID: item.id,
+                                                               file: replacement, start: nil)
+        XCTAssertTrue(linked.unlinkedMedia.isEmpty)
+        XCTAssertEqual(linked.focused(on: sequence)?.linkedSound(of: picture)?.id, sound.id)
+        XCTAssertEqual(linked.problems(), [])
+        model.undo()
+        model.undo()
+        XCTAssertEqual(model.rootProject, target)
+    }
+
     func testSeveralSelectedClipsGroupDeleteAndDuplicate() async throws {
         let model = try await openDemo(makeStore())
         await MainActor.run {

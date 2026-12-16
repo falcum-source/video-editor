@@ -19,6 +19,7 @@
 pub mod asset;
 pub mod backend;
 pub mod blur;
+pub mod brush;
 pub mod composite;
 pub mod crc32;
 pub mod dmat;

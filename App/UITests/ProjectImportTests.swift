@@ -1,8 +1,12 @@
+import UIKit
 import XCTest
 
 final class ProjectImportTests: XCTestCase {
     @MainActor
     func testReviewAndSaveEDLInDemoStore() {
+        let previousOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = previousOrientation }
         let app = XCUIApplication()
         continueAfterFailure = false
         let edl = """
@@ -29,16 +33,29 @@ final class ProjectImportTests: XCTestCase {
         capture(app, "Import project")
         sample.tap()
         let save = app.buttons["Save as new project"]
-        let warning = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS 'was assumed'")).firstMatch
-        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        let rate = app.descendants(matching: .any)["import.frameRate"].firstMatch
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        // Form only creates visible rows. Reveal the notes before reading their full labels.
+        let note = app.descendants(matching: .any)["import.note.0"].firstMatch
+        if !note.exists { app.swipeUp() }
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.label.contains("24 frames per second was assumed"), note.label)
         capture(app, "Review EDL")
-        app.buttons["import.frameRate"].firstMatch.tap()
-        app.buttons["25 fps"].firstMatch.tap()
-        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: warning)
+        if !rate.isHittable { app.swipeDown() }
+        XCTAssertTrue(rate.waitForHittable())
+        rate.tap()
+        let choice = app.buttons["25 fps"].firstMatch
+        XCTAssertTrue(choice.waitForHittable())
+        choice.tap()
+        // Do not count the temporary removal of all notes during a re-read as success.
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND label CONTAINS 'only cuts and transitions'"),
+            object: note)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'was assumed'")).firstMatch.exists)
         if !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForHittable())
         save.tap()
         XCTAssertTrue(app.buttons["Locate drive.mov"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Find all in folder"].exists)

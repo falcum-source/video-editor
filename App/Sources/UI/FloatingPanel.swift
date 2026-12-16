@@ -8,7 +8,8 @@ struct FloatingPanel<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        FloatingSurface(pane: pane, area: area, base: arrangement, bringForward: bringForward,
+        FloatingSurface(pane: pane, placement: arrangement.floatingPlacement(for: pane, in: area),
+                        front: arrangement.windows.last == pane, bringForward: bringForward,
                         place: place, content: content()) {
             menu
             Button { arrangement.dock(pane) } label: {
@@ -51,28 +52,22 @@ struct FloatingPanel<Content: View>: View {
 // Only the transform or resize outline follows the pointer until the drop.
 private struct FloatingSurface<Content: View, Controls: View>: View {
     let pane: EditorPane
-    let area: CGSize
-    let base: PanelArrangement
+    let placement: FloatingPlacement
+    let front: Bool
     let bringForward: () -> Void
     let place: (CGRect) -> Void
     let content: Content
     @ViewBuilder let controls: Controls
 
-    private struct Motion {
-        let resizing: Bool
-        let delta: CGSize
-    }
-
     @State private var startedIn: CGSize?
-    @GestureState private var motion: Motion? = nil
+    @GestureState private var motion: FloatingPreview? = nil
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
     var body: some View {
-        let frame = base.frame(for: pane, in: area)
-        let active = startedIn == area ? motion : nil
-        let preview = active.map { target(resizing: $0.resizing, delta: $0.delta) } ?? frame
-        let front = base.windows.last == pane
+        let frame = placement.frame
+        let active = startedIn == placement.area ? motion : nil
+        let preview = active?.frame ?? frame
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 title
@@ -161,27 +156,28 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
     private func drag(resizing: Bool) -> some Gesture {
         DragGesture(minimumDistance: 3, coordinateSpace: .global)
             .updating($motion) { value, state, transaction in
+                // Once a window reaches the screen edge, further outward motion
+                // needn't redraw it. Always compare against the original translation.
+                let next = placement.preview(resizing: resizing, delta: value.translation)
+                guard next != state else { return }
                 transaction.animation = nil
                 transaction.disablesAnimations = true
-                state = Motion(resizing: resizing, delta: value.translation)
+                state = next
             }
             .onChanged { _ in
                 guard startedIn == nil else { return }
-                startedIn = area
+                startedIn = placement.area
                 bringForward()
             }
             .onEnded { value in
                 defer { startedIn = nil }
-                guard startedIn == area else { return }
-                place(target(resizing: resizing, delta: value.translation))
+                guard startedIn == placement.area else { return }
+                let result = placement.preview(resizing: resizing, delta: value.translation)
+                if result.frame != placement.frame { place(result.frame) }
             }
     }
 
-    private func target(resizing: Bool, delta: CGSize) -> CGRect {
-        base.frame(for: pane, in: area, move: resizing ? .zero : delta, resize: resizing ? delta : .zero)
-    }
-
     private func adjust(move: CGSize = .zero, resize: CGSize = .zero) {
-        place(base.frame(for: pane, in: area, move: move, resize: resize))
+        place(placement.target(move: move, resize: resize))
     }
 }

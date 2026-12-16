@@ -62,7 +62,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.selection = first_video.map(|c| c.0);
             scene.effects_tab = true;
         }
-        "effect-stack" | "keyframes" | "value-graph" | "curve-editor" => {
+        "effect-stack" | "keyframes" | "value-graph" | "curve-editor" | "inspector" => {
             let Some((clip, start)) = first_video else { return scene };
             editor.selection = Some(clip);
             let blur = &looks::EFFECT_KINDS[1];
@@ -127,7 +127,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 Ok(())
             });
         }
-        "graphic" => {
+        "graphic" | "graphic-styles" => {
             let mut placed = vec![];
             editor.edit("Demo", |p| {
                 placed = p.add_template(editor_core::templates::GraphicTemplate::Countdown, None, Time::seconds(1.0), None, false)?;
@@ -146,7 +146,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "mixer" => scene.mixer = true,
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
-        "markers" | "remix" => {}
+        "markers" | "remix" | "track-keys" => {}
         "audio-effects" => {
             let music = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
                 .find(|c| editor.project().media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Audio)).map(|c| c.id);

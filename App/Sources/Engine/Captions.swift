@@ -17,7 +17,7 @@ final class CaptionProgress: ObservableObject {
     /// Cancelled before its job had started (during the permission question).
     private(set) var isCancelled = false
     /// Which run a progress report belongs to: a late report from an earlier run is ignored.
-    private var run = 0
+    private(set) var run = 0
 
     /// Starts a run; false when one is already going on.
     func begin() -> Bool {
@@ -120,7 +120,10 @@ enum TimelineTranscriber {
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
         var possibleGaps: [TimeRange] = []
-        var firstPossibleGap: Time? { possibleGaps.first?.start }
+        // A quiet retry is weaker evidence. Report an unresolved gap but leave
+        // the choice to replace saved words to the quiet-gap review.
+        var firstQuietGap: Time? = nil
+        var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
     }
 
     /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
@@ -213,7 +216,9 @@ enum TimelineTranscriber {
             if let known = failure as? Failure { return known }
             return .recognitionFailedBecause(e.localizedDescription)
         }
-        if outcome.presence.mayHaveSpeech { return .speechNotRecognized(language: name(of: outcome.locale)) }
+        if outcome.presence.mayHaveSpeech || outcome.firstQuietGap != nil {
+            return .speechNotRecognized(language: name(of: outcome.locale))
+        }
         return nil
     }
 
@@ -253,6 +258,7 @@ enum TimelineTranscriber {
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
         var gaps: [TimeRange] = []
+        var quietGaps: [TimeRange] = []
         var emptyRetries = 0
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
@@ -296,10 +302,10 @@ enum TimelineTranscriber {
                 }
             }
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
-            if presence.mayHaveSpeech, let first = pieces.last?.words {
+            if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first)
-                if first.isEmpty && attempts.isEmpty {
+                if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
                     gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, offset: chunk.range.start)
@@ -310,17 +316,18 @@ enum TimelineTranscriber {
                     let start = Int((attempt.range.start.seconds * listenRate).rounded())
                     let end = min(samples.count, Int((attempt.range.end.seconds * listenRate).rounded()))
                     guard start < end else { continue }
-                    let segment = Array(samples[start..<end])
-                    guard SpeechPresence.analyze(segment, sampleRate: listenRate).mayHaveSpeech else { continue }
+                    guard let audio = SpeechPass.recoveryAudio(Array(samples[start..<end]), sampleRate: listenRate,
+                                                               firstPass: presence, onDevice: onDevice) else { continue }
                     let offset = chunk.range.start + attempt.range.start
-                    gaps += SpeechPass.possibleGaps(segment, sampleRate: listenRate, offset: offset)
+                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, offset: offset)
+                    if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }
                     emptyRetries += 1
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
                     defer { try? FileManager.default.removeItem(at: retry) }
                     do {
-                        try write(segment, to: retry)
+                        try write(audio.samples, to: retry)
                         let answer = try await recognize(retry, with: recognizer, onDevice: true)
                         if !answer.isEmpty { emptyRetries = 0 }
                         retries.append((attempt, answer))
@@ -340,8 +347,9 @@ enum TimelineTranscriber {
         try Task.checkCancellation()
         let words = SpeechPass.join(pieces)
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
+        let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: unresolved)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, firstQuietGap: quiet.first?.start)
     }
 
     // MARK: Steps

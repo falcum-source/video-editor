@@ -369,6 +369,66 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertEqual(a.totalBytes, 0)
     }
 
+    @MainActor
+    func testQualitySwitchDefersPlanningAndReplacesCachedPictureAfterPlayback() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = EditorModel(project: project, store: store)
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            store.thumbnailer.cancel(project.id)
+        }
+        // Stage a half-size render before the player's cache scans its private folder.
+        model.player.previewQuality = .half
+        let cacheRoot = root.appendingPathComponent("Render")
+        let disk = RenderCacheStore(projectID: project.id, root: cacheRoot)
+        let settings = model.renderCache.settings(for: project)
+        let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)
+        _ = try await file(for: unit, seconds: unit.range.duration.seconds, in: disk)
+        let cache = RenderCacheController(model: model, root: cacheRoot)
+        model.renderCache = cache
+        await model.open()
+
+        @MainActor func firstSource() -> UUID? {
+            let instructions = model.player.player.currentItem?.videoComposition?.instructions
+            return (instructions?.first as? FrameInstruction)?.layers.first?.clip.mediaID
+        }
+        @MainActor func waitForSource(_ expected: UUID) async throws {
+            for _ in 0..<100 {
+                cache.tick()
+                if firstSource() == expected { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(firstSource(), expected)
+        }
+        try await waitForSource(RenderSubstitution.mediaID)
+        XCTAssertEqual(cache.bar.first?.status, .rendered)
+        let item = try XCTUnwrap(model.player.player.currentItem)
+        // Reversing a quality change before the adoption delay must keep the warm item.
+        model.player.previewQuality = .full
+        cache.tick()
+        model.player.previewQuality = .half
+        cache.tick()
+        try await Task.sleep(for: .seconds(1))
+        cache.tick()
+        XCTAssertTrue(model.player.player.currentItem === item)
+        model.player.play()
+        XCTAssertTrue(model.player.isPlaying)
+        model.player.previewQuality = .full
+        cache.tick()
+        XCTAssertTrue(model.player.player.currentItem === item)
+        XCTAssertEqual(cache.bar.first?.status, .rendered, "Only plan the new resolution after playback stops")
+        model.player.pause()
+        let original = try XCTUnwrap(project.videoTracks.first?.clips.first?.mediaID)
+        try await waitForSource(original)
+        XCTAssertNotEqual(cache.bar.first?.status, .rendered)
+        // The half-size file is already open, so no new disk callback announces it.
+        model.player.previewQuality = .half
+        try await waitForSource(RenderSubstitution.mediaID)
+        XCTAssertEqual(cache.bar.first?.status, .rendered)
+    }
+
     func testRenderBarFollowsTheModel() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
         var project = try await SampleMedia.makeDemoProject(in: store)

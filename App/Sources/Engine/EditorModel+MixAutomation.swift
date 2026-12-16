@@ -38,10 +38,19 @@ struct MixerPass {
     let rate: FrameRate
     private(set) var points: [(time: Time, value: Double)] = []
 
+    private var looped = false
+
+    init(rate: FrameRate) { self.rate = rate }
+
     mutating func record(_ value: Double, at time: Time) {
+        guard !looped, value.isFinite else { return }
         let frame = rate.snap(time)
         if let last = points.last {
-            guard frame >= last.time else { return }
+            // A new lap can catch up to the old time. Never splice it onto the first pass.
+            guard frame >= last.time else {
+                looped = true
+                return
+            }
             if frame == last.time {
                 points[points.count - 1].value = value
                 return
@@ -55,5 +64,38 @@ struct MixerPass {
             }
         }
         points.append((frame, value))
+    }
+}
+
+/// A fader pass is local until release or playback stop. Either event can arrive first.
+/// Losing the selected fader or cancelling the touch discards the pending points.
+struct MixerTouch {
+    private(set) var pass: MixerPass?
+
+    private var target: (strip: MixStrip, parameter: MixAutomationParameter)?
+
+    mutating func begin(rate: FrameRate, strip: MixStrip, parameter: MixAutomationParameter) {
+        guard pass == nil else { return }
+        target = (strip, parameter)
+        pass = MixerPass(rate: rate)
+    }
+
+    mutating func record(_ value: Double, at time: Time) {
+        pass?.record(value, at: time)
+    }
+
+    mutating func cancel() {
+        pass = nil
+        target = nil
+    }
+
+    mutating func finish(at time: Time, strip: MixStrip, parameter: MixAutomationParameter)
+        -> [(time: Time, value: Double)]? {
+        guard var completed = pass, let target else { return nil }
+        cancel()
+        guard target.strip == strip, target.parameter == parameter else { return nil }
+        guard let last = completed.points.last else { return nil }
+        completed.record(last.value, at: time)
+        return completed.points
     }
 }

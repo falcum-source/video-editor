@@ -538,6 +538,10 @@ fn one_nv12_texture_in() {
     let mut a = layer(&tmp, &plain, &luts, (w, h));
     a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
     assert_eq!(gpu_frame(r, &[a], (w, h)).len(), (w * h * 4) as usize);
+    // The same texture as bytes (the preview's slow-motion neighbours): read without validation errors.
+    let mut rgba = vec![];
+    r.nv12_to_rgba(&texture, &mut rgba);
+    assert_eq!(rgba.len(), (w * h * 4) as usize);
 }
 
 #[test]
@@ -704,4 +708,89 @@ fn the_preview_shrinks_before_effects_and_looks_the_same() {
     let worst = exact.iter().zip(&quick).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
     assert!(mean < 2.5 && worst < 12, "a large blur, made small: mean {mean:.2}, worst {worst}");
     assert_ne!(exact, quick, "the large blur's shortcut was taken");
+}
+
+/// NV12 laid out for a copy into a texture's planes (rows padded to 256 bytes, the colour plane at a 512-byte
+/// boundary) holds the same bytes as the NV12 read back for the encoder.
+#[test]
+fn padded_nv12_is_the_same_nv12() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let (w, h) = (98u32, 66u32);
+    let img = picture(w as usize, h as usize, 6);
+    let look = ClipLook::read(&clip_with(vec![], json!({"saturation": 1.3}), vec![], "normal"));
+    let frame = r.render_frame(&[layer(&img, &look, &luts, (w, h))], (w, h));
+    let mut tight = vec![];
+    r.read_nv12(&frame, &mut tight);
+    let pitch = w.div_ceil(256) * 256;
+    let chroma = (pitch * h).div_ceil(512) * 512;
+    let size = (chroma + pitch * (h / 2)).div_ceil(4) as u64 * 4;
+    let buffer = r.device().create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+    });
+    r.nv12_into(&frame, &buffer, pitch, chroma);
+    let padded = r.engine.read_buffer_now(&buffer, size);
+    let (w, h, pitch, chroma) = (w as usize, h as usize, pitch as usize, chroma as usize);
+    let mut unpacked = vec![];
+    for y in 0..h { unpacked.extend_from_slice(&padded[y * pitch..y * pitch + w]); }
+    for y in 0..h / 2 { unpacked.extend_from_slice(&padded[chroma + y * pitch..chroma + y * pitch + w]); }
+    assert_eq!(unpacked.len(), tight.len());
+    assert!(unpacked == tight, "the padded NV12 differs");
+}
+
+/// The scopes counted on the card are the processor's (crate::scopes) of the same frame, shrunk the same way.
+#[test]
+fn scopes_counted_on_the_card_are_the_processors() {
+    use crate::scopes::{FramePixels, ScopeAnalysis, ScopeKind, SCOPE_WIDTH};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    for (w, h) in [(96u32, 64u32), (700, 300)] {
+        let img = picture(w as usize, h as usize, 7);
+        let look = ClipLook::read(&clip_with(vec![], json!({"saturation": 1.4, "temperature": 0.3}), vec![], "normal"));
+        let frame = r.render_frame(&[layer(&img, &look, &luts, (w, h))], (w, h));
+        let mut rgba = vec![];
+        r.read_rgba(&frame, &mut rgba);
+        let small = FramePixels::shrink(w as usize, h as usize, &rgba, SCOPE_WIDTH);
+        let kinds = ScopeKind::ALL;
+        let cpu = ScopeAnalysis::analyse(&small, &kinds, 128, 128);
+        let card = r.scopes(&frame, &kinds, SCOPE_WIDTH, 128, 128);
+        assert_eq!(card.waveform, cpu.waveform, "{w}×{h} waveform");
+        assert_eq!(card.parade, cpu.parade, "{w}×{h} parade");
+        assert_eq!(card.histogram, cpu.histogram, "{w}×{h} histogram");
+        // The vectorscope's cells are worked out in single precision on the card: a pixel may land next door.
+        let (a, b) = (card.vectorscope.unwrap(), cpu.vectorscope.unwrap());
+        let total: u32 = b.counts.iter().sum();
+        let moved: u32 = a.counts.iter().zip(&b.counts).map(|(x, y)| x.abs_diff(*y)).sum::<u32>() / 2;
+        assert_eq!(a.counts.iter().sum::<u32>(), total);
+        assert!(moved * 100 <= total, "{w}×{h}: {moved} of {total} vectorscope pixels moved");
+    }
+}
+
+/// `cargo test -p destinova-studio --release scope_timings -- --ignored --nocapture`: a scope of the program frame,
+/// as before (the frame read back, shrunk and counted on the processor) and on the card (only counts read back).
+#[test]
+#[ignore]
+fn scope_timings() {
+    use crate::scopes::{FramePixels, ScopeAnalysis, ScopeKind, SCOPE_LEVELS, SCOPE_VECTOR, SCOPE_WIDTH};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+        let img = picture(w as usize, h as usize, 8);
+        let frame = r.render_frame(&[layer(&img, &plain, &luts, (w, h))], (w, h));
+        for kind in ScopeKind::ALL {
+            let time = |f: &mut dyn FnMut()| { f(); let s = std::time::Instant::now(); for _ in 0..5 { f(); } s.elapsed().as_secs_f64() * 200.0 };
+            let before = time(&mut || {
+                let mut rgba = vec![];
+                r.read_rgba(&frame, &mut rgba);
+                let small = FramePixels::shrink(w as usize, h as usize, &rgba, SCOPE_WIDTH);
+                let _ = ScopeAnalysis::analyse(&small, &[kind], SCOPE_LEVELS, SCOPE_VECTOR);
+            });
+            let after = time(&mut || { let _ = r.scopes(&frame, &[kind], SCOPE_WIDTH, SCOPE_LEVELS, SCOPE_VECTOR); });
+            eprintln!("scope {:?} {w}×{h}: before {before:.1} ms (read back, shrink, count), on the card {after:.1} ms", kind);
+        }
+    }
 }
