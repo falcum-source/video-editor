@@ -64,6 +64,7 @@ impl Inspector {
             clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template, &mut self.wants_cutout);
             cards(ui, editor);
         });
+        widgets::fade_bottom(ui, &area);
         // The playhead across the small timeline.
         if let Some(lane) = lane {
             let span = (clip.end() - clip.start).as_seconds().max(1e-6);

@@ -73,8 +73,9 @@ impl AnalysisPanels {
     pub fn tab_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         match self.tab {
             Some(Tab::Captions) => {
-                egui::ScrollArea::vertical().id_salt("captions-tab").auto_shrink([false, false])
+                let out = egui::ScrollArea::vertical().id_salt("captions-tab").auto_shrink([false, false])
                     .show(ui, |ui| captions::ui(ui, editor, &mut self.captions));
+                super::widgets::fade_bottom(ui, &out);
             }
             Some(Tab::Proxies) => proxies::ui(ui, editor, &mut self.proxies),
             Some(Tab::Transcript) => self.transcript.ui(ui, editor),
