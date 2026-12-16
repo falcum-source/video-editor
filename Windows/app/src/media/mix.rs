@@ -155,6 +155,8 @@ pub struct ClipVoice {
     mix: TrackMix,
     effects: EffectChain,
     scratch: Vec<f32>,
+    /// The censored words of the sound track it plays.
+    censors: Vec<super::maths::CensorSpan>,
 }
 
 impl ClipVoice {
@@ -167,7 +169,14 @@ impl ClipVoice {
             mix,
             effects: EffectChain::new(&AudioEffect::of_clip(clip), SAMPLE_RATE, 2),
             scratch: vec![],
+            censors: vec![],
         }
+    }
+
+    /// For the sound track `stream` of the clip: its censored words are covered.
+    pub fn with_censors_of(mut self, stream: i64) -> ClipVoice {
+        self.censors = super::maths::CensorSpan::of_clip(&self.clip, stream);
+        self
     }
 
     /// Done with: nothing of it is heard from this 48 kHz sample on.
@@ -228,6 +237,7 @@ impl ClipVoice {
             let (l1, r1) = self.sample(index + 1);
             pair[0] = (l0 + (l1 - l0) * frac) * gain;
             pair[1] = (r0 + (r1 - r0) * frac) * gain;
+            if !self.censors.is_empty() { super::maths::CensorSpan::cover(&self.censors, t, pair, gain); }
         }
         // After the volume, as the iPad (its effects sit after the mix's volume): the effects, then the pan.
         let start = Time((first + a as i64) * FLICKS_PER_SAMPLE);
@@ -300,15 +310,20 @@ impl<'a> OfflineMix<'a> {
             let from_time = h.loudness.first.max(Time(s0 * FLICKS_PER_SAMPLE));
             let from = clip.source_time(from_time).max(Time::ZERO);
             let path = self.folder.join(&item.file_name);
-            match (self.open)(&path, from) {
-                Ok(source) => {
-                    let (first, last) = (h.loudness.first, h.loudness.last);
-                    self.playing.push(ClipVoice::new(source, clip, first, last, GainShape::Loudness(h.loudness), h.mix));
-                }
-                // A video file that is there but has no sound isn't missing.
-                Err(_) if path.exists() => {}
-                Err(_) => {
-                    if !self.missing.contains(&item.file_name) { self.missing.push(item.file_name.clone()); }
+            // A clip plays one sound track of its file, or all of them mixed: one voice for each.
+            let mut streams = self.project.audio_streams_of(clip);
+            if streams.is_empty() { streams.push(0); }
+            for stream in streams {
+                match (self.open)(&crate::media::maths::stream_path(&path, stream.max(0) as usize), from) {
+                    Ok(source) => {
+                        let (first, last) = (h.loudness.first, h.loudness.last);
+                        self.playing.push(ClipVoice::new(source, clip, first, last, GainShape::Loudness(h.loudness.clone()), h.mix).with_censors_of(stream));
+                    }
+                    // A video file that is there but has no sound isn't missing.
+                    Err(_) if path.exists() => {}
+                    Err(_) => {
+                        if !self.missing.contains(&item.file_name) { self.missing.push(item.file_name.clone()); }
+                    }
                 }
             }
         }

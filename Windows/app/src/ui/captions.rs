@@ -278,7 +278,6 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
 
     widgets::section(ui, "Style");
     let track = state.current_track(editor.project());
-    let before = state.preset;
     preset_grid(ui, &mut state.preset, state.user_choice.is_none());
 
     my_styles(ui, state);
