@@ -83,30 +83,25 @@ impl ExchangeDialog {
 
     fn editors_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Project, busy: bool, close: &mut bool) {
         super::widgets::dialog_title(ui, "Export for other editors", true);
-        ui.label(RichText::new("The main timeline as a file another editing app opens: cuts, tracks, speed, transitions and markers.")
-            .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-        ui.add_space(8.0);
+        widgets::dialog_intro(ui, "The main timeline as a file another editing app opens: cuts, tracks, speed, transitions and markers.");
+        widgets::dialog_heading(ui, "File");
         ui.add_enabled_ui(!busy, |ui| {
-            egui::Grid::new("exchange-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Format");
+            widgets::dialog_row(ui, "Format", |ui| {
                 egui::ComboBox::from_id_salt("exchange-format").selected_text(self.format.title()).width(280.0).show_ui(ui, |ui| {
                     for f in ExchangeFormat::ALL { ui.selectable_value(&mut self.format, f, f.title()); }
                 });
-                ui.end_row();
-                ui.label("Media");
-                ui.vertical(|ui| {
-                    ui.radio_value(&mut self.media, Media::Folder, "A folder with copies of the media");
-                    ui.radio_value(&mut self.media, Media::Zip, "One zip with the media");
-                    ui.radio_value(&mut self.media, Media::FileOnly, "The file only (relink the media there)");
-                });
-                ui.end_row();
-                if self.format != ExchangeFormat::Fcpxml {
-                    ui.label("Starts at");
-                    ui.add(egui::DragValue::new(&mut self.start_hour).range(0..=23).prefix("hour ").suffix(":00:00:00"))
-                        .on_hover_text("The timecode the timeline starts at in the file (hour 1 is usual)");
-                    ui.end_row();
-                }
             });
+            widgets::dialog_tall_row(ui, "Media", |ui| {
+                ui.radio_value(&mut self.media, Media::Folder, "A folder with copies of the media");
+                ui.radio_value(&mut self.media, Media::Zip, "One zip with the media");
+                ui.radio_value(&mut self.media, Media::FileOnly, "The file only (relink the media there)");
+            });
+            if self.format != ExchangeFormat::Fcpxml {
+                widgets::dialog_row(ui, "Starts at", |ui| {
+                    widgets::scrub(ui, egui::DragValue::new(&mut self.start_hour).range(0..=23).prefix("hour ").suffix(":00:00:00"));
+                });
+                widgets::dialog_hint(ui, "The timecode the timeline starts at in the file (hour 1 is usual).");
+            }
         });
         // The warnings of this format, before choosing where to save.
         let preview = exchange::export(project, self.format, &ExchangeOptions::new("Media", None, self.start_hour));
@@ -114,63 +109,57 @@ impl ExchangeDialog {
             ui.add_space(6.0);
             for w in preview.warnings.iter().take(6) { ui.label(RichText::new(format!("• {w}")).size(theme::SMALL_SIZE).color(theme::AMBER)); }
         }
-        ui.add_space(10.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::accent_button(ui, "Export…", "Choose where to save, then export", !busy && !project.is_empty()).clicked() {
-                let (tx, rx) = crossbeam_channel::bounded(1);
-                let (ctx2, media, ext, name) = (ctx.clone(), self.media, self.format.file_extension(), preview.file_name.clone());
-                std::thread::spawn(move || {
-                    let dialog = rfd::FileDialog::new().set_directory(dirs::document_dir().unwrap_or_default());
-                    let file = match media {
-                        Media::Folder => dialog.set_title("Choose the folder to export into").pick_folder(),
-                        Media::Zip => dialog.set_title("Export for other editors").add_filter("Zip", &["zip"])
-                            .set_file_name(format!("{}.zip", name.rsplit_once('.').map_or(name.as_str(), |n| n.0))).save_file(),
-                        Media::FileOnly => dialog.set_title("Export for other editors").add_filter("Timeline", &[ext]).set_file_name(&name).save_file(),
-                    };
-                    let _ = tx.send(file);
-                    ctx2.request_repaint();
-                });
-                self.picking = Some(rx);
-            }
-            if widgets::plain_button(ui, "Close", "Close without exporting", !busy).clicked() { *close = true; }
-            if busy { ui.spinner(); }
-        });
+        let buttons = widgets::dialog_buttons(ui, |ui| { if busy { ui.spinner(); } }, "Close", Some(("Export…", !busy && !project.is_empty())));
+        if buttons.primary {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let (ctx2, media, ext, name) = (ctx.clone(), self.media, self.format.file_extension(), preview.file_name.clone());
+            std::thread::spawn(move || {
+                let dialog = rfd::FileDialog::new().set_directory(dirs::document_dir().unwrap_or_default());
+                let file = match media {
+                    Media::Folder => dialog.set_title("Choose the folder to export into").pick_folder(),
+                    Media::Zip => dialog.set_title("Export for other editors").add_filter("Zip", &["zip"])
+                        .set_file_name(format!("{}.zip", name.rsplit_once('.').map_or(name.as_str(), |n| n.0))).save_file(),
+                    Media::FileOnly => dialog.set_title("Export for other editors").add_filter("Timeline", &[ext]).set_file_name(&name).save_file(),
+                };
+                let _ = tx.send(file);
+                ctx2.request_repaint();
+            });
+            self.picking = Some(rx);
+        }
+        if buttons.cancel && !busy { *close = true; }
     }
 
     fn chapters_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Project, close: &mut bool) {
         super::widgets::dialog_title(ui, "Export chapters", true);
-        ui.label(RichText::new("Chapter lines for a YouTube description, from the markers (each marker starts a chapter).")
-            .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-        ui.add_space(6.0);
+        widgets::dialog_intro(ui, "Chapter lines for a YouTube description, from the markers (each marker starts a chapter).");
         if project.marked_range().is_some() {
-            ui.horizontal(|ui| {
+            widgets::dialog_heading(ui, "Range");
+            widgets::dialog_tall_row(ui, "Chapters from", |ui| {
                 ui.radio_value(&mut self.marked_only, false, "All of the timeline");
                 ui.radio_value(&mut self.marked_only, true, "In to out (as an export of that part)");
             });
         }
         let range = match project.marked_range() { Some(r) if self.marked_only => ExportRange::Range(r), _ => ExportRange::Whole };
         let (text, warnings) = project.youtube_chapters(range);
+        widgets::dialog_heading(ui, "Chapters");
         let mut shown = text.clone();
         ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(8).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).interactive(true));
         for w in &warnings { ui.label(RichText::new(format!("• {}", w.message())).size(theme::SMALL_SIZE).color(theme::AMBER)); }
-        ui.add_space(10.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::accent_button(ui, "Save…", "Save the chapter lines as a text file", !text.is_empty()).clicked() {
-                let (tx, rx) = crossbeam_channel::bounded(1);
-                let (ctx2, name) = (ctx.clone(), format!("{} chapters.txt", project.name));
-                std::thread::spawn(move || {
-                    let file = rfd::FileDialog::new().set_title("Export chapters").add_filter("Text", &["txt"]).set_file_name(&name)
-                        .set_directory(dirs::document_dir().unwrap_or_default()).save_file();
-                    let _ = tx.send(file);
-                    ctx2.request_repaint();
-                });
-                self.picking = Some(rx);
-            }
-            if widgets::plain_button(ui, "Copy", "Copy the chapter lines, to paste into YouTube", !text.is_empty()).clicked() {
-                ctx.copy_text(text.clone());
-            }
-            if widgets::plain_button(ui, "Close", "Close", true).clicked() { *close = true; }
-        });
+        let buttons = widgets::dialog_buttons(ui, |ui| {
+            if widgets::plain_button(ui, "Copy", "Copy the chapter lines, to paste into YouTube", !text.is_empty()).clicked() { ctx.copy_text(text.clone()); }
+        }, "Close", Some(("Save…", !text.is_empty())));
+        if buttons.primary {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let (ctx2, name) = (ctx.clone(), format!("{} chapters.txt", project.name));
+            std::thread::spawn(move || {
+                let file = rfd::FileDialog::new().set_title("Export chapters").add_filter("Text", &["txt"]).set_file_name(&name)
+                    .set_directory(dirs::document_dir().unwrap_or_default()).save_file();
+                let _ = tx.send(file);
+                ctx2.request_repaint();
+            });
+            self.picking = Some(rx);
+        }
+        if buttons.cancel { *close = true; }
     }
 
     fn start(&mut self, ctx: &egui::Context, editor: &mut Editor, project: &Project, kind: Kind, dest: PathBuf) {

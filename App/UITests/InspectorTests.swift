@@ -1,19 +1,21 @@
+import UIKit
 import XCTest
 
 final class InspectorTests: XCTestCase {
     @MainActor
     func testClipControlsAndDuplicate() {
+        continueAfterFailure = false
+        let original = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = original }
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: app.buttons["editor.play"])
-        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
-            XCTFail("No playable demo project")
-            return
-        }
-        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let red = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
+        )).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
@@ -39,31 +41,37 @@ final class InspectorTests: XCTestCase {
 
         app.buttons["Effects"].tap()
         app.buttons["Monochrome"].tap()
-        let reset = app.buttons["Reset Saturation"]
-        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        let reset = app.buttons["colour.reset.saturation"]
+        let contrast = app.buttons["colour.reset.contrast"]
+        scrollInspectorTo(reset, in: app)
+        XCTAssertEqual(reset.label, "Reset Saturation")
         XCTAssertTrue(reset.isEnabled)
         let colour = XCTAttachment(screenshot: app.screenshot())
         colour.name = "Colour controls after Monochrome"
         colour.lifetime = .keepAlways
         add(colour)
         reset.tap()
+        let disabled = NSPredicate(format: "exists == true AND enabled == false")
+        let saturationReset = XCTNSPredicateExpectation(predicate: disabled, object: reset)
+        XCTAssertEqual(XCTWaiter.wait(for: [saturationReset], timeout: 4), .completed)
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertTrue(app.buttons["Reset Contrast"].isEnabled)
-        app.buttons["Reset all colour"].tap()
-        XCTAssertFalse(app.buttons["Reset Contrast"].isEnabled)
+        XCTAssertEqual(contrast.label, "Reset Contrast")
+        XCTAssertTrue(contrast.isEnabled)
+        let resetAll = app.buttons["Reset all colour"]
+        scrollInspectorTo(resetAll, in: app)
+        resetAll.tap()
+        let contrastReset = XCTNSPredicateExpectation(predicate: disabled, object: contrast)
+        XCTAssertEqual(XCTWaiter.wait(for: [contrastReset], timeout: 4), .completed)
+        XCTAssertFalse(contrast.isEnabled)
 
         app.revealClipActions()
         let duplicate = app.buttons["Duplicate clip"]
-        XCTAssertTrue(duplicate.waitForExistence(timeout: 3))
-        for _ in 0..<5 where !duplicate.isHittable { app.scrollViews["editor.clipInspector"].firstMatch.swipeUp() }
-        XCTAssertTrue(duplicate.waitForHittable())
+        scrollInspectorTo(duplicate, in: app)
         let actions = XCTAttachment(screenshot: app.screenshot())
         actions.name = "Clip actions in their own section"
         actions.lifetime = .keepAlways
         add(actions)
         duplicate.tap()
-        XCTAssertTrue(app.buttons["Undo"].isEnabled)
-        app.buttons["Undo"].tap()
-        XCTAssertTrue(app.buttons["Redo"].isEnabled)
+        undoInspectorEdit(app, expecting: "Duplicate clip")
     }
 }

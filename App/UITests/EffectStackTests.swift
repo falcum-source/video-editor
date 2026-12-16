@@ -13,15 +13,18 @@ final class EffectStackTests: XCTestCase {
             return
         }
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
         let addBlur = app.buttons["effect.add.gaussianBlur"]
-        XCTAssertTrue(addBlur.waitForExistence(timeout: 3))
+        XCTAssertTrue(addBlur.appears(within: 3))
+        XCTAssertEqual(addBlur.label, "Add Gaussian blur")
+        XCTAssertGreaterThanOrEqual(addBlur.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(addBlur.frame.height, 44)
         capture("Effects browser", in: app)
         addBlur.tap()
         let radius = app.sliders["effect.parameter.gaussianBlur.radius"]
-        XCTAssertTrue(radius.waitForExistence(timeout: 3))
+        XCTAssertTrue(radius.appears(within: 3))
         let initialValue = radius.value as? String
         radius.adjust(toNormalizedSliderPosition: 0.6)
         XCTAssertNotEqual(radius.value as? String, initialValue)
@@ -31,7 +34,7 @@ final class EffectStackTests: XCTestCase {
         app.buttons["effect.remove.gaussianBlur"].tap()
         XCTAssertFalse(radius.exists)
         app.buttons["Undo"].tap()
-        XCTAssertTrue(radius.waitForExistence(timeout: 3))
+        XCTAssertTrue(radius.appears(within: 3))
     }
 
     @MainActor

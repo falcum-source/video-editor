@@ -16,8 +16,14 @@ struct NearbySheet: View {
                         .font(transfer.question == nil ? .body : .title3.monospacedDigit().bold())
                         .multilineTextAlignment(.center)
                     if let progress = transfer.progress {
-                        ProgressView(value: progress)
-                        Text(progress, format: .percent).monospacedDigit()
+                        ProgressView(value: progress.fraction)
+                        HStack {
+                            Text("\(progress.bytes.formatted(.byteCount(style: .file))) of \(progress.size.formatted(.byteCount(style: .file)))")
+                            Spacer()
+                            Text(progress.fraction, format: .percent.precision(.fractionLength(1)).rounded(rule: .down))
+                        }
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                     }
                     if transfer.busy {
                         if let question = transfer.question {

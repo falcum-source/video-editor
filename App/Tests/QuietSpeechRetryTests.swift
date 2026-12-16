@@ -69,7 +69,7 @@ final class QuietSpeechRetryTests: XCTestCase {
         let chunk = try XCTUnwrap(SpeechPass.chunks(for: duration).last)
         XCTAssertEqual(chunk.range.duration, Time(seconds: 4.67))
         XCTAssertTrue(SpeechPass.recoveryChunks(duration: chunk.range.duration, words: []).isEmpty)
-        let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: [], allowQuietBoost: true)
+        let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: [], onDevice: true, firstPassMayHaveSpeech: false)
         XCTAssertEqual(attempts.map(\.range), [TimeRange(start: .zero, duration: chunk.range.duration)])
         let quiet = Array(phrase(level: 0.0025).prefix(74_720))
         let first = SpeechPresence.analyze(quiet, sampleRate: rate)
@@ -145,5 +145,61 @@ final class QuietSpeechRetryTests: XCTestCase {
         let quiet = phrase(level: 0.0025)
         XCTAssertNotNil(SpeechPass.recoveryAudio(quiet, sampleRate: rate, firstPass: first, onDevice: true))
         XCTAssertNil(SpeechPass.recoveryAudio(Array(quiet.prefix(48_000)), sampleRate: rate, firstPass: first, onDevice: true))
+    }
+
+    func testLoudOpeningDoesNotHideQuietClosingWordsInTheLastChunk() throws {
+        let duration = Time(seconds: 13 * 400 + 15)
+        let last = try XCTUnwrap(SpeechPass.chunks(for: duration).last)
+        XCTAssertEqual(last.range.duration, Time(seconds: 15))
+        let opening = TranscribedWord(text: "¡Hola!", start: .zero, duration: Time(seconds: 2))
+        var samples = [Float](repeating: 0, count: 240_000)
+        samples.replaceSubrange(0..<32_000, with: phrase(level: 0.15).prefix(32_000))
+        samples.replaceSubrange(201_600..<240_000, with: phrase(level: 0.0025).prefix(38_400))
+        let initial = SpeechPresence.analyze(samples, sampleRate: rate)
+        XCTAssertTrue(initial.mayHaveSpeech)
+        let local = SpeechPass.recoveryChunks(duration: last.range.duration, words: [opening],
+                                              onDevice: true, firstPassMayHaveSpeech: initial.mayHaveSpeech)
+        let tail = try XCTUnwrap(local.last)
+        XCTAssertEqual(tail.range, TimeRange(start: Time(seconds: 11), duration: Time(seconds: 4)))
+        let block = Array(samples.suffix(64_000))
+        XCTAssertNil(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: initial, onDevice: false))
+        let retry = try XCTUnwrap(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: initial, onDevice: true))
+        XCTAssertTrue(retry.boosted)
+        let closing = TranscribedWord(text: "再见", start: Time(seconds: 3.5), duration: Time(seconds: 0.5))
+        let restored = SpeechPass.recovered([(tail, [closing])], retaining: [opening], duration: last.range.duration)
+        let joined = SpeechPass.join([(last, restored)])
+        XCTAssertEqual(joined.map(\.text), [opening.text, closing.text])
+        XCTAssertEqual(joined.first?.start, last.range.start)
+        XCTAssertEqual(joined.last?.end, duration)
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 5), words: [],
+                                                 onDevice: true, firstPassMayHaveSpeech: true).isEmpty)
+    }
+
+    func testQuietTailOfLongGapGetsContextWithoutCrossingRecognisedWords() throws {
+        let duration = Time(seconds: 15)
+        let opening = TranscribedWord(text: "Here.", start: .zero, duration: Time(seconds: 0.3))
+        let closing = TranscribedWord(text: "End.", start: Time(seconds: 13.3), duration: Time(seconds: 0.5))
+        let firstWords = [opening, closing]
+        let standard = try XCTUnwrap(SpeechPass.recoveryChunks(duration: duration, words: firstWords).last)
+        XCTAssertEqual(standard.range.duration, Time(seconds: 3))
+        let local = SpeechPass.recoveryChunks(duration: duration, words: firstWords, onDevice: true, firstPassMayHaveSpeech: false)
+        let tail = try XCTUnwrap(local.last)
+        XCTAssertEqual(tail.range, TimeRange(start: Time(seconds: 9.3), end: closing.start))
+        XCTAssertEqual(tail.owned, standard.owned)
+        XCTAssertTrue(local.allSatisfy { $0.range.start >= opening.end && $0.range.end <= closing.start })
+
+        var samples = [Float](repeating: 0, count: 240_000)
+        samples.replaceSubrange(174_400..<212_800, with: phrase(level: 0.0025).prefix(38_400))
+        for i in 212_800..<220_800 { samples[i] = Float(0.1 * sin(Double(i) * 0.2)) }
+        let initial = SpeechPresence.analyze(samples, sampleRate: rate)
+        XCTAssertFalse(initial.mayHaveSpeech)
+        let block = Array(samples[148_800..<212_800])
+        XCTAssertNil(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: initial, onDevice: false))
+        XCTAssertNil(SpeechPass.recoveryAudio(Array(block.suffix(48_000)), sampleRate: rate, firstPass: initial, onDevice: true))
+        let retry = try XCTUnwrap(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: initial, onDevice: true))
+        XCTAssertTrue(retry.boosted)
+        let answer = TranscribedWord(text: "Quiet.", start: Time(seconds: 2), duration: Time(seconds: 0.2))
+        let restored = SpeechPass.recovered([(tail, [answer])], retaining: firstWords, duration: duration)
+        XCTAssertEqual(restored.map(\.start), [opening.start, Time(seconds: 11.3), closing.start])
     }
 }

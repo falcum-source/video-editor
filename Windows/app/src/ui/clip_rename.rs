@@ -1,6 +1,7 @@
 //! Clip → Rename…: a small box to give the selected clip a name of its own (shown on the timeline instead of its
 //! media's). Empty text puts the media's name back.
 
+use super::widgets;
 use crate::editor::Editor;
 use editor_core::Id;
 
@@ -24,13 +25,20 @@ impl RenameClip {
         let mut done = None;
         let mut x_open = true;
         egui::Window::new("Rename clip").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
-            let field = ui.add(egui::TextEdit::singleline(text).desired_width(280.0));
-            field.widget_info(|| egui::WidgetInfo::text_edit(true, text.clone(), "", "Clip name"));
-            if !field.has_focus() && ui.memory(|m| m.focused().is_none()) { field.request_focus(); }
-            ui.horizontal(|ui| {
-                if ui.button("Rename").clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { done = Some(true); }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { done = Some(false); }
+            ui.set_min_width(440.0);
+            widgets::dialog_heading(ui, "Clip");
+            let mut field = None;
+            widgets::dialog_row(ui, "Name", |ui| {
+                let f = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                f.widget_info(|| egui::WidgetInfo::text_edit(true, text.clone(), "", "Clip name"));
+                if !f.has_focus() && ui.memory(|m| m.focused().is_none()) { f.request_focus(); }
+                field = Some(f);
             });
+            widgets::dialog_hint(ui, "Only this clip is renamed; the file in the project panel keeps its name.");
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Rename", true)));
+            let entered = field.is_some_and(|f| f.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if buttons.primary || entered { done = Some(true); }
+            if buttons.cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) { done = Some(false); }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { done = Some(false); }

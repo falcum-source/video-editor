@@ -13,18 +13,18 @@ final class ProjectRecoveryTests: XCTestCase {
         capture(app, "Recovery notices")
         recover.tap()
         let alert = app.alerts["Recover Morning drive?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(within: 5))
         XCTAssertTrue(alert.buttons["Recover and open"].exists)
         capture(app, "Review saved version")
         alert.buttons["Cancel"].tap()
-        XCTAssertTrue(recover.waitForExistence(timeout: 5))
+        XCTAssertTrue(recover.appears(within: 5))
         app.buttons["Dismiss recovery for Morning drive"].tap()
         XCTAssertTrue(recover.waitForNonExistence(timeout: 5))
         let missing = app.buttons["Dismiss recovery for Evening"]
-        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertTrue(missing.appears(within: 5))
         missing.tap()
         XCTAssertTrue(missing.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Open Demo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open Demo"].appears(within: 5))
     }
 
     @MainActor
@@ -37,7 +37,7 @@ final class ProjectRecoveryTests: XCTestCase {
         XCTAssertTrue(recover.waitForExistence(timeout: 30))
         recover.tap()
         let confirm = app.alerts["Recover Morning drive?"].buttons["Recover and open"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.appears(within: 5))
         // The demo only supplies a launch notice. A fresh scan finds no damaged project.
         confirm.tap()
         let changed = app.alerts["Projects"]
@@ -45,7 +45,7 @@ final class ProjectRecoveryTests: XCTestCase {
         XCTAssertTrue(changed.staticTexts["This project changed since launch. Reopen the app to check it again."].exists)
         changed.buttons["OK"].tap()
         XCTAssertTrue(recover.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Open Demo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open Demo"].appears(within: 5))
     }
 
     @MainActor

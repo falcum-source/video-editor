@@ -113,6 +113,9 @@ impl DetectPanels {
         match scene {
             "detect-beats" => self.open(Action::DetectBeats, editor),
             "detect-scenes" => self.open(Action::SplitAtScenes, editor),
+            "dlg-highlights" => self.open(Action::FindHighlights, editor),
+            "dlg-shots" => self.open(Action::SourceShots, editor),
+            "dlg-facecam" => self.open(Action::Facecam, editor),
             "detect-silences" => {
                 self.open(Action::RemoveSilences, editor);
                 if let Some(d) = &mut self.silence {
@@ -185,22 +188,18 @@ impl DetectPanels {
         let mut go: Option<bool> = None;
         let mut x_open = true;
         egui::Window::new("Detect beats").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(300.0);
-            ui.label("Finds the beat of the selected clip's sound and puts markers on it, or trims the clip to a whole number of beats.");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Every");
-                ui.add(egui::DragValue::new(&mut ask.every).range(1..=16).suffix(" beat(s)"));
-            });
-            ui.checkbox(&mut ask.bars_only, "Markers on the first beat of each bar only");
-            ui.add_space(6.0);
+            ui.set_width(480.0);
+            widgets::dialog_intro(ui, "Finds the beat of the selected clip's sound and puts markers on it, or trims the clip to a whole number of beats.");
+            widgets::dialog_heading(ui, "Beats");
+            widgets::dialog_row(ui, "Every", |ui| { widgets::scrub(ui, egui::DragValue::new(&mut ask.every).range(1..=16).suffix(" beat(s)")); });
+            widgets::dialog_row(ui, "Bars", |ui| { ui.checkbox(&mut ask.bars_only, "Markers on the first beat of each bar only"); });
             self.beats.progress_ui(ui);
             let idle = !self.beats.is_running();
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Add beat markers", "Add beat markers", idle).clicked() { go = Some(false); }
+            let buttons = widgets::dialog_buttons(ui, |ui| {
                 if widgets::plain_button(ui, "Cut to beats", "Trim the clip to whole beats", idle).clicked() { go = Some(true); }
-                if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-            });
+            }, "Close", Some(("Add beat markers", idle)));
+            if buttons.primary { go = Some(false); }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }
@@ -241,23 +240,21 @@ impl DetectPanels {
         let (mut close, mut go) = (false, false);
         let mut x_open = true;
         egui::Window::new("Split at scene cuts").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(300.0);
-            ui.label("Cuts the selected clip (and its linked sound) wherever the picture changes.");
-            ui.add_space(6.0);
-            ui.add(egui::Slider::new(&mut ask.settings.sensitivity, 0.0..=1.0).text("Sensitivity"));
-            let mut shot = ask.settings.minimum_shot.as_seconds();
-            let (lo, hi) = SceneDetectionSettings::MINIMUM_SHOT_RANGE;
-            if ui.add(egui::Slider::new(&mut shot, lo..=hi).text("Shortest shot").suffix(" s")).changed() {
-                ask.settings.minimum_shot = Time::seconds(shot);
-            }
-            ui.checkbox(&mut ask.settings.suppress_flashes, "Ignore camera flashes");
-            ui.add_space(6.0);
+            ui.set_width(480.0);
+            widgets::dialog_intro(ui, "Cuts the selected clip (and its linked sound) wherever the picture changes.");
+            widgets::dialog_heading(ui, "Detection");
+            widgets::dialog_row(ui, "Sensitivity", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.settings.sensitivity, 0.0..=1.0)), "Sensitivity"); });
+            widgets::dialog_row(ui, "Shortest shot", |ui| {
+                let mut shot = ask.settings.minimum_shot.as_seconds();
+                let (lo, hi) = SceneDetectionSettings::MINIMUM_SHOT_RANGE;
+                if widgets::named(ui.add(egui::Slider::new(&mut shot, lo..=hi).suffix(" s")), "Shortest shot").changed() { ask.settings.minimum_shot = Time::seconds(shot); }
+            });
+            widgets::dialog_row(ui, "Flashes", |ui| { ui.checkbox(&mut ask.settings.suppress_flashes, "Ignore camera flashes"); });
             self.scenes.progress_ui(ui);
             let idle = !self.scenes.is_running();
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Split", "Split at scene cuts", idle).clicked() { go = true; }
-                if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-            });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Split", idle)));
+            if buttons.primary { go = true; }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }
@@ -276,28 +273,30 @@ impl DetectPanels {
         let (mut close, mut apply) = (false, false);
         let mut x_open = true;
         egui::Window::new("Remove silences").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.label("Cuts the quiet parts out of the whole timeline and closes the gaps. What would go is shaded on the timeline.");
-            ui.add_space(6.0);
+            ui.set_width(480.0);
+            widgets::dialog_intro(ui, "Cuts the quiet parts out of the whole timeline and closes the gaps. What would go is shaded on the timeline.");
+            widgets::dialog_heading(ui, "Silence");
             let s = &mut d.settings;
             let (lo, hi) = SilenceSettings::THRESHOLD_RANGE;
-            ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).text("Quieter than").suffix(" dB"));
-            let mut min = s.min_length.as_seconds();
-            if ui.add(egui::Slider::new(&mut min, 0.1..=3.0).text("Longer than").suffix(" s")).changed() { s.min_length = Time::seconds(min); }
-            let mut pad = s.padding.as_seconds();
-            if ui.add(egui::Slider::new(&mut pad, 0.0..=0.5).text("Keep around speech").suffix(" s")).changed() { s.padding = Time::seconds(pad); }
-            ui.add_space(6.0);
+            widgets::dialog_row(ui, "Quieter than", |ui| { widgets::named(ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")), "Quieter than"); });
+            widgets::dialog_row(ui, "Longer than", |ui| {
+                let mut min = s.min_length.as_seconds();
+                if widgets::named(ui.add(egui::Slider::new(&mut min, 0.1..=3.0).suffix(" s")), "Longer than").changed() { s.min_length = Time::seconds(min); }
+            });
+            widgets::dialog_row(ui, "Keep around speech", |ui| {
+                let mut pad = s.padding.as_seconds();
+                if widgets::named(ui.add(egui::Slider::new(&mut pad, 0.0..=0.5).suffix(" s")), "Keep around speech").changed() { s.padding = Time::seconds(pad); }
+            });
             d.job.progress_ui(ui);
             let total: Time = d.found.iter().fold(Time::ZERO, |a, r| a + r.duration);
             let text = if d.waiting_for_sound { "Reading the sound…".to_string() }
                 else if d.found.is_empty() { "No silences found with these settings.".to_string() }
                 else { format!("{} cut{}, {:.1} s in all", d.found.len(), if d.found.len() == 1 { "" } else { "s" }, total.as_seconds()) };
-            ui.label(egui::RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            ui.horizontal(|ui| {
-                let ready = !d.found.is_empty() && !d.job.is_running() && d.shown_for == Some(d.settings);
-                if widgets::accent_button(ui, "Remove silences", "Remove the shaded silences", ready).clicked() { apply = true; }
-                if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-            });
+            widgets::dialog_hint(ui, &text);
+            let ready = !d.found.is_empty() && !d.job.is_running() && d.shown_for == Some(d.settings);
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Remove silences", ready)));
+            if buttons.primary { apply = true; }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }

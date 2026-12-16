@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreVideo
+import CryptoKit
 import EditorCore
 
 /// Reads a recording for "Find highlights" (Core: Highlights.swift): its sound streams a buffer at a time into
@@ -15,7 +16,7 @@ enum HighlightAnalysis {
     /// can't be read or the read was cancelled. `length`: how long the file plays, for the progress.
     static func sound(_ asset: AVAsset, track: AVAssetTrack, length: Time, tracksPitch: Bool,
                       cancel: AnalysisCancelFlag, progress: (Double) -> Void) -> HighlightAudioFeatures? {
-        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        guard !cancel.isCancelled, let reader = try? AVAssetReader(asset: asset) else { return nil }
         let rate = AnalysisSignal.standardRate
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -36,7 +37,8 @@ enum HighlightAnalysis {
         var channels = 0
         var outRate = rate
         var scratch: [Float] = [], mono: [Float] = []
-        var read = 0
+        var clock = HighlightClock()
+        let silence = [Float](repeating: 0, count: 4096)
         var lastReport = -1.0
         while let buffer = output.copyNextSampleBuffer() {
             // A hot device: wait (PerformanceMonitor.swift).
@@ -62,7 +64,7 @@ enum HighlightAnalysis {
                 return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
                                                   destination: base)
             }
-            guard status == kCMBlockBufferNoErr else { continue }
+            guard status == kCMBlockBufferNoErr, count.isMultiple(of: channels) else { return nil }
             let frames = count / channels
             mono.removeAll(keepingCapacity: true)
             if channels == 1 {
@@ -76,12 +78,21 @@ enum HighlightAnalysis {
                 }
             }
             for i in mono.indices where !mono[i].isFinite { mono[i] = 0 }
-            analyzer?.add(mono)
-            read += frames
-            let done = Double(read) / outRate / total
+            let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
+            guard pts.isNumeric, let alignment = clock.align(start: pts.seconds, frames: frames,
+                                                             rate: outRate, length: total) else { return nil }
+            var gap = alignment.gap
+            while gap > 0 {
+                guard !cancel.isCancelled else { reader.cancelReading(); return nil }
+                let n = min(gap, silence.count)
+                silence.withUnsafeBufferPointer { analyzer?.add(UnsafeBufferPointer(rebasing: $0[..<n])) }
+                gap -= n
+            }
+            mono.withUnsafeBufferPointer { analyzer?.add(UnsafeBufferPointer(rebasing: $0[alignment.samples])) }
+            let done = Double(clock.position) / outRate / total
             if done - lastReport >= 0.01 { lastReport = done; progress(min(1, done)) }
         }
-        guard reader.status == .completed, let analyzer else { return nil }
+        guard !cancel.isCancelled, reader.status == .completed, clock.position > 0, let analyzer else { return nil }
         progress(1)
         return analyzer.finish()
     }
@@ -93,6 +104,7 @@ enum HighlightAnalysis {
         var accumulator = HighlightVideoAccumulator()
         let whole = TimeRange(start: .zero, duration: duration)
         let seconds = max(0, Int(duration.seconds.rounded(.up)))
+        var lastReport = -1.0
         try reader.forEachFrame(in: whole, every: Time(seconds: 1 / framesPerSecond)) { frame in
             let histogram = SceneAnalysis.histogram(frame.buffer)
             if let region, let grey = grey(frame.buffer, region: region) {
@@ -100,7 +112,8 @@ enum HighlightAnalysis {
             } else {
                 accumulator.add(time: frame.time, histogram: histogram)
             }
-            progress(VisionAnalysis.fraction(frame.time, in: whole))
+            let done = VisionAnalysis.fraction(frame.time, in: whole)
+            if done - lastReport >= 0.005 { lastReport = done; progress(done) }
             return true
         }
         progress(1)
@@ -140,24 +153,85 @@ enum HighlightAnalysis {
 final class HighlightLibrary {
     static let shared = HighlightLibrary()
 
-    private var signals: [URL: HighlightSignals] = [:]
+    // Keep the public signal fields intact for archives. Old scans lacked
+    // source identity and used concatenated sample times; do not rank them.
+    private struct Record: Codable, Sendable {
+        let signals: HighlightSignals
+        let source: String?
+        private enum Keys: String, CodingKey { case highlightSource }
+
+        init(_ signals: HighlightSignals, source: String?) {
+            self.signals = signals
+            self.source = source
+        }
+
+        init(from decoder: Decoder) throws {
+            signals = try HighlightSignals(from: decoder)
+            source = try decoder.container(keyedBy: Keys.self).decodeIfPresent(String.self, forKey: .highlightSource)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try signals.encode(to: encoder)
+            var container = encoder.container(keyedBy: Keys.self)
+            try container.encodeIfPresent(source, forKey: .highlightSource)
+        }
+    }
+
+    private var records: [URL: Record] = [:]
+
+    static func source(_ entry: MediaLibrary.Loaded, action: Int) -> String? {
+        guard let identity = entry.fileIdentity else { return nil }
+        let ids = entry.streams.map { String($0.trackID) }.joined(separator: ",")
+        let key = "\(identity.renderToken)|\(ids)|\(action)"
+        return Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
+    }
+
+    private static func read(_ mediaID: UUID, at url: URL) -> Record? {
+        guard let data = try? Data(contentsOf: url),
+              let record = try? JSONDecoder().decode(Record.self, from: data),
+              record.signals.format <= HighlightSignals.currentFormat,
+              record.signals.mediaID == mediaID else { return nil }
+        return record
+    }
+
+    @MainActor
+    func load(_ mediaID: UUID, in folder: URL, source: String) async -> HighlightSignals? {
+        let url = folder.appendingPathComponent(Self.fileName(mediaID))
+        if let record = records[url] { return record.source == source ? record.signals : nil }
+        let record = await Task.detached(priority: .utility) { Self.read(mediaID, at: url) }.value
+        guard let record, record.source == source, !Task.isCancelled else { return nil }
+        records[url] = record
+        return record.signals
+    }
+
+    @MainActor
+    func keep(_ found: HighlightSignals, in folder: URL, source: String) async {
+        let url = folder.appendingPathComponent(Self.fileName(found.mediaID))
+        let record = Record(found, source: source)
+        records[url] = record
+        // Large JSON arrays should not interrupt the preview. The RAM copy
+        // stays usable if writing the optional cache fails.
+        await Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(record) else { return }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }.value
+    }
 
     static func fileName(_ mediaID: UUID) -> String { "highlights-\(mediaID.uuidString).json" }
 
     /// The signals read for a media file, if any (memory first, else its file in `folder`).
-    func signals(for mediaID: UUID, in folder: URL) -> HighlightSignals? {
-        let url = folder.appendingPathComponent(HighlightLibrary.fileName(mediaID))
-        if let known = signals[url] { return known }
-        guard let data = try? Data(contentsOf: url),
-              let found = try? JSONDecoder().decode(HighlightSignals.self, from: data),
-              found.format <= HighlightSignals.currentFormat, found.mediaID == mediaID else { return nil }
-        signals[url] = found
-        return found
+    func signals(for mediaID: UUID, in folder: URL, source: String? = nil) -> HighlightSignals? {
+        let url = folder.appendingPathComponent(Self.fileName(mediaID))
+        guard let record = records[url] ?? Self.read(mediaID, at: url),
+              source == nil || record.source == source else { return nil }
+        records[url] = record
+        return record.signals
     }
 
     /// Keeps signals (in place of older ones of the same media) and writes them to `folder`.
     func save(_ found: HighlightSignals, in folder: URL) throws {
-        signals[folder.appendingPathComponent(Self.fileName(found.mediaID))] = found
+        records[folder.appendingPathComponent(Self.fileName(found.mediaID))] = Record(found, source: nil)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(found)
         try data.write(to: folder.appendingPathComponent(HighlightLibrary.fileName(found.mediaID)), options: .atomic)
@@ -165,6 +239,6 @@ final class HighlightLibrary {
 
     /// Forgets what is in memory (the files stay).
     func forget(_ mediaID: UUID, in folder: URL) {
-        signals[folder.appendingPathComponent(Self.fileName(mediaID))] = nil
+        records[folder.appendingPathComponent(Self.fileName(mediaID))] = nil
     }
 }

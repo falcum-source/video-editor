@@ -35,6 +35,8 @@ final class PlayheadClock: ObservableObject {
 /// a second. Display-rate playhead: `clock` (or `$time`, which sends every change).
 final class PlayerEngine: ObservableObject {
     let player: AVPlayer
+    /// Reattach before a live grade edit seeks the replacement composition.
+    var scopeDrawingChanged: (() -> Void)?
     /// The playhead. While playing it follows the player (about 60 times a second, so the timeline scrolling
     /// under it is as smooth as a 60 fps picture); a seek sets it at once. `$time` sends every change; the
     /// player itself announces it less often while playing (see above).
@@ -79,10 +81,12 @@ final class PlayerEngine: ObservableObject {
     private var displayLink: CADisplayLink?
     private var lastDisplayTick: CFTimeInterval?
     private var endObserver: NSObjectProtocol?
+    private var sessionObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
-    private var loadedLayout: [Int64] = []
+    private var loadedLayout = Layout()
+    private weak var loadedItem: AVPlayerItem?
     /// The loaded timeline's drawing as built, at the project's size; the player gets a copy at the preview size.
     private var fullComposition: AVVideoComposition?
     /// The preview picture's size on the screen in pixels (`setViewPixelSize`), for `PreviewQuality.auto`.
@@ -113,14 +117,32 @@ final class PlayerEngine: ObservableObject {
         // an empty buffer can become a pause, requiring another tap to continue.
         player.automaticallyWaitsToMinimizeStalling = true
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        let session = AVAudioSession.sharedInstance()
+        VoiceOverSession.shared.whenIdle {
+            try? session.setCategory(.playback, mode: .default, options: [])
+        }
+        // AVPlayer can already be paused while a replay or a timeline replacement is
+        // seeking. There may be no rate change to cancel the deferred Play in that case.
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session,
+                                                    queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                self?.pauseForAudioLoss()
+            }
+        })
+        sessionObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session,
+                                                    queue: .main) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.began.rawValue { self?.pauseForAudioLoss() }
+        })
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60),
                                                       queue: DispatchQueue.main) { [weak self] _ in
             guard let self, self.isPlaying,
                   Self.needsPeriodicTick(lastDisplay: self.lastDisplayTick, now: CACurrentMediaTime()) else { return }
             // A callback queued before a seek can arrive after it completes. Read the current item now.
-            self.follow(self.player.currentTime())
+            self.follow()
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
@@ -144,20 +166,27 @@ final class PlayerEngine: ObservableObject {
         displayLink?.invalidate()
         if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
         statusObservation?.invalidate()
     }
 
     /// Shows a newly built timeline and keeps the playhead where it was (at the new end if the timeline got
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
-    func load(_ built: BuiltTimeline?) {
+    /// Only an ordinary project edit allows reuse. Explicit media refreshes must reopen even the same URL.
+    func load(_ built: BuiltTimeline?, allowingReuse: Bool = false) {
+        let layout = built.map { Self.layout(of: $0.composition) } ?? Layout()
+        if allowingReuse, let built, update(built, layout: layout) { return }
+
         let wasPlaying = isPlaying
         discardSeeks()
         player.pause()
 
         guard let built = built else {
-            loadedLayout = []
+            loadedLayout = Layout()
+            loadedItem = nil
             fullComposition = nil
             player.replaceCurrentItem(with: nil)
+            scopeDrawingChanged?()
             drawingSize = nil
             setPlaying(false)
             duration = .zero
@@ -177,8 +206,10 @@ final class PlayerEngine: ObservableObject {
         let oneFrame = Time(built.videoComposition.frameDuration)
         frame = oneFrame > .zero ? oneFrame : FrameRate.fps30.frame
         duration = built.duration
-        loadedLayout = PlayerEngine.layout(of: built.composition)
+        loadedLayout = layout
+        loadedItem = item
         player.replaceCurrentItem(with: item)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.stop()
 
@@ -195,13 +226,18 @@ final class PlayerEngine: ObservableObject {
     /// nothing changes, when the timeline is laid out differently: `load` it instead.
     @discardableResult
     func update(_ built: BuiltTimeline) -> Bool {
-        guard let item = player.currentItem, built.duration == duration,
-              !loadedLayout.isEmpty, PlayerEngine.layout(of: built.composition) == loadedLayout else { return false }
+        update(built, layout: Self.layout(of: built.composition))
+    }
+
+    private func update(_ built: BuiltTimeline, layout: Layout) -> Bool {
+        guard let item = player.currentItem, item === loadedItem, item.status != .failed,
+              built.duration == duration, !loadedLayout.values.isEmpty, layout == loadedLayout else { return false }
         // An inspector edit can refresh the drawing during a deferred size change.
         let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize
         fullComposition = built.videoComposition
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         item.audioMix = built.audioMix
@@ -211,9 +247,16 @@ final class PlayerEngine: ObservableObject {
         return true
     }
 
+    private struct Layout: Equatable {
+        var values: [Int64] = []
+        // Compare the actual source URLs, including the order in which each stream is inserted.
+        var sources: [URL] = []
+    }
+
     /// The composition's tracks and their pieces (which file, which part of it, where on the timeline), as
     /// numbers. The new drawing and mix point at tracks by their ids, so these must match for `update`.
-    private static func layout(of composition: AVComposition) -> [Int64] {
+    private static func layout(of composition: AVComposition) -> Layout {
+        var sources: [URL] = []
         var out: [Int64] = []
         for track in composition.tracks {
             out.append(Int64(track.trackID))
@@ -225,11 +268,15 @@ final class PlayerEngine: ObservableObject {
                     out.append(Int64(t.timescale))
                 }
                 out.append(piece.isEmpty ? -1 : Int64(piece.sourceTrackID))
-                out.append(Int64(piece.sourceURL?.path.hashValue ?? 0))
+                if !piece.isEmpty {
+                    // Never trust an unidentified segment for reuse.
+                    guard let url = piece.sourceURL else { return Layout() }
+                    sources.append(url)
+                }
             }
             out.append(Int64.min)  // the end of a track
         }
-        return out
+        return Layout(values: out, sources: sources)
     }
 
     // Buffering is transient. Only a genuine pause should tear down the display link
@@ -302,6 +349,12 @@ final class PlayerEngine: ObservableObject {
         setPlaying(false)
     }
 
+    private func pauseForAudioLoss() {
+        guard isPlaying else { return }
+        // Keep the seek so the exact reviewed frame still lands, but release playback intent.
+        pause()
+    }
+
     func togglePlay() {
         if isPlaying { pause() } else { play() }
     }
@@ -348,6 +401,9 @@ final class PlayerEngine: ObservableObject {
         // With the transport already running the playhead can advance between the
         // decoder landing and the main queue receiving its completion.
         if isPlaying && !playWhenSeekLands && reverseStepper == nil { seeks.invalidatePicture() }
+        // A short jump can look like dozens of dropped frames. Suspend the
+        // counter through the whole chase and start a fresh window on the next tick.
+        if isPlaying { meter.stop() }
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
         // Never allow a tolerant scrub to land in the empty interval at duration.
@@ -497,6 +553,7 @@ final class PlayerEngine: ObservableObject {
         previewSizeWaits = false
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(full)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         if !isPlaying { seek(to: time) }
@@ -557,10 +614,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// The playhead follows the player's time while playing.
-    private func follow(_ now: CMTime) {
-        // Paused, the playhead is what the last seek asked for; during a seek the player still reports the time
-        // it is leaving.
-        guard isPlaying, !seeks.inFlight, reverseStepper == nil, now.isNumeric else { return }
+    private func follow() {
+        // During a seek the player still reports the time it is leaving. Avoid
+        // asking AVFoundation for that stale clock on every display refresh.
+        guard isPlaying, !seeks.inFlight, reverseStepper == nil else { return }
+        let now = player.currentTime()
+        guard now.isNumeric else { return }
         setTime(Time(now).clamped(.zero, duration))
         refreshStats()
     }
@@ -576,7 +635,7 @@ final class PlayerEngine: ObservableObject {
         let link = CADisplayLink(target: DisplayLinkTarget { [weak self] in
             guard let self else { return }
             self.lastDisplayTick = CACurrentMediaTime()
-            self.follow(self.player.currentTime())
+            self.follow()
         }, selector: #selector(DisplayLinkTarget.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)

@@ -21,6 +21,12 @@ replacement samples and blur masks, then calls `Project.autoCensor`. `Clip.censo
 stream numbers. `AutoCensorTests` covers the Core rules. `StreamCensorTests` covers iOS stream changes,
 and `TranscriptPanelTests` checks that the review opens.
 
+After reversing a censored clip, check the mouth blur frame by frame. A mask can be one picture out of
+step because reverse playback shows the preceding source frame at a cut. Select the treatment for the word
+again in Auto censor, enable **Blur mouth** and apply. A single exact match from the rescan is updated in
+place. Changed or ambiguous masks stay in place, so check for an extra mask. Reverse audio may play
+forwards. Choose Mute or Bleep for privacy.
+
 ### Remaining checks
 
 - [ ] On iPhone and iPad, compare playback and exported audio for all four treatments. Listen for clicks,

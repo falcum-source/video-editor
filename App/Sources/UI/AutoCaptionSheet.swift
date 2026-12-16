@@ -59,6 +59,7 @@ struct AutoCaptionSheet: View {
     @State private var detection: Task<Void, Never>?
     @State private var trackID: UUID?
     @State private var regroup = false
+    @State private var translation: (request: CaptionTranslationRequest, path: [UUID])?
     @State private var selected = "clean"
     @State private var custom: TitleContent?
     @State private var editingStyle = false
@@ -66,6 +67,7 @@ struct AutoCaptionSheet: View {
     @State private var language = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
     @State private var languages: [RecognitionLanguage] = []
     @State private var loadedLanguages = false
+    @State private var choosingLanguage = false
     @State private var submitting = false
     @State private var cancelling = false
     @State private var error: String?
@@ -126,32 +128,19 @@ struct AutoCaptionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "captions.bubble").foregroundStyle(sky)
-                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if !busy && !regroup {
-                    Button { editingStyle = true } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Customize style")
-                }
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Close")
-                .disabled(busy)
-            }
-            .padding(.leading, 14)
-            .background(Color.white.opacity(0.04))
-            Divider()
-            if busy {
-                transcription
-            } else if regroup, let trackID {
-                CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
+            if let translation {
+                CaptionTranslationPanel(model: model, request: translation.request, path: translation.path,
+                                        trackName: trackName(translation.request.track.id),
+                                        back: { self.translation = nil }, done: { dismiss() })
+            } else if choosingLanguage && needsSpeech && !busy {
+                CaptionLanguagePicker(languages: languages, selected: language, privateOnly: privateSpeech,
+                                      choose: { option in
+                    guard option.onDevice || !privateSpeech else { return }
+                    language = option.id
+                    choosingLanguage = false
+                }, back: { choosingLanguage = false })
             } else {
-                options
+                panel
             }
         }
         .font(.footnote.weight(.medium))
@@ -189,6 +178,38 @@ struct AutoCaptionSheet: View {
         }
     }
 
+    private var panel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if !typeSize.isAccessibilitySize { Image(systemName: "captions.bubble").foregroundStyle(sky) }
+                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if !busy && !regroup {
+                    Button { editingStyle = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Customize style")
+                }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close")
+                .disabled(busy)
+            }
+            .padding(.leading, 14)
+            .background(Color.white.opacity(0.04))
+            Divider()
+            if busy {
+                transcription
+            } else if regroup, let trackID {
+                CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
+            } else {
+                options
+            }
+        }
+    }
+
     private var transcription: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -213,6 +234,13 @@ struct AutoCaptionSheet: View {
     }
 
     private var options: some View {
+        GeometryReader { area in
+            // In a short window a large, wrapped action can cover the fields.
+            optionList(pinAction: !typeSize.isAccessibilitySize || area.size.height >= 260)
+        }
+    }
+
+    private func optionList(pinAction: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(spacing: 0) {
@@ -241,6 +269,31 @@ struct AutoCaptionSheet: View {
                         CaptionSpeakerPicker(model: model, clip: clip)
                     }
                     if trackID == nil { sourceOptions }
+                    if let id = trackID ?? model.targetCaptionTrack {
+                        Button {
+                            guard let request = CaptionTranslationRequest(project: model.project, trackID: id) else {
+                                error = "This track has no enabled caption text to translate."
+                                return
+                            }
+                            model.player.pause()
+                            translation = (request, model.timelinePath)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("Translate captions", systemImage: "character.bubble")
+                                Spacer(minLength: 0)
+                                if trackID == nil {
+                                    Text(trackName(id)).lineLimit(1).foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: controlHeight)
+                            .contentShape(Rectangle())
+                            .foregroundStyle(sky)
+                        }
+                        .accessibilityLabel("Translate captions")
+                        .accessibilityValue(trackName(id))
+                    }
                 }
                 .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
                 if !detecting { presets }
@@ -256,41 +309,47 @@ struct AutoCaptionSheet: View {
                 if detecting { presets }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
+            if !pinAction { submitButton }
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button(action: reviewGeneration) {
-                Text(submitTitle)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(slate)
-                    .frame(maxWidth: .infinity, minHeight: controlHeight)
-                    .background(sky, in: .rect(cornerRadius: 10))
-            }
-            .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
-            .confirmationDialog("Review caption generation", isPresented: Binding(
-                get: { review != nil }, set: { if !$0 { review = nil } }
-            ), titleVisibility: .visible, presenting: review) { checked in
-                if checked.warning != nil {
-                    Button("Switch to Timeline audio") {
-                        onDeviceOnly = true
-                        source = .audio
-                    }
-                }
-                if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
-                    Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
-                        submit(checked, hiding: checked.tracks)
-                    }
-                }
-                Button(checked.warning != nil ? "Use saved words anyway" : "Keep existing tracks visible") {
-                    submit(checked)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { checked in
-                Text(checked.summary)
-            }
-            .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 4)
-            .background(slate)
+            if pinAction { submitButton }
         }
+    }
+
+    private var submitButton: some View {
+        Button(action: reviewGeneration) {
+            Text(submitTitle)
+                .font(.subheadline.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(slate)
+                .frame(maxWidth: .infinity, minHeight: controlHeight)
+                .background(sky, in: .rect(cornerRadius: 10))
+        }
+        .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
+        .confirmationDialog("Review caption generation", isPresented: Binding(
+            get: { review != nil }, set: { if !$0 { review = nil } }
+        ), titleVisibility: .visible, presenting: review) { checked in
+            if checked.warning != nil {
+                Button("Switch to Timeline audio") {
+                    onDeviceOnly = true
+                    source = .audio
+                }
+            }
+            if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
+                Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
+                    submit(checked, hiding: checked.tracks)
+                }
+            }
+            Button(checked.warning != nil ? "Use saved words anyway" : "Keep existing tracks visible") {
+                submit(checked)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { checked in
+            Text(checked.summary)
+        }
+        .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 4)
+        .background(slate)
     }
 
     @ViewBuilder
@@ -344,21 +403,10 @@ struct AutoCaptionSheet: View {
             }
         }
         if needsSpeech {
-            Menu {
-                ForEach(languages) { option in
-                    Button {
-                        language = option.id
-                    } label: {
-                        let name = option.name + (option.onDevice ? " · On device" : " · Server")
-                        if option.id == language { Label(name, systemImage: "checkmark") }
-                        else { Text(name) }
-                    }
-                    .disabled(privateSpeech && !option.onDevice)
-                }
-            } label: {
+            Button { choosingLanguage = true } label: {
                 field("Spoken language", value: selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
             }
-            .disabled(!loadedLanguages || languages.isEmpty)
+            .disabled(!loadedLanguages)
             .accessibilityLabel("Spoken language")
             .accessibilityValue(selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
         }
@@ -716,6 +764,11 @@ struct AutoCaptionSheet: View {
             }
             submitting = true
             Task { @MainActor in
+                guard CaptionInputs.match(model.project, checked.project) else {
+                    submitting = false
+                    error = "The timeline changed. Review the tracks again."
+                    return
+                }
                 let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
                                                          onDeviceOnly: localOnly, hiding: previous)
                 finish(added)

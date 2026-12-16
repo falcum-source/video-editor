@@ -17,15 +17,16 @@ final class KeyframeTests: XCTestCase {
         }
         restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 4))
+        XCTAssertTrue(red.appears(within: 4))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         app.buttons["Motion settings"].tap()
         let addKey = app.buttons["Add Scale keyframe"]
-        XCTAssertTrue(addKey.waitForExistence(timeout: 3))
+        XCTAssertTrue(addKey.appears(within: 3))
         scrollInspectorTo(addKey, in: app)
+        assertMinimumTouchTarget(addKey)
         addKey.tap()
-        XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Remove Scale keyframe"].appears(within: 3))
 
         app.buttons["Timeline"].tap()
         let timeline = app.scrollViews["editor.timeline"]
@@ -33,14 +34,16 @@ final class KeyframeTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -72, dy: 0)),
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         app.buttons["Effect Controls"].tap()
-        XCTAssertTrue(addKey.waitForExistence(timeout: 3))
+        XCTAssertTrue(addKey.appears(within: 3))
         dragInspectorSlider(app.sliders["Scale"], in: app, from: 0.25, to: 0.5)
-        XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Remove Scale keyframe"].appears(within: 3))
         let previous = app.buttons["Previous Scale keyframe"]
         scrollInspectorTo(previous, in: app)
+        assertMinimumTouchTarget(previous)
         previous.tap()
         let next = app.buttons["Next Scale keyframe"]
         scrollInspectorTo(next, in: app)
+        assertMinimumTouchTarget(next)
         next.tap()
         app.buttons["Scale keyframe options"].tap()
         app.descendants(matching: .any)["Hold"].firstMatch.tap()
@@ -48,7 +51,7 @@ final class KeyframeTests: XCTestCase {
         let command = NSPredicate(format: "identifier == 'keyframe.times' OR label == 'Go to keyframe'")
         app.descendants(matching: .any).matching(command).firstMatch.tap()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'keyframe.jump.'"))
-        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(rows.firstMatch.appears(within: 3))
         XCTAssertEqual(rows.count, 2)
         app.buttons["All settings"].tap()
         let list = XCTAttachment(screenshot: app.screenshot())
@@ -56,7 +59,7 @@ final class KeyframeTests: XCTestCase {
         list.lifetime = .keepAlways
         self.add(list)
         rows.firstMatch.tap()
-        XCTAssertTrue(next.waitForExistence(timeout: 3))
+        XCTAssertTrue(next.appears(within: 3))
         scrollInspectorTo(next, in: app)
         next.tap()
         app.buttons["Timeline"].tap()
@@ -69,6 +72,7 @@ final class KeyframeTests: XCTestCase {
         app.buttons["effect.add.gaussianBlur"].tap()
         let radius = app.buttons["Add Radius keyframe"]
         scrollInspectorTo(radius, in: app)
+        assertMinimumTouchTarget(radius)
         radius.tap()
         let remove = app.buttons["Remove Radius keyframe"]
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
@@ -77,8 +81,8 @@ final class KeyframeTests: XCTestCase {
         controls.lifetime = .keepAlways
         self.add(controls)
         remove.tap()
-        XCTAssertTrue(app.buttons["Add Radius keyframe"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Add Radius keyframe"].appears(within: 3))
         undoInspectorEdit(app)
-        XCTAssertTrue(remove.waitForExistence(timeout: 3))
+        XCTAssertTrue(remove.appears(within: 3))
     }
 }

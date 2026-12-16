@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct EditorTools: View {
     @ObservedObject var model: EditorModel
     let showsTitles: Bool
+    let desktopZoom: TimelineZoom?
     let openVoiceOver: () -> Void
 
     @State private var showPhotos = false
@@ -31,12 +32,23 @@ struct EditorTools: View {
                 GeometryReader { strip in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 0) {
-                            tools(wide: width >= 740, inline: width >= 980)
-                                .frame(minWidth: strip.size.width, minHeight: strip.size.height)
+                            tools(wide: width >= 740, inline: desktopZoom != nil || width >= 980)
+                                .frame(minWidth: strip.size.width, minHeight: strip.size.height,
+                                       alignment: desktopZoom == nil ? .center : .leading)
                             if !pinned { exportButton(width: width) }
                         }
                     }
                     .accessibilityIdentifier("editor.tools")
+                }
+                if let desktopZoom {
+                    if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+                       !model.project.tracks[location.track].locked {
+                        ClipLinkAction(model: model, clip: clip, compact: true)
+                    } else {
+                        Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+                    }
+                    Divider().frame(height: 28)
+                    TimelineZoomButtons(zoom: desktopZoom)
                 }
                 if pinned {
                     Divider().frame(height: 28)
@@ -44,7 +56,7 @@ struct EditorTools: View {
                 }
             }
         }
-        .background(Studio.card)
+        .background(desktopZoom == nil ? Studio.card : WorkspaceStrip.surface)
         .overlay(alignment: .top) { Divider() }
         .sheet(isPresented: $showExport) {
             ExportSheet(model: model, exporter: model.exporter)
@@ -113,22 +125,25 @@ struct EditorTools: View {
                 model.player.pause()
                 showTitle = true
             } label: {
-                tool("Title", "textformat", wide: wide)
+                tool("Title", "textformat", wide: wide, iconOnly: desktopZoom != nil)
             }
             .accessibilityLabel("Add title")
 
-            Button(action: model.splitAtPlayhead) { tool("Split", "rectangle.split.2x1", wide: wide) }
-                .accessibilityLabel("Split at playhead")
-                .accessibilityHint("Divides the clip in two and keeps both parts.")
-                .disabled(model.project.isEmpty)
+            Button(action: model.splitAtPlayhead) {
+                tool("Split", "rectangle.split.2x1", wide: wide, iconOnly: desktopZoom != nil)
+            }
+            .accessibilityLabel("Split at playhead")
+            .accessibilityHint("Divides the clip in two and keeps both parts.")
+            .disabled(model.project.isEmpty)
 
-            ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles)
+            ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles,
+                         compactActions: desktopZoom != nil)
 
             Group {
-                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide) }
+                Button { model.deleteSelection() } label: { tool("Delete", "trash", wide: wide, iconOnly: desktopZoom != nil) }
                     .accessibilityLabel("Delete selected clip")
                 Button { model.deleteSelection(ripple: true) } label: {
-                    tool("Ripple", "arrow.left.and.right", wide: wide)
+                    tool("Ripple", "arrow.left.and.right", wide: wide, iconOnly: desktopZoom != nil)
                 }
                 .accessibilityLabel("Ripple delete")
                 .accessibilityHint("Deletes the clip and closes the gap on its track.")
@@ -139,7 +154,7 @@ struct EditorTools: View {
                 Button("Video track", systemImage: "film") { model.addTrack(.video) }
                 Button("Audio track", systemImage: "waveform") { model.addTrack(.audio) }
             } label: {
-                tool("Track", "rectangle.stack.badge.plus", wide: wide)
+                tool("Track", "rectangle.stack.badge.plus", wide: wide, iconOnly: desktopZoom != nil)
             }
             .accessibilityLabel("Add track")
 
@@ -204,9 +219,10 @@ struct EditorTools: View {
                 Text(title).font(wide ? .caption : .caption2).lineLimit(1)
             }
         }
-        .padding(.horizontal, wide ? 10 : 2)
+        .padding(.horizontal, wide && !iconOnly ? 10 : 2)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
+        .help(title)
     }
 }
 

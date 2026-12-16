@@ -10,6 +10,8 @@ struct MulticamSetup: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: AudioAnalysisProgress
     @Environment(\.dismiss) private var dismiss
+    private enum Field: Hashable { case name, seconds(UUID) }
+    @FocusState private var editing: Field?
     @State private var sync = Sync.start
     @State private var name = ""
     @State private var ids: [UUID] = []
@@ -37,7 +39,15 @@ struct MulticamSetup: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Create multicam").font(.headline)
-                Spacer()
+                Spacer(minLength: 0)
+                if editing != nil {
+                    Button { editing = nil } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .frame(width: 46, height: 46).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Hide keyboard")
+                    .accessibilityIdentifier("multicam.hideKeyboard")
+                }
                 Button("Cancel") {
                     if working { model.cancelAudioAnalysis() } else { dismiss() }
                 }.frame(minHeight: 44)
@@ -49,6 +59,9 @@ struct MulticamSetup: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField("Sequence name (optional)", text: $name)
+                            .focused($editing, equals: .name)
+                            .submitLabel(.done)
+                            .onSubmit { editing = nil }
                             .textFieldStyle(.roundedBorder).frame(minHeight: 44)
                         HStack {
                             Text("Synchronise by")
@@ -65,7 +78,9 @@ struct MulticamSetup: View {
                     }
                     .padding(.horizontal)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 Button {
+                    editing = nil
                     create(times)
                 } label: {
                     Text("Create sequence").frame(maxWidth: .infinity, minHeight: 44)
@@ -117,7 +132,9 @@ struct MulticamSetup: View {
             .disabled(index == nil && ids.isEmpty && item.kind == .audio)
             if index != nil && (sync == .cue || sync == .timecode) {
                 TextField("Seconds", text: Binding(get: { offsets[item.id] ?? "0" }, set: { offsets[item.id] = $0 }))
+                    .focused($editing, equals: .seconds(item.id))
                     .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                    .onSubmit { editing = nil }
                     .foregroundStyle(offset(item) == nil ? Color.red : Color.primary)
                     .frame(width: 86, height: 44)
                     .accessibilityLabel("\(item.name) seconds")

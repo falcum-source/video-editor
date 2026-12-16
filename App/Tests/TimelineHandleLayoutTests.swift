@@ -36,6 +36,34 @@ final class TimelineHandleLayoutTests: XCTestCase {
         XCTAssertEqual(layout.centers(view.minX - 1, view.midX).right, view.midX)
     }
 
+    func testShortSelectedClipStillHasRoomToTapOrHoldBetweenBothRows() throws {
+        for width: CGFloat in [132, 232, 305, 626, 1186] {
+            let viewport = CGRect(x: 88, y: 44, width: width, height: 132)
+            let layout = try XCTUnwrap(TimelineHandleLayout(viewport: viewport, rowCenter: 79, fades: true))
+            for pixels: CGFloat in [2.4, 12, 36, 44, 72, 87] {
+                let left = viewport.midX - pixels / 2, right = viewport.midX + pixels / 2
+                let body = try XCTUnwrap(layout.bodyCenter(left: left, right: right))
+                for pair in [layout.centers(left, right, clearing: body),
+                             layout.centers(left, left, clearing: body),
+                             layout.centers(right, right, clearing: body)] {
+                    let start = try XCTUnwrap(pair.left), end = try XCTUnwrap(pair.right)
+                    XCTAssertGreaterThanOrEqual(start - 22, viewport.minX)
+                    XCTAssertLessThanOrEqual(end + 22, viewport.maxX)
+                    XCTAssertLessThanOrEqual(start + 22, body - 22)
+                    XCTAssertGreaterThanOrEqual(end - 22, body + 22)
+                }
+            }
+            XCTAssertNil(layout.bodyCenter(left: viewport.midX - 44, right: viewport.midX + 44))
+            XCTAssertNil(layout.bodyCenter(left: viewport.minX, right: viewport.minX + 2))
+            XCTAssertNil(layout.bodyCenter(left: viewport.maxX - 2, right: viewport.maxX))
+            let center = viewport.minX + 46
+            let body = try XCTUnwrap(layout.bodyCenter(left: center - 2, right: center + 2))
+            let pair = layout.centers(center - 2, center + 2, clearing: body)
+            XCTAssertEqual(try XCTUnwrap(pair.left) - 22, viewport.minX)
+            XCTAssertEqual(try XCTUnwrap(pair.right) - 22, center + 2)
+        }
+    }
+
     func testShortViewportKeepsEdgeTrimsInTheSelectedRow() throws {
         let view = CGRect(x: 88, y: 44, width: 210, height: 72)
         for fades in [true, false] {

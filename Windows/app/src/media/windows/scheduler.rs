@@ -61,6 +61,10 @@ const PLAY_REACH: Time = Time(Time::PER_SECOND * 3);
 const NEAR_BEHIND: Time = Time(Time::PER_SECOND / 10);
 /// A lane asked for a playing picture this recently is following the playhead and isn't given other work.
 const BUSY: Duration = Duration::from_millis(150);
+/// A lane following the playhead takes another playing request only this far from its last one: further off is
+/// another layer of the same file (stacked clips at different moments), which gets a lane of its own rather than
+/// pulling this one back and forth.
+const BUSY_REACH: Time = Time(Time::PER_SECOND / 4);
 /// After a file fails to decode, wait this long before trying it again.
 pub const RETRY: Duration = Duration::from_secs(5);
 /// A request still being made this long after it was sent is sent again.
@@ -468,7 +472,13 @@ pub fn pick_lane(lanes: &[LaneInfo], req: &Request, now: Instant) -> Pick {
         let last = l.last.filter(|last| last.max_width == req.max_width)?;
         let d = req.t - last.t;
         // Playing backwards (a reversed clip) steps back from the lane's last picture: still that lane's.
-        let behind = if req.playing && last.playing { PLAY_REACH } else { NEAR_BEHIND };
+        let mut behind = if req.playing && last.playing { PLAY_REACH } else { NEAR_BEHIND };
+        let mut reach = reach;
+        if req.playing && l.busy(now) {
+            // Busy playing: only the next pictures of what it is playing, forwards or backwards (fast).
+            behind = BUSY_REACH;
+            reach = reach.min(BUSY_REACH);
+        }
         (d >= -behind && d <= reach).then_some(d.0.abs())
     };
     if req.prefetch && lanes.iter().any(|l| l.busy(now) && distance(l, PLAY_REACH).is_some()) {
@@ -1406,6 +1416,29 @@ mod tests {
         assert_eq!(pick_lane(&full, &play(2500), now), Pick::Lane(0));
         // Playing on goes to the lane that's there.
         assert_eq!(pick_lane(&full, &play(905), now), Pick::Lane(1));
+    }
+
+    #[test]
+    fn stacked_layers_of_one_file_each_get_a_lane() {
+        // Three layers of one file, a second (30 pictures) apart, asked for in turn at each screen refresh: each
+        // gets a lane of its own and keeps it, rather than one decoder jumping between them.
+        let now = Instant::now();
+        let mut lanes: Vec<LaneInfo> = vec![];
+        for frame in 0..4 {
+            for layer in 0..3i64 {
+                let req = play(layer * 30 + frame);
+                let i = match pick_lane(&lanes, &req, now) {
+                    Pick::New => { lanes.push(lane(None, 0, None, now)); lanes.len() - 1 }
+                    Pick::Lane(i) => i,
+                    Pick::Skip => panic!("skipped"),
+                };
+                assert_eq!(i as i64, layer, "picture {frame} of layer {layer}");
+                lanes[i] = lane(Some(req), 0, Some(0), now);
+            }
+        }
+        // Played backwards fast (a reversed clip at 8×, four pictures a refresh) it keeps its lane too.
+        let back = [lane(Some(play(300)), 0, Some(0), now)];
+        assert_eq!(pick_lane(&back, &play(296), now), Pick::Lane(0));
     }
 
     #[test]

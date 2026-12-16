@@ -12,10 +12,15 @@ final class ExportScreenTests: XCTestCase {
 
     @MainActor
     func testQueueSnapshotAndSiteGuides() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = try openExport()
-        app.buttons["Platform preset"].tap()
+        let platform = app.buttons["Platform preset"]
+        XCTAssertTrue(platform.waitForHittable())
+        assertMinimumTouchTarget(platform, name: "Platform preset")
+        platform.tap()
         let reels = app.buttons["Instagram Reels 1080×1920"]
-        XCTAssertTrue(reels.waitForHittable())
+        XCTAssertTrue(reels.waitForHittable(timeout: 10))
         reels.tap()
         let zones = app.buttons["Safe zones"].firstMatch
         if !zones.exists || !zones.isHittable { app.swipeUp() }

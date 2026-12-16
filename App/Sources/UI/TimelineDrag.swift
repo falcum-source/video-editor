@@ -141,8 +141,25 @@ struct TimelineDrag {
         return scale.rate.snap(best ?? intended)
     }
 
+    // Subframe finger motion, including motion within the snap tolerance,
+    // needs no new edit until the destination or the snapped time changes.
+    struct Preview: Equatable {
+        let track: UUID
+        let time: Time
+        let valid: Bool
+    }
+
+    func preview(at x: CGFloat, destination: Track?) -> Preview {
+        let moving = tool == .select && mode == .move
+        return Preview(track: moving ? destination?.id ?? originalTrack : originalTrack,
+                       time: target(at: x), valid: !moving || destination.map(accepts) == true)
+    }
+
     func apply(to project: inout Project, track: UUID, x: CGFloat) throws {
-        let time = target(at: x)
+        try apply(to: &project, track: track, time: target(at: x))
+    }
+
+    func apply(to project: inout Project, track: UUID, time: Time) throws {
         // Restoring the grabbed tracks keeps shared edges and fades stable when reversing a drag.
         project.tracks = baseline
         switch tool {

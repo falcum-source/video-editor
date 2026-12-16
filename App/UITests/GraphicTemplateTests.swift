@@ -17,16 +17,41 @@ final class GraphicTemplateTests: XCTestCase {
         capture(app, "Graphic templates")
         app.buttons["Lower third"].tap()
         let together = app.switches["Keep together as one clip"]
-        XCTAssertTrue(app.buttons["Add template"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Add template"].appears(within: 5))
+        let star = app.buttons["template.favorite"]
+        XCTAssertTrue(star.waitForHittable())
+        let oldLabel = star.label
+        star.tap()
+        let changed = NSPredicate(format: "label != %@", oldLabel)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: star)], timeout: 3),
+                       .completed)
+        star.tap()
+        let play = app.buttons["template.play"]
+        let position = app.sliders["template.position"]
+        XCTAssertTrue(play.waitForHittable())
+        assertMinimumTouchTarget(play)
+        let posterTime = position.value as? String
+        XCTAssertNotNil(posterTime)
+        play.tap()
+        let playing = NSPredicate(format: "label == 'Pause template preview'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: playing, object: play)], timeout: 3),
+                       .completed)
+        position.adjust(toNormalizedSliderPosition: 0.72)
+        XCTAssertEqual(play.label, "Play template preview")
+        XCTAssertNotEqual(position.value as? String, posterTime)
+        let previewOptions = app.buttons["template.previewOptions"]
+        XCTAssertTrue(previewOptions.isHittable)
+        assertMinimumTouchTarget(previewOptions)
+        capture(app, "Scrub the selected template before adding")
         if !together.isHittable { app.swipeUp() }
-        XCTAssertTrue(together.waitForExistence(timeout: 5))
+        XCTAssertTrue(together.appears(within: 5))
         together.tap()
         capture(app, "Lower third settings")
         app.buttons["Add template"].tap()
 
         let added = NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Lower third,'")
         let clip = app.buttons.matching(added).firstMatch
-        XCTAssertTrue(clip.waitForExistence(timeout: 5))
+        XCTAssertTrue(clip.appears(within: 5))
         XCTAssertTrue(clip.isSelected)
         app.buttons["Undo"].tap()
         XCTAssertFalse(clip.exists)
@@ -45,16 +70,16 @@ final class GraphicTemplateTests: XCTestCase {
         app.buttons["Add media"].tap()
         app.buttons["Graphic templates"].tap()
         let search = app.textFields["Search templates"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.appears(within: 5))
         search.tap()
         search.typeText("teams\n")
         let board = app.buttons["Scoreboard"]
-        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        XCTAssertTrue(board.appears(within: 5))
         XCTAssertFalse(app.buttons["Lower third"].exists)
         capture(app, "Scoreboard tag search")
         board.tap()
         let score = app.textFields["template.field.score1"]
-        XCTAssertTrue(score.waitForExistence(timeout: 5))
+        XCTAssertTrue(score.appears(within: 5))
         if !score.isHittable { app.swipeUp() }
         XCTAssertTrue(score.waitForHittable())
         XCTAssertEqual(score.value as? String, "3")

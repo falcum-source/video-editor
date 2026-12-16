@@ -55,6 +55,10 @@ final class AppSession: ObservableObject {
             store.reload()
             try session.openProject(project.id)
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-demoSaveConflict"), let model = session.current {
+                model.renameProject("My edit")
+                try store.rename(project.id, to: "Other edit")
+            }
             // Synthetic words on the demo's nine-second tone require no speech or microphone access.
             if ProcessInfo.processInfo.arguments.contains("-demoSpeakers"), let model = session.current,
                let mediaID = project.audioTracks.first?.clips.first?.mediaID {
@@ -90,8 +94,8 @@ final class AppSession: ObservableObject {
     func openProject(_ id: UUID) throws -> EditorModel {
         if let current, current.project.id == id { return current }
         let project = try store.open(id)
-        closeProject()
-        let model = EditorModel(project: project, store: store)
+        guard closeProject() else { throw SessionError.unsaved }
+        let model = try EditorModel(opening: project, store: store)
         current = model
         defaults.set(id.uuidString, forKey: AppSession.lastProjectKey)
         return model
@@ -101,6 +105,7 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func newProject(name: String, settings: ProjectSettings = ProjectSettings()) throws -> EditorModel {
+        if let current, !current.readyToLeave || !current.saveNow() { throw SessionError.unsaved }
         let project = try store.create(name: name, settings: settings)
         return try openProject(project.id)
     }
@@ -108,13 +113,28 @@ final class AppSession: ObservableObject {
     /// Back to the projects list: saves first, stops playing, makes the project's picture if it is due, and lets go
     /// of the player.
     @MainActor
-    func closeProject() {
-        guard let model = current else { return }
-        model.close()
+    @discardableResult
+    func closeProject() -> Bool {
+        guard let model = current else { return true }
+        guard model.readyToLeave, model.saveNow() else { return false }
+        finish(model)
+        return true
+    }
+
+    enum SessionError: LocalizedError {
+        case unsaved
+        var errorDescription: String? { "Finish saving the current project before switching." }
+    }
+
+    @MainActor
+    func finish(_ model: EditorModel) {
+        model.retire()
         current = nil
         // The picture is taken at the playhead, so the player goes once it is made (at once when none is due).
         Task { @MainActor in
-            await self.store.thumbnailer.flush(model)
+            if self.store.savedProject(model.rootProject.id) == model.rootProject {
+                await self.store.thumbnailer.flush(model)
+            }
             model.release()
         }
     }
@@ -126,7 +146,7 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func duplicateProject(_ id: UUID) throws -> ProjectSummary {
-        if let current, current.project.id == id { current.saveNow() }
+        if let current, current.project.id == id, !current.ownsSavedSource() || !current.saveNow() { throw SessionError.unsaved }
         return try store.duplicate(id)
     }
 
@@ -137,7 +157,7 @@ final class AppSession: ObservableObject {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { throw ProjectStore.Failure.noName }
             current.renameProject(name)
-            current.saveNow()
+            guard current.saveNow() else { throw SessionError.unsaved }
         } else {
             try store.rename(id, to: name)
         }
@@ -149,7 +169,7 @@ final class AppSession: ObservableObject {
     @discardableResult
     func deleteProject(_ id: UUID) -> Bool {
         if let current, current.project.id == id {
-            current.close()
+            guard current.readyToLeave, current.saveNow(), store.savedProject(id) == current.rootProject else { return false }
             current.release()
             self.current = nil
         }
@@ -167,8 +187,15 @@ final class AppSession: ObservableObject {
     @MainActor
     func appDidEnterBackground() {
         guard let model = current else { return }
-        model.saveNow()
+        if model.isRecordingVoiceOver { model.stopVoiceOver() }
+        guard model.saveNow(), store.savedProject(model.rootProject.id) == model.rootProject else { return }
         // Best effort: the app has a few seconds before it is suspended, and the picture is made again later.
         Task { @MainActor in await self.store.thumbnailer.flush(model) }
+    }
+}
+
+extension EditorModel {
+    var readyToLeave: Bool {
+        !isDragging && !isImporting && !exporter.isExporting && !isRecordingVoiceOver && pendingVoiceOvers == 0
     }
 }

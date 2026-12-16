@@ -29,7 +29,8 @@ enum MediaDetailsReader {
             if let type = CGImageSourceGetType(source) as String?, let ext = UTType(type)?.preferredFilenameExtension {
                 details.videoCodec = ext.uppercased()
             }
-            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let index = StillImage.index(source, animated: item.animation?.isAnimated == true)
+            let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
             let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
             let taken = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String) ?? (tiff?[kCGImagePropertyTIFFDateTime] as? String)

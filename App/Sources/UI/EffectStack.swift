@@ -6,10 +6,32 @@ struct EffectBrowser: View {
     let clip: Clip?
     let revealControls: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var captionWidth: CGFloat = 66
+
     var body: some View {
         StudioHeading("Video effects")
-        tile(.motionBlur)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5)], spacing: 5) {
+        // Size the grid from its own panel. A landscape phone can have much less
+        // room here than the horizontal size class suggests.
+        ViewThatFits(in: .horizontal) {
+            if !typeSize.isAccessibilitySize { previews(columns: 3) }
+            previews(columns: 2)
+            previews(columns: 1)
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { menus }
+            VStack(spacing: 5) { menus }
+        }
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
+        Divider()
+    }
+
+    private func previews(columns: Int) -> some View {
+        let width = columns == 1 ? 44 : CGFloat(columns) * max(captionWidth, 66) + CGFloat(columns - 1) * 5
+        let column = GridItem(.flexible(minimum: 44), spacing: 5, alignment: .top)
+        return LazyVGrid(columns: Array(repeating: column, count: columns), spacing: 6) {
+            tile(.motionBlur)
             // Show Crop directly while keeping its entry in the Gaming menu.
             tile(.crop)
             ForEach(EffectKind.allCases.filter {
@@ -18,39 +40,45 @@ struct EffectBrowser: View {
                 tile(kind)
             }
         }
-        HStack(spacing: 5) {
-            Menu {
-                ForEach(EffectKind.gaming, id: \.self) { kind in
-                    Button(kind.title) { add(kind) }
-                }
-            } label: {
-                category("Gaming", icon: "gamecontroller")
-            }
-            .accessibilityLabel("Gaming")
-            Menu {
-                ForEach(EffectPreset.builtIn) { preset in
-                    Button(preset.name) {
-                        guard let clip, model.selection == clip.id else { return }
-                        model.player.pause()
-                        if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+        .frame(minWidth: width, idealWidth: width, maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var menus: some View {
+        Menu {
+            ForEach(EffectKind.gaming, id: \.self) { kind in
+                Button { add(kind) } label: {
+                    Label {
+                        Text(kind.title)
+                    } icon: {
+                        Image(kind.previewAsset).renderingMode(.original)
                     }
                 }
-            } label: {
-                category("Presets", icon: "wand.and.stars")
+                .accessibilityLabel(kind.title)
             }
-            .accessibilityLabel("Presets")
+        } label: {
+            category("Gaming", icon: "gamecontroller")
         }
-        .buttonStyle(.plain)
-        .disabled(clip == nil)
-        Divider()
+        .accessibilityLabel("Gaming")
+        Menu {
+            ForEach(EffectPreset.builtIn) { preset in
+                Button(preset.name) {
+                    guard let clip, model.selection == clip.id else { return }
+                    model.player.pause()
+                    if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+                }
+            }
+        } label: {
+            category("Presets", icon: "wand.and.stars")
+        }
+        .accessibilityLabel("Presets")
     }
 
     private func category(_ title: String, icon: String) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: icon).foregroundStyle(Studio.sky)
-            Text(title).minimumScaleFactor(0.85)
+            if !typeSize.isAccessibilitySize { Image(systemName: icon).foregroundStyle(Studio.sky) }
+            Text(title).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Studio.muted)
+            Image(systemName: "chevron.down").font(.system(size: 11)).foregroundStyle(Studio.muted)
         }
         .font(.caption.weight(.medium))
         .padding(.horizontal, 6)
@@ -68,39 +96,39 @@ struct EffectBrowser: View {
     }
 
     private func tile(_ kind: EffectKind) -> some View {
-        let (symbol, tint) = icon(kind)
         let title = kind == .gaussianBlur ? "Gaussian blur" : kind.title
+        let latest = clip?.effects.last?.kind == kind
         return Button {
             add(kind)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
-                Text(title).multilineTextAlignment(.leading).minimumScaleFactor(0.9)
-                Spacer(minLength: 0)
-                Image(systemName: "plus").font(.caption2).foregroundStyle(Studio.muted)
+            VStack(spacing: 3) {
+                Image(kind.previewAsset)
+                    .renderingMode(.original)
+                    .resizable()
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay {
+                        if latest { Rectangle().strokeBorder(Studio.sky, lineWidth: 2) }
+                    }
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.9)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(StudioButton(emphasized: kind == .motionBlur))
+        .buttonStyle(.plain)
         .disabled(clip == nil)
         .accessibilityLabel("Add \(title)")
         .accessibilityIdentifier("effect.add.\(kind.rawValue)")
     }
+}
 
-    private func icon(_ kind: EffectKind) -> (String, Color) {
-        switch kind {
-        case .motionBlur: return ("wind", Studio.sky)
-        case .crop: return ("crop", Studio.mint)
-        case .gaussianBlur: return ("drop", Studio.lilac)
-        case .directionalBlur: return ("line.diagonal", Studio.mint)
-        case .sharpen: return ("triangle", Studio.sky)
-        case .vignette: return ("circle.square", Studio.lilac)
-        case .glow: return ("sparkles", Studio.mint)
-        case .chromaKey: return ("key", Studio.sky)
-        case .filmGrain: return ("circle.dotted", Studio.lilac)
-        case .pixelate: return ("square.grid.2x2", Studio.mint)
-        default: return ("slider.horizontal.3", Studio.sky)
-        }
-    }
+extension EffectKind {
+    // Pre-rendered samples use the system image cache. Browsing never requests a video frame.
+    var previewAsset: String { "EffectPreview_\(rawValue)" }
 }
 
 struct EffectStack: View {

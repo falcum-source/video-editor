@@ -137,9 +137,7 @@ struct ExportSheet: View {
     }
 
     private var activeTrack: UUID? {
-        let tracks = model.subtitleTracks
-        return tracks.first(where: { $0.id == subtitleTrack })?.id
-            ?? model.rootProject.captionTracks.first?.id ?? tracks.first?.id
+        CaptionExport.selection(in: model.subtitleTracks, explicit: subtitleTrack)?.id
     }
 
     @ViewBuilder private var textTracks: some View {
@@ -158,9 +156,15 @@ struct ExportSheet: View {
                     Toggle("Embed switchable subtitles", isOn: $embedSubtitles)
                     if embedSubtitles {
                         Picker("Subtitle track", selection: Binding(get: { activeTrack }, set: { subtitleTrack = $0 })) {
-                            ForEach(tracks) { track in Text(track.name).tag(Optional(track.id)) }
+                            if activeTrack == nil { Text("Choose a track").tag(nil as UUID?) }
+                            ForEach(tracks) { track in
+                                Text(track.hidden ? "\(track.name) (hidden)" : track.name).tag(Optional(track.id))
+                            }
                         }
-                        if burnIn && captions.contains(where: { $0.id == activeTrack }) {
+                        if tracks.contains(where: { $0.id == activeTrack && $0.hidden }) {
+                            Text("Viewers can turn on this hidden text in the exported video.")
+                                .font(.footnote).foregroundStyle(.orange)
+                        } else if burnIn && captions.contains(where: { $0.id == activeTrack }) {
                             Text("Turn off Burn in captions to avoid showing the words twice when subtitles are on.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
@@ -200,23 +204,19 @@ struct ExportSheet: View {
             if platform != nil {
                 Button("Keep settings without site checks") { platform = nil }
             }
-            ForEach(SocialPlatform.allCases) { site in
-                let choices = options.filter { $0.platform == site }
-                if !choices.isEmpty {
-                    Section(site.title) {
-                        ForEach(choices) { preset in
-                            Button(preset.title) {
-                                draft = ExportDraft(preset.settings, project: model.rootProject.settings)
-                                platform = preset
-                            }
-                        }
-                    }
+            // Every preset already names its site. Keep the portrait presets together
+            // at the top even when the system opens the menu above the button.
+            ForEach(options) { preset in
+                Button(preset.title) {
+                    draft = ExportDraft(preset.settings, project: model.rootProject.settings)
+                    platform = preset
                 }
             }
         } label: {
             LabeledContent("Publish to", value: platform?.title ?? "Choose a site")
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Platform preset")
         .accessibilityValue(platform?.title ?? "Choose a site")
     }
@@ -306,7 +306,10 @@ struct ExportSheet: View {
         Result {
             var settings = try draft.settings(range: range)
             settings.includeCaptions = burnIn
-            if embedSubtitles, let trackID = activeTrack, model.canEmbedSubtitles(settings.fileType) {
+            if embedSubtitles, model.canEmbedSubtitles(settings.fileType), !model.subtitleTracks.isEmpty {
+                guard let trackID = activeTrack else {
+                    throw ExportError.failed("Choose a subtitle track or turn off switchable subtitles.")
+                }
                 settings.embedSubtitles = true
                 settings.subtitleTrackID = trackID
             }

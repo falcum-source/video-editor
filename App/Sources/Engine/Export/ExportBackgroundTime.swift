@@ -32,8 +32,9 @@ final class ExportBackgroundTime {
     private var shortTask: UIBackgroundTaskIdentifier = .invalid
     /// The continued-processing task (a `BGContinuedProcessingTask`), once the system started it.
     private var continued: AnyObject?
-    /// Between `begin` and `end`.
-    private var active = false
+    /// Also identifies a submitted request whose launch handler hasn't run yet.
+    /// Late launches and expirations belong to their own batch only.
+    private var requestID: String?
     private var wantsGPU = false
 
     static var identifierPrefix: String { (Bundle.main.bundleIdentifier ?? "com.destinovacall.editor") + ".export" }
@@ -41,13 +42,12 @@ final class ExportBackgroundTime {
     /// The queue starts or goes on. `userInitiated`: from a tap in the app (iOS only allows a continued-processing
     /// task then, and only while the app is in front).
     func begin(title: String, subtitle: String, userInitiated: Bool) {
-        active = true
         if shortTask == .invalid {
             shortTask = UIApplication.shared.beginBackgroundTask(withName: "Export queue") { [weak self] in
                 MainActor.assumeIsolated { self?.endShortTask() }
             }
         }
-        guard userInitiated, continued == nil, UIApplication.shared.applicationState == .active else { return }
+        guard userInitiated, requestID == nil, UIApplication.shared.applicationState == .active else { return }
         #if compiler(>=6.2) && canImport(BackgroundTasks) && !DISABLE_CONTINUED_PROCESSING
         if #available(iOS 26.0, *) { submitContinued(title: title, subtitle: subtitle) }
         #endif
@@ -66,7 +66,6 @@ final class ExportBackgroundTime {
 
     /// The queue is done or paused.
     func end(success: Bool) {
-        active = false
         endContinued(success: success)
         endShortTask()
     }
@@ -78,6 +77,7 @@ final class ExportBackgroundTime {
     }
 
     private func endContinued(success: Bool) {
+        requestID = nil
         #if compiler(>=6.2) && canImport(BackgroundTasks) && !DISABLE_CONTINUED_PROCESSING
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
             task.setTaskCompleted(success: success)
@@ -108,9 +108,11 @@ final class ExportBackgroundTime {
         request.strategy = .fail
         wantsGPU = BGTaskScheduler.supportedResources.contains(.gpu)
         if wantsGPU { request.requiredResources = .gpu }
+        requestID = identifier
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
+            requestID = nil
             wantsGPU = false
         }
     }
@@ -118,7 +120,8 @@ final class ExportBackgroundTime {
     @available(iOS 26.0, *)
     private func attach(_ task: BGContinuedProcessingTask) {
         // The queue may have finished before the system started the task.
-        guard active else {
+        let identifier = task.identifier
+        guard requestID == identifier, continued == nil else {
             task.setTaskCompleted(success: true)
             return
         }
@@ -127,7 +130,7 @@ final class ExportBackgroundTime {
         task.progress.totalUnitCount = 1000
         task.expirationHandler = { [weak self] in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.requestID == identifier else { return }
                 self.endContinued(success: false)
                 self.onExpired?()
             }

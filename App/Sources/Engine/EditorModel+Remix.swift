@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -51,43 +52,54 @@ extension EditorModel {
     /// couldn't be done or was cancelled.
     @MainActor
     @discardableResult
-    func remixMusic(clipID: UUID? = nil, to target: MusicRemixTarget,
+    func remixMusic(clipID: UUID? = nil, to target: MusicRemixTarget, reference: Int? = nil,
                     settings: MusicRemixSettings = MusicRemixSettings()) async -> MusicRemixPlan? {
         guard let id = clipID ?? remixClip?.id else {
             message = "Select a music clip on an audio track to remix."
             return nil
         }
-        let source: MusicRemixSource, range: TimeRange
+        let request: RemixRequest
         do {
-            source = try project.musicRemixSource(of: id)
-            range = try project.musicRemixRange(of: id, target: target)
+            request = try RemixRequest(project, clipID: id, target: target, reference: reference)
         } catch {
             message = EditorModel.describeRemix(error)
             return nil
         }
-        guard let item = project.mediaItem(source.mediaID) else { return nil }
-        guard audioAnalysis.begin(.remix) else { return nil }
+        let path = timelinePath, selected = selection, item = request.item
+        guard request.protectsSpeech(in: rootProject) else {
+            message = RemixRequest.Failure.protected.message
+            return nil
+        }
+        let budget = Double(ProcessInfo.processInfo.physicalMemory) / 8
+        guard item.duration.seconds * AnalysisSignal.standardRate * Double(MemoryLayout<Float>.stride) <= budget else {
+            message = RemixRequest.Failure.memory.message
+            return nil
+        }
+        guard let entry = library.entry(item.id), entry.matchesCensorTracks(of: item),
+              let trackID = entry.audio(stream: request.stream)?.trackID else {
+            message = RemixRequest.Failure.changed.message
+            return nil
+        }
+        guard !Task.isCancelled, audioAnalysis.begin(.remix) else { return nil }
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
         let report = audioAnalysis.reporter()
-        guard let signal = await analysisAudio.signal(for: item, cancel: flag, progress: { report(0.4 * $0) }) else {
-            if !flag.isCancelled { message = "The sound of \(item.name) couldn't be read." }
+        guard let signal = await analysisAudio.signal(for: item, stream: request.stream, cancel: flag,
+                                                      progress: { report(0.4 * $0) }) else {
+            if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
             return nil
         }
-        let known = item.beats
-        let length = range.duration
-        let outcome: Result<(MusicRemixPlan, BeatGrid), Error> = await Task.detached(priority: .userInitiated) {
-            Result(catching: {
-                guard let grid = known ?? BeatDetector.analyze(signal), grid.confidence >= 0.05 || known != nil else {
-                    throw MusicRemixError.noBeat
-                }
-                report(0.5)
-                let plan = try MusicRemixer.plan(signal, grid: grid, target: length, settings: settings,
-                                                 progress: { report(0.5 + 0.5 * $0) }, isCancelled: { flag.isCancelled })
-                return (plan, grid)
-            })
-        }.value
-        guard !flag.isCancelled else { return nil }
+        let outcome: Result<(MusicRemixPlan, BeatGrid), Error> = await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                Result(catching: {
+                    try request.plan(signal, settings: settings, budget: budget, progress: report,
+                                     cancelled: { flag.isCancelled })
+                })
+            }.value
+        } onCancel: {
+            flag.cancel()
+        }
+        guard !flag.isCancelled, !Task.isCancelled else { return nil }
         let plan: MusicRemixPlan, grid: BeatGrid
         switch outcome {
         case .success(let value): (plan, grid) = value
@@ -95,14 +107,26 @@ extension EditorModel {
             if (error as? MusicRemixError) != .cancelled { message = EditorModel.describeRemix(error) }
             return nil
         }
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !flag.isCancelled, !isGone else { return nil }
+        while isDragging {
+            guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let identity = await MediaFileIdentity.read(entry.asset.url)
+        guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
+        guard !isDragging, timelinePath == path, selection == selected, request.isCurrent(project),
+              request.protectsSpeech(in: rootProject), let current = library.entry(item.id),
+              current.asset === entry.asset, identity != nil,
+              entry.fileIdentity == identity, current.audio(stream: request.stream)?.trackID == trackID,
+              current.matchesCensorTracks(of: item) else {
+            message = RemixRequest.Failure.changed.message
+            return nil
+        }
         var pieces: [UUID] = []
         var failure: Error?
         let done = edit("Remix music") { p in
             do {
-                if known == nil { try? p.setBeatGrid(grid, for: item.id) }
-                pieces = try p.applyMusicRemix(plan, to: source.clipIDs[0], at: range.start, crossfade: settings.crossfade)
+                if request.stream == 0, item.beats == nil { try p.setBeatGrid(grid, for: item.id) }
+                pieces = try p.applyMusicRemix(plan, to: id, at: request.range.start, crossfade: settings.crossfade)
             } catch {
                 failure = error
                 throw error
@@ -113,9 +137,14 @@ extension EditorModel {
             return nil
         }
         if let first = pieces.first { selection = first }
+        let duration = (pieces.last.flatMap { project.clip($0)?.end } ?? request.range.end) - request.range.start
         if !plan.withinTolerance {
-            message = String(format: "The closest the song allows is %.1f s (%.1f s asked).", plan.duration.seconds,
+            message = String(format: "The closest the song allows is %.2f s (%.2f s asked).", duration.seconds,
                              plan.target.seconds)
+        } else {
+            let count = max(0, pieces.count - 1)
+            let seconds = duration.seconds.formatted(.number.precision(.fractionLength(2)))
+            message = "Remixed to \(seconds) s (\(count) \(count == 1 ? "join" : "joins"))."
         }
         var placed = plan
         placed.mediaID = item.id
@@ -131,6 +160,7 @@ extension EditorModel {
     }
 
     static func describeRemix(_ error: Error) -> String {
+        if let failure = error as? RemixRequest.Failure { return failure.message }
         switch error as? MusicRemixError {
         case .noBeat?: return "No steady beat was found in the music, so it can't be remixed."
         case .tooShort?: return "The song is too short for that length: its intro and ending alone are longer."

@@ -49,6 +49,7 @@ extension EditorModel {
             return false
         }
         if stream == (clip.audioStream ?? 0) { return true }
+        if stream == Clip.allAudioStreams { return mergeAudioStreams(clipID: clip.id) }
         let occupied = siblings.filter { $0.playsAllAudioStreams || $0.audioStreamIndex == stream }
         guard occupied.count <= 1, !occupied.contains(where: { $0.playsAllAudioStreams }),
               occupied.isEmpty || !clip.playsAllAudioStreams else {
@@ -128,7 +129,7 @@ extension EditorModel {
     }
 
     /// The waveforms of the given clips' media, each of the streams those clips play (drawn as one where they play
-    /// several): for analysis that reads waveforms by media (auto ducking, silences).
+    /// several): for analysis that reads waveforms by media (silences).
     @MainActor
     func streamWaveforms(for clips: [Clip]) async -> [UUID: Waveform] {
         var streams: [UUID: Set<Int>] = [:]

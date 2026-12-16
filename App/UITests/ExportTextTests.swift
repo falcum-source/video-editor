@@ -25,13 +25,16 @@ final class ExportTextTests: XCTestCase {
         let app = demo()
         app.buttons["Add title"].tap()
         let title = app.textViews["title.text"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.appears(within: 5))
         title.tap()
         title.typeText("After Hours")
         app.buttons["Done"].firstMatch.tap()
         open("Subtitles", in: app)
-        let format = app.descendants(matching: .any)["subtitle.format"].firstMatch
-        XCTAssertTrue(format.waitForHittable())
+        XCTAssertTrue(app.navigationBars["Subtitles"].waitForExistence(timeout: 10))
+        let format = app.buttons["subtitle.format"]
+        XCTAssertTrue(format.waitForHittable(timeout: 10))
+        assertMinimumTouchTarget(format, name: "Subtitle format")
+        XCTAssertEqual(format.value as? String, "SRT")
         XCTAssertTrue(app.buttons["Share or save .srt"].exists)
         let speakers = app.switches["subtitle.speakers"].firstMatch
         XCTAssertFalse(speakers.exists)
@@ -39,19 +42,23 @@ final class ExportTextTests: XCTestCase {
         let webVTT = app.buttons["WebVTT"]
         XCTAssertTrue(webVTT.waitForHittable())
         webVTT.tap()
-        XCTAssertTrue(speakers.waitForExistence(timeout: 3))
+        XCTAssertTrue(speakers.appears(within: 3))
         XCTAssertFalse(speakers.isEnabled) // A typed title has no assigned speaker.
         app.switches["Keep styling"].tap()
-        XCTAssertTrue(app.buttons["Share or save .vtt"].exists)
+        XCTAssertTrue(app.buttons["Share or save .vtt"].appears(within: 5))
+        XCTAssertEqual(format.value as? String, "WebVTT")
         let preview = app.staticTexts["subtitle.preview"]
+        XCTAssertTrue(preview.appears(within: 5))
         XCTAssertTrue(preview.label.contains("WEBVTT"))
         XCTAssertTrue(preview.label.contains("After Hours"))
         capture("Styled WebVTT subtitle preview", app)
+        XCTAssertTrue(format.waitForHittable())
         format.tap()
         let transcript = app.buttons["Plain text transcript"]
         XCTAssertTrue(transcript.waitForHittable())
         transcript.tap()
-        XCTAssertTrue(app.buttons["Share or save .txt"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Share or save .txt"].appears(within: 5))
+        XCTAssertEqual(format.value as? String, "Plain text transcript")
         XCTAssertFalse(app.switches["Keep styling"].exists)
         XCTAssertFalse(speakers.exists)
         let copy = app.buttons["Copy subtitles"]
@@ -66,7 +73,7 @@ final class ExportTextTests: XCTestCase {
         app.buttons["Add marker"].tap()
         open("YouTube chapters", in: app)
         let copy = app.buttons["Copy chapters"]
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertTrue(copy.appears(within: 5))
         let warning = NSPredicate(format: "label CONTAINS 'at least 3 chapters'")
         XCTAssertTrue(app.descendants(matching: .any).matching(warning).firstMatch.exists)
         capture("YouTube chapter lines and warnings", app)

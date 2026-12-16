@@ -26,11 +26,11 @@ struct PanelWorkspace<Content: View>: View {
                         .position(x: rect.midX, y: rect.midY)
                 }
             }
-            // The scroll position belongs to the dock even when selecting a different pane.
+            // The tab strip stays mounted when selecting a different pane.
             // Keep the content keyed by pane so moving the player preserves its surface.
             ForEach(PanelDock.allCases, id: \.self) { dock in
                 if let pane = arrangement.active(dock), !arrangement.usesOriginalHeader(pane), let rect = frames[dock] {
-                    toolbar(dock, pane: pane, width: rect.width)
+                    toolbar(dock, pane: pane)
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.minY + 22)
                 }
@@ -73,30 +73,25 @@ struct PanelWorkspace<Content: View>: View {
         .clipped()
     }
 
-    private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
+    private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
         let tabs = arrangement.groups[dock] ?? []
         return HStack(spacing: 0) {
-            ScrollViewReader { reader in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(tabs, id: \.self) { item in
-                            Button { select(item) } label: {
-                                WorkspaceTab(title: item.rawValue, selected: item == pane)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(item.rawValue)
-                            .accessibilityAddTraits(item == pane ? .isSelected : [])
-                            .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
-                            .modifier(PanelTabDrag(pane: item))
-                            .id(item)
-                        }
+            // A horizontal scroll gesture here competes with PanelTabDrag and
+            // can commit a drop when the user is only trying to reveal a tab.
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { item in
+                    Button { select(item) } label: {
+                        WorkspaceTab(title: item.rawValue, selected: item == pane, adaptivePane: item)
                     }
+                    .buttonStyle(.plain)
+                    .help(item.rawValue)
+                    .accessibilityLabel(item.rawValue)
+                    .accessibilityAddTraits(item == pane ? .isSelected : [])
+                    .accessibilityHint("Drag to a divider to insert, a tab bar to group or a panel to swap.")
+                    .modifier(PanelTabDrag(pane: item))
                 }
-                // Omit the anchor so already visible tabs stay under the finger.
-                .onChange(of: pane, initial: true) { _, selected in reader.scrollTo(selected) }
-                .onChange(of: tabs) { _, _ in reader.scrollTo(pane) }
-                .onChange(of: width) { _, _ in reader.scrollTo(pane) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             menu(pane, dock: dock)
         }
         .frame(height: 44)

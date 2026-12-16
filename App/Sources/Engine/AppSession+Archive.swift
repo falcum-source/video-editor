@@ -12,15 +12,14 @@ extension AppSession {
     func exportArchive(_ id: UUID, options: ArchiveOptions = ArchiveOptions(),
                        progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveExport {
         let project = try projectForArchive(id)
-        let url = try ProjectArchiver.temporaryURL(for: project.name)
-        return try await ProjectArchiver.export(project, from: store.folder(id), to: url, options: options) { value in
+        return try await ProjectArchiver.forSharing(project, from: store.folder(id), options: options) { value in
             Task { @MainActor in progress(value) }
         }
     }
 
     @MainActor
     private func projectForArchive(_ id: UUID) throws -> Project {
-        if let current, current.project.id == id { current.saveNow() }
+        if let current, current.project.id == id, !current.ownsSavedSource() || !current.saveNow() { throw SessionError.unsaved }
         guard let project = store.savedProject(id) else { throw ArchiveFailure.nothingToShare }
         return project
     }
@@ -33,8 +32,16 @@ extension AppSession {
     @MainActor
     @discardableResult
     func importArchive(url: URL, progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
+        try await importArchive(url: url, requireCloud: false, progress: progress)
+    }
+
+    @MainActor
+    private func importArchive(url: URL, requireCloud: Bool,
+                               progress: @escaping @MainActor (Double) -> Void) async throws -> ArchiveImport {
         let root = store.root
-        let result = try await Task.detached(priority: .userInitiated) { () throws -> ArchiveImport in
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) { () throws -> ArchiveImport in
+            try Task.checkCancellation()
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var coordinationError: NSError?
@@ -42,14 +49,21 @@ extension AppSession {
             // Coordinated, so a file in iCloud Drive or another app's folder is whole while it is read.
             NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readable in
                 outcome = Result {
-                    try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
+                    try Task.checkCancellation()
+                    try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
+                    return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
                         Task { @MainActor in progress(value) }
                     }
                 }
             }
             if let coordinationError { throw coordinationError }
             return try outcome.get()
-        }.value
+        }
+        let result = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
         store.reload()
         return result
     }
@@ -93,7 +107,7 @@ extension AppSession {
     func importCloudArchive(_ item: CloudArchives.Item,
                             progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
         let url = try await CloudArchives.download(item)
-        return try await importArchive(url: url, progress: progress)
+        return try await importArchive(url: url, requireCloud: true, progress: progress)
     }
 
     // MARK: Crash recovery

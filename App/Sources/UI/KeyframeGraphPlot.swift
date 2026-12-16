@@ -8,16 +8,17 @@ struct KeyframeGraphPlot: View {
     let range: EditorCore.TimeRange
     let graph: KeyframeGraph
     let speed: Bool
+    let limits: ClosedRange<Double>?
     @Binding var selection: EditorCore.Time?
     @Binding var seekTime: EditorCore.Time?
 
     private struct Grab {
         let axes: GraphAxes
         let hit: GraphHit
-        let limits: ClosedRange<Double>?
         var time: Time
         var value: Double
         var refused = false
+        var lastDelta: CGSize?
     }
 
     @State private var grab: Grab?
@@ -26,23 +27,23 @@ struct KeyframeGraphPlot: View {
 
     var body: some View {
         GeometryReader { area in
-            let axes = grab?.axes ?? GraphAxes(size: area.size, range: range,
-                                               bounds: speed ? graph.speedBounds : graph.valueBounds)
+            let axes = grab?.axes ?? GraphAxes(size: area.size, range: range, bounds: speed ? graph.speedBounds :
+                KeyframeGraphWindow.bounds(graph, range: range, selection: selection, property: property, limits: limits))
             let targets = axes.targets(graph, speed: speed, selection: selection)
             Canvas { context, _ in
                 draw(&context, axes: axes, targets: targets)
             }
             .background(Color(red: 0.07, green: 0.086, blue: 0.118))
             .overlay { GraphPlayhead(clock: model.player.clock, axes: axes) }
-            .clipShape(.rect(cornerRadius: 7))
+            .clipped()
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { location in
                 guard !model.isDragging else { return }
                 let hit = GraphHit.nearest(location, in: targets)
                 selection = hit?.key.time
                 model.player.pause()
-                let time = hit?.key.time ?? axes.time(location.x)
-                let destination = model.project.settings.frameRate.snap(time).clamped(range.start, range.end)
+                let destination = hit?.key.time
+                    ?? model.project.settings.frameRate.snap(axes.time(location.x)).clamped(range.start, range.end)
                 seekTime = destination
                 model.editorSeek(destination)
             }
@@ -55,12 +56,14 @@ struct KeyframeGraphPlot: View {
                         model.player.pause()
                         model.beginDrag()
                         selection = hit.key.time
-                        let limits = model.keyframeValueLimits(property, of: clipID)
-                        grab = Grab(axes: axes, hit: hit, limits: limits, time: hit.key.time, value: hit.key.value)
+                        grab = Grab(axes: axes, hit: hit, time: hit.key.time, value: hit.key.value)
                     }
                     move(event.translation)
                 }
-                .onEnded { _ in finish(cancel: false) })
+                .onEnded { event in
+                    move(event.translation)
+                    finish(cancel: false)
+                })
             .onChange(of: area.size) { _, _ in finish(cancel: true) }
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("keyframe.graph.plot")
@@ -97,29 +100,37 @@ struct KeyframeGraphPlot: View {
 
     private func nudge(offset: Time = .zero, value: Double = 0) {
         guard !speed, !model.isDragging, let selection, !graph.showsPathDistance || value == 0 else { return }
+        guard (range.start...range.end).contains(selection + offset) else { return }
         if let moved = model.moveKeyframes(property, of: clipID, at: [selection], by: offset, valueBy: value)?.first {
             self.selection = moved
+            seekTime = moved
             model.editorSeek(moved)
         }
     }
 
     private func move(_ delta: CGSize) {
-        guard var g = grab, model.isDragging else { return }
+        guard var g = grab, model.isDragging, g.lastDelta != delta else { return }
+        g.lastDelta = delta
         let target = g.axes.time(g.hit.point.x + delta.width)
         let value = g.axes.value(g.hit.point.y + delta.height)
         if let side = g.hit.side {
             g.refused = !model.setKeyframeHandle(property, of: clipID, at: g.time, side: side, toTime: target, value: value)
         } else {
             // The finger stays relative to the original point. The edit applies to the last accepted key.
-            let step = model.project.settings.frameRate.snap(target - g.hit.key.time)
-            let offset = g.hit.key.time + step - g.time
-            let bounded = g.limits.map { min(max(value, $0.lowerBound), $0.upperBound) } ?? value
+            let rate = model.project.settings.frameRate
+            let step = KeyframeGraphWindow.offset(from: g.hit.key.time, to: target, in: range, rate: rate)
+            let offset = rate.snap(g.hit.key.time + step - g.time)
+            let bounded = limits.map { min(max(value, $0.lowerBound), $0.upperBound) } ?? value
             let change = graph.showsPathDistance ? 0 : bounded - g.value
+            if offset == .zero, abs(change) < 1e-10 {
+                if g.refused { g.refused = false; grab = g }
+                return
+            }
             if let moved = model.moveKeyframes(property, of: clipID, at: [g.time], by: offset, valueBy: change)?.first {
                 g.refused = false
                 g.time = moved
                 g.value = bounded
-                selection = moved
+                if selection != moved { selection = moved }
             } else {
                 g.refused = true
             }
@@ -136,6 +147,7 @@ struct KeyframeGraphPlot: View {
             if selection == g.time { selection = g.hit.key.time }
         } else {
             model.endDrag(g.hit.side == nil ? "Move keyframes" : "Keyframe handle")
+            seekTime = g.time
             model.editorSeek(g.time)
         }
     }
@@ -228,41 +240,7 @@ private struct GraphHit {
     }
 }
 
-private struct GraphAxes {
-    let range: EditorCore.TimeRange
-    let rect: CGRect
-    let low: Double
-    let high: Double
-    var span: Double { high - low }
-
-    init(size: CGSize, range: EditorCore.TimeRange, bounds: ClosedRange<Double>) {
-        self.range = range
-        rect = CGRect(x: 24, y: 24, width: max(1, size.width - 48), height: max(1, size.height - 48))
-        let margin = bounds.lowerBound == bounds.upperBound ? max(abs(bounds.lowerBound) * 0.25, 0.5) : 0
-        low = bounds.lowerBound - margin
-        high = bounds.upperBound + margin
-    }
-
-    static func format(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...4)))
-    }
-
-    func x(_ time: Time) -> CGFloat {
-        rect.minX + rect.width * CGFloat((time - range.start).flicks) / CGFloat(max(1, range.duration.flicks))
-    }
-
-    func point(_ time: Time, _ value: Double) -> CGPoint {
-        CGPoint(x: x(time), y: rect.maxY - rect.height * CGFloat((value - low) / span))
-    }
-
-    func time(_ x: CGFloat) -> Time {
-        range.start + range.duration.scaled(by: Double(min(max((x - rect.minX) / rect.width, 0), 1)))
-    }
-
-    func value(_ y: CGFloat) -> Double {
-        low + span * Double((rect.maxY - min(max(y, 8), rect.maxY + 16)) / rect.height)
-    }
-
+private extension GraphAxes {
     func targets(_ graph: KeyframeGraph, speed: Bool, selection: Time?) -> [GraphHit] {
         let speeds = speed ? Dictionary(uniqueKeysWithValues: graph.samples.map { ($0.time, $0.speed) }) : [:]
         var hits: [GraphHit] = []
@@ -271,10 +249,10 @@ private struct GraphAxes {
             hits.append(GraphHit(key: key, point: point(key.time, value), value: value))
         }
         if !speed, let key = hits.first(where: { $0.key.time == selection })?.key {
-            if let h = key.inHandle {
+            if let h = key.inHandle, (range.start...range.end).contains(h.time) {
                 hits.append(GraphHit(key: key, point: point(h.time, h.value), value: h.value, side: .incoming))
             }
-            if let h = key.outHandle {
+            if let h = key.outHandle, (range.start...range.end).contains(h.time) {
                 hits.append(GraphHit(key: key, point: point(h.time, h.value), value: h.value, side: .outgoing))
             }
         }

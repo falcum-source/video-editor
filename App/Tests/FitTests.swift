@@ -54,6 +54,56 @@ final class FitTests: XCTestCase {
         XCTAssertTrue(engine.player.currentItem === item)
     }
 
+    @MainActor
+    func testCaptionAndAudioEditsKeepItemUntilMediaRefreshOrDurationChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        model.player.previewQuality = .half
+        await model.open()
+        let player = model.player.player
+        let item = try XCTUnwrap(player.currentItem)
+        let sound = try XCTUnwrap(project.audioTracks.first?.clips.first)
+        model.player.seek(to: Time(seconds: 1))
+        let original = try XCTUnwrap(item.videoComposition)
+        func captionEnd() -> Time? {
+            item.videoComposition?.instructions.compactMap { $0 as? FrameInstruction }
+                .flatMap { $0.layers }.first { $0.clip.title?.text == "Speech" }?.clip.end
+        }
+        XCTAssertNil(captionEnd())
+        XCTAssertTrue(model.edit("Caption") { p in
+            _ = try p.addCaptions([(text: "Speech", range: TimeRange(start: .zero, end: Time(seconds: 4)))])
+        })
+        XCTAssertTrue(item === player.currentItem)
+        XCTAssertFalse(original === item.videoComposition)
+        XCTAssertEqual(captionEnd(), Time(seconds: 4))
+        let caption = try XCTUnwrap(model.project.captionTracks.first?.clips.first)
+        let oldMix = try XCTUnwrap(item.audioMix)
+        XCTAssertTrue(model.edit("Level") { p in try p.adjust(sound.id) { $0.volume = 0.5 } })
+        XCTAssertFalse(oldMix === item.audioMix)
+        XCTAssertTrue(model.edit("Retiming") { p in try p.trimEnd(caption.id, to: Time(seconds: 3)) })
+        XCTAssertEqual(captionEnd(), Time(seconds: 3))
+        model.undo()
+        XCTAssertEqual(captionEnd(), Time(seconds: 4))
+        XCTAssertTrue(item === player.currentItem)
+        XCTAssertEqual(model.player.time, Time(seconds: 1))
+        XCTAssertEqual(item.videoComposition?.renderSize, CGSize(width: 640, height: 360))
+        XCTAssertEqual(model.player.duration, project.duration)
+
+        model.reloadPreview()
+        let reopened = try XCTUnwrap(player.currentItem)
+        XCTAssertFalse(item === reopened, "Explicit media refresh reopens even unchanged URLs")
+        let end = project.duration + Time(seconds: 1)
+        XCTAssertTrue(model.edit("Extend") { p in
+            _ = try p.addCaptions([(text: "Tail", range: TimeRange(start: project.duration, end: end))])
+        })
+        XCTAssertFalse(reopened === player.currentItem)
+        XCTAssertEqual(model.player.duration, end)
+    }
+
     /// An edit that only changes how clips are drawn (not a drag) keeps the player's item too; one that moves
     /// clips in time gets a new one.
     func testDrawingEditKeepsThePlayerItem() async throws {

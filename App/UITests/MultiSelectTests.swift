@@ -18,11 +18,11 @@ final class MultiSelectTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
 
         let toggle = app.buttons["timeline.multiselect"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.appears(within: 5))
         XCTAssertTrue(toggle.isEnabled)
         XCTAssertEqual(toggle.value as? String, "Off")
         let timeline = app.scrollViews["editor.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.appears(within: 5))
 
         // Put the demo's first cut (3 s at 72 pt/s) near the centre, even on a narrow phone.
         let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.1))
@@ -31,8 +31,8 @@ final class MultiSelectTests: XCTestCase {
                    withVelocity: .slow, thenHoldForDuration: 0.3)
         let red = app.buttons["Red, V1"]
         let green = app.buttons["Green, V1"]
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
-        XCTAssertTrue(green.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
+        XCTAssertTrue(green.appears(within: 5))
         if !red.isSelected { tapMiddle(red, in: timeline) }
         XCTAssertTrue(red.isSelected)
         XCTAssertFalse(green.isSelected)

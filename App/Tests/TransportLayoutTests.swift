@@ -18,6 +18,20 @@ final class TransportLayoutTests: XCTestCase {
         }
     }
 
+    func testCentredNavigationReservesSpaceForOptionalCommands() {
+        for markers in [false, true] {
+            for multicam in [false, true] {
+                for width in 390...1024 {
+                    let layout = TransportLayout(width: CGFloat(width), markers: markers, multicam: multicam)
+                    let side = (CGFloat(width) - 7 * 44) / 2
+                    let clockAndMarks: CGFloat = multicam ? 180 : 136
+                    let historyAndMarkers: CGFloat = markers ? 176 : 88
+                    XCTAssertEqual(layout.fitsNavigation, side >= max(clockAndMarks, historyAndMarkers) + 16)
+                }
+            }
+        }
+    }
+
     func testClockAndHistoryOnMarkerTimelines() {
         XCTAssertTrue(TransportLayout(width: 320, markers: false, multicam: false).pinPairs)
         XCTAssertFalse(TransportLayout(width: 320, markers: true, multicam: false).pinPairs)

@@ -15,13 +15,14 @@ import Foundation
 /// from the main thread.
 final class HighlightProgress: ObservableObject {
     enum Phase: String {
-        case sound, voice, picture
+        case sound, voice, picture, ranking
 
         var title: String {
             switch self {
             case .sound: return "Listening for action"
             case .voice: return "Listening to your voice"
             case .picture: return "Watching the picture"
+            case .ranking: return "Ranking moments"
             }
         }
     }
@@ -93,8 +94,22 @@ extension EditorModel {
     @MainActor
     func findHighlights(inMedia mediaID: UUID, options: HighlightOptions = HighlightOptions(),
                         within: TimeRange? = nil) async -> [Highlight]? {
-        guard await highlightSignals(of: mediaID, options: options) != nil else { return nil }
-        guard let found = highlights(inMedia: mediaID, options: options, within: within) else { return nil }
+        guard let item = rootProject.mediaItem(mediaID),
+              let signals = await highlightSignals(of: mediaID, options: options),
+              let entry = library.entry(mediaID), highlightProgress.begin(mediaID) else { return nil }
+        defer { highlightProgress.end() }
+        highlightProgress.setPhase(.ranking)
+        let transcript = transcript(of: mediaID)
+        let words = transcript?.words ?? []
+        let rate = rootProject.settings.frameRate
+        let found = await Task.detached(priority: .userInitiated) {
+            HighlightFinder.find(options.score(signals, words: words), duration: signals.duration,
+                                 settings: options.settings, within: within, frameRate: rate)
+        }.value
+        guard await MediaFileIdentity.read(entry.asset.url) == entry.fileIdentity,
+              !Task.isCancelled, !highlightProgress.isCancelled, !isGone, !isDragging,
+              library.entry(mediaID)?.asset === entry.asset, Self.sameHighlightSource(item, rootProject.mediaItem(mediaID)),
+              rootProject.settings.frameRate == rate, self.transcript(of: mediaID) == transcript else { return nil }
         if found.isEmpty { message = "Nothing stood out enough. Try a lower threshold." }
         return found
     }
@@ -107,7 +122,31 @@ extension EditorModel {
             message = "Find highlights works on video and sound clips."
             return nil
         }
-        return await findHighlights(inMedia: clip.mediaID, options: options, within: clip.sourceRange)
+        guard let context = highlightContext(clip) else { return nil }
+        var adjusted = options
+        if adjusted.voiceStream == nil { adjusted.voiceStream = suggestedHighlightVoice(for: clip) }
+        let found = await findHighlights(inMedia: clip.mediaID, options: adjusted, within: clip.sourceRange)
+        guard acceptsHighlights(context) else { return nil }
+        return found
+    }
+
+    func suggestedHighlightVoice(for clip: Clip) -> Int? {
+        guard let item = project.mediaItem(clip.mediaID), let streams = item.audioStreams, streams.count > 1 else {
+            return nil
+        }
+        let linked = project.linkedClips(of: clip.id).filter { $0.id != clip.id && $0.mediaID == item.id }
+        let selected = clip.audioStream ?? (linked.count == 1 ? linked.first?.audioStream : nil)
+        return HighlightRoute.automatic(item, count: streams.count, selected: selected,
+                                         confirmed: transcripts.confirmedMicrophones[item.id] ?? [])
+    }
+
+    func highlightContext(_ clip: Clip) -> HighlightContext? {
+        HighlightContext(clip: clip, in: project, path: timelinePath, transcript: transcript(of: clip.mediaID))
+    }
+
+    func acceptsHighlights(_ context: HighlightContext) -> Bool {
+        !isGone && !isDragging && !isImporting &&
+            context.matches(project, path: timelinePath, transcript: transcript(of: context.media.id))
     }
 
     /// The highlights picked again from what was read, instantly (for sliders: threshold, count, padding,
@@ -123,7 +162,14 @@ extension EditorModel {
     /// The score of every second of a file already read, with each cue's part (for drawing a curve under the
     /// source viewer); nil when it hasn't been read.
     func highlightScores(inMedia mediaID: UUID, options: HighlightOptions = HighlightOptions()) -> HighlightScores? {
-        guard let signals = HighlightLibrary.shared.signals(for: mediaID, in: analysisFolder) else { return nil }
+        guard let item = rootProject.mediaItem(mediaID), let entry = library.entry(mediaID),
+              library.url(item).standardizedFileURL == entry.asset.url.standardizedFileURL else { return nil }
+        let route = HighlightRoute(item: item, count: entry.streams.count, requested: options.voiceStream)
+        guard options.voiceStream == nil || route != nil,
+              let source = HighlightLibrary.source(entry, action: route?.action ?? 0),
+              let signals = HighlightLibrary.shared.signals(for: mediaID, in: analysisFolder, source: source),
+              signals.duration == item.duration,
+              options.voiceStream == nil || signals.voiceStream == route?.separate else { return nil }
         return options.score(signals, words: transcript(of: mediaID)?.words ?? [])
     }
 
@@ -141,9 +187,7 @@ extension EditorModel {
     /// Opening a project can fill missing colour and sound metadata during a scan.
     /// These annotations don't change the source samples. A relink or a duration change does.
     static func sameHighlightSource(_ item: MediaItem, _ current: MediaItem?) -> Bool {
-        guard let current else { return false }
-        return current.id == item.id && current.fileName == item.fileName && current.kind == item.kind
-            && current.duration == item.duration && current.hasAudio == item.hasAudio
+        HighlightContext.sameSource(item, current)
     }
 
     private func highlightsWork(on mediaID: UUID) -> Bool {
@@ -243,7 +287,6 @@ extension EditorModel {
             return nil
         }
         let folder = analysisFolder
-        let known = HighlightLibrary.shared.signals(for: mediaID, in: folder)
         let region = options.region?.clamped
         let progress = highlightProgress
         guard progress.begin(mediaID) else {
@@ -251,36 +294,53 @@ extension EditorModel {
             return nil
         }
         defer { progress.end() }
+        let cancellation = progress.flag
+        return await withTaskCancellationHandler {
+            await readHighlights(item, options: options, folder: folder, region: region)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    @MainActor
+    private func readHighlights(_ original: MediaItem, options: HighlightOptions, folder: URL,
+                                region: HighlightRegion?) async -> HighlightSignals? {
+        let mediaID = original.id, progress = highlightProgress
+        guard !progress.isCancelled else { return nil }
         await open()
+        guard let item = rootProject.mediaItem(mediaID), Self.sameHighlightSource(original, item) else { return nil }
         guard !progress.isCancelled else { return nil }
         guard let entry = library.entry(mediaID),
               entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
             message = "\(item.name) couldn't be opened."
             return nil
         }
-        let streams: [AVAssetTrack]
-        do {
-            streams = item.hasAudio ? try await entry.asset.loadTracks(withMediaType: .audio) : []
-        } catch {
-            message = "Couldn’t load the recording’s audio tracks."
+        let streams = item.hasAudio ? entry.streams : []
+        guard (!item.hasAudio || !streams.isEmpty), item.matchesAudioTrackIDs(streams.map { Int($0.trackID) }) else {
+            message = "The recording’s audio tracks changed. Reopen the project."
             return nil
         }
-        if let requested = options.voiceStream, !streams.indices.contains(requested) {
+        let route = HighlightRoute(item: item, count: streams.count, requested: options.voiceStream)
+        if options.voiceStream != nil && route == nil {
             message = "Choose an available voice track."
             return nil
         }
-        var voiceStream: Int? = nil
-        if streams.count > 1 {
-            let wanted = options.voiceStream ?? streams.count - 1
-            voiceStream = wanted > 0 && wanted < streams.count ? wanted : nil
+        let voiceStream = route?.separate
+        guard let source = HighlightLibrary.source(entry, action: route?.action ?? 0),
+              await MediaFileIdentity.read(entry.asset.url) == entry.fileIdentity else {
+            message = "The recording changed or could not be verified. Reopen the project."
+            return nil
         }
+        let cached = await HighlightLibrary.shared.load(mediaID, in: folder, source: source)
+        guard !progress.isCancelled, !isGone else { return nil }
+        let known = cached?.duration == item.duration ? cached : nil
         var signals = known ?? HighlightSignals(mediaID: mediaID, duration: item.duration)
         signals.duration = item.duration
         let needsSound = !streams.isEmpty && (signals.audio == nil || signals.voiceStream != voiceStream
                                                 || (voiceStream != nil && signals.voice == nil))
         let watches = item.kind == .video && (region != nil || options.readPicture)
-        let needsPicture = watches && (signals.video == nil || signals.region != region
-                                       || (region != nil && signals.video?.region.isEmpty != false))
+        let needsPicture = watches && (signals.video == nil ||
+            (region != nil && (signals.region != region || signals.video?.region.isEmpty != false)))
         // The shares of the bar: sound first, then the picture (decoding every frame takes longest).
         let soundShare = needsSound ? (needsPicture ? 0.3 : 1.0) : 0
         let flag = progress.flag
@@ -288,7 +348,7 @@ extension EditorModel {
 
         if needsSound {
             progress.setPhase(.sound)
-            let main = streams[0], voiceTrack = voiceStream.map { streams[$0] }
+            let main = streams[route?.action ?? 0], voiceTrack = voiceStream.map { streams[$0] }
             let mainShare = voiceTrack == nil ? soundShare : soundShare * 0.6
             let reportMain = progress.reporter(from: 0, to: mainShare)
             let audio = await Task.detached(priority: .utility) {
@@ -335,7 +395,9 @@ extension EditorModel {
                 Result { try HighlightAnalysis.picture(reader, duration: duration, region: region, progress: report) }
             }
             progress.attach { job.cancel() }
-            let outcome = await job.value
+            let outcome = await withTaskCancellationHandler {
+                await job.value
+            } onCancel: { job.cancel() }
             guard !flag.isCancelled else { return nil }
             switch outcome {
             case .failure(let error):
@@ -357,10 +419,9 @@ extension EditorModel {
         guard !isGone, !flag.isCancelled, !Task.isCancelled,
               Self.sameHighlightSource(item, rootProject.mediaItem(mediaID)),
               library.entry(mediaID)?.asset === asset else { return nil }
+        guard await MediaFileIdentity.read(asset.url) == entry.fileIdentity, !flag.isCancelled else { return nil }
         if signals != known {
-            do { try HighlightLibrary.shared.save(signals, in: folder) } catch {
-                // Still usable now; it is read again next time.
-            }
+            await HighlightLibrary.shared.keep(signals, in: folder, source: source)
         }
         while isDragging && !flag.isCancelled && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
         guard !isGone, !flag.isCancelled, !Task.isCancelled,

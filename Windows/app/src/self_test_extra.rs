@@ -113,6 +113,15 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("split edit", |r| split_edit_check(r, folder, made));
     report.step("music remix", |r| music_remix_check(r, folder, made));
 
+    report.group("deleting a caption track");
+    report.step("delete caption track", |r| delete_caption_track_check(r, folder, made));
+
+    report.group("Lumetri Auto");
+    report.step("auto tone", |r| auto_tone_check(r, folder, made));
+
+    report.group("slow motion in export");
+    report.step("slow motion", |r| slow_motion_check(r, folder, made));
+
     report.group("scale: 500 clips");
     report.step("500 clips", |r| scale_check(r, folder, made));
 
@@ -705,6 +714,7 @@ fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(),
     let file_name = made.files.video.file_name().ok_or("no file name")?.to_owned();
     std::fs::copy(&made.files.video, media_dir.join(&file_name)).map_err(|e| e.to_string())?;
     if let Some(m) = p.media.iter_mut().find(|m| m.id == vid) { m.file_name = file_name.to_string_lossy().into_owned(); }
+    let plain_project = p.clone();
     let editor = Editor::new(project_folder, p, media::AudioPlayer::new(), Arc::new(|| {}));
     let ctx = egui::Context::default();
     let mut ui = CacheUi::default();
@@ -727,6 +737,15 @@ fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(),
     match exact_frame(&server, &cached.file, cached.offset.as_seconds(), SRC_W, SRC_FPS) {
         Ok(f) => check_pattern(r, "preview cache: picture at the playhead", &f, 15, 1.0, 40.0),
         Err(e) => { r.check("preview cache: picture at the playhead", false, e); }
+    }
+    // The cached part must look as the normal export does.
+    let plain_out = folder.join("export-uncached.mp4");
+    run_export(r, "uncached export", ExportJob::start(plain_project.clone(), made.media.clone(), plain_out.clone(), ExportSettings::for_project(&plain_project)))?;
+    for t in [0.2, 0.9, 1.6] {
+        let Some(c) = ui.cached_at(&editor, secs(t)) else { r.check(&format!("preview cache: a cached file at {t} s"), false, "none"); continue };
+        let (cached, plain) = (exact_frame(&server, &c.file, c.offset.as_seconds(), SRC_W, SRC_FPS)?, exact_frame(&server, &plain_out, t, SRC_W, SRC_FPS)?);
+        let (mean, worst) = difference(&cached.rgba, &plain.rgba);
+        r.check(&format!("preview cache: the cached frame at {t} s matches the uncached export"), mean < 3.0 && worst < 20.0, format!("mean difference {mean:.2}, worst 8×8 block {worst:.1}"));
     }
     ui.delete_all();
     r.check("preview cache: deleting render files stops the lookup", ui.cached_at(&editor, secs(0.5)).is_none(), "");
@@ -2123,5 +2142,132 @@ fn music_remix_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
         }
         None => { r.check("remix: the exported remix has a beat", false, "none found"); }
     }
+    Ok(())
+}
+
+// MARK: Slow motion
+
+/// A clip at 25% speed: frame sampling repeats frames, optical flow makes new in-between ones (the square moves a
+/// little in every frame).
+fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::SlowMotionQuality;
+    let path = made.media.join("moving-square.mp4");
+    // SAFETY: Media Foundation calls on objects made there; started by the first part of the self-test.
+    unsafe { super::win::write_moving_square_mp4(&path) }.map_err(|e| e.message())?;
+    let probe = media::probe(&path)?;
+    let server = FrameServer::new();
+    let (mut moved, mut sharp) = (vec![], vec![]);
+    for (name, quality) in [("frame sampling", SlowMotionQuality::FrameSampling), ("frame blending", SlowMotionQuality::FrameBlending), ("optical flow", SlowMotionQuality::OpticalFlow)] {
+        let mut p = Project::new(name);
+        p.settings = made.project.settings.clone();
+        let item = super::win::item("moving square", &path, &probe);
+        let id = item.id;
+        p.media.push(item);
+        let v1 = p.tracks[0].id;
+        let c = p.insert(id, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+        p.trim_end(c, secs(2.0), false).map_err(|e| format!("trim: {e:?}"))?;
+        p.slip_to_source_start(c, secs(0.5)).map_err(|e| format!("slip: {e:?}"))?;
+        p.set_speed(c, 0.25).map_err(|e| format!("speed: {e:?}"))?;
+        p.set_slow_motion_quality(c, quality).map_err(|e| format!("quality: {e:?}"))?;
+        let out = folder.join(format!("export-slow-{}.mp4", name.replace(' ', "-")));
+        let t = Instant::now();
+        run_export(r, &format!("slow motion export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+        // Eight output frames in a row: where the bright square's middle is in each.
+        let (mut at, mut counts) = (vec![], vec![]);
+        for n in 6..14u32 {
+            let f = exact_frame(&server, &out, (n as f64 + 0.5) / SRC_FPS as f64, SRC_W, SRC_FPS)?;
+            let (centre, count) = crate::render::flow::bright(&f.rgba, f.width as usize);
+            at.push(centre);
+            counts.push(count as f64);
+        }
+        let steps = at.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.3).count();
+        log(&format!("note: slow motion {name}: square at {at:.1?}, {steps} of 7 steps moved, {:.1} s", t.elapsed().as_secs_f64()));
+        // Blending lays two dimmer squares over each other; flow keeps one sharp square: as many bright pixels throughout.
+        let (lo, hi) = (counts.iter().cloned().fold(f64::MAX, f64::min), counts.iter().cloned().fold(0.0, f64::max));
+        log(&format!("note: slow motion {name}: bright pixels {lo:.0}…{hi:.0}"));
+        moved.push(steps);
+        sharp.push(lo / hi.max(1.0));
+    }
+    r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", moved[0] <= 3, format!("{} of 7 steps moved", moved[0]));
+    r.check("slow motion: flow keeps the square sharp where blending doubles it", sharp[2] > 0.94 && sharp[1] < sharp[2] - 0.03, format!("fewest/most bright pixels: sampling {:.2}, blending {:.2}, flow {:.2}", sharp[0], sharp[1], sharp[2]));
+    r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", moved[2] >= 6, format!("{} of 7 steps moved", moved[2]));
+    Ok(())
+}
+
+// MARK: Lumetri Auto
+
+fn median_luma(f: &media::Frame) -> f64 {
+    let mut l: Vec<f64> = f.rgba.chunks_exact(4).map(|q| (0.2126 * q[0] as f64 + 0.7152 * q[1] as f64 + 0.0722 * q[2] as f64) / 255.0).collect();
+    l.sort_by(|a, b| a.total_cmp(b));
+    l[l.len() / 2]
+}
+
+/// Auto on a dark clip measures its picture and lifts it towards the middle, and the export shows it.
+fn auto_tone_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::auto_tone::{AutoTone, FrameColorStats};
+    let (mut p, ids) = pattern_project(made, "Auto tone", 1)?;
+    let c = ids[0];
+    // Two stops under: a dark picture.
+    p.adjust(c, |x| x.color = serde_json::json!({"exposure": -2.0, "contrast": 1.0, "saturation": 1.0, "temperature": 0.0, "tint": 0.0})).map_err(|e| format!("{e:?}"))?;
+    let (before_path, after_path) = (folder.join("export-auto-before.mp4"), folder.join("export-auto-after.mp4"));
+    run_export(r, "auto tone export before", ExportJob::start(p.clone(), made.media.clone(), before_path.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    let before = exact_frame(&server, &before_path, 0.5, SRC_W, SRC_FPS)?;
+    let colours: Vec<[f64; 3]> = before.rgba.chunks_exact(4).map(|q| [q[0], q[1], q[2]].map(|v| v as f64 / 255.0)).collect();
+    let suggested = AutoTone::suggest(&FrameColorStats::measure(&colours), 0.42);
+    p.apply_auto_tone(&suggested, c, Some(secs(0.5))).map_err(|e| format!("{e:?}"))?;
+    r.check("auto tone: no problems and exposure raised", p.problems().is_empty() && suggested.exposure > 0.5, format!("suggested exposure {:+.2}, contrast {:.2}, {:?}", suggested.exposure, suggested.contrast, p.problems()));
+    run_export(r, "auto tone export after", ExportJob::start(p.clone(), made.media.clone(), after_path.clone(), ExportSettings::for_project(&p)))?;
+    let after = exact_frame(&server, &after_path, 0.5, SRC_W, SRC_FPS)?;
+    let (mb, ma) = (median_luma(&before), median_luma(&after));
+    r.check("auto tone: the picture is brighter and nearer the middle", ma > mb + 0.05 && (ma - 0.42).abs() < (mb - 0.42).abs(), format!("median luma {mb:.3} → {ma:.3} (aim 0.42)"));
+    Ok(())
+}
+
+// MARK: Deleting a caption track
+
+/// The owner's crash, on the engine side: a captions track deleted through the editor (as the track menu does), the
+/// export without it, undo, and the export with the captions back. (The screen's part is a unit test in
+/// ui/timeline/mod.rs, which drives the real menu.)
+fn delete_caption_track_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use analysis::captions::{add_captions, caption_tracks, CaptionStyle, TimedCaption};
+    let mut p = Project::new("Delete captions");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+    p.trim_end(c, secs(3.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    let lines = vec![TimedCaption::new("Hello there", TimeRange::new(secs(0.5), secs(1.0))), TimedCaption::new("Second line", TimeRange::new(secs(1.8), secs(1.0)))];
+    add_captions(&mut p, &lines, &CaptionStyle::default()).map_err(|e| format!("{e:?}"))?;
+    let track = *caption_tracks(&p).first().ok_or("no captions track")?;
+    let folder_project = folder.join("delete-captions-project");
+    let _ = std::fs::remove_dir_all(&folder_project);
+    std::fs::create_dir_all(crate::store::media_folder(&folder_project)).map_err(|e| e.to_string())?;
+    let mut editor = Editor::new(folder_project, p, media::AudioPlayer::new(), Arc::new(|| {}));
+    editor.seek(secs(0.7));
+    let server = FrameServer::new();
+    let changed = |path: &Path, t: f64| -> Result<usize, String> {
+        let (got, src) = (exact_frame(&server, path, t, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, t, SRC_W, SRC_FPS)?);
+        Ok(got.rgba.chunks_exact(4).zip(src.rgba.chunks_exact(4)).filter(|(a, b)| (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).sum::<i32>() > 120).count())
+    };
+    let export = |r: &mut Report, name: &str, project: &Project| -> Result<PathBuf, String> {
+        let out = folder.join(format!("export-delete-captions-{}.mp4", name.replace(' ', "-")));
+        run_export(r, &format!("captions {name} export"), ExportJob::start(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(project)))?;
+        Ok(out)
+    };
+    editor.remove_track(track);
+    r.check("delete caption track: the track is gone and the project is whole", editor.project().track(track).is_none() && editor.project().problems().is_empty(), format!("{:?}", editor.project().problems()));
+    let without = export(r, "without", editor.project())?;
+    r.check("delete caption track: the export has no captions", changed(&without, 0.8)? < 100, format!("{} pixels changed from the source", changed(&without, 0.8)?));
+    editor.undo();
+    r.check("delete caption track: undo brings the track and its captions back", editor.project().track(track).is_some_and(|t| t.clips.len() == 2) && editor.project().problems().is_empty(), "");
+    let with = export(r, "with", editor.project())?;
+    r.check("delete caption track: the export shows the captions again", changed(&with, 0.8)? > 300, format!("{} pixels changed from the source", changed(&with, 0.8)?));
+    editor.redo();
+    r.check("delete caption track: redo deletes it again", editor.project().track(track).is_none(), "");
+    editor.close();
     Ok(())
 }

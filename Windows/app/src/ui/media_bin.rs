@@ -50,6 +50,20 @@ pub struct MediaBin {
     draft: Option<SmartDraft>,
     /// Double-clicked media: to open in the Source monitor (the editor screen takes it).
     pub opened: Option<Id>,
+    /// The list as last worked out, and what it was worked out from: sorting a thousand names and counting their
+    /// uses every frame was most of the panel's time.
+    listed: Option<(ListKey, std::rc::Rc<Vec<Row>>)>,
+}
+
+/// What the list depends on: the project (its revision) and the panel's choices.
+#[derive(PartialEq)]
+struct ListKey {
+    revision: (Id, u64, Option<Id>),
+    bin: Option<Id>,
+    smart: Option<Id>,
+    sort: MediaSort,
+    codec_sort: Option<bool>,
+    filter: Option<editor_core::bins::MediaFilter>,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -86,6 +100,7 @@ fn change<T>(editor: &mut Editor, name: &str, f: impl FnOnce(&mut Project) -> Bi
 }
 
 /// What a row of the list is.
+#[derive(Clone)]
 enum Row { Up, Bin(editor_core::bins::Bin), Smart(editor_core::bins::SmartBin), Item(PanelItem) }
 
 impl MediaBin {
@@ -127,7 +142,16 @@ impl MediaBin {
         self.load_columns();
         self.filter_bar(ui);
         let searching = self.is_filtering();
-        let rows = self.rows(editor.project(), searching);
+        let key = ListKey { revision: editor.revision(), bin: self.bin, smart: self.smart, sort: self.sort, codec_sort: self.codec_sort,
+            filter: searching.then(|| self.media_filter()) };
+        let rows = match &self.listed {
+            Some((k, rows)) if *k == key => rows.clone(),
+            _ => {
+                let rows = std::rc::Rc::new(self.rows(editor.project(), searching));
+                self.listed = Some((key, rows.clone()));
+                rows
+            }
+        };
         // Column headings, as in a desktop file list; a click sorts by that column (again: the other way round).
         let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
         let columns = visible_columns(head.width(), self.hidden_columns());
@@ -166,7 +190,14 @@ impl MediaBin {
         let mut enter: Option<(Option<Id>, Option<Id>)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let row_size = egui::vec2(ui.available_width(), theme::ROW + 4.0);
             for (n, row) in rows.iter().enumerate() {
+                // A row scrolled out of sight only takes its room: no widgets, text or shapes for it (a thousand
+                // items laid out every frame were most of the panel's time).
+                if !(self.icons && matches!(row, Row::Item(_))) && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, row_size)) {
+                    ui.allocate_space(row_size);
+                    continue;
+                }
                 match row {
                     Row::Up => {
                         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
@@ -273,7 +304,14 @@ impl MediaBin {
         let columns = (((ui.available_width() + gap) / (TILE_W + gap)).floor() as usize).max(1);
         let rate = editor.project().settings.frame_rate;
         ui.add_space(4.0);
+        let line_height = PICTURE_H + 34.0 + gap;
         for line in items.chunks(columns) {
+            // A line of tiles out of sight only takes its room.
+            if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), line_height))) {
+                ui.allocate_space(egui::vec2(ui.available_width(), line_height - gap));
+                ui.add_space(0.0);
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 for item in line {
@@ -634,28 +672,26 @@ impl MediaBin {
         let disk = std::fs::metadata(&path).ok().map(|m| m.len());
         let uses = editor.project().usage_count(id);
         let rate = editor.project().settings.frame_rate;
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         egui::Window::new(format!("Properties: {}", item.name)).id(egui::Id::new("media-properties")).open(&mut open)
             .collapsible(false).resizable(false).show(ctx, |ui| {
-                egui::Grid::new("media-properties-grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                    let row = |ui: &mut egui::Ui, name: &str, value: String| {
-                        ui.label(RichText::new(name).color(theme::TEXT_DIM));
-                        ui.label(value);
-                        ui.end_row();
-                    };
-                    row(ui, "Name", item.name.clone());
-                    row(ui, "Kind", kind_name(item.kind).to_string());
-                    row(ui, "File", item.file_name.clone());
-                    row(ui, "Size on disk", disk.map_or("the file isn't there".to_string(), |b| super::export_dialog::bytes_text(b as f64)));
-                    if item.width > 0 && item.height > 0 { row(ui, "Picture", format!("{} × {} pixels", item.width, item.height)); }
-                    if let Some(r) = item.frame_rate { row(ui, "Frame rate", widgets::rate_text(r)); }
-                    if item.has_length() { row(ui, "Length", widgets::time_text(rate, item.duration)); }
-                    if matches!(item.kind, MediaKind::Video | MediaKind::Audio) { row(ui, "Sound", if item.has_audio || item.kind == MediaKind::Audio { "yes" } else { "none" }.to_string()); }
-                    row(ui, "Used", format!("{uses} time{} on the timelines", if uses == 1 { "" } else { "s" }));
-                    row(ui, "Location", path.display().to_string());
-                });
+                ui.set_min_width(480.0);
+                widgets::dialog_heading(ui, "File");
+                let row = |ui: &mut egui::Ui, name: &str, value: String| widgets::dialog_row(ui, name, |ui| { ui.label(value); });
+                row(ui, "Name", item.name.clone());
+                row(ui, "Kind", kind_name(item.kind).to_string());
+                row(ui, "File", item.file_name.clone());
+                row(ui, "Size on disk", disk.map_or("the file isn't there".to_string(), |b| super::export_dialog::bytes_text(b as f64)));
+                row(ui, "Location", path.display().to_string());
+                widgets::dialog_heading(ui, "Media");
+                if item.width > 0 && item.height > 0 { row(ui, "Picture", format!("{} × {} pixels", item.width, item.height)); }
+                if let Some(r) = item.frame_rate { row(ui, "Frame rate", widgets::rate_text(r)); }
+                if item.has_length() { row(ui, "Length", widgets::time_text(rate, item.duration)); }
+                if matches!(item.kind, MediaKind::Video | MediaKind::Audio) { row(ui, "Sound", if item.has_audio || item.kind == MediaKind::Audio { "yes" } else { "none" }.to_string()); }
+                row(ui, "Used", format!("{uses} time{} on the timelines", if uses == 1 { "" } else { "s" }));
+                if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
             });
-        if !open { self.info = None; }
+        if !open || close { self.info = None; }
     }
 
     fn smart_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
@@ -663,19 +699,21 @@ impl MediaBin {
         let (mut save, mut close) = (false, false);
         let mut x_open = true;
         egui::Window::new("Smart bin").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(300.0);
-            ui.label("A smart bin shows whatever matches its search, now and later.");
-            ui.add_space(4.0);
-            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Name").desired_width(f32::INFINITY));
-            ui.add(egui::TextEdit::singleline(&mut d.filter.text).hint_text("Words to find").desired_width(f32::INFINITY));
-            ui.horizontal_wrapped(|ui| {
-                for c in MediaCategory::ALL {
-                    let mut on = d.filter.categories.contains(c);
-                    if ui.checkbox(&mut on, c.title()).changed() { if on { d.filter.categories.insert(*c); } else { d.filter.categories.remove(c); } }
-                }
+            ui.set_width(480.0);
+            widgets::dialog_intro(ui, "A smart bin shows whatever matches its search, now and later.");
+            widgets::dialog_heading(ui, "Bin");
+            widgets::dialog_row(ui, "Name", |ui| { ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Name").desired_width(f32::INFINITY)); });
+            widgets::dialog_heading(ui, "Matches");
+            widgets::dialog_row(ui, "Words", |ui| { ui.add(egui::TextEdit::singleline(&mut d.filter.text).hint_text("Words to find").desired_width(f32::INFINITY)); });
+            widgets::dialog_tall_row(ui, "Kinds", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for c in MediaCategory::ALL {
+                        let mut on = d.filter.categories.contains(c);
+                        if ui.checkbox(&mut on, c.title()).changed() { if on { d.filter.categories.insert(*c); } else { d.filter.categories.remove(c); } }
+                    }
+                });
             });
-            ui.horizontal(|ui| {
-                ui.label("Used on the timeline");
+            widgets::dialog_row(ui, "On the timeline", |ui| {
                 egui::ComboBox::from_id_salt("smart-usage").selected_text(match d.filter.usage { UsageFilter::Any => "either", UsageFilter::Used => "yes", UsageFilter::Unused => "no" })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut d.filter.usage, UsageFilter::Any, "either");
@@ -683,15 +721,12 @@ impl MediaBin {
                         ui.selectable_value(&mut d.filter.usage, UsageFilter::Unused, "no");
                     });
             });
-            ui.horizontal(|ui| {
-                ui.label("At least");
-                ui.add(egui::DragValue::new(&mut d.filter.min_rating).range(0..=5).suffix(" ★"));
+            widgets::dialog_row(ui, "Rating", |ui| {
+                widgets::scrub(ui, egui::DragValue::new(&mut d.filter.min_rating).range(0..=5).prefix("at least ").suffix(" ★"));
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Save", "Save the smart bin", true).clicked() { save = true; }
-                if widgets::plain_button(ui, "Cancel", "Close without saving", true).clicked() { close = true; }
-            });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Save", true)));
+            if buttons.primary { save = true; }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }

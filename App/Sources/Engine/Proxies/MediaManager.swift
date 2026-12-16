@@ -54,14 +54,14 @@ final class MediaManager: ObservableObject {
     private var optimizeFlags: [UUID: JobFlag] = [:]
     private var trackMismatches = Set<UUID>()
     private var timingChecked: Set<UUID> = []
-    /// Files of media taken out of the project (file name → media id), removed once nothing can bring them back.
-    private var pendingRemovals: [String: UUID] = [:]
+    /// Export-only models never attach to the editor and must never clean up its files.
+    private let editorID = UUID()
+    private var cleanup: (holds: ExportSourceHolds, project: UUID)?
 
     init(library: MediaLibrary, projectFolder: URL, cacheFolder: URL = MediaManager.sharedCacheFolder) {
         self.library = library
         self.projectFolder = projectFolder
         self.cacheFolder = cacheFolder
-        pendingRemovals = MediaManager.readPending(projectFolder)
     }
 
     deinit {
@@ -69,12 +69,15 @@ final class MediaManager: ObservableObject {
         // was last seen (and saved) go.
         for flag in optimizeFlags.values { flag.cancel() }
         running?.flag.cancel()
-        sweep()
+        editorReleased()
     }
 
     /// Follows the model's project. Called once, at the end of the model's init.
     func attach(to model: EditorModel) {
         self.model = model
+        let projectID = model.rootProject.id
+        cleanup = (model.store.exportSources, projectID)
+        model.store.exportSources.opened(editorID, project: projectID)
         media = model.project.media
         var names: [UUID: String] = [:]
         subscription = model.$history
@@ -103,7 +106,7 @@ final class MediaManager: ObservableObject {
     func projectOpened(_ media: [MediaItem]) {
         self.media = media
         started = true
-        sweep()
+        if model?.history.canUndo != true && model?.history.canRedo != true { sweep() }
         consider(media.filter { $0.kind == .video })
     }
 
@@ -157,7 +160,7 @@ final class MediaManager: ObservableObject {
             Task { @MainActor in
                 guard isCurrent(item), let entry = library.entry(item.id), let track = entry.video,
                       let traits = await ProxyMaker.traits(of: track) else { return }
-                guard isCurrent(item) else { return }
+                guard isCurrent(item), library.entry(item.id)?.asset === entry.asset else { return }
                 self.traits[item.id] = traits
                 checkTiming(item)
                 guard generation == cacheGeneration else { return }
@@ -279,43 +282,32 @@ final class MediaManager: ObservableObject {
             var read = known
             if read == nil { read = await ProxyMaker.traits(of: track) }
             // The name says whether it is an HDR proxy, so it is known only with the traits.
-            guard let traits = read, let finalURL = proxyURL(item, hdr: traits.isHDR),
-                  let (transform, range, formats) = try? await track.load(.preferredTransform, .timeRange, .formatDescriptions) else {
+            guard let traits = read, let finalURL = proxyURL(item, hdr: traits.isHDR) else {
                 finish(id, flag, nil, cancelled: flag.isCancelled)
                 return
             }
-            guard !flag.isCancelled, isCurrent(item) else {
+            guard !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
                 finish(id, flag, nil, cancelled: true)
                 return
             }
             if self.traits[id] == nil { self.traits[id] = traits }
-            let hdrColor = ProxyMaker.hdrColorProperties(format: formats.first, transfer: traits.transfer)
             let partialURL = cacheFolder.appendingPathComponent(ProxyCacheKey.partialName(finalURL.lastPathComponent))
             try? FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
-            let lastShown = JobState(0.0)
-            let result: Result<Void, Error> = await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .utility).async {
-                    do {
-                        try ProxyMaker.make(asset: entry.asset, track: track, transform: transform, range: range,
-                                            traits: traits, longSide: ProxyPolicy.longSide, hdrColor: hdrColor,
-                                            to: partialURL, flag: flag) { p in
-                            // At most a hundred updates a proxy.
-                            guard p - lastShown.value >= 0.01 || p >= 1 else { return }
-                            lastShown.value = p
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self, self.running?.flag === flag, !flag.isCancelled else { return }
-                                self.proxyStatuses[id] = .making(progress: p)
-                            }
-                        }
-                        done.resume(returning: .success(()))
-                    } catch {
-                        done.resume(returning: .failure(error))
-                    }
-                }
+            let progress = MediaReadProgress.reporter { [weak self] p in
+                guard let self, !flag.isCancelled, self.running?.flag === flag else { return }
+                self.proxyStatuses[id] = .making(progress: p)
+            }
+            let result: Result<Void, Error>
+            do {
+                try await MediaReadWorker().proxy(entry.asset, id: track.trackID, traits: traits,
+                                                  to: partialURL, flag: flag, progress: progress)
+                result = .success(())
+            } catch {
+                result = .failure(error)
             }
             // Cancellation can land after encoding succeeds but before this task
             // resumes. Leave every finished proxy alone in that case.
-            guard !flag.isCancelled, isCurrent(item) else {
+            guard !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
                 try? FileManager.default.removeItem(at: partialURL)
                 finish(id, flag, nil, cancelled: true)
                 return
@@ -329,7 +321,7 @@ final class MediaManager: ObservableObject {
                 }
                 if !flag.isCancelled, (try? FileManager.default.moveItem(at: partialURL, to: finalURL)) != nil {
                     let opened = await openProxy(finalURL, for: id)
-                    finish(id, flag, opened, cancelled: !isCurrent(item))
+                    finish(id, flag, opened, cancelled: !isCurrent(item) || library.entry(id)?.asset !== entry.asset)
                 } else {
                     try? FileManager.default.removeItem(at: partialURL)
                     finish(id, flag, nil, cancelled: flag.isCancelled)
@@ -428,18 +420,17 @@ final class MediaManager: ObservableObject {
     // MARK: Variable frame rate
 
     /// Samples a video's frame times in the background once, and remembers it if they are uneven.
+    @MainActor
     private func checkTiming(_ item: MediaItem) {
         guard item.kind == .video, !timingChecked.contains(item.id), let entry = library.entry(item.id),
               let track = entry.video else { return }
         timingChecked.insert(item.id)
         let id = item.id
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            guard let times = MediaOptimizer.frameTimes(asset: entry.asset, track: track, limit: MediaOptimizer.sampledFrames),
-                  let report = FrameTiming.analyze(times), report.isVariable else { return }
-            DispatchQueue.main.async {
-                guard let self, self.isCurrent(item) else { return }
-                self.variableFrameRate[id] = report.suggestedRate
-            }
+        let asset = entry.asset, videoID = track.trackID
+        Task { @MainActor [weak self] in
+            guard let rate = await MediaReadWorker().timing(asset, id: videoID),
+                  let self, self.isCurrent(item), self.library.entry(id)?.asset === asset else { return }
+            self.variableFrameRate[id] = rate
         }
     }
 
@@ -477,38 +468,31 @@ final class MediaManager: ObservableObject {
         } else if let read = await ProxyMaker.traits(of: video) {
             traits = read
         } else { return nil }
-        guard let (transform, range, videoFormats) = try? await video.load(.preferredTransform, .timeRange, .formatDescriptions)
-        else { return nil }
-        guard let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
+        guard !flag.isCancelled, !Task.isCancelled,
+              let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
         let audioEnd = sourceRanges.map(\.end).max() ?? .zero
-        // Every sound track is copied over (a game recording's microphone and voice chat included).
-        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
-        for track in entry.streams { audio.append((track, (try? await track.load(.formatDescriptions))?.first)) }
-        guard !flag.isCancelled, !Task.isCancelled else { return nil }
         let name = UUID().uuidString + ".mov"
         let url = library.folder.appendingPathComponent(name)
         let id = item.id
-        let ok: Bool = await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    try MediaOptimizer.makeConstantRate(asset: entry.asset, video: video, videoFormat: videoFormats.first,
-                                                        audio: audio, trackNames: MediaOptimizer.trackNames(saved), traits: traits,
-                                                        transform: transform, range: range, audioEnd: audioEnd,
-                                                        rate: rate, to: url,
-                                                        flag: flag) { p in
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.optimizing[id] != nil else { return }
-                            if p - (self.optimizing[id] ?? 0) >= 0.01 || p >= 1 { self.optimizing[id] = p }
-                        }
-                    }
-                    done.resume(returning: true)
-                } catch {
-                    proxyLog.error("Optimising failed: \(String(describing: error), privacy: .public)")
-                    done.resume(returning: false)
-                }
-            }
+        let progress = MediaReadProgress.reporter { [weak self] p in
+            guard let self, !flag.isCancelled, self.optimizeFlags[id] === flag else { return }
+            self.optimizing[id] = p
         }
-        guard ok, !flag.isCancelled else {
+        let asset = entry.asset, videoID = video.trackID, audioIDs = entry.streams.map(\.trackID)
+        do {
+            try await withTaskCancellationHandler {
+                try await MediaReadWorker().optimize(asset, id: videoID, audioIDs: audioIDs,
+                                                     names: MediaOptimizer.trackNames(saved), traits: traits,
+                                                     audioEnd: audioEnd, rate: rate, to: url, flag: flag, progress: progress)
+            } onCancel: {
+                flag.cancel()
+            }
+        } catch {
+            if !flag.isCancelled { proxyLog.error("Optimising failed: \(String(describing: error), privacy: .public)") }
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        guard !flag.isCancelled, !Task.isCancelled else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -546,20 +530,57 @@ final class MediaManager: ObservableObject {
     /// Files of media taken out of the project. They stay until the model closes for good (undo may bring the
     /// items back), and are removed then or when the project is next opened, if still unused.
     func markForRemoval(_ files: [(fileName: String, mediaID: UUID)]) {
-        for (name, id) in files where !name.isEmpty { pendingRemovals[name] = id }
-        MediaManager.writePending(pendingRemovals, projectFolder)
+        guard cleanup != nil else { return }
+        var pending = MediaManager.readPending(projectFolder)
+        for (name, id) in files where !name.isEmpty { pending[name] = id }
+        MediaManager.writePending(pending, projectFolder)
     }
 
-    /// Removes the waiting files the project no longer uses, with their proxies.
+    /// Backgrounding calls close(), but the window can still undo. Only release()
+    /// or final teardown gives up this editor's hold on the project.
+    func editorReleased() {
+        guard let cleanup else { return }
+        sweep()
+        cleanup.holds.released(editorID, project: cleanup.project)
+        self.cleanup = nil
+    }
+
     private func sweep() {
-        guard !pendingRemovals.isEmpty else { return }
-        let used = Set(media.map(\.fileName)), ids = Set(media.map(\.id))
-        for (name, id) in pendingRemovals where !used.contains(name) {
-            try? FileManager.default.removeItem(at: library.folder.appendingPathComponent(name))
-            if !ids.contains(id) { removeCacheFiles(of: id, partialOnly: false) }
+        guard let cleanup else { return }
+        cleanup.holds.sweep(project: cleanup.project, editor: editorID) { queueNames in
+            let files = FileManager.default
+            func type(_ url: URL) -> FileAttributeType? {
+                (try? files.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+            }
+            let savedURL = projectFolder.appendingPathComponent("project.json")
+            guard type(projectFolder) == .typeDirectory, type(library.folder) == .typeDirectory,
+                  type(Self.pendingFile(projectFolder)) == .typeRegular else { return }
+            var pending = Self.readPending(projectFolder)
+            // A failed save can leave the only playable edit in project.json.
+            guard !pending.isEmpty, type(savedURL) == .typeRegular,
+                  let data = try? Data(contentsOf: savedURL), let saved = try? ProjectFile.decode(data),
+                  saved.id == cleanup.project else { return }
+            let current = model?.rootProject.media ?? media
+            let used = Set(current.map { $0.fileName.uppercased() })
+            let savedNames = Set(saved.media.map { $0.fileName.uppercased() })
+            let ids = Set(current.map(\.id)).union(saved.media.map(\.id))
+            for (name, id) in pending {
+                let key = name.uppercased()
+                if used.contains(key) && savedNames.contains(key) {
+                    pending[name] = nil
+                    continue
+                }
+                guard !used.contains(key), !savedNames.contains(key), !queueNames.contains(key),
+                      !name.utf8.contains(0x2f), !name.utf8.contains(0x5c), !name.utf8.contains(0),
+                      ZipPath.isSafe(name) else { continue }
+                let file = library.folder.appendingPathComponent(name, isDirectory: false)
+                guard type(file) == .typeRegular else { continue }
+                do { try files.removeItem(at: file) } catch { continue }
+                pending[name] = nil
+                if !ids.contains(id) { removeCacheFiles(of: id, partialOnly: false) }
+            }
+            Self.writePending(pending, projectFolder)
         }
-        pendingRemovals.removeAll()
-        MediaManager.writePending(pendingRemovals, projectFolder)
     }
 
     private static func pendingFile(_ folder: URL) -> URL { folder.appendingPathComponent("removed-media.json") }

@@ -7,6 +7,10 @@
 //! Windows, not open source) from NuGet, at the versions the Windows check tests. SAM 2.1's graphs aren't published
 //! as files by Meta: the `SAM 2.1 models` workflow makes them from Meta's SAM 2.1 (Apache 2.0) with
 //! Windows/cutout/models/export_sam2.py and publishes them as this repository's release asset.
+//!
+//! The speech set (for automatic captions, analysis/whisper) is OpenAI's Whisper large-v3-turbo (MIT, OpenAI), as
+//! converted to ONNX by onnx-community on Hugging Face (half floats; that repository carries no licence of its own,
+//! so the model's MIT licence is the one that applies), at a fixed commit, with the same ONNX Runtime and DirectML.
 
 use super::job::{AnalysisError, AnalysisResult, Cancel, Job};
 use sha2::{Digest, Sha256};
@@ -74,6 +78,57 @@ pub const DOWNLOADS: [Download; 4] = [
 
 
 /// The folder the downloads go to.
+/// Whisper large-v3-turbo for automatic captions, with the runtime it needs (the last two of `DOWNLOADS`).
+pub const SPEECH: [Download; 6] = [
+    Download {
+        title: "Whisper large-v3-turbo: hearing (encoder)",
+        url: "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model_fp16.onnx",
+        sha256: "fdadc70836e6b028fd5e580417c312208dad073d2d01e509e2d127c1373399d8",
+        size: 1_274_342_603,
+        licence: "MIT (OpenAI); ONNX by onnx-community",
+        extract: &[],
+        keep_as: "whisper/encoder_model_fp16.onnx",
+    },
+    Download {
+        title: "Whisper large-v3-turbo: words (decoder)",
+        url: "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/decoder_model_merged_fp16.onnx",
+        sha256: "fdf10afca73a0c7bf87286cfb96cf7028a9edbc9bb02512509a526f95b126c9d",
+        size: 344_227_339,
+        licence: "MIT (OpenAI); ONNX by onnx-community",
+        extract: &[],
+        keep_as: "whisper/decoder_model_merged_fp16.onnx",
+    },
+    Download {
+        title: "Whisper's vocabulary",
+        url: "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/vocab.json",
+        sha256: "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
+        size: 1_036_558,
+        licence: "MIT (OpenAI)",
+        extract: &[],
+        keep_as: "whisper/vocab.json",
+    },
+    Download {
+        title: "Whisper's special tokens",
+        url: "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/added_tokens.json",
+        sha256: "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
+        size: 34_648,
+        licence: "MIT (OpenAI)",
+        extract: &[],
+        keep_as: "whisper/added_tokens.json",
+    },
+    DOWNLOADS[2],
+    DOWNLOADS[3],
+];
+
+/// What the models window offers: Remove background's models, or automatic captions' Whisper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Set { #[default] Cutout, Speech }
+
+impl Set {
+    pub fn downloads(self) -> &'static [Download] { match self { Set::Cutout => &DOWNLOADS, Set::Speech => &SPEECH } }
+    pub fn title(self) -> &'static str { match self { Set::Cutout => "Get the cutout models", Set::Speech => "Get Whisper for automatic captions" } }
+}
+
 pub fn models_folder() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Destinova Studio").join("Models")
 }
@@ -125,6 +180,7 @@ pub fn keep(d: &Download, downloaded: &Path, folder: &Path) -> AnalysisResult<()
     let failed = |e: String| AnalysisError::Failed(e);
     if d.extract.is_empty() {
         let target = folder.join(d.keep_as);
+        if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|e| failed(e.to_string()))?; }
         let _ = std::fs::remove_file(&target);
         return std::fs::rename(downloaded, &target).or_else(|_| std::fs::copy(downloaded, &target).map(|_| ()))
             .map_err(|e| failed(format!("Couldn't keep {} ({e}).", d.keep_as)));
@@ -162,10 +218,10 @@ pub fn keep(d: &Download, downloaded: &Path, folder: &Path) -> AnalysisResult<()
 }
 
 /// Downloads what isn't in `folder` yet, checking each file; progress over all the bytes. Gives how many were fetched.
-pub fn download_missing(folder: PathBuf) -> Job<usize> {
-    Job::spawn("get the cutout models", move |cancel, progress| {
+pub fn download_missing(folder: PathBuf, set: Set) -> Job<usize> {
+    Job::spawn("get the models", move |cancel, progress| {
         std::fs::create_dir_all(&folder).map_err(|e| AnalysisError::Failed(format!("Couldn't make {} ({e}).", folder.display())))?;
-        let wanted: Vec<&Download> = DOWNLOADS.iter().filter(|d| !is_present(d, &folder)).collect();
+        let wanted: Vec<&Download> = set.downloads().iter().filter(|d| !is_present(d, &folder)).collect();
         let total: u64 = wanted.iter().map(|d| d.size).sum::<u64>().max(1);
         let mut before = 0u64;
         for d in &wanted {

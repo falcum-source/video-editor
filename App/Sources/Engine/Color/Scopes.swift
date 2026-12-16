@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreVideo
@@ -23,6 +24,7 @@ struct ScopeImages {
     var kinds: Set<ScopeKind>
     /// When the frame was analysed (system uptime).
     var made: TimeInterval
+    var toneMapped = false
 }
 
 /// Takes frames the compositor has drawn, at most `interval` apart, shrinks each on the graphics chip and turns it
@@ -34,41 +36,62 @@ final class ScopeTap: @unchecked Sendable {
     static let vectorSide = 128
     static let levels = 128
 
-    var interval: TimeInterval = 0.1
+    private let interval: TimeInterval = 0.1
     /// Called on the main thread with each new set.
     var onScopes: ((ScopeImages) -> Void)?
 
     private let lock = NSLock()
     private var wanted: Set<ScopeKind> = []
     private var busy = false
+    private var generation = 0
     private var last: TimeInterval = 0
     private let queue = DispatchQueue(label: "editor.scopes", qos: .utility)
 
     var kinds: Set<ScopeKind> {
         get { lock.withLock { wanted } }
-        set { lock.withLock { wanted = newValue } }
+        set { lock.withLock { wanted = newValue; generation &+= 1; last = 0 } }
     }
 
-    /// The next frame offered is analysed whatever the time since the last one (after a seek while paused).
-    func wantNextFrame() { lock.withLock { last = 0 } }
+    /// Keep the 10 Hz limit through composition changes during drags.
+    func invalidate() { lock.withLock { generation &+= 1 } }
 
     /// From the compositor, once a frame is drawn. Returns at once.
     func offer(_ buffer: CVPixelBuffer, context: CIContext) {
         let now = ProcessInfo.processInfo.systemUptime
-        let kinds: Set<ScopeKind>? = lock.withLock {
+        let work: (Set<ScopeKind>, Int)? = lock.withLock {
             guard !wanted.isEmpty, !busy, now - last >= interval else { return nil }
             busy = true
             last = now
-            return wanted
+            return (wanted, generation)
         }
-        guard let kinds else { return }
+        guard let (kinds, token) = work else { return }
         queue.async {
-            let pixels = ScopeTap.shrink(buffer, context: context)
-            let scopes = pixels.map { ScopeTap.scopes(of: $0, kinds: kinds) }
+            let scopes = ScopeTap.measure(buffer, context: context, kinds: kinds)
             self.lock.withLock { self.busy = false }
             guard let scopes else { return }
-            DispatchQueue.main.async { self.onScopes?(scopes) }
+            DispatchQueue.main.async {
+                guard self.lock.withLock({ self.generation == token }) else { return }
+                self.onScopes?(scopes)
+            }
         }
+    }
+
+    /// Core's luma and vectorscope use Rec. 709 coefficients. The compositor
+    /// writes encoded HLG/PQ in BT.2020, so decode and map those highlights to
+    /// Rec. 709 first. This is an SDR reference view, not a nit meter.
+    static func measure(_ buffer: CVPixelBuffer, context: CIContext, kinds: Set<ScopeKind>,
+                        transfer: TransferFunction? = nil) -> ScopeImages? {
+        let signal = transfer ?? HDRRenderer.transfer(of: buffer) ?? .sdr
+        if signal == .sdr {
+            return shrink(buffer, context: context).map { scopes(of: $0, kinds: kinds) }
+        }
+        let linear = HDRRenderer.sourceImage(buffer, transfer: signal)
+        let mapped = HDRRenderer.toneMap(linear, .automatic)
+        guard let pixels = shrink(mapped, context: Compositor.hdrPreviewContext, colorSpace: ColorGradeRenderer.gradeSpace)
+        else { return nil }
+        var result = scopes(of: pixels, kinds: kinds)
+        result.toneMapped = true
+        return result
     }
 
     /// The frame shrunk to `width` across as 8-bit RGBA, its values as drawn (no colour conversion).
@@ -165,42 +188,105 @@ final class ScopeTap: @unchecked Sendable {
     }
 }
 
-/// Keeps a scope tap on the player's compositor while scopes are shown (a new timeline or preview size brings a
-/// new compositor). Main thread.
+/// Main-thread owner. During playback and slider drags, measure frames the
+/// compositor already draws. A paused seek, including the last seek of a
+/// scrub, gets one exact read once the position has stopped changing.
 final class ScopeMonitor {
-    let tap = ScopeTap()
-    private(set) var kinds: Set<ScopeKind> = []
+    private let tap = ScopeTap()
     private weak var attached: Compositor?
     private var timer: Timer?
+    private var paused = ScopeSettling<Time>()
+    private let queue = DispatchQueue(label: "editor.scope-still", qos: .utility)
 
-    /// Starts (non-empty) or stops watching. `compositor` gives the player's compositor now; `redraw` draws the
-    /// frame on screen again when paused, so a new compositor or panel gets scopes at once.
-    func show(_ kinds: Set<ScopeKind>, compositor: @escaping () -> Compositor?, redraw: @escaping () -> Void) {
-        self.kinds = kinds
-        tap.kinds = kinds
+    func show(_ kinds: Set<ScopeKind>, player: PlayerEngine, dragging: @escaping () -> Bool,
+              receive: @escaping (ScopeImages?) -> Void) {
         timer?.invalidate()
         timer = nil
-        guard !kinds.isEmpty else {
-            attached?.scopeTap = nil
-            attached = nil
-            return
-        }
-        let check = { [weak self] in
-            guard let self else { return }
-            let now = compositor()
-            guard now !== self.attached else { return }
-            self.attached?.scopeTap = nil
-            now?.scopeTap = self.tap
-            self.attached = now
-            self.tap.wantNextFrame()
-            redraw()
-        }
+        attached?.scopeTap = nil
         attached = nil
+        player.scopeDrawingChanged = nil
+        paused.invalidate()
+        tap.kinds = kinds
+        tap.onScopes = nil
+        guard !kinds.isEmpty else { return }
+
+        let position = { [weak player] () -> Time? in
+            guard let player, !player.isPlaying, !dragging(), player.player.currentItem != nil else { return nil }
+            return min(player.time, PlayerEngine.lastFrameStart(duration: player.duration, frame: player.frame))
+        }
+        tap.onScopes = { [weak self] images in
+            guard let self, images.kinds == kinds else { return }
+            // A queued compositor frame can arrive after the exact paused sample.
+            if !self.paused.settled || position() == nil { receive(images) }
+        }
+        player.scopeDrawingChanged = { [weak self, weak player] in
+            guard let self, let player else { return }
+            self.paused.invalidate()
+            self.tap.invalidate()
+            self.attach(player)
+            if player.player.currentItem == nil { receive(nil) }
+        }
+        let check = { [weak self, weak player] in
+            guard let self, let player else { return }
+            self.attach(player)
+            guard let item = player.player.currentItem, let composition = item.videoComposition,
+                  let time = position() else {
+                _ = self.paused.observe(nil)
+                return
+            }
+            guard let token = self.paused.observe(time) else { return }
+            let request = PausedScopeFrame(asset: item.asset, composition: composition, time: time, kinds: kinds)
+            self.queue.async { [weak self] in
+                let images = autoreleasepool { request.measure() }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.paused.finish(token, current: position()) else { return }
+                    receive(images)
+                }
+            }
+        }
         check()
-        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in check() }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in check() }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
+    private func attach(_ player: PlayerEngine) {
+        let current = player.player.currentItem?.customVideoCompositor as? Compositor
+        guard current !== attached else { return }
+        attached?.scopeTap = nil
+        current?.scopeTap = tap
+        attached = current
+    }
+
     deinit { timer?.invalidate() }
+}
+
+/// The player installs immutable composition snapshots. A single worker reads
+/// the original output pixel format to avoid AVAssetImageGenerator silently
+/// converting HDR to SDR before the scopes see the signal.
+struct PausedScopeFrame: @unchecked Sendable {
+    let asset: AVAsset
+    let composition: AVVideoComposition
+    let time: Time
+    let kinds: Set<ScopeKind>
+
+    func measure() -> ScopeImages? {
+        let tracks = asset.tracks(withMediaType: .video)
+        guard !tracks.isEmpty, let reader = try? AVAssetReader(asset: asset) else { return nil }
+        let transfer = MediaColorInfo.detect(transferFunction: composition.colorTransferFunction, primaries: nil).transfer
+        let format = transfer == .sdr ? kCVPixelFormatType_32BGRA : HDRRenderer.renderFormat
+        let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: format,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ])
+        output.videoComposition = composition
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: time.cm, duration: composition.frameDuration)
+        guard reader.startReading() else { return nil }
+        defer { reader.cancelReading() }
+        guard let sample = output.copyNextSampleBuffer(), let buffer = CMSampleBufferGetImageBuffer(sample) else { return nil }
+        return ScopeTap.measure(buffer, context: Compositor.previewContext, kinds: kinds, transfer: transfer)
+    }
 }

@@ -2,9 +2,25 @@ import UIKit
 import XCTest
 
 extension XCUIElement {
+    // XCTest waits a polling interval before its first existence check.
+    // Once the preceding action has settled, most controls already exist.
     @MainActor
-    func waitForHittable(timeout: TimeInterval = 5) -> Bool {
-        let predicate = NSPredicate(format: "exists == true AND enabled == true AND hittable == true")
+    func appears(within timeout: TimeInterval) -> Bool {
+        exists || waitForExistence(timeout: timeout)
+    }
+
+    @MainActor
+    func waitForHittable(timeout: TimeInterval = 5, within viewport: CGRect? = nil) -> Bool {
+        // Do not ask XCTest for an activation point before a control has a
+        // frame inside its scroll view. Recheck geometry on every retry.
+        let predicate = NSPredicate { object, _ in
+            guard let element = object as? XCUIElement, element.exists, element.isEnabled else { return false }
+            let frame = element.frame
+            guard !frame.isEmpty else { return false }
+            if let viewport, !viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) { return false }
+            return element.isHittable
+        }
+        if predicate.evaluate(with: self) { return true }
         let ready = XCTNSPredicateExpectation(predicate: predicate, object: self)
         return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
     }

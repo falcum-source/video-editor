@@ -77,6 +77,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
+    private var lastEditPreview: TimelineDrag.Preview?
     private weak var activeRecognizer: UIGestureRecognizer? {
         didSet {
             // The trim and fade handles sit outside the scroll view. Keep a second finger
@@ -507,7 +508,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
         defer { positionHandles() }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
-                                        rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond)
+                                        rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond,
+                                        previous: clipWindow)
         guard window != clipWindow else { return }
         var stale = Set(visible.keys)
         for index in window.rows {
@@ -650,8 +652,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let rowCenter = scroll.convert(view.center, to: self).y
         guard let layout = TimelineHandleLayout(viewport: scroll.frame, rowCenter: rowCenter, fades: tool == .select)
         else { return }
+        let body = tool == .select ? layout.bodyCenter(left: left, right: right) : nil
         if let top = layout.fadeTop {
-            let fades = layout.centers(left + scale.x(clip.fadeIn), right - scale.x(clip.fadeOut))
+            let fades = layout.centers(left + scale.x(clip.fadeIn), right - scale.x(clip.fadeOut), clearing: body)
             if let x = fades.left {
                 fadeIn.center = CGPoint(x: x, y: top + 22)
                 showIncoming = true
@@ -661,13 +664,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 showOutgoing = true
             }
         }
-        let trims = layout.centers(left, right)
+        let trims = layout.centers(left, right, clearing: body)
         for (handle, center, edge) in [(startHandle, trims.left, left), (endHandle, trims.right, right)] {
             guard let x = center else { continue }
             handle.center = CGPoint(x: x, y: layout.trimTop + 22)
             let height = min(42, max(10, rowCenter + rowHeight / 2 - 3 - layout.trimTop))
             let barX = min(max(edge - x + 18, 0), 36)
-            handle.subviews.first?.frame = CGRect(x: barX, y: 0, width: 8, height: height)
+            if let bar = handle.subviews.first as? TimelineTrimBar {
+                bar.frame = CGRect(x: barX, y: 0, width: 8, height: height)
+                bar.showCut(at: edge - x + 22 - barX)
+            }
             if handle === startHandle { showStart = true } else { showEnd = true }
         }
     }
@@ -744,9 +750,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             icon.tintColor = .systemYellow
             handle.addSubview(icon)
         } else {
-            let bar = UIView(frame: CGRect(x: 16, y: 0, width: 12, height: 44))
-            bar.layer.cornerRadius = 4
-            bar.backgroundColor = .systemYellow
+            let bar = TimelineTrimBar(frame: CGRect(x: 16, y: 0, width: 12, height: 44))
             handle.addSubview(bar)
         }
         handle.accessibilityIdentifier = start ? "timeline.trimStart" : "timeline.trimEnd"
@@ -872,10 +876,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
-            let valid = tool != .select || drag.mode != .move || destination.map(drag.accepts) == true
+            let preview = drag.preview(at: point.x, destination: destination)
+            // Always revalidate the final release, even at an unchanged coordinate.
+            if sender.state == .changed, lastEditPreview == preview { return }
+            lastEditPreview = preview
             var failure: Error?
-            let applied = valid && model.proEdit(drag.name) { project in
-                do { try drag.apply(to: &project, track: destination?.id ?? drag.originalTrack, x: point.x) }
+            let applied = preview.valid && model.proEdit(drag.name) { project in
+                do { try drag.apply(to: &project, track: preview.track, time: preview.time) }
                 catch { failure = error; throw error }
             }
             if sender.state == .ended {
@@ -997,6 +1004,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func finishEdit(cancel: Bool) {
         guard let drag = gesture else { return }
+        lastEditPreview = nil
         gesture = nil
         activeRecognizer = nil
         ghost.isHidden = true
@@ -1068,6 +1076,34 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func dismissMarquee() {
         marqueeStart = nil
         marquee.removeFromSuperview()
+    }
+}
+
+// The bracket ends on the true cut when a short clip's grip sits outside it.
+// Noninteractive guides never enlarge the grip's 44-point touch target.
+private final class TimelineTrimBar: UIView {
+    private let line = UIView()
+    private let tip = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerRadius = 4
+        backgroundColor = .systemYellow
+        line.backgroundColor = .systemYellow
+        tip.backgroundColor = .systemYellow
+        addSubview(line)
+        addSubview(tip)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func showCut(at cut: CGFloat) {
+        let displaced = cut < 0 || cut > bounds.width
+        let span = displaced ? CGRect(x: min(cut, bounds.midX), y: 0, width: abs(cut - bounds.midX), height: 2) : .zero
+        let mark = displaced ? CGRect(x: cut - 1, y: 0, width: 2, height: min(10, bounds.height)) : .zero
+        if line.frame != span { line.frame = span }
+        if tip.frame != mark { tip.frame = mark }
     }
 }
 

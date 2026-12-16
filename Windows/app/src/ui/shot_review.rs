@@ -68,28 +68,31 @@ impl ShotReview {
         let rate = editor.project().settings.frame_rate;
         let mut open = true;
         egui::Window::new("Source shots").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(egui::RichText::new(&r.name).strong());
+            ui.set_width(480.0);
+            widgets::dialog_heading(ui, "Recording");
+            widgets::dialog_row(ui, "File", |ui| { ui.label(egui::RichText::new(&r.name).color(egui::Color32::WHITE)); });
             if r.signal.is_none() {
-                ui.label("Scans the whole recording, trimmed footage included. Choose shots to save as subclips in a new bin; the timeline is not cut.");
-                ui.add_space(6.0);
+                widgets::dialog_hint(ui, "Scans the whole recording, trimmed footage included. Choose shots to save as subclips in a new bin; the timeline is not cut.");
                 self.job.progress_ui(ui);
-                ui.horizontal(|ui| {
-                    if widgets::accent_button(ui, "Find shots", "Scan the recording for cuts", !self.job.is_running()).clicked() { scan = true; }
-                    if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-                });
+                let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Find shots", !self.job.is_running())));
+                if buttons.primary { scan = true; }
+                if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
                 return;
             }
+            widgets::dialog_heading(ui, "Detection");
             let before = r.settings;
-            ui.add(egui::Slider::new(&mut r.settings.sensitivity, 0.0..=1.0).text("Sensitivity"));
-            let mut shot = r.settings.minimum_shot.as_seconds();
-            let (lo, hi) = SceneDetectionSettings::MINIMUM_SHOT_RANGE;
-            if ui.add(egui::Slider::new(&mut shot, lo..=hi).text("Shortest shot").suffix(" s")).changed() { r.settings.minimum_shot = Time::seconds(shot); }
+            widgets::dialog_row(ui, "Sensitivity", |ui| { ui.add(egui::Slider::new(&mut r.settings.sensitivity, 0.0..=1.0)); });
+            widgets::dialog_row(ui, "Shortest shot", |ui| {
+                let mut shot = r.settings.minimum_shot.as_seconds();
+                let (lo, hi) = SceneDetectionSettings::MINIMUM_SHOT_RANGE;
+                if ui.add(egui::Slider::new(&mut shot, lo..=hi).suffix(" s")).changed() { r.settings.minimum_shot = Time::seconds(shot); }
+            });
             if r.settings != before { r.refresh(); }
-            ui.horizontal(|ui| {
+            widgets::dialog_heading(ui, "Shots");
+            widgets::dialog_row(ui, "Chosen", |ui| {
                 ui.label(format!("{} shots, {} chosen", r.shots.len(), r.chosen.len()));
-                if ui.small_button("All").clicked() { r.chosen = (0..r.shots.len()).collect(); }
-                if ui.small_button("None").clicked() { r.chosen.clear(); }
+                if widgets::plain_button(ui, "All", "Choose every shot", true).clicked() { r.chosen = (0..r.shots.len()).collect(); }
+                if widgets::plain_button(ui, "None", "Choose no shot", true).clicked() { r.chosen.clear(); }
             });
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (i, s) in r.shots.iter().enumerate() {
@@ -98,11 +101,9 @@ impl ShotReview {
                     if ui.checkbox(&mut on, label).changed() { if on { r.chosen.insert(i); } else { r.chosen.remove(&i); } }
                 }
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Make subclips", "Save the chosen shots as subclips in a new bin", r.chosen.len() >= 2).clicked() { make = true; }
-                if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-            });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Make subclips", r.chosen.len() >= 2)));
+            if buttons.primary { make = true; }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         if scan { self.scan(editor); }
         if make {

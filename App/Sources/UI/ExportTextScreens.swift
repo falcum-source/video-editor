@@ -14,19 +14,34 @@ struct SubtitleExportScreen: View {
 
     var body: some View {
         let tracks = model.subtitleTracks
-        let track = tracks.first { $0.id == trackID } ?? tracks.first(where: \.isCaptions) ?? tracks.first
+        let track = CaptionExport.selection(in: tracks, explicit: trackID)
         let canName = format == .webVTT && (track.map { model.hasSubtitleSpeakers(on: $0, range: range) } ?? false)
         Form {
             Section {
                 ExportTextRange(range: range)
-                if let track {
-                    Picker("Track", selection: Binding(get: { track.id }, set: { trackID = $0 })) {
-                        ForEach(tracks) { Text($0.name).tag($0.id) }
+                if !tracks.isEmpty {
+                    Picker("Track", selection: Binding(get: { track?.id }, set: { trackID = $0 })) {
+                        if track == nil { Text("Choose a track").tag(nil as UUID?) }
+                        ForEach(tracks) { option in
+                            Text(option.hidden ? "\(option.name) (hidden)" : option.name).tag(Optional(option.id))
+                        }
                     }
-                    Picker("Format", selection: $format) {
-                        ForEach(SubtitleFormat.allCases) { Text($0.title).tag($0) }
+                    if track?.hidden == true {
+                        Text("This file includes text hidden on the timeline. Check the preview before sharing.")
+                            .font(.footnote).foregroundStyle(.orange)
                     }
-                    .pickerStyle(.menu)
+                    Menu {
+                        Picker("Format", selection: $format) {
+                            ForEach(SubtitleFormat.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        LabeledContent("Format", value: format.title)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Subtitle format")
+                    .accessibilityValue(format.title)
                     .accessibilityIdentifier("subtitle.format")
                     if format != .plainText {
                         Toggle("Keep styling", isOn: $styled)
@@ -103,7 +118,9 @@ private struct SubtitleShareSheet: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { [url] _, _, _, _ in CaptionExport.finishSharing(url) }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

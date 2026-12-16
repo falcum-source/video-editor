@@ -1,6 +1,26 @@
 import XCTest
 
 final class ProjectsHomeTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testConflictingWindowCanKeepBothEdits() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demoSaveConflict"]
+        app.launch()
+        let alert = app.alerts["Project changed in another window"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 30))
+        capture(app, "Home offers a safe copy")
+        alert.buttons["Keep editing"].tap()
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.waitForHittable())
+        home.tap()
+        XCTAssertTrue(alert.appears(within: 5))
+        alert.buttons["Save a copy and go Home"].tap()
+        XCTAssertTrue(app.buttons["Open My edit copy"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Open Other edit"].exists)
+    }
+    #endif
+
     @MainActor
     func testStartAtHomeAndReturnFromEditor() {
         let app = XCUIApplication()
@@ -17,9 +37,9 @@ final class ProjectsHomeTests: XCTestCase {
                                               object: back)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         back.tap()
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        XCTAssertTrue(demo.appears(within: 5))
         app.buttons["Options for Demo"].tap()
-        XCTAssertTrue(app.buttons["Duplicate"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Duplicate"].appears(within: 5))
         XCTAssertTrue(app.buttons["Rename"].exists)
         XCTAssertTrue(app.buttons["Delete"].exists)
         app.buttons["Duplicate"].tap()
@@ -31,13 +51,13 @@ final class ProjectsHomeTests: XCTestCase {
         app.buttons["Rename"].tap()
         let alert = app.alerts["Rename project"]
         let field = alert.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.appears(within: 5))
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Demo copy".count))
         field.typeText("Trip")
         alert.buttons["Rename"].tap()
         let renamed = app.buttons["Open Trip"]
-        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        XCTAssertTrue(renamed.appears(within: 5))
         app.buttons["Options for Trip"].tap()
         app.buttons["Delete"].tap()
         let confirm = app.alerts["Delete project?"]
@@ -63,7 +83,7 @@ final class ProjectsHomeTests: XCTestCase {
         let rate = app.buttons["project.rate"].firstMatch
         app.buttons["Layout"].tap()
         app.buttons["Project settings"].tap()
-        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertTrue(canvas.appears(within: 5))
         XCTAssertTrue(app.buttons["project.streamLayout"].firstMatch.exists)
         let originalSize = canvas.value as? String
         let originalRate = rate.value as? String
@@ -76,12 +96,12 @@ final class ProjectsHomeTests: XCTestCase {
         capture(app, "Change project settings")
         app.buttons["Apply"].tap()
         let undo = app.buttons["Undo"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(undo.appears(within: 5))
         XCTAssertTrue(undo.isEnabled)
         undo.tap()
         app.buttons["Layout"].tap()
         app.buttons["Project settings"].tap()
-        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertTrue(canvas.appears(within: 5))
         XCTAssertEqual(canvas.value as? String, originalSize)
         XCTAssertEqual(rate.value as? String, originalRate)
     }

@@ -43,7 +43,7 @@ struct GraphicControls: View {
                         model.player.pause()
                         styling = shape
                     } label: {
-                        Image(systemName: "paintpalette.fill").frame(width: 44, height: 44)
+                        Image(systemName: "paintpalette.fill").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Shape style")
                 }
@@ -154,7 +154,7 @@ private struct ShapeAdjustment: View {
                 } label: {
                     Image(systemName: near.current == nil ? "diamond" : "diamond.fill")
                         .foregroundStyle(near.current == nil ? Color.accentColor : Color.yellow)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(near.current == nil ? "Add shape keyframe" : "Remove shape keyframe")
                 .disabled(!inside)
@@ -177,7 +177,7 @@ private struct ShapeAdjustment: View {
                     }
                 } label: {
                     Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                        .frame(width: 44, height: 44)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .disabled(keys.isEmpty)
                 .accessibilityLabel("Shape keyframe options")
@@ -197,7 +197,7 @@ private struct ShapeAdjustment: View {
                 model.editorSeek(time)
             }
         } label: {
-            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44)
+            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .disabled(time == nil)
         .accessibilityLabel(forward ? "Next shape keyframe" : "Previous shape keyframe")

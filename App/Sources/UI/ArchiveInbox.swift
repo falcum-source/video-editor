@@ -15,6 +15,8 @@ final class ArchiveInbox: ObservableObject {
     private var session: AppSession?
     private var pending: [Source] = []
     private var active: UUID?
+    private var work: Task<Void, Never>?
+    @Published private(set) var cancelling = false
     @Published private(set) var percent: Int?
     @Published private(set) var notices: [String] = []
 
@@ -33,6 +35,12 @@ final class ArchiveInbox: ObservableObject {
         startNext()
     }
 
+    func cancelCurrent() {
+        guard let work, !cancelling else { return }
+        cancelling = true
+        work.cancel()
+    }
+
     func dismissNotice() {
         if !notices.isEmpty { notices.removeFirst() }
     }
@@ -45,12 +53,13 @@ final class ArchiveInbox: ObservableObject {
         percent = 0
         let update: @MainActor (Double) -> Void = { [weak self] value in
             guard let self, self.active == id, value.isFinite else { return }
-            // The engine reports every chunk. Ignore stale callbacks and sub-percent changes.
+            // Only update the import that owns this progress bar.
             let step = Int(max(0, min(1, value)) * 100)
             if step > (self.percent ?? 0) { self.percent = step }
         }
-        Task {
+        work = Task {
             do {
+                try Task.checkCancellation()
                 let result: ArchiveImport
                 switch source {
                 case .file(let url):
@@ -61,9 +70,13 @@ final class ArchiveInbox: ObservableObject {
                 var lines = ["Added “\(result.name)” to Projects."] + result.notes
                 if !result.unlinked.isEmpty { lines.append("Open the project menu and choose Relink media.") }
                 notices.append(lines.joined(separator: " "))
+            } catch is CancellationError {
+                // Wait for the staging folder to be removed before starting the next file.
             } catch {
                 notices.append("Couldn’t open archive. " + error.localizedDescription)
             }
+            work = nil
+            cancelling = false
             active = nil
             percent = nil
             startNext()
@@ -77,12 +90,17 @@ struct ArchiveStatus: View {
     var body: some View {
         if let percent = inbox.percent {
             HStack {
-                Text("Opening archive").font(.footnote.weight(.medium))
+                Text(inbox.cancelling ? "Cancelling…" : "Opening archive").font(.footnote.weight(.medium))
                 if percent == 0 { ProgressView() }
                 else {
                     ProgressView(value: Double(percent), total: 100)
                         .accessibilityLabel("Archive progress")
                 }
+                Button { inbox.cancelCurrent() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Cancel archive import")
+                .disabled(inbox.cancelling)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.horizontal, 12)
@@ -208,9 +226,15 @@ private struct ArchivePicker: View {
         guard !loading, !ProcessInfo.processInfo.arguments.contains("-demo") else { return }
         loading = true
         defer { loading = false }
-        let available = await session.cloudArchivesAvailable()
-        guard !Task.isCancelled, available else { cloud = nil; return }
-        let items = await session.cloudArchives()
-        if !Task.isCancelled { cloud = items }
+        do {
+            let items = try await session.availableCloudArchives()
+            guard !Task.isCancelled else { return }
+            cloud = items
+            error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            cloud = nil
+            self.error = "Couldn’t read iCloud Drive. Pull down to retry or choose an archive in Files."
+        }
     }
 }
