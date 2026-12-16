@@ -131,7 +131,7 @@ public struct CaptionCleanup: Hashable, Codable, Sendable {
 
     /// Whether a word, as said, is a swear word by the lists.
     public func isProfane(_ word: String) -> Bool {
-        ProfanityList(self).matches(TranscriptSearch.token(word))
+        !ProfanityList(self).flaggedParts(in: word).isEmpty
     }
 
     /// Fold the dictionaries once per operation, even when a recording is
@@ -142,7 +142,7 @@ public struct CaptionCleanup: Hashable, Codable, Sendable {
         private var substrings: [String] = []
         private var allowed: Set<String> = []
         private var phrases: [String: [[String]]] = [:]
-        private var allowedPhrases: Set<[String]> = []
+        private var allowedPhrases: [String: [[String]]] = [:]
         private static let builtIn = ProfanityList(CaptionCleanup.defaultProfanity)
 
         private init(_ entries: [String]) {
@@ -151,16 +151,20 @@ public struct CaptionCleanup: Hashable, Codable, Sendable {
 
         init(_ rules: CaptionCleanup) {
             self = Self.builtIn
+            // A phrase is never also the concatenation of its words.
             for entry in rules.extraProfanity {
-                add(entry)
-                if entry.contains(where: \.isWhitespace) {
-                    let tokens = TranscriptSearch.tokens(entry)
-                    if tokens.count > 1, let first = tokens.first { phrases[first, default: []].append(tokens) }
+                let tokens = entry.contains(where: \.isWhitespace) ? TranscriptSearch.tokens(entry) : []
+                if tokens.count > 1, let first = tokens.first {
+                    phrases[first, default: []].append(tokens)
+                } else {
+                    add(entry)
                 }
             }
             for entry in rules.allowedWords {
-                allowed.insert(TranscriptSearch.token(entry))
-                if entry.contains(where: \.isWhitespace) { allowedPhrases.insert(TranscriptSearch.tokens(entry)) }
+                let tokens = TranscriptSearch.tokens(entry)
+                guard let first = tokens.first else { continue }
+                if tokens.count > 1 { allowedPhrases[first, default: []].append(tokens) }
+                else { allowed.insert(first) }
             }
         }
 
@@ -187,23 +191,26 @@ public struct CaptionCleanup: Hashable, Codable, Sendable {
             let parts = TitleContent.wordRanges(in: text)
             guard parts.count > 1 else { return matches(TranscriptSearch.token(text)) ? parts : [] }
             let tokens = parts.map { TranscriptSearch.token(String(text[$0])) }
-            let whole = tokens.filter { !$0.isEmpty }
-            guard !allowedPhrases.contains(whole) else { return [] }
-            // Match contiguous custom phrases only within the recognised
-            // segment. Another segment has its own timing and review choice.
-            var phrase = Set<Int>()
-            if !phrases.isEmpty {
-                let positions = tokens.indices.filter { !tokens[$0].isEmpty }
+            // Ignore standalone punctuation when matching phrases, keeping
+            // the original positions for caption timing. Mark all contiguous
+            // occurrences, including overlapping ones, within this segment.
+            let positions = tokens.indices.filter { !tokens[$0].isEmpty }
+            let whole = positions.map { tokens[$0] }
+            func spans(_ entries: [String: [[String]]]) -> Set<Int> {
+                guard !entries.isEmpty else { return [] }
+                var covered = Set<Int>()
                 for i in whole.indices {
-                    guard let candidates = phrases[whole[i]] else { continue }
+                    guard let candidates = entries[whole[i]] else { continue }
                     for candidate in candidates where whole[i...].starts(with: candidate) {
-                        phrase.formUnion(positions[i..<(i + candidate.count)])
+                        covered.formUnion(positions[i..<(i + candidate.count)])
                     }
                 }
+                return covered
             }
-            return parts.indices.compactMap { i in
+            let exempt = spans(allowedPhrases), phrase = spans(phrases)
+            return positions.compactMap { i in
                 let token = tokens[i]
-                guard !token.isEmpty, !allowed.contains(token), phrase.contains(i) || matches(token) else { return nil }
+                guard !exempt.contains(i), !allowed.contains(token), phrase.contains(i) || matches(token) else { return nil }
                 return parts[i]
             }
         }
