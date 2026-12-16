@@ -192,12 +192,14 @@ pub struct ColorAdjustment {
     pub tint: f64,
     pub lut: Option<LutRef>,
     pub grade: Grade,
+    /// The core's colour when some of its numbers are animated (color_keyframes.rs): `at` takes them at a frame.
+    pub animated: Option<Box<core_color::ColorAdjustment>>,
 }
 
 impl Default for ColorAdjustment {
     fn default() -> Self {
         ColorAdjustment { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, lut: None,
-                          grade: Grade::default() }
+                          grade: Grade::default(), animated: None }
     }
 }
 
@@ -205,6 +207,20 @@ impl ColorAdjustment {
     /// A clip's colour as the core reads it (kept in range); one that can't be read changes nothing.
     pub fn read(v: &Value) -> ColorAdjustment {
         let c = lenient::<core_color::ColorAdjustment>(serde_json::json!({}), v).unwrap_or_default().clamped();
+        let mut out = ColorAdjustment::from_core(&c);
+        if !c.keyframes.is_empty() { out.animated = Some(Box::new(c)); }
+        out
+    }
+
+    /// The colour at a source time: its animated numbers taken there (itself when none is animated).
+    pub fn at(&self, source_time: Time) -> std::borrow::Cow<'_, ColorAdjustment> {
+        match &self.animated {
+            Some(c) => std::borrow::Cow::Owned(ColorAdjustment::from_core(&c.at(source_time))),
+            None => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    fn from_core(c: &core_color::ColorAdjustment) -> ColorAdjustment {
         // What is drawn: switched-off sections reset.
         let g = &c.grade.active();
         ColorAdjustment {
@@ -217,6 +233,7 @@ impl ColorAdjustment {
                 lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),
                 secondary: g.secondary.as_ref().map(Secondary::from_core),
             },
+            animated: None,
         }
     }
     /// Only the basic correction (exposure … tint) is set.
@@ -492,6 +509,21 @@ impl ClipLook {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn animated_colour_is_taken_at_the_frame() {
+        let second = Time::PER_SECOND;
+        let c = ColorAdjustment::read(&json!({"exposure": 0.5, "keyframes": {"exposure": [
+            {"time": 0, "value": 0, "easing": "linear"}, {"time": 2 * second, "value": 2, "easing": "linear"}]}}));
+        assert!(!c.is_identity());
+        assert_eq!(c.at(Time(0)).exposure, 0.0);
+        assert!((c.at(Time(second)).exposure - 1.0).abs() < 1e-9);
+        assert_eq!(c.at(Time(5 * second)).exposure, 2.0);
+        assert!(c.at(Time(second)).animated.is_none());
+        // Not animated: the same colour, not a copy.
+        let plain = ColorAdjustment::read(&json!({"exposure": 0.5}));
+        assert!(matches!(plain.at(Time(second)), std::borrow::Cow::Borrowed(_)));
+    }
 
     #[test]
     fn a_new_clip_has_no_look() {

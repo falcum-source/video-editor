@@ -72,8 +72,10 @@ pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale:
     effects::apply_all(&look.effects, img, &ctx);
     // An HDR clip drawn for HDR keeps its light above white through the grade (hdr_math::grade_keeping_highlights).
     let keep_highlights = look.hdr.is_some_and(|h| h.mapping.is_none());
-    adjust_keeping(img, &look.color, source_time, luts, keep_highlights);
-    grade_on_picture(img, &look.color.grade, keep_highlights);
+    // Animated colour numbers are taken at this frame (color_keyframes.rs).
+    let color = look.color.at(source_time);
+    adjust_keeping(img, &color, source_time, luts, keep_highlights);
+    grade_on_picture(img, &color.grade, keep_highlights);
     if look.masks.iter().any(|m| m.mode != look::MaskMode::Cut) {
         masks::redact(img, &look.masks, pixel_scale, source_time);
     }

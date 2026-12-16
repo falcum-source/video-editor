@@ -13,6 +13,42 @@ final class KeyframeGraphEngineTests: XCTestCase {
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
 
+    @MainActor
+    func testColorGraphUsesParameterLimitsAndUndoesOnlyTheEditedChannel() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = Project(name: "Grade")
+        project.settings.frameRate = .fps30
+        let media = MediaItem(name: "Interview", kind: .video, fileName: "clip.mov", duration: Time(seconds: 4),
+                              width: 1280, height: 720, frameRate: .fps30, hasAudio: false)
+        project.media = [media]
+        let clip = try project.insert(media: media.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let first = Time(seconds: 1), second = Time(seconds: 2)
+        try project.setColorKeyframing(.exposure, true, of: clip.id, at: first)
+        try project.setColorValue(.exposure, 2, of: clip.id, at: second)
+        try project.setColorKeyframing(.vignetteAmount, true, of: clip.id, at: second)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        for parameter in ColorParameter.allCases {
+            XCTAssertEqual(model.keyframeValueLimits(.color(parameter), of: clip.id), parameter.range)
+        }
+        let channel = KeyframeTrack.color(.exposure).graphProperty
+        let times = model.allKeyframeTimes(channel, of: clip.id)
+        XCTAssertEqual(times, [first, second])
+        XCTAssertTrue(model.setKeyframeInterpolation(.easyEase, channel, of: clip.id, at: times))
+        let before = try XCTUnwrap(model.keyframeGraph(channel, of: clip.id, range: clip.range))
+        XCTAssertEqual(before.keyframes.map(\.interpolation), [.easyEase, .easyEase])
+        XCTAssertTrue(before.samples.contains { $0.speed > 0 })
+        let step = project.settings.frameRate.frame
+        XCTAssertEqual(model.moveKeyframes(channel, of: clip.id, at: [second], by: step, valueBy: 4), [second + step])
+        let edited = try XCTUnwrap(model.project.clip(clip.id))
+        XCTAssertEqual(edited.color.keyframes[.exposure]?.last?.value, 3)
+        XCTAssertEqual(edited.color.keyframes[.vignetteAmount], project.clip(clip.id)?.color.keyframes[.vignetteAmount])
+        XCTAssertEqual(model.undoName, "Move keyframes")
+        model.undo()
+        XCTAssertEqual(model.keyframeGraph(channel, of: clip.id, range: clip.range), before)
+        XCTAssertEqual(model.project.problems(), [])
+    }
+
     func testGraphEditsAreUndoSteps() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
         let project = try await SampleMedia.makeDemoProject(in: store)

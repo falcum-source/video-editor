@@ -10,6 +10,7 @@ use crate::model::*;
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 fn c(v: f64, low: f64, high: f64, normal: f64) -> f64 { if v.is_finite() { clamp(v, low, high) } else { normal } }
 
@@ -596,6 +597,10 @@ pub struct ColorAdjustment {
     // Written only when it isn't the default, as Swift does.
     #[serde(skip_serializing_if = "is_default_grade", default)]
     pub grade: ColorGrade,
+    /// Keyframes of the numbers that are animated (color_keyframes.rs), in source time; written only when there are
+    /// some, as Swift does.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default, deserialize_with = "crate::color_keyframes::lenient_color_keyframes")]
+    pub keyframes: BTreeMap<crate::color_keyframes::ColorParameter, Vec<Keyframe>>,
     /// Fields this app doesn't know yet: kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -606,7 +611,7 @@ fn is_default_grade(g: &ColorGrade) -> bool { *g == ColorGrade::default() }
 impl Default for ColorAdjustment {
     fn default() -> Self {
         ColorAdjustment { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, lut: None,
-                          grade: ColorGrade::default(), extra: Map::new() }
+                          grade: ColorGrade::default(), keyframes: BTreeMap::new(), extra: Map::new() }
     }
 }
 
@@ -629,7 +634,7 @@ impl ColorAdjustment {
             exposure: c(self.exposure, -3.0, 3.0, 0.0), contrast: c(self.contrast, 0.0, 2.0, 1.0),
             saturation: c(self.saturation, 0.0, 2.0, 1.0), temperature: c(self.temperature, -1.0, 1.0, 0.0),
             tint: c(self.tint, -1.0, 1.0, 0.0), lut: self.lut.as_ref().map(|l| l.clamped()), grade: self.grade.clamped(),
-            extra: self.extra.clone(),
+            keyframes: ColorAdjustment::clamped_keyframes(&self.keyframes), extra: self.extra.clone(),
         }
     }
     pub fn to_value(&self) -> Value { serde_json::to_value(self).expect("a colour always encodes") }
@@ -729,7 +734,7 @@ impl Clip {
 // MARK: Edits
 
 impl Project {
-    fn change_color<T>(&mut self, clip_id: Id, change: impl FnOnce(&Project, &Clip, &mut ColorAdjustment) -> EditResult<T>) -> EditResult<T> {
+    pub(crate) fn change_color<T>(&mut self, clip_id: Id, change: impl FnOnce(&Project, &Clip, &mut ColorAdjustment) -> EditResult<T>) -> EditResult<T> {
         let (t, c) = self.unlocked(clip_id)?;
         let clip = self.tracks[t].clips[c].clone();
         let before = clip.color_adjustment();

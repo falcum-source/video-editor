@@ -228,6 +228,11 @@ pub fn move_key(target: Target, clip_id: ClipId, from: Time, to: Time, value: f6
                 keyframes::easing_change(target, clip_id, to, easing)(p)?;
                 if to != from { p.remove_shape_keyframe(parameter, shape, clip_id, from).map_err(err)?; }
             }
+            Target::Color(c) => {
+                p.set_color_value(c, value, clip_id, Some(to))?;
+                keyframes::easing_change(target, clip_id, to, easing)(p)?;
+                if to != from { p.remove_color_keyframe(c, clip_id, from)?; }
+            }
         }
         Ok(())
     }
