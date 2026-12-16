@@ -1040,7 +1040,15 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(51) {
+    match rng.below(54) {
+        // Close gaps, and sequences of their own (new, or a copy of one).
+        51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
+        52 => {
+            let mut request = json!({"op": "newSequence"});
+            if rng.chance(60) { request["name"] = json!(rng.pick(&["", "  ", "B-roll", "Intro"])); }
+            (request, vec![])
+        }
+        53 => (json!({"op": "duplicateSequence"}), vec![("sequenceID", Target::Sequence(rng.below(4)))]),
         // Highlights from random per-second signals (values a 32-bit float holds exactly, as Swift reads them).
         48..=50 => {
             let n = 10 + rng.below(110);

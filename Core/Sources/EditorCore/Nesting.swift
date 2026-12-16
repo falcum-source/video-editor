@@ -483,3 +483,56 @@ extension UUID {
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 }
+
+// MARK: Sequences of their own
+
+extension Project {
+    private mutating func addSequence(_ seq: NestedSequence) -> UUID {
+        media.append(MediaItem(id: seq.id, name: seq.name, kind: .sequence, fileName: "", duration: seq.duration,
+                               width: settings.width, height: settings.height, frameRate: settings.frameRate))
+        nested.append(seq)
+        refreshNestedMedia()
+        return seq.id
+    }
+
+    /// A new, empty sequence (one video and one audio track), as Premiere's New Sequence: a nested sequence that
+    /// isn't in any timeline yet, to open on its own tab and to edit into others. An empty name gives "Sequence N".
+    /// Gives its id (also its media item's). (The Windows app had it first: Windows/core/src/nesting.rs.)
+    @discardableResult
+    public mutating func newSequence(name: String = "") throws -> UUID {
+        guard focusedSequence == nil else { throw NestError.noSuchSequence }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seq = NestedSequence(name: trimmed.isEmpty ? "Sequence \(nested.count + 1)" : trimmed,
+                                 tracks: [Track(kind: .video, name: "V1"), Track(kind: .audio, name: "A1")])
+        return addSequence(seq)
+    }
+
+    /// A copy of a sequence, named "… copy", with new tracks and clips (linked and grouped clips stay together
+    /// among themselves). A multicam source's copy is a plain sequence. Gives the copy's id.
+    @discardableResult
+    public mutating func duplicateSequence(_ id: UUID) throws -> UUID {
+        guard focusedSequence == nil else { throw NestError.noSuchSequence }
+        guard let original = nestedSequence(id) else { throw NestError.noSuchSequence }
+        var links: [UUID: UUID] = [:], groups: [UUID: UUID] = [:]
+        func fresh(_ old: UUID?, _ table: inout [UUID: UUID]) -> UUID? {
+            guard let old else { return nil }
+            if let new = table[old] { return new }
+            let new = UUID()
+            table[old] = new
+            return new
+        }
+        var tracks: [Track] = []
+        for t in original.tracks {
+            var copy = Track(kind: t.kind, name: t.name, muted: t.muted, hidden: t.hidden, locked: t.locked)
+            copy.volume = t.volume; copy.pan = t.pan; copy.solo = t.solo
+            for var clip in t.clips {
+                clip.id = UUID()
+                clip.linkID = fresh(clip.linkID, &links)
+                clip.groupID = fresh(clip.groupID, &groups)
+                copy.clips.append(clip)
+            }
+            tracks.append(copy)
+        }
+        return addSequence(NestedSequence(name: "\(original.name) copy", tracks: tracks))
+    }
+}

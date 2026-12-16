@@ -28,6 +28,10 @@ pub struct Download {
     pub keep_as: &'static str,
 }
 
+/// Whether the app offers the download at all. Off until the owner agrees to it: the menu item is hidden and the
+/// missing-models message doesn't mention it.
+pub const OFFERED: bool = false;
+
 pub const DOWNLOADS: [Download; 3] = [
     Download {
         title: "BEN2 Base (draws the edge: hair, fur, motion blur)",

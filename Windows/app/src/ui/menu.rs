@@ -52,6 +52,7 @@ fn items(ui: &mut egui::Ui, s: &MenuState, list: &[Option<Action>], out: &mut Op
     ui.set_min_width(300.0);
     for a in list {
         match a {
+            Some(Action::GetCutoutModels) if !crate::analysis::model_download::OFFERED => {}
             Some(a) => item(ui, s, *a, out),
             None => { ui.separator(); }
         }
