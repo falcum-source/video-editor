@@ -38,7 +38,9 @@ jobs:
       matrix:
         mac: [macos-latest, macos-26, macos-15, macos-15-intel]
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 45
+    # An Intel Mac takes well over 45 minutes for the build and tests; a limit that stops it reads as a cancelled
+    # build, so the limit is wide.
+    timeout-minutes: 120
     steps:
       # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
       - name: Claim the build
