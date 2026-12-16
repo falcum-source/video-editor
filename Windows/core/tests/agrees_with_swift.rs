@@ -1875,7 +1875,7 @@ fn pasting_a_compound_clip_brings_its_sequence_back_as_swift_does() {
     for (name, steps) in scripts {
         let mut rust = Session::default();
         let mut swift_project = Project::new("x");
-        for request in [json!({"op": "new", "name": "Paste"}), json!({"op": "addMedia", "media": media(None, false), "time": 0})] {
+        for request in [json!({"op": "new", "name": "Paste"}), json!({"op": "addMedia", "media": media(None, false, (0, 0)), "time": 0})] {
             rust.handle(&request.to_string());
             swift_project = serde_json::from_value(swift.send(&request)["state"]["project"].clone()).unwrap();
         }
