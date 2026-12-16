@@ -44,8 +44,7 @@ final class ProjectBarTests: XCTestCase {
             layout.tap()
             app.buttons["Arrange panels"].tap()
             app.buttons["Program panel menu"].tap()
-            app.buttons["Float Program"].tap()
-            XCTAssertTrue(app.buttons["Dock Program"].waitForExistence(timeout: 4))
+            floatFromOpenMenu("Program", in: app)
         } else {
             app.buttons["Effects"].tap()
         }

@@ -134,7 +134,12 @@ final class ProjectBinTests: XCTestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForHittable())
         search.tap()
-        search.typeText("Blue\n")
+        // The keyboard can make a portrait iPad's usable area wider than tall.
+        // The bin sheet, field and typed text must survive that change.
+        XCTAssertTrue(search.waitForHittable())
+        search.typeText("Blue")
+        XCTAssertEqual(search.value as? String, "Blue")
+        search.typeText("\n")
         let save = app.buttons["Save search"]
         XCTAssertTrue(save.waitForHittable())
         save.tap()

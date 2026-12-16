@@ -51,8 +51,29 @@ extension XCTestCase {
         let layout = app.buttons["Layout"]
         XCTAssertTrue(layout.waitForHittable(), file: file, line: line)
         layout.tap()
+        restoreFromOpenMenu(app, file: file, line: line)
+    }
+
+    @MainActor
+    func restoreFromOpenMenu(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let restore = app.buttons["Restore layout"]
         XCTAssertTrue(restore.waitForHittable(), file: file, line: line)
         restore.tap()
+    }
+
+    @MainActor
+    @discardableResult
+    func floatFromOpenMenu(_ name: String, in app: XCUIApplication,
+                           file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let action = app.buttons["Float " + name]
+        XCTAssertTrue(action.waitForHittable(), file: file, line: line)
+        action.tap()
+        // A Layout menu command also says Dock. Verify the actual floating
+        // window and its button, even if the system menu is still dismissing.
+        let dock = app.buttons["panel.dock." + name]
+        XCTAssertTrue(dock.waitForHittable(), file: file, line: line)
+        XCTAssertEqual(dock.label, "Dock " + name, file: file, line: line)
+        assertMinimumTouchTarget(dock, file: file, line: line)
+        return dock
     }
 }

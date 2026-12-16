@@ -17,8 +17,7 @@ final class PanelWorkspaceTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed, "No playable demo project")
         let layout = app.buttons["Layout"]
-        layout.tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
         let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(clip.appears(within: 5))
         if !clip.isSelected { clip.tap() }
@@ -56,8 +55,7 @@ final class PanelWorkspaceTests: XCTestCase {
         demo.tap()
         XCTAssertTrue(sequence.appears(within: 5))
         XCTAssertEqual(sequence.frame.minY, resized, accuracy: 1)
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
     }
 
     @MainActor
@@ -72,8 +70,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(effects.isSelected)
         XCTAssertFalse(app.buttons["Effect Controls"].isSelected)
         XCTAssertTrue(app.buttons["effect.add.motionBlur"].appears(within: 4))
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
     }
 
     @MainActor
@@ -116,7 +113,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(menu.waitForHittable())
         XCTAssertEqual(program.frame.minX, edge, accuracy: 1)
         menu.tap()
-        app.buttons["Restore layout"].tap()
+        restoreFromOpenMenu(app)
     }
 
     @MainActor
@@ -154,8 +151,7 @@ final class PanelWorkspaceTests: XCTestCase {
         device.orientation = .portrait
         XCTAssertTrue(preview.waitForHittable())
         XCTAssertTrue(home.isHittable)
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
     }
 
     @MainActor
@@ -192,9 +188,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(controls.isSelected)
         XCTAssertEqual(tabs.map { $0.frame }, frames)
         menu.tap()
-        app.buttons["Float Effect Controls"].tap()
-        let dock = app.buttons["Dock Effect Controls"]
-        XCTAssertTrue(dock.appears(within: 3))
+        let dock = floatFromOpenMenu("Effect Controls", in: app)
         let title = app.descendants(matching: .any)["Move floating Effect Controls"].firstMatch
         let point = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let originalX = dock.frame.midX
@@ -207,7 +201,7 @@ final class PanelWorkspaceTests: XCTestCase {
         dock.tap()
         XCTAssertTrue(controls.appears(within: 3))
         app.buttons["Effect Controls panel menu"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreFromOpenMenu(app)
         XCTAssertFalse(app.buttons["Project panel menu"].exists)
         XCTAssertTrue(app.buttons["Layout"].exists)
     }
@@ -277,7 +271,7 @@ final class PanelWorkspaceTests: XCTestCase {
             XCTAssertEqual(row.frame.minY, originalY, accuracy: 1)
         }
         menu.tap()
-        app.buttons["Restore layout"].tap()
+        restoreFromOpenMenu(app)
     }
 
     @MainActor
@@ -294,9 +288,7 @@ final class PanelWorkspaceTests: XCTestCase {
         }
 
         app.buttons["Project panel menu"].tap()
-        app.buttons["Float Project"].tap()
-        let project = app.buttons["Dock Project"]
-        XCTAssertTrue(project.appears(within: 3))
+        let project = floatFromOpenMenu("Project", in: app)
         let original = project.frame
         drag("Move floating Project", dx: 36, dy: 80)
         XCTAssertGreaterThan(project.frame.midY, original.midY + 40)
@@ -307,9 +299,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertLessThan(corner.frame.midY, previous.midY - 30)
 
         app.buttons["Effect Controls panel menu"].tap()
-        app.buttons["Float Effect Controls"].tap()
-        let controls = app.buttons["Dock Effect Controls"]
-        XCTAssertTrue(controls.appears(within: 3))
+        let controls = floatFromOpenMenu("Effect Controls", in: app)
         let before = controls.frame
         let stationary = project.frame
         drag("Move floating Effect Controls", dx: -44, dy: 66)
@@ -347,6 +337,6 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(tab.isSelected)
         XCTAssertLessThan(menu.frame.maxX, app.windows.firstMatch.frame.midX)
         menu.tap()
-        app.buttons["Restore layout"].tap()
+        restoreFromOpenMenu(app)
     }
 }

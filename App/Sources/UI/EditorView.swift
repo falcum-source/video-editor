@@ -182,7 +182,7 @@ struct EditorView: View {
                     zoomSequence(step, docked: docked, arranged: arranged)
                 }
             }
-            .onPreferenceChange(ProjectSearchActive.self) { active in
+            .onPreferenceChange(ProjectInputActive.self) { active in
                 compactSearchWidth = active && viewport == .rows ? size.width : nil
             }
             .environment(\.effectDragSession, (docked || splitEffects) ? timelineZoom.mediaSession : nil)
@@ -842,6 +842,7 @@ struct EditorView: View {
     private func layoutMenu(_ viewport: WorkspaceViewport) -> some View {
         let docked = viewport == .desktop
         return Menu {
+            Button("Restore layout", systemImage: "arrow.counterclockwise", action: restoreLayout)
             if docked {
                 Button("Workspaces", systemImage: "rectangle.3.group") { showWorkspaces = true }
                     .disabled(showVoiceOver || model.isDragging)
@@ -869,7 +870,6 @@ struct EditorView: View {
                     Button("Float Effect Controls", systemImage: "rectangle.on.rectangle") { startDocking(floating: true) }
                 }
             }
-            Button("Restore layout", systemImage: "arrow.counterclockwise", action: restoreLayout)
             Divider()
             Button("Projects", systemImage: "folder") { homeRequest.toggle() }
             Button("Versions", systemImage: "clock.arrow.circlepath") {
@@ -950,7 +950,7 @@ struct EditorView: View {
             Button("Keyboard shortcuts", systemImage: "keyboard") { commandSheet = .shortcuts }
                 .disabled(cannotLeaveProject)
         } label: {
-            Image(systemName: "rectangle.3.group").font(.system(size: 17)).frame(width: 44, height: 44)
+            WorkspaceIcon(symbol: "rectangle.3.group", pointSize: 17)
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Layout")
