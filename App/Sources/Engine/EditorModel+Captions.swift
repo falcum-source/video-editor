@@ -19,12 +19,12 @@ extension EditorModel {
     func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
                           listenTo choice: CaptionAudioChoice = .automatic,
                           onDeviceOnly: Bool = CaptionSpeechPrivacy.localOnly(),
-                          hiding previous: [Track] = []) async -> Bool {
+                          hiding previous: [Track] = [], reviewInSheet: Bool = false) async -> Bool {
         var style = style
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
-        let reviewed = project
+        let reviewed = project, reviewedPath = timelinePath
         guard CaptionInputs.canListen(choice, in: reviewed) else {
             message = "No enabled audio clips to listen to. Check the clip and track choices."
             return false
@@ -43,7 +43,7 @@ extension EditorModel {
         await fillAudioStreams()
         guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         let timeline = project
-        guard CaptionInputs.match(timeline, reviewed, allowingDiscovery: true),
+        guard timelinePath == reviewedPath, CaptionInputs.match(timeline, reviewed, allowingDiscovery: true),
               CaptionInputs.canListen(choice, in: timeline) else {
             message = "The audio changed. Choose what to listen to again."
             return false
@@ -53,11 +53,11 @@ extension EditorModel {
         let rate = timeline.settings.frameRate
         let report = progress.reporter()
         var words: [TranscribedWord] = []
-        var firstGap: Time?
+        var gaps: [TimeRange] = []
         var failure: Error?
         for (n, listening) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-            guard CaptionInputs.match(project, timeline) else {
+            guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
                 message = "The timeline changed during recognition. Generate captions again."
                 return false
             }
@@ -68,7 +68,7 @@ extension EditorModel {
                 return false
             }
             guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
-                failure = TimelineTranscriber.Failure.noSound
+                failure = failure ?? TimelineTranscriber.Failure.noSound
                 continue
             }
             // A second try (everything) has the bar's second half.
@@ -88,8 +88,13 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
-                firstGap = outcome.firstPossibleGap
-                failure = TimelineTranscriber.explain(outcome)
+                gaps = SpeechPass.listeningGaps(outcome.possibleGaps + outcome.quietGaps, earlier: gaps, words: words)
+                // A silent full mix can follow speech detected on a voice-only pass.
+                if words.isEmpty, !gaps.isEmpty, outcome.failure == nil {
+                    failure = TimelineTranscriber.Failure.speechNotRecognized(language: TimelineTranscriber.name(of: outcome.locale))
+                } else {
+                    failure = TimelineTranscriber.explain(outcome)
+                }
             } catch is CancellationError {
                 return false
             } catch {
@@ -98,6 +103,14 @@ extension EditorModel {
             if progress.isCancelled { return false }
             if !words.isEmpty { break }
         }
+        guard !progress.isCancelled else { return false }
+        // A drag takes every change into its own undo step: this waits for its end.
+        while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
+        guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
+            message = "The timeline changed during recognition. Generate captions again."
+            return false
+        }
         if words.isEmpty {
             if let failure {
                 message = (failure as? LocalizedError)?.errorDescription
@@ -105,27 +118,33 @@ extension EditorModel {
             } else {
                 message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             }
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
         }
-        guard !progress.isCancelled else { return false }
-        // With the heard words' timing, so word-by-word styles follow the speech.
-        let captions = Project.timedCaptionLines(words, style: style, frameRate: rate)
-        guard !captions.isEmpty else {
-            message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
+        let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
+        let added = await prepareCaptions(request, heard: words)
+        guard added else {
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
         }
-        // A drag takes every change into its own undo step: this waits for its end.
-        while isDragging, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
-        guard CaptionInputs.match(project, timeline) else {
-            message = "The timeline changed during recognition. Generate captions again."
-            return false
-        }
-        let added = addReviewedCaptions(captions, style: style, hiding: previous)
-        if added, let firstGap {
+        progress.rememberGaps(gaps, in: self)
+        if !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
             message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
         }
-        return added
+        return true
+    }
+
+    /// An empty or duplicate answer makes no edit. Keep the previous review
+    /// and add any new evidence only while the listened-to edit is current.
+    @MainActor
+    func retainRetryGaps(_ gaps: [TimeRange], for timeline: Project, path: [UUID]) {
+        let progress = captionProgress
+        guard !gaps.isEmpty, progress.isRunning, !progress.isCancelled, !Task.isCancelled,
+              !isGone, !isDragging, path == timelinePath, CaptionInputs.match(project, timeline),
+              let first = SpeechPass.reviewGaps(gaps, duration: timeline.duration).first else { return }
+        progress.rememberGaps(progress.reviewGaps + gaps, in: self)
+        let time = timeline.settings.frameRate.timecode(first.start)
+        message = (message ?? "No captions added.") + " Check \(time) in Auto captions → Review possible gaps."
     }
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's
@@ -170,34 +189,27 @@ extension EditorModel {
     @discardableResult
     func captionsFromTranscript(style: CaptionStyle = CaptionStyle(), allowPartial: Bool = false,
                                 hiding previous: [Track] = []) -> Bool {
-        if !allowPartial, let warning = captionTranscriptWarning {
-            message = warning + " Open Auto captions and choose Timeline audio to listen again."
-            return false
-        }
-        let spoken = savedCaptionWords
+        let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
+                                        files: transcripts.all)
         do {
-            try transcripts.checkCurrent(Set(spoken.map(\.mediaID)))
+            let prepared = try request.prepare(allowPartial: allowPartial)
+            try transcripts.checkCurrent(prepared.recordings)
+            return publishCaptions(prepared)
         } catch {
             message = error.localizedDescription
             return false
         }
-        let words = Project.captionWords(spoken)
-        guard !words.isEmpty else {
-            message = untranscribedMedia.isEmpty ? "No speech was found on the timeline."
-                : "Transcribe the timeline first (Text panel), then make captions from it."
-            return false
-        }
-        var style = style
-        if style.cleanup.language.isEmpty, let first = spoken.first,
-           let locale = transcripts.all[first.mediaID]?.locale {
-            style.cleanup.language = locale
-        }
-        let captions = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
-        guard !captions.isEmpty else {
-            message = "No speech was found on the timeline."
-            return false
-        }
-        return addReviewedCaptions(captions, style: style, hiding: previous)
+    }
+
+    /// The panel and command both run the expensive placement off the main actor.
+    @MainActor
+    func generateTranscriptCaptions(style: CaptionStyle, allowPartial: Bool = false,
+                                    hiding previous: [Track] = []) async -> Bool {
+        guard !isGone, !Task.isCancelled, captionProgress.begin() else { return false }
+        defer { captionProgress.end() }
+        let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
+                                        files: transcripts.all)
+        return await prepareCaptions(request, allowPartial: allowPartial)
     }
 
     var savedCaptionWords: [TimelineWord] {
@@ -208,26 +220,43 @@ extension EditorModel {
         CaptionGenerationReview.warning(in: project, transcripts: transcripts.all)
     }
 
-    private func addReviewedCaptions(_ captions: [TimedCaption], style: CaptionStyle, hiding previous: [Track]) -> Bool {
-        let captions = CaptionTimelineBounds.fit(captions, in: project)
-        guard !captions.isEmpty else {
-            message = "No captions fit in the current edit."
-            return false
+    @MainActor
+    private func prepareCaptions(_ request: CaptionGeneration, heard: [TranscribedWord] = [],
+                                 allowPartial: Bool = false) async -> Bool {
+        let progress = captionProgress
+        let worker = Task.detached(priority: .userInitiated) {
+            try request.prepare(heard: heard, allowPartial: allowPartial)
         }
-        let match = CaptionGenerationReview.duplicate(captions, in: project)
-        if let match, !(previous.contains(match) && previous.count > 1) {
-            message = "These captions already exist on “\(match.name)”" + (match.hidden ? " (hidden)." : ".")
-                + " Choose the track to change its style or timing. No track was added."
-            return false
-        }
-        let added = edit(match == nil ? "Add captions" : "Show matching captions") { p in
-            for old in previous where old.id != match?.id {
-                guard let index = p.tracks.firstIndex(where: { $0.id == old.id }), p.tracks[index] == old,
-                      CaptionGenerationReview.canHide(old) else { throw EditError.trackLocked }
-                p.tracks[index].hidden = true
+        progress.attach(worker, placing: true)
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: { worker.cancel() }
+            while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled {
+                try await Task.sleep(nanoseconds: 100_000_000)
             }
-            if match == nil { try CaptionTimelineBounds.add(captions, style: style, to: &p) }
+            // A second editor can change saved words without updating this
+            // window. Check the on-disk transcript off the main actor as well.
+            for id in result.recordings {
+                guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
+                try await transcripts.checkForAudition(id)
+            }
+            guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
+            guard !isDragging, request.isCurrent(in: project, path: timelinePath, transcripts: transcripts.all) else {
+                message = "The timeline or transcript changed. Generate captions again."
+                return false
+            }
+            return publishCaptions(result)
+        } catch {
+            if !isGone, !Task.isCancelled, !progress.isCancelled, !(error is CancellationError) {
+                message = error.localizedDescription
+            }
+            return false
         }
+    }
+
+    private func publishCaptions(_ result: CaptionGeneration.Result) -> Bool {
+        let added = edit(result.undoName) { $0 = result.project }
         if !added { message = "Couldn't put the captions on the timeline. Check the existing tracks and try again." }
         return added
     }
@@ -260,27 +289,7 @@ extension EditorModel {
         return project.captionTracks.first?.id
     }
 
-    /// Caption words only keep a speaker number. When recordings disagree, avoid attributing
-    /// everyone's words to whichever recording happened to be read first.
-    var captionSpeakerNames: [Int: String] {
-        var names: [Int: String] = [:]
-        var conflicts = Set<Int>()
-        for transcript in transcripts.all.values {
-            for (index, name) in transcript.speakers.prefix(64).enumerated() {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallback = "Speaker \(index + 1)"
-                guard !clean.isEmpty, !conflicts.contains(index) else { continue }
-                if let known = names[index], known != fallback, known != clean {
-                    guard clean != fallback else { continue }
-                    conflicts.insert(index)
-                    names[index] = fallback
-                } else {
-                    names[index] = clean
-                }
-            }
-        }
-        return names
-    }
+    var captionSpeakerNames: [Int: String] { transcripts.captionSpeakerNames }
 
     // MARK: Swear words
 
@@ -339,10 +348,12 @@ enum CaptionGenerationReview {
     }
 
     /// The recogniser can return a slightly different start or punctuation after a second listen.
-    static func duplicate(_ captions: [TimedCaption], in project: Project) -> Track? {
+    /// Saved words can carry intentional case and punctuation corrections.
+    static func duplicate(_ captions: [TimedCaption], in project: Project, fromTranscript: Bool = false) -> Track? {
         let tracks = project.captionTracks
         guard !tracks.isEmpty, let first = captions.first, let last = captions.last else { return nil }
         func normalized(_ text: String) -> String {
+            if fromTranscript { return text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             let punctuation = CharacterSet(charactersIn: ".,!?。！？")
             return text.lowercased().split(whereSeparator: \.isWhitespace)
                 .map { $0.trimmingCharacters(in: punctuation) }.joined(separator: " ")

@@ -53,9 +53,12 @@ struct MusicLengthPanel: View {
     let clip: Clip
     @ObservedObject var progress: AudioAnalysisProgress
     let close: () -> Void
+    @Environment(\.locale) private var locale
+    @FocusState private var editingDuration: Bool
     @State private var end: MusicRemixEnd? = .videoEnd
     @State private var length = "30"
-    @State private var fade = MusicRemixCrossfade.short
+    @State private var settings = MusicRemixSettings()
+    @State private var advanced = false
     @State private var reference = 0
     @State private var task: Task<Void, Never>?
     @State private var issue: String?
@@ -63,101 +66,245 @@ struct MusicLengthPanel: View {
 
     private var target: MusicRemixTarget? {
         if let end { return model.remixTarget(end) }
-        guard let seconds = try? Double(length, format: .number), seconds > 0, seconds <= 86400 else { return nil }
-        return .duration(Time(seconds: seconds))
+        return MusicLengthInput.target(length, locale: locale)
     }
 
     var body: some View {
-        let range = target.flatMap { try? model.project.musicRemixRange(of: clip.id, target: $0) }
-        let streams = model.audioStreams(of: clip.mediaID)
-        let beatSource = clip.playsAllAudioStreams ? reference : clip.audioStreamIndex
         ScrollView {
-            VStack(spacing: 8) {
-                if streams.count > 1 {
-                    if clip.playsAllAudioStreams {
-                        Picker("Find beats in", selection: $reference) {
-                            ForEach(streams, id: \.index) { Text($0.label).tag($0.index) }
-                        }
-                        .pickerStyle(.menu)
-                        .accessibilityIdentifier("remix.reference")
-                        .disabled(running)
-                        Text("All tracks will play together.").font(.footnote)
-                    } else if let stream = streams.first(where: { $0.index == beatSource }) {
-                        Label(stream.label, systemImage: "music.note")
-                    }
-                }
-                Picker("End at", selection: $end) {
-                    ForEach(MusicRemixEnd.allCases) { Text($0.title).tag(Optional($0)) }
-                    Text("Duration").tag(nil as MusicRemixEnd?)
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .accessibilityLabel("End at")
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("remix.end")
-                .disabled(running)
-                if end == nil {
-                    TextField("Seconds", text: $length)
-                        .disabled(running)
-                        .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
-                        .frame(minHeight: 44).accessibilityLabel("Duration in seconds")
-                }
-                Picker("Crossfade", selection: $fade) {
-                    Text("No fade").tag(MusicRemixCrossfade.none)
-                    Text("Short").tag(MusicRemixCrossfade.short)
-                    Text("One beat").tag(MusicRemixCrossfade.beat)
-                }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 44)
-                .disabled(running)
-                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Remove clip keyframes first.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+            VStack(alignment: .leading, spacing: 6) {
+                options.disabled(running)
                 if running {
                     ProgressView("Remixing the music", value: progress.fraction)
-                    Button("Cancel") { task?.cancel(); model.cancelAudioAnalysis() }.frame(minHeight: 44)
-                } else if let range, let target {
                     Button {
-                        running = true
-                        issue = nil
-                        let settings = MusicRemixSettings(crossfade: fade)
-                        let path = model.timelinePath
-                        let initial = model.project.mediaItem(clip.mediaID)
-                        let selected = model.selection
-                        task = Task { @MainActor in
-                            guard !Task.isCancelled, model.timelinePath == path,
-                                  model.project.clip(clip.id) == clip,
-                                  model.selection == selected, model.project.mediaItem(clip.mediaID) == initial,
-                                  (try? model.project.musicRemixRange(of: clip.id, target: target)) == range else {
-                                running = false
-                                if !Task.isCancelled { issue = RemixRequest.Failure.changed.message }
-                                return
-                            }
-                            let plan = await model.remixMusic(clipID: clip.id, to: target,
-                                                              reference: beatSource, settings: settings)
-                            running = false
-                            guard !Task.isCancelled else { return }
-                            guard plan != nil else { issue = model.message; return }
-                            close()
-                        }
+                        task?.cancel()
+                        if progress.job == .remix { model.cancelAudioAnalysis() }
                     } label: {
-                        Text("Remix to \(range.duration.seconds, specifier: "%.1f") s")
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Text("Cancel").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderedProminent).disabled(progress.isRunning)
                 } else {
-                    Text(end == nil ? "Enter a duration up to 86,400 seconds." : EditorModel.describeRemix(MusicRemixError.noTarget))
-                        .font(.footnote)
+                    proposal
                 }
             }
-            .padding(14)
+            .font(.footnote)
+            .padding(12)
         }
+        .background(Studio.panel)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollBounceBehavior(.basedOnSize)
+        .accessibilityIdentifier("remix.panel")
+        .onChange(of: target) { _, _ in issue = nil }
+        .onChange(of: settings) { _, _ in issue = nil }
+        .onChange(of: reference) { _, _ in issue = nil }
         .onDisappear { task?.cancel() }
         .navigationTitle("Remix to length")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .navigationBarBackButtonHidden(running)
         .interactiveDismissDisabled(running)
+    }
+
+    @ViewBuilder private var options: some View {
+        let streams = model.audioStreams(of: clip.mediaID)
+        if streams.count > 1 {
+            if clip.playsAllAudioStreams {
+                Menu {
+                    Picker("Find beats in", selection: $reference) {
+                        ForEach(streams, id: \.index) { Text($0.label).tag($0.index) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    choice("Find beats in", streams.first { $0.index == reference }?.label ?? "Choose a track")
+                }
+                .accessibilityIdentifier("remix.reference")
+                Text("All tracks will play together.").foregroundStyle(Studio.muted)
+            } else if let stream = streams.first(where: { $0.index == clip.audioStreamIndex }) {
+                Label(stream.label, systemImage: "music.note").fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Menu {
+            Picker("End at", selection: $end) {
+                ForEach(MusicRemixEnd.allCases) { Text($0.title).tag(Optional($0)) }
+                Text("Duration").tag(nil as MusicRemixEnd?)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            choice("End at", end?.title ?? "Duration")
+        }
+        .accessibilityIdentifier("remix.end")
+        if end == nil {
+            HStack(spacing: 4) {
+                TextField("Seconds", text: $length)
+                    .focused($editingDuration)
+                    .keyboardType(.decimalPad)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 44)
+                    .background(Studio.canvas)
+                    .accessibilityLabel("Duration in seconds")
+                    .accessibilityIdentifier("remix.seconds")
+                Text("s").foregroundStyle(Studio.muted).accessibilityHidden(true)
+                if editingDuration {
+                    Button { editingDuration = false } label: {
+                        Image(systemName: "checkmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Done editing duration")
+                }
+            }
+        }
+        Menu {
+            Picker("Crossfade", selection: $settings.crossfade) {
+                ForEach(MusicRemixCrossfade.allCases, id: \.self) { Text(fadeTitle($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            choice("Crossfade", fadeTitle(settings.crossfade))
+        }
+        .accessibilityIdentifier("remix.fade")
+        Button { advanced.toggle() } label: {
+            Label("Intro and ending", systemImage: advanced ? "chevron.down" : "chevron.right")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .foregroundStyle(Studio.sky).contentShape(Rectangle())
+        }
+        .accessibilityValue(advanced ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("remix.bars")
+        if advanced {
+            bars("intro", $settings.keepIntroBars)
+            bars("ending", $settings.keepOutroBars)
+            Text("For short songs, try fewer bars or a longer recording with a steady beat.")
+                .foregroundStyle(Studio.muted)
+        }
+    }
+
+    private func choice(_ label: String, _ value: String) -> some View {
+        let selection = HStack(spacing: 6) {
+            Text(value).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "chevron.up.chevron.down").font(.caption)
+        }
+        .foregroundStyle(Studio.sky)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { Text(label); Spacer(minLength: 0); selection }
+            VStack(alignment: .leading, spacing: 3) { Text(label); selection }
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(Studio.card)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+    }
+
+    private func fadeTitle(_ fade: MusicRemixCrossfade) -> String {
+        switch fade {
+        case .none: return "No fade"
+        case .short: return "Short"
+        case .beat: return "One beat"
+        }
+    }
+
+    private func bars(_ section: String, _ count: Binding<Int>) -> some View {
+        let title = "Keep \(section)"
+        let value = count.wrappedValue
+        let reading = "\(value) " + (value == 1 ? "bar" : "bars")
+        let controls = HStack(spacing: 4) {
+            Button { count.wrappedValue -= 1 } label: {
+                Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Decrease \(section) bars")
+            .accessibilityValue(reading)
+            .disabled(value == 0)
+            Text(reading).monospacedDigit()
+            Button { count.wrappedValue += 1 } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Increase \(section) bars")
+            .accessibilityValue(reading)
+            .disabled(value == 16)
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack { Text(title); Spacer(minLength: 0); controls }
+            VStack(alignment: .leading, spacing: 0) { Text(title); controls }
+        }
+    }
+
+    @ViewBuilder private var proposal: some View {
+        let track = clip.playsAllAudioStreams ? reference : clip.audioStreamIndex
+        let request = target.map { target in
+            Result { try RemixRequest(model.project, clipID: clip.id, target: target, reference: track) }
+        }
+        switch request {
+        case .success(let request):
+            let source = request.source
+            let original = seconds(source.end - source.start)
+            let proposed = seconds(request.range.duration)
+            Text("Current \(original) s  →  Target \(proposed) s")
+                .monospacedDigit().fontWeight(.semibold)
+                .accessibilityLabel("Current length \(original) seconds. Target length \(proposed) seconds.")
+                .accessibilityIdentifier("remix.lengths")
+            if end == .marks { Text("The music will move to the In mark.").foregroundStyle(Studio.gold) }
+            Text(source.isRemix
+                 ? "Remix uses the whole recording and replaces this group. Undo restores the previous mix. Redo brings the remix back."
+                 : "Remix uses the whole recording and replaces this clip with grouped cuts. Undo restores the clip. Redo brings the remix back.")
+                .foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
+            if let issue { guidance(issue) }
+            Button { run(request) } label: {
+                Label("Remix to \(proposed) s", systemImage: "music.note")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Studio.sky.opacity(0.16))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("remix.apply")
+            .disabled(progress.isRunning)
+        case .failure(let error) where (error as? MusicRemixError) != .noTarget:
+            guidance(EditorModel.describeRemix(error))
+        default:
+            guidance(MusicLengthInput.missingRange(for: target, rate: model.project.settings.frameRate, locale: locale))
+        }
+    }
+
+    private func seconds(_ time: Time) -> String {
+        time.seconds.formatted(.number.locale(locale).precision(.fractionLength(0...3)))
+    }
+
+    private func guidance(_ message: String) -> some View {
+        Text(message).foregroundStyle(Studio.gold)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("remix.guidance")
+    }
+
+    private func run(_ request: RemixRequest) {
+        guard !running, !progress.isRunning else { return }
+        editingDuration = false
+        running = true
+        issue = nil
+        let path = model.timelinePath
+        let selected = model.selection
+        let options = settings
+        task = Task { @MainActor in
+            defer { running = false; task = nil }
+            guard !Task.isCancelled, model.timelinePath == path, model.selection == selected,
+                  model.project.clip(clip.id) == clip, model.project.mediaItem(clip.mediaID) == request.item,
+                  request.isCurrent(model.project) else {
+                if !Task.isCancelled { issue = RemixRequest.Failure.changed.message }
+                return
+            }
+            let plan = await model.remixMusic(clipID: clip.id, to: request.target, reference: request.stream,
+                                              settings: options)
+            guard !Task.isCancelled else { return }
+            guard plan != nil else {
+                // The engine reports a failed plan through its message. Keep
+                // the specific cause visible and offer another way forward.
+                issue = model.message
+                if issue == EditorModel.describeRemix(MusicRemixError.tooShort) {
+                    advanced = true
+                } else if issue == EditorModel.describeRemix(MusicRemixError.noBeat) {
+                    issue = "No steady beat was found. Try a recording with several bars of steady music."
+                }
+                return
+            }
+            close()
+        }
     }
 }
 

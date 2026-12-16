@@ -15,13 +15,15 @@ struct ClipLinkAction: View {
         } label: {
             if compact {
                 Image(systemName: "link")
+                    .font(.system(size: 17))
                     .overlay(alignment: .bottomTrailing) {
                         Image(systemName: linked ? "minus.circle.fill" : "plus.circle.fill")
-                            .font(.caption2).symbolRenderingMode(.palette)
+                            .font(.system(size: 11)).symbolRenderingMode(.palette)
                             .foregroundStyle(.white, Color.accentColor)
                             .offset(x: 6, y: 6)
                     }
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             } else {
                 Label(linked ? "Unlink clips" : "Link clips", systemImage: "link")
                     .frame(maxWidth: .infinity, minHeight: 44)

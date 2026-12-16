@@ -23,6 +23,8 @@ struct ExportRequest {
     var audioFinish: AudioFinish? = nil
     /// Soft subtitles and chapters (ExportTextTracks.swift); all requested tracks are required.
     var textTracks: [ExportTextTrack] = []
+    /// Only for finished exports with audio, never the picture preview cache.
+    var audioSources: ExportAudioSources?
 }
 
 /// Renders a request with AVAssetReader (the compositor draws each frame through the video composition, the audio
@@ -41,6 +43,8 @@ final class ExportRenderer: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var failedText: ExportTextTrack.Role?
+    private var failedAppend = false
+    private var failedFinish = false
     private var paused = false
     private var reader: AVAssetReader?
     private var writer: AVAssetWriter?
@@ -76,15 +80,18 @@ final class ExportRenderer: @unchecked Sendable {
     /// failure).
     func run() async throws {
         try await withTaskCancellationHandler {
+            try await request.audioSources?.verify()
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
                 do {
                     try start { result in done.resume(with: result) }
                 } catch {
+                    try? FileManager.default.removeItem(at: request.url)
                     done.resume(throwing: error)
                 }
             }
             do {
                 try await ExportTextTracks.verify(request.textTracks.map(\.role), at: request.url)
+                try await request.audioSources?.verify()
                 guard !isCancelled else { throw CancellationError() }
                 onProgress?(1)
             } catch {
@@ -135,7 +142,7 @@ final class ExportRenderer: @unchecked Sendable {
             let tracks = request.asset.tracks(withMediaType: .audio)
             if tracks.isEmpty {
                 // A video with no sound on the timeline is fine; a soundtrack export isn't.
-                if request.videoComposition == nil { throw Failure.noSound }
+                if request.videoComposition == nil || request.audioSources?.inputs.isEmpty == false { throw Failure.noSound }
             } else {
                 let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: request.readerAudioSettings)
                 output.audioMix = request.audioMix
@@ -203,7 +210,13 @@ final class ExportRenderer: @unchecked Sendable {
                     while isPaused && !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
                     let next: CMSampleBuffer?
                     if !pair.isVideo, let finisher {
-                        next = finisher.next(from: pair.output, reader: reader)
+                        do {
+                            next = try finisher.next(from: pair.output, reader: reader)
+                        } catch {
+                            lock.lock(); failedFinish = true; lock.unlock()
+                            reader.cancelReading()
+                            endAll(); return
+                        }
                     } else {
                         next = reader.status == .reading ? pair.output.copyNextSampleBuffer() : nil
                     }
@@ -213,8 +226,9 @@ final class ExportRenderer: @unchecked Sendable {
                     }
                     if pair.isVideo == progressFromVideo { report(sample) }
                     if !pair.input.append(sample) {
-                        // The writer failed (its error is read below): the other side stops too, as it may never
-                        // be asked for more.
+                        // An append rejection is final even if the writer still
+                        // reports .writing when both queues have drained.
+                        lock.lock(); failedAppend = true; lock.unlock()
                         reader.cancelReading()
                         endAll(); return
                     }
@@ -256,7 +270,7 @@ final class ExportRenderer: @unchecked Sendable {
                 finished(.failure(CancellationError()))
                 return
             }
-            if writer.status == .failed {
+            if failedAppend || writer.status == .failed {
                 let error = writer.error
                 reader.cancelReading()
                 if writer.status == .writing { writer.cancelWriting() }
@@ -270,7 +284,14 @@ final class ExportRenderer: @unchecked Sendable {
                 finished(.failure(failedText.unavailable))
                 return
             }
-            if reader.status == .failed {
+            if failedFinish {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(ExportError.failed("Couldn’t apply the loudness target to the complete soundtrack. Check the recording and export again.")))
+                return
+            }
+            // An interrupted reader can return nil without reaching EOF.
+            if reader.status != .completed {
                 let error = reader.error
                 if writer.status == .writing { writer.cancelWriting() }
                 try? FileManager.default.removeItem(at: url)
@@ -278,11 +299,11 @@ final class ExportRenderer: @unchecked Sendable {
                 return
             }
             writer.finishWriting { [self] in
-                if writer.status == .completed, !isCancelled {
+                if writer.status == .completed, !self.isCancelled {
                     finished(.success(()))
                 } else {
                     try? FileManager.default.removeItem(at: url)
-                    finished(.failure(isCancelled ? CancellationError() : Failure.writing(writer.error)))
+                    finished(.failure(self.isCancelled ? CancellationError() : Failure.writing(writer.error)))
                 }
             }
         }

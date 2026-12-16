@@ -2,6 +2,30 @@ import Foundation
 
 enum WorkspaceSelection: String, Codable {
     case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
+
+    var pane: EditorPane {
+        switch self {
+        case .project: .project
+        case .timeline: .sequence
+        case .effects: .effects
+        case .controls: .controls
+        }
+    }
+
+    // When a dedicated inspector replaces the Controls tab, Effects stands
+    // for both panels. Otherwise only the tab the user chose is selected.
+    func isSelected(for current: Self, separateInspector: Bool) -> Bool {
+        switch current {
+        case .project, .timeline: self == .project || self == .timeline
+        case .effects: self == .effects
+        case .controls: self == (separateInspector ? .effects : .controls)
+        }
+    }
+
+    static func restored(_ raw: String?, from panels: SavedPanelReader.Snapshot) -> Self {
+        guard !panels.corrupt, let raw else { return .project }
+        return Self(rawValue: raw) ?? .project
+    }
 }
 
 struct WorkspaceConfiguration: Codable, Equatable {
@@ -13,8 +37,21 @@ struct WorkspaceConfiguration: Codable, Equatable {
     var monitorPercent = 50
     var browserPercent = 42
 
+    // Individual defaults are read independently from the dock data. A bad
+    // preference should affect only its own divider, even before first layout.
+    private static let monitorRange = 40...60
+    private static let browserRange = 36...48
+
+    static func restoredMonitor(_ value: Int) -> Int {
+        monitorRange.contains(value) ? value : Self().monitorPercent
+    }
+
+    static func restoredBrowser(_ value: Int) -> Int {
+        browserRange.contains(value) ? value : Self().browserPercent
+    }
+
     var isValid: Bool {
-        (40...60).contains(monitorPercent) && (36...48).contains(browserPercent)
+        Self.monitorRange.contains(monitorPercent) && Self.browserRange.contains(browserPercent)
             && (panels?.containsEachPanelOnce ?? true)
     }
 
@@ -65,7 +102,7 @@ enum WorkspacePreset: String, CaseIterable {
         switch self {
         case .editing: "Browser tabs beside Program"
         case .studio: "Project above Effects, controls beside them"
-        case .wide: "Add colour, mixer, captions and transcript on the right"
+        case .wide: "Source beside controls, colour, mixer and text on the right"
         case .effects: "Effects and controls on opposite sides"
         case .review: "Full-width picture with tools below"
         }
@@ -82,6 +119,8 @@ enum WorkspacePreset: String, CaseIterable {
         case .wide:
             var panels = PanelArrangement()
             panels.move(.controls, to: .innerLeft)
+            panels.move(.source, to: .innerLeft)
+            panels.reveal(.controls)
             panels.stack(.effects, below: .left)
             panels.move(.colour, to: .right)
             panels.move(.mixer, to: .right)

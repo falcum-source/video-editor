@@ -387,7 +387,8 @@ pub fn style(egui_style: &egui::Style) -> Style {
     // The panels' own drawing keeps PANEL_PAD at its sides (and reaches over it for strips that run edge to edge).
     s.tab.tab_body.inner_margin = egui::Margin { left: theme::PANEL_PAD, right: theme::PANEL_PAD, top: 0, bottom: 2 };
 
-    s.buttons.close_tab_color = *theme::TEXT_DIM;
+    // The tabs' × stays faint until the pointer is on it, so a row of tabs stays calm.
+    s.buttons.close_tab_color = theme::TEXT_FAINT.gamma_multiply(0.7);
     s.buttons.close_tab_active_color = egui::Color32::WHITE;
     s.buttons.close_tab_bg_fill = *theme::HOVER;
 
@@ -418,6 +419,24 @@ mod tests {
             assert!(editing.find_tab(&p).is_some(), "{p:?}");
         }
         assert!(BuiltIn::Color.layout().find_tab(&Panel::Scopes).is_some());
+    }
+
+    /// A panel closed with its tab's × (the dock takes the tab out) comes back from the Window menu beside its
+    /// neighbours, and Reset layout brings every closed panel back.
+    #[test]
+    fn a_closed_panel_comes_back_from_the_window_menu_and_reset() {
+        let mut w = Workspaces::default();
+        for p in [Panel::Captions, Panel::Project] {
+            let at = w.live().find_tab(&p).unwrap();
+            w.live_mut().remove_tab(at);
+            assert!(!w.shows(p));
+        }
+        w.toggle(Panel::Captions);
+        assert!(w.in_front(Panel::Captions));
+        let (s, n, _) = w.live().find_tab(&Panel::Captions).unwrap();
+        assert_eq!(w.live().find_tab(&Panel::Transcript).map(|x| (x.0, x.1)), Some((s, n)), "back beside its neighbours");
+        w.reset();
+        assert!(w.shows(Panel::Project) && w.shows(Panel::Captions));
     }
 
     #[test]

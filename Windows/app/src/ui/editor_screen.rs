@@ -143,6 +143,8 @@ pub struct EditorScreen {
     /// While the dock draws: whether the Timeline is the only tab of its part of the window (its sequence tabs
     /// then go in the dock's tab row, beside it), and where the dock drew its tab this frame.
     timeline_alone: bool,
+    /// The panel worked in now (the front tab of the focused place): the only tab that shows its ×.
+    closable_tab: Option<Panel>,
     /// The Program monitor's guides for the project open (monitor_guides.rs).
     monitor_guides: super::monitor_guides::GuideState,
     timeline_tab: Option<egui::Rect>,
@@ -178,7 +180,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), slow_since: None, scrub_sound: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], timeline_alone: false, monitor_guides: Default::default(), timeline_tab: None, tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, scrub_sound: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], timeline_alone: false, closable_tab: None, monitor_guides: Default::default(), timeline_tab: None, tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -391,6 +393,17 @@ impl EditorScreen {
                 self.monitor_guides.add_middle(size, false);
                 self.maximized = Some(Panel::Program);
             }
+            // Remove background: choosing the subject, with a selection shown (the rest dimmed) and one hovered.
+            "cutout-select" => {
+                if let Some(v) = self.editor.project().tracks.iter().find(|t| t.kind == editor_core::TrackKind::Video)
+                    .and_then(|t| t.clips.iter().find(|c| self.editor.project().media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)))
+                    .map(|c| (c.id, c.start)) {
+                    self.editor.selection = Some(v.0);
+                    self.editor.seek(v.1 + editor_core::Time::seconds(0.5));
+                    self.masker.cut_out(&mut self.editor);
+                    self.masker.set_up_demo(&mut self.editor);
+                }
+            }
             // The first, navy look (Preferences > Appearance > Style).
             "midnight" => crate::prefs::use_for_now(crate::prefs::Prefs { interface_style: crate::prefs::InterfaceStyle::MidnightBlue, ..crate::prefs::get() }),
             "project-settings" => {
@@ -483,8 +496,7 @@ impl EditorScreen {
                 let chosen = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.rename_field(ui);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        menu::app_mark(ui);
-                        if menu::projects_button(ui) { return Some(Chosen::Action(Action::CloseProject)); }
+                        if menu::home_button(ui) { return Some(Chosen::Action(Action::CloseProject)); }
                         menu::bar(ui, &state)
                     }).inner
                 }).inner;
@@ -610,15 +622,18 @@ impl EditorScreen {
             // The Color panel leaves its scopes to the Scopes panel when there is one.
             self.color.scopes_elsewhere = self.workspaces.shows(Panel::Scopes);
             let mut dock = std::mem::replace(self.workspaces.live_mut(), DockState::new(vec![]));
+            self.closable_tab = dock.focused_leaf().and_then(|(s, n)| dock[s][n].get_leaf().and_then(|l| l.tabs.get(l.active.0).copied()));
             self.timeline_alone = dock.find_tab(&Panel::Timeline)
                 .is_some_and(|(s, n, _)| dock[s][n].get_leaf().is_some_and(|l| l.tabs.len() == 1));
             self.timeline_tab = None;
             let style = dock::style(ui.style());
             let mut viewer = Viewer { s: self, ctx, frames, waveforms, out: &mut viewer_out };
-            // As Premiere: no cross on every tab; right-click a tab to close it, eject it into a window or maximise
-            // it, and the Window menu brings it back.
+            // Panels close as Premiere's: a faint × on each tab and "Close panel" in its right-click menu (the
+            // Timeline and the Program monitor stay, see is_closeable); the Window menu brings one back where it
+            // belongs, and Reset layout brings them all back.
+            dock.translations.tab_context_menu.close_button = "Close panel".to_string();
             super::frame_profile::section("panels (dock, all)", || DockArea::new(&mut dock).id(egui::Id::new("workspace")).style(style)
-                .show_close_buttons(false).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
+                .show_close_buttons(true).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
                 .show_inside(ui, &mut viewer));
             *self.workspaces.live_mut() = dock;
             // Floating windows and a maximised panel keep the sequence tabs in a row of their own.
@@ -632,6 +647,7 @@ impl EditorScreen {
         });
         self.panel_windows(ctx, frames, waveforms, &mut viewer_out);
         if let Some(p) = viewer_out.pop_out { self.workspaces.pop_out(p); }
+        if let Some(p) = viewer_out.close { self.workspaces.hide(p); }
         for p in viewer_out.dock_back.drain(..) { self.workspaces.dock_back(p); }
         if viewer_out.restore { self.maximized = None; }
         if let Some(p) = viewer_out.maximize { self.maximized = Some(p); }
@@ -945,10 +961,10 @@ impl EditorScreen {
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
                 widgets::tool_divider(ui);
-                // A group of its exact size, centred in the row: a framed group laid out right to left otherwise
-                // sits at the row's top and runs into the zoom figure beside it.
+                // A group of its exact size (the three buttons, nothing round them), centred in the row: laid out right to
+                // left otherwise it sits at the row's top and runs into the zoom figure beside it.
                 let button = theme::CONTROL.max(theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x);
-                let size = egui::vec2(3.0 * button + 2.0 + 4.0, theme::CONTROL + 4.0);
+                let size = egui::vec2(3.0 * button + 2.0 * 2.0, theme::CONTROL);
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     widgets::tool_group(ui, |ui| {
                         for (action, icon) in [(Action::ZoomOut, icons::ZOOM_OUT), (Action::ZoomFit, icons::FIT), (Action::ZoomIn, icons::ZOOM_IN)] {
@@ -1998,8 +2014,13 @@ struct Requests {
     restore: bool,
     /// Into a real window of its own; and panels whose window was closed.
     pop_out: Option<Panel>,
+    /// Closed from its tab's right-click menu.
+    close: Option<Panel>,
     dock_back: Vec<Panel>,
 }
+
+/// Every panel closes but the two an editor can't work without (they come back from the Window menu all the same).
+fn can_close(p: Panel) -> bool { !matches!(p, Panel::Timeline | Panel::Program) }
 
 /// Draws each docked panel with the editor's own drawing code (the dock only arranges them).
 struct Viewer<'a> {
@@ -2026,6 +2047,12 @@ impl egui_dock::TabViewer for Viewer<'_> {
 
     fn id(&mut self, tab: &mut Panel) -> egui::Id { egui::Id::new(("panel", *tab)) }
 
+    /// Every panel closes but the two an editor can't work without: closing either by a stray click would leave an
+    /// empty hole (they come back from the Window menu all the same).
+    /// Only the panel worked in shows its ×, so a row of tabs doesn't fill up with crosses; any other panel closes
+    /// from its tab's right-click menu.
+    fn is_closeable(&self, tab: &Panel) -> bool { can_close(*tab) && self.s.closable_tab == Some(*tab) }
+
     /// Where the Timeline's own tab is, so its sequence tabs can sit beside it in the same row.
     fn on_tab_button(&mut self, tab: &mut Panel, response: &egui::Response) {
         if *tab == Panel::Timeline && self.s.timeline_alone { self.s.timeline_tab = Some(response.rect); }
@@ -2044,6 +2071,13 @@ impl egui_dock::TabViewer for Viewer<'_> {
             self.out.pop_out = Some(*tab);
             ui.close();
         }
+        // The dock adds "Close panel" itself for the panel worked in; the others get it here.
+        if can_close(*tab) && self.s.closable_tab != Some(*tab) && widgets::menu_item(ui, "Close panel", "", true) {
+            self.out.close = Some(*tab);
+            ui.close();
+        }
+        // The dock adds its own items after these (Eject, Close panel) as plain buttons: give them the menu rows' look.
+        widgets::menu_button_style(ui);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Panel) {

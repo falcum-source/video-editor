@@ -17,15 +17,32 @@ struct EditorEffects: View {
     @State private var editTitle = false
 
     var body: some View {
+        GeometryReader { panel in
+            ScrollViewReader { reader in
+                inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10,
+                          reader: reader, viewport: panel.size.height)
+            }
+            // Combined mobile tabs reuse this view, but their offsets belong
+            // to different lists. Keep independent split panels mounted.
+            .id(controls)
+        }
+    }
+
+    private func inspector(inset: CGFloat, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
                     if controls || track.kind == .audio {
                         let words = clip.title?.text ?? ""
                         let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
                         Text(clip.name ?? (words.isEmpty ? name : words))
-                            .font(.footnote.weight(.semibold)).lineLimit(1)
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                            .background { WorkspaceStrip() }
+                            .accessibilityAddTraits(.isHeader)
                     }
                     if controls, model.selectedClipIsHDR {
                         Picker("HDR to SDR", selection: Binding(
@@ -37,7 +54,7 @@ struct EditorEffects: View {
                         .frame(minHeight: 44)
                         .disabled(track.locked)
                     }
-                    effectPanels(clip, on: track)
+                    effectPanels(clip, on: track, reader: reader, viewport: viewport)
                     if controls, clip.title != nil, !track.locked {
                         Button {
                             model.player.pause()
@@ -114,7 +131,8 @@ struct EditorEffects: View {
                         LabeledContent("Duration", value: rate.timecode(clip.duration))
                     }
                 } else {
-                    Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                    Text(controls ? "Select a clip on the timeline first." : "Tap to preview. Select a video clip to add effects.")
+                        .foregroundStyle(Studio.muted)
                     if !controls {
                         EffectBrowser(model: model, clip: nil, revealControls: revealControls)
                     }
@@ -122,7 +140,8 @@ struct EditorEffects: View {
             }
             .font(.footnote.monospacedDigit())
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .padding(.horizontal, inset)
+            .padding(.vertical, controls ? 6 : 10)
         }
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier(controls ? "editor.clipInspector" : "editor.effectBrowser")
@@ -193,6 +212,9 @@ struct EditorEffects: View {
             StudioHeading("Motion")
             if item.kind == .video || item.kind == .image {
                 PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .background { WorkspaceStrip() }
             }
             MotionPreviewLink(model: model, player: model.player, clip: clip)
             adjustment("Scale", .scale, 0.01...4, percent: true)
@@ -250,6 +272,7 @@ struct EditorEffects: View {
 
     private func action(_ name: String, id: UUID, detach: Bool) -> some View {
         Button {
+            guard !model.isDragging, model.selection == id else { return }
             var result: Clip?
             let changed = model.edit(name) { project in
                 result = detach ? try project.detachAudio(id) : try project.duplicate(id)
@@ -273,7 +296,9 @@ struct EditorEffects: View {
     }
 
     private func preset(_ name: String, change: @escaping (inout Clip) -> Void) -> some View {
-        Button {
+        let target = model.selection
+        return Button {
+            guard !model.isDragging, let target, model.selection == target else { return }
             model.adjustSelection(name, change)
             if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                 tool.wrappedValue = model.project.tracks[location.track].kind == .audio ? .audio : .colour
@@ -296,10 +321,10 @@ struct EditorEffects: View {
     }
 
     @ViewBuilder
-    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+    private func effectPanels(_ clip: Clip, on track: Track, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         if !track.locked, track.kind == .video {
             if controls {
-                EffectStack(model: model, clip: clip)
+                EffectStack(model: model, clip: clip, reader: reader, viewport: viewport)
             } else {
                 EffectBrowser(model: model, clip: clip, revealControls: revealControls)
             }

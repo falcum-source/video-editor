@@ -3,7 +3,8 @@ import SwiftUI
 
 struct KeyframeGraphPlot: View {
     let model: EditorModel
-    let clipID: UUID
+    let clip: Clip
+    private var clipID: UUID { clip.id }
     let property: KeyframedProperty
     let range: EditorCore.TimeRange
     let graph: KeyframeGraph
@@ -11,8 +12,10 @@ struct KeyframeGraphPlot: View {
     let limits: ClosedRange<Double>?
     @Binding var selection: EditorCore.Time?
     @Binding var seekTime: EditorCore.Time?
+    let follow: (Time) -> Void
 
     private struct Grab {
+        let session: KeyframeDragSession
         let axes: GraphAxes
         let hit: GraphHit
         var time: Time
@@ -22,6 +25,7 @@ struct KeyframeGraphPlot: View {
     }
 
     @State private var grab: Grab?
+    @State private var interrupted = false
     @GestureState private var dragging = false
     private let gold = Color(red: 1, green: 0.82, blue: 0.37)
 
@@ -29,7 +33,7 @@ struct KeyframeGraphPlot: View {
         GeometryReader { area in
             let axes = grab?.axes ?? GraphAxes(size: area.size, range: range, bounds: speed ? graph.speedBounds :
                 KeyframeGraphWindow.bounds(graph, range: range, selection: selection, property: property, limits: limits))
-            let targets = axes.targets(graph, speed: speed, selection: selection)
+            let targets = axes.targets(graph, clip: clip, speed: speed, selection: selection, dragging: grab != nil)
             Canvas { context, _ in
                 draw(&context, axes: axes, targets: targets)
             }
@@ -50,19 +54,22 @@ struct KeyframeGraphPlot: View {
             .gesture(DragGesture(minimumDistance: 5)
                 .updating($dragging) { _, active, _ in active = true }
                 .onChanged { event in
-                    guard !speed else { return }
+                    guard !interrupted, !speed else { return }
                     if grab == nil {
-                        guard !model.isDragging, let hit = GraphHit.nearest(event.startLocation, in: targets) else { return }
-                        model.player.pause()
-                        model.beginDrag()
+                        guard let hit = GraphHit.nearest(event.startLocation, in: targets),
+                              let session = KeyframeDragSession(model, clip: clipID, property: property) else {
+                            interrupted = true
+                            return
+                        }
                         selection = hit.key.time
-                        grab = Grab(axes: axes, hit: hit, time: hit.key.time, value: hit.key.value)
+                        grab = Grab(session: session, axes: axes, hit: hit, time: hit.key.time, value: hit.key.value)
                     }
                     move(event.translation)
                 }
                 .onEnded { event in
                     move(event.translation)
                     finish(cancel: false)
+                    interrupted = false
                 })
             .onChange(of: area.size) { _, _ in finish(cancel: true) }
             .accessibilityElement(children: .ignore)
@@ -71,10 +78,10 @@ struct KeyframeGraphPlot: View {
             .accessibilityValue(selectionLabel(targets))
             .accessibilityAdjustableAction { direction in
                 let sign = direction == .increment ? 1.0 : -1.0
-                if speed || graph.showsPathDistance {
+                if speed || graph.showsPathDistance || selection == nil {
                     let step = model.project.settings.frameRate.frame.scaled(by: sign)
                     model.player.pause()
-                    let destination = (model.player.time + step).clamped(range.start, range.end)
+                    let destination = ((selection ?? seekTime ?? model.player.time) + step).clamped(range.start, range.end)
                     selection = nil
                     seekTime = destination
                     model.editorSeek(destination)
@@ -82,10 +89,26 @@ struct KeyframeGraphPlot: View {
                     nudge(value: sign * axes.span / 100)
                 }
             }
-            .accessibilityAction(named: "One frame earlier") { nudge(offset: -model.project.settings.frameRate.frame) }
-            .accessibilityAction(named: "One frame later") { nudge(offset: model.project.settings.frameRate.frame) }
+            .accessibilityActions {
+                if !speed, let selection {
+                    let frame = model.project.settings.frameRate.frame
+                    if selection - frame >= range.start {
+                        Button("One frame earlier") { nudge(offset: -frame) }
+                    }
+                    if selection + frame <= range.end {
+                        Button("One frame later") { nudge(offset: frame) }
+                    }
+                }
+            }
         }
-        .onChange(of: dragging) { _, active in if !active { finish(cancel: true) } }
+        .onChange(of: dragging) { _, active in
+            if !active {
+                finish(cancel: true)
+                interrupted = false
+            }
+        }
+        .onChange(of: ObjectIdentifier(model)) { _, _ in finish(cancel: true) }
+        .onChange(of: model.selection) { _, _ in finish(cancel: true) }
         .onChange(of: speed) { _, _ in finish(cancel: true) }
         .onChange(of: range) { _, _ in finish(cancel: true) }
         .onChange(of: property) { _, _ in finish(cancel: true) }
@@ -94,22 +117,33 @@ struct KeyframeGraphPlot: View {
     }
 
     private func selectionLabel(_ targets: [GraphHit]) -> String {
-        guard let hit = targets.first(where: { $0.key.time == selection }) else { return "No keyframe selected" }
+        guard let hit = targets.first(where: { $0.key.time == selection }) else {
+            guard let seekTime else { return "No keyframe selected" }
+            return model.project.settings.frameRate.timecode(seekTime) + ", no keyframe selected"
+        }
         return model.project.settings.frameRate.timecode(hit.key.time) + ", " + GraphAxes.format(hit.value)
+    }
+
+    private func position(_ time: Time) -> Time {
+        KeyframeGraphWindow.position(time, clip: clip, rate: model.project.settings.frameRate)
     }
 
     private func nudge(offset: Time = .zero, value: Double = 0) {
         guard !speed, !model.isDragging, let selection, !graph.showsPathDistance || value == 0 else { return }
         guard (range.start...range.end).contains(selection + offset) else { return }
         if let moved = model.moveKeyframes(property, of: clipID, at: [selection], by: offset, valueBy: value)?.first {
-            self.selection = moved
-            seekTime = moved
-            model.editorSeek(moved)
+            let time = position(moved)
+            follow(time)
+            self.selection = time
+            seekTime = time
+            model.player.pause()
+            model.editorSeek(time)
         }
     }
 
     private func move(_ delta: CGSize) {
-        guard var g = grab, model.isDragging, g.lastDelta != delta else { return }
+        guard var g = grab, g.session.accepts(model, clip: clipID, property: property),
+              g.lastDelta != delta else { return }
         g.lastDelta = delta
         let target = g.axes.time(g.hit.point.x + delta.width)
         let value = g.axes.value(g.hit.point.y + delta.height)
@@ -128,9 +162,9 @@ struct KeyframeGraphPlot: View {
             }
             if let moved = model.moveKeyframes(property, of: clipID, at: [g.time], by: offset, valueBy: change)?.first {
                 g.refused = false
-                g.time = moved
+                g.time = position(moved)
                 g.value = bounded
-                if selection != moved { selection = moved }
+                if selection != g.time { selection = g.time }
             } else {
                 g.refused = true
             }
@@ -141,14 +175,15 @@ struct KeyframeGraphPlot: View {
     private func finish(cancel: Bool) {
         guard let g = grab else { return }
         grab = nil
-        guard model.isDragging else { return }
-        if cancel {
-            model.cancelDrag()
-            if selection == g.time { selection = g.hit.key.time }
-        } else {
-            model.endDrag(g.hit.side == nil ? "Move keyframes" : "Keyframe handle")
+        if cancel && dragging { interrupted = true }
+        let action = g.hit.side == nil ? "Move keyframes" : "Keyframe handle"
+        let valid = g.session.accepts(model, clip: clipID, property: property)
+        if g.session.finish(model, clip: clipID, property: property, action: cancel ? nil : action) {
+            follow(g.time)
             seekTime = g.time
             model.editorSeek(g.time)
+        } else if valid && selection == g.time {
+            selection = g.hit.key.time
         }
     }
 
@@ -241,11 +276,11 @@ private struct GraphHit {
 }
 
 private extension GraphAxes {
-    func targets(_ graph: KeyframeGraph, speed: Bool, selection: Time?) -> [GraphHit] {
+    func targets(_ graph: KeyframeGraph, clip: Clip, speed: Bool, selection: Time?, dragging: Bool) -> [GraphHit] {
         let speeds = speed ? Dictionary(uniqueKeysWithValues: graph.samples.map { ($0.time, $0.speed) }) : [:]
         var hits: [GraphHit] = []
-        for key in graph.keyframes where key.time >= range.start && key.time <= range.end {
-            let value = speed ? speeds[key.time] ?? 0 : key.value
+        for key in graph.keyframes where (range.start...range.end).contains(key.time) || (dragging && key.time == selection) {
+            let value = speed ? speeds[key.time] ?? speeds[clip.timelineTime(atSource: key.sourceTime)] ?? 0 : key.value
             hits.append(GraphHit(key: key, point: point(key.time, value), value: value))
         }
         if !speed, let key = hits.first(where: { $0.key.time == selection })?.key {

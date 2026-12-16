@@ -5,8 +5,39 @@ final class ClipAnalysisTests: XCTestCase {
     @MainActor
     func testMusicLength() {
         openAnalysis("clips.remix")
-        XCTAssertTrue(XCUIApplication().buttons["remix.end"].waitForExistence(timeout: 5))
+        let app = XCUIApplication()
+        let end = app.buttons["remix.end"]
+        XCTAssertTrue(end.waitForHittable())
+        assertMinimumTouchTarget(end)
+        assertMinimumTouchTarget(app.buttons["remix.fade"])
         capture("Remix to length")
+
+        end.tap()
+        let duration = app.buttons["Duration"]
+        XCTAssertTrue(duration.waitForHittable())
+        duration.tap()
+        let seconds = app.textFields["remix.seconds"]
+        XCTAssertTrue(seconds.waitForHittable())
+        seconds.tap()
+        seconds.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + "0")
+        app.buttons["Done editing duration"].tap()
+        let guidance = app.staticTexts["remix.guidance"]
+        XCTAssertTrue(guidance.appears(within: 3))
+        XCTAssertFalse(app.buttons["remix.apply"].exists)
+        capture("Invalid remix duration")
+
+        let advanced = app.buttons["remix.bars"]
+        XCTAssertTrue(advanced.waitForHittable())
+        advanced.tap()
+        let fewer = app.buttons["Decrease intro bars"]
+        if !fewer.isHittable { app.scrollViews["remix.panel"].swipeUp(velocity: .slow) }
+        XCTAssertTrue(fewer.waitForHittable())
+        assertMinimumTouchTarget(fewer)
+        fewer.tap()
+        XCTAssertEqual(fewer.value as? String, "1 bar")
+        fewer.tap()
+        XCTAssertFalse(fewer.isEnabled)
+        capture("Short song settings")
     }
 
     @MainActor

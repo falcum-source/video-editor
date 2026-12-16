@@ -30,6 +30,8 @@ final class VoiceOverRecovery {
     // Keep ownership even if low storage prevents writing the crash receipt.
     private static var captures = [UUID: VoiceOverReceipt]()
     private var held = Set<UUID>()
+    private var unwritten = Set<UUID>()
+    private var reserved = [UUID: VoiceOverReceipt]()
     private let project: UUID
     private let media: URL
     private let directory: URL
@@ -44,10 +46,7 @@ final class VoiceOverRecovery {
     }
 
     deinit {
-        Self.lock.withLock {
-            Self.busy.subtract(held)
-            for id in held { Self.captures[id] = nil }
-        }
+        for id in held { release(id) }
     }
 
     private func claim(_ id: UUID) -> Bool {
@@ -56,12 +55,22 @@ final class VoiceOverRecovery {
         return true
     }
 
-    func release(_ id: UUID) {
-        guard held.remove(id) != nil else { return }
+    @discardableResult
+    func release(_ id: UUID) -> Bool {
+        guard held.remove(id) != nil else { return true }
+        // A failed probe can outlast a low-storage interruption. Retry while
+        // this window still has exclusive ownership of the original bytes.
+        if unwritten.contains(id), let receipt = Self.lock.withLock({ Self.captures[id] }),
+           let current = file(id), current.fileID == receipt.fileID,
+           receipt.closedFile == nil || current.identity.renderToken == receipt.closedFile {
+            persist(receipt)
+        }
         Self.lock.withLock {
             Self.captures[id] = nil
             Self.busy.remove(id)
         }
+        reserved[id] = nil
+        return unwritten.remove(id) == nil
     }
 
     private func marker(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
@@ -98,9 +107,22 @@ final class VoiceOverRecovery {
         guard let file = file(id), claim(id) else { return }
         let receipt = VoiceOverReceipt(project: project, id: id, date: Date(), fileID: file.fileID)
         Self.lock.withLock { Self.captures[id] = receipt }
+        persist(receipt)
+    }
+
+    // The directory itself may not have fit at Start. A retry may seal our
+    // own receipt, but must never replace another capture's entry.
+    private func persist(_ receipt: VoiceOverReceipt) {
+        let id = receipt.id
+        unwritten.insert(id)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: marker(id).path) {
+                guard let old = read(id), old.fileID == receipt.fileID, old.date == receipt.date,
+                      old.closedFile == nil else { return }
+            }
             try JSONEncoder().encode(receipt).write(to: marker(id), options: .atomic)
+            unwritten.remove(id)
         } catch { return } // The in-memory receipt still permits placement.
     }
 
@@ -109,7 +131,7 @@ final class VoiceOverRecovery {
               receipt.closedFile == nil, let file = file(id), file.fileID == receipt.fileID else { return }
         receipt.closedFile = file.identity.renderToken
         Self.lock.withLock { Self.captures[id] = receipt }
-        try? JSONEncoder().encode(receipt).write(to: marker(id), options: .atomic)
+        persist(receipt)
     }
 
     /// Only the recorder that opened the file can place or cancel it. Files
@@ -130,7 +152,11 @@ final class VoiceOverRecovery {
 
     func forget(_ id: UUID) {
         guard held.contains(id) else { return }
-        try? FileManager.default.removeItem(at: marker(id))
+        unwritten.remove(id)
+        if let owned = reserved[id] ?? Self.lock.withLock({ Self.captures[id] }), let old = read(id),
+           old.fileID == owned.fileID, old.date == owned.date, old.closedFile == nil || old == owned {
+            try? FileManager.default.removeItem(at: marker(id))
+        }
         release(id)
     }
 
@@ -176,6 +202,7 @@ final class VoiceOverRecovery {
     func reserve(_ take: PendingVoiceOver, in snapshot: Project) -> Bool {
         guard claim(take.id) else { return false }
         guard candidate(take.id, in: snapshot) == take else { release(take.id); return false }
+        reserved[take.id] = take.receipt
         return true
     }
 
@@ -220,8 +247,9 @@ final class VoiceOverRecovery {
         return try unversioned(Set(names))
     }
 
-    func discard(_ take: PendingVoiceOver, in snapshot: Project) throws {
-        guard try !unversioned([take.receipt.name.lowercased()]).isEmpty,
+    func discard(_ take: PendingVoiceOver, in snapshot: Project, exports: ExportSourceHolds) throws {
+        guard !exports.protectsRecording(project: project, name: take.receipt.name),
+              try !unversioned([take.receipt.name.lowercased()]).isEmpty,
               reserve(take, in: snapshot) else { throw CocoaError(.fileReadUnknown) }
         defer { release(take.id) }
         try FileManager.default.removeItem(at: recording(take.id))

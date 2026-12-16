@@ -71,9 +71,21 @@ jobs:
           if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
-      - name: Install xcodegen
-        # Xcode 26 ships without the Metal compiler; the effects' kernels need it.
-        run: brew install xcodegen && xcodebuild -downloadComponent MetalToolchain
+      - name: Install XcodeGen
+        # Homebrew builds from source on older Intel hosts. Use the same
+        # verified universal release and its setting presets on both hosts.
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Install the Metal compiler for the effects kernels
+        timeout-minutes: 10
+        run: xcodebuild -downloadComponent MetalToolchain
       - name: Make the Xcode project
         # A branch from before the tests existed still makes a project.
         run: mkdir -p App/Tests App/UITests && cd App && xcodegen generate
@@ -86,21 +98,49 @@ jobs:
         id: build
         working-directory: App
         run: bash Tools/SimulatorTests/run.sh build
-      - name: Check workspaces on iPad
+      - name: Check the iPad layout and controls
         if: env.IPAD_UDID != ''
         working-directory: App
-        run: bash Tools/SimulatorTests/run.sh ipad
-      - name: Keep iPad screenshots
+        run: bash Tools/SimulatorTests/run.sh layout
+      - name: Extract the first iPad screenshots
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         continue-on-error: true
-        run: xcrun xcresulttool export attachments --path build/iPad.xcresult --output-path build/ipad
+        run: bash App/Tools/SimulatorTests/tablet-results.sh layout
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        with:
+          name: ipad-layout
+          path: build/layout
+          if-no-files-found: ignore
+      - name: Check the remaining workspaces on iPad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh ipad
+      - name: Keep iPad screenshots and test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: bash App/Tools/SimulatorTests/tablet-results.sh ipad
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         with:
           name: ipad-screenshots
           path: build/ipad
           if-no-files-found: ignore
-      - name: Run all tests on iPhone
+      - name: Shut down the tablet before starting the phone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: xcrun simctl shutdown "$IPAD_UDID" || echo "Tablet already stopped or unavailable"
+      - name: Test the engine on iPhone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh engine
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: engine-results
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+      - name: Run all remaining tests on iPhone
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: App
         run: bash Tools/SimulatorTests/run.sh iphone

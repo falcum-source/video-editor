@@ -69,7 +69,9 @@ final class PlayerEngine: ObservableObject {
     /// One frame of the loaded timeline.
     private(set) var frame: Time = FrameRate.fps30.frame
     /// The J/K/L shuttle's speed while playing: 1 for normal play, 2, 4, 8 faster, negative backward (`shuttle`).
-    @Published private(set) var shuttleRate: Double = 1
+    @Published private(set) var shuttleRate: Double = 1 {
+        didSet { meter.setRate(shuttleRate) }
+    }
     /// Steps the playhead back frame by frame while shuttling backward on a timeline the player can't play
     /// backward itself; nil otherwise.
     private var reverseStepper: Timer?
@@ -95,6 +97,7 @@ final class PlayerEngine: ObservableObject {
     /// A new preview size waits for playing to stop: swapping the drawing while playing makes the picture jump.
     private var previewSizeWaits = false
     private let meter = PlaybackMeter()
+    var measurementStartedAt: TimeInterval? { meter.startedAt }
     /// When observers were last told of the playhead, and whether a late telling is on its way.
     private var lastAnnounced: TimeInterval = 0
     private var announcing = false
@@ -174,7 +177,7 @@ final class PlayerEngine: ObservableObject {
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
     /// Only an ordinary project edit allows reuse. Explicit media refreshes must reopen even the same URL.
     func load(_ built: BuiltTimeline?, allowingReuse: Bool = false) {
-        let layout = built.map { Self.layout(of: $0.composition) } ?? Layout()
+        let layout = built.map { Self.layout(of: $0) } ?? Layout()
         if allowingReuse, let built, update(built, layout: layout) { return }
 
         let wasPlaying = isPlaying
@@ -226,7 +229,7 @@ final class PlayerEngine: ObservableObject {
     /// nothing changes, when the timeline is laid out differently: `load` it instead.
     @discardableResult
     func update(_ built: BuiltTimeline) -> Bool {
-        update(built, layout: Self.layout(of: built.composition))
+        update(built, layout: Self.layout(of: built))
     }
 
     private func update(_ built: BuiltTimeline, layout: Layout) -> Bool {
@@ -242,7 +245,10 @@ final class PlayerEngine: ObservableObject {
         meter.invalidate()
         item.audioMix = built.audioMix
         let oneFrame = Time(built.videoComposition.frameDuration)
-        if oneFrame > .zero { frame = oneFrame }
+        if oneFrame > .zero, frame != oneFrame {
+            meter.stop()
+            frame = oneFrame
+        }
         if !isPlaying { seek(to: time) }
         return true
     }
@@ -251,11 +257,13 @@ final class PlayerEngine: ObservableObject {
         var values: [Int64] = []
         // Compare the actual source URLs, including the order in which each stream is inserted.
         var sources: [URL] = []
+        var sourceLoads: [UUID] = []
     }
 
     /// The composition's tracks and their pieces (which file, which part of it, where on the timeline), as
     /// numbers. The new drawing and mix point at tracks by their ids, so these must match for `update`.
-    private static func layout(of composition: AVComposition) -> Layout {
+    private static func layout(of built: BuiltTimeline) -> Layout {
+        let composition = built.composition
         var sources: [URL] = []
         var out: [Int64] = []
         for track in composition.tracks {
@@ -276,7 +284,7 @@ final class PlayerEngine: ObservableObject {
             }
             out.append(Int64.min)  // the end of a track
         }
-        return Layout(values: out, sources: sources)
+        return Layout(values: out, sources: sources, sourceLoads: built.sourceLoads)
     }
 
     // Buffering is transient. Only a genuine pause should tear down the display link
@@ -410,7 +418,9 @@ final class PlayerEngine: ObservableObject {
         if isPlaying && !playWhenSeekLands && reverseStepper == nil { seeks.invalidatePicture() }
         // A short jump can look like dozens of dropped frames. Suspend the
         // counter through the whole chase and start a fresh window on the next tick.
-        if isPlaying { meter.stop() }
+        // Reverse stepping deliberately seeks on every tick. Measure its
+        // throughput as one continuous run, without counting skipped frames.
+        if isPlaying && reverseStepper == nil { meter.stop() }
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
         // Never allow a tolerant scrub to land in the empty interval at duration.
@@ -623,7 +633,9 @@ final class PlayerEngine: ObservableObject {
     private func follow() {
         // During a seek the player still reports the time it is leaving. Avoid
         // asking AVFoundation for that stale clock on every display refresh.
-        guard isPlaying, !seeks.inFlight, reverseStepper == nil else { return }
+        guard isPlaying else { return }
+        if reverseStepper != nil { refreshStats(); return }
+        guard !seeks.inFlight else { return }
         let now = player.currentTime()
         guard now.isNumeric else { return }
         setTime(Time(now).clamped(.zero, duration))

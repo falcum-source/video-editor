@@ -311,6 +311,29 @@ final class EngineTests: XCTestCase {
                 }
             }
         }
+        // Adding Mirror *after* the censor used to create an uncovered
+        // second mouth. The far edge remains a sharp reflected control.
+        var reflected = project
+        _ = try reflected.addEffect(.mirror, to: video.id)
+        let second = try XCTUnwrap(CompositionBuilder.build(reflected, library: model.library, filler: model.filler,
+                                                            media: .originals(model.library)))
+        let mirror = AVAssetImageGenerator(asset: second.composition)
+        mirror.videoComposition = second.videoComposition
+        mirror.requestedTimeToleranceBefore = .zero
+        mirror.requestedTimeToleranceAfter = .zero
+        for frame in Int64(1)...2 {
+            let image = try await mirror.image(at: t(frame).cm).image
+            let edge = 640 - left(frame + 3)
+            func contrast(_ x: Double) throws -> Int {
+                let a = try color(of: image, x: (x - 4) / 640, y: 0.125)
+                let b = try color(of: image, x: (x + 4) / 640, y: 0.125)
+                return abs(b.r - a.r)
+            }
+            let sharp = try contrast(edge - 90)
+            XCTAssertGreaterThan(sharp, 150)
+            if frame == 1 { XCTAssertGreaterThan(try contrast(edge), 150) }
+            else { XCTAssertLessThan(try contrast(edge), sharp / 2) }
+        }
         try await verifyCensorRevision(model, audio: audio, video: video, file: file, word: word)
     }
 

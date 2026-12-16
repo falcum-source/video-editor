@@ -678,6 +678,15 @@ extension Project {
         }
     }
 
+    /// Change the sound of one insert without replacing its automation,
+    /// bypass state or place in the chain. Mixer keys use timeline time.
+    public mutating func setMixMood(_ mood: SoundMood, of effectID: UUID, in strip: MixStrip) throws {
+        try changeMixEffect(effectID, in: strip) { effect in
+            guard effect.kind == .mood else { throw EditError.outOfRange }
+            effect.mood = mood
+        }
+    }
+
     // MARK: Fader and pan automation (timeline times, linear between keyframes)
 
     /// The keyframes of a strip's fader or pan. The master has no pan: refused with `outOfRange`.

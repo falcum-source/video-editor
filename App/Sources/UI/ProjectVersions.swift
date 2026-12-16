@@ -7,7 +7,7 @@ struct ProjectVersions: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var naming = false
-    @State private var renameID: UUID?
+    @State private var renaming: ProjectVersion?
     @State private var name = ""
     @State private var restoring: ProjectVersion?
     @State private var deleting: ProjectVersion?
@@ -43,7 +43,7 @@ struct ProjectVersions: View {
                 .padding(12)
             }
             .safeAreaInset(edge: .bottom) {
-                if let notice {
+                if let notice = keeper.writeWarning ?? notice {
                     Text(notice)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Self.sky)
@@ -73,13 +73,13 @@ struct ProjectVersions: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
             }
         }
-        .alert(renameID == nil ? "Save version" : "Rename version", isPresented: $naming) {
+        .alert(renaming == nil ? "Save version" : "Rename version", isPresented: $naming) {
             TextField("Version name", text: $name)
-            Button(renameID == nil ? "Save" : "Rename", action: saveName)
-                .disabled(renameID != nil && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(renaming == nil ? "Save" : "Rename", action: saveName)
+                .disabled(renaming != nil && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(renameID == nil ? "Leave the name blank for a numbered version." : "Renaming keeps this version until you delete it.")
+            Text(renaming == nil ? "Leave the name blank for a numbered version." : "Renaming keeps this version until you delete it.")
         }
         .alert("Restore version?", isPresented: presented($restoring), presenting: restoring) { version in
             Button("Restore", role: .destructive) { restore(version, asCopy: false) }
@@ -89,8 +89,8 @@ struct ProjectVersions: View {
         }
         .alert("Delete version?", isPresented: presented($deleting), presenting: deleting) { version in
             Button("Delete", role: .destructive) {
-                notice = nil
-                model.deleteVersion(version.id)
+                notice = model.deleteVersion(version.id, reviewed: version)
+                    ? nil : "Couldn’t delete this version. Check its current name and try again."
             }
             Button("Cancel", role: .cancel) {}
         } message: { version in
@@ -137,15 +137,17 @@ struct ProjectVersions: View {
     }
 
     private func editName(_ version: ProjectVersion?) {
-        renameID = version?.id
+        renaming = version
         name = version?.name ?? ""
         naming = true
     }
 
     private func saveName() {
         notice = nil
-        if let renameID {
-            if !model.renameVersion(renameID, to: name) { notice = "Couldn’t rename this version." }
+        if let renaming {
+            if !model.renameVersion(renaming.id, to: name, reviewed: renaming) {
+                notice = "Couldn’t rename this version. Check its current name and try again."
+            }
         } else {
             model.saveVersion(name: name)
             if model.message != nil { dismiss() }

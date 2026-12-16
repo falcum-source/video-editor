@@ -12,12 +12,17 @@ import Foundation
 /// The opened reversed copies of a project's files (for the timeline builder). Safe from any thread.
 final class ReversedMedia {
     struct Copy {
+        /// A regenerated reverse can have the same URL and track numbers.
+        let loadID = UUID()
         let video: AVAssetTrack?
         let audio: AVAssetTrack?
         /// Kept open: a track doesn't keep its file's asset alive.
         let assets: [AVURLAsset]
         /// The reversed sound of every stream of a file with several (`audio` is the first's), by stream index.
         var audioStreams: [AVAssetTrack?] = []
+        /// Files opened for these streams. A regenerated CAF can have the same path and track ID.
+        var audioFiles: [Int: (url: URL, revision: MediaFileIdentity)] = [:]
+        var hasMissingAudio: Bool { audioStreams.contains { $0 == nil } }
         /// IDs on the original recording. A CAF gets its own unrelated track ID.
         var sourceTrackIDs: [Int] = []
         var sourceRevision: MediaFileIdentity?
@@ -44,7 +49,8 @@ final class ReversedMedia {
     /// can have a different microphone at the same stream index.
     static func audioURL(_ audio: URL, stream: Int, sourceTrackID: Int) -> URL {
         let base = audio.deletingPathExtension().lastPathComponent
-        let name = "\(base)-s\(stream + 1)-track\(sourceTrackID).caf"
+        // Older copies could silently pad a failed decode with zeroes.
+        let name = "\(base)-pcm2-s\(stream + 1)-track\(sourceTrackID).caf"
         return audio.deletingLastPathComponent().appendingPathComponent(name)
     }
 }
@@ -171,6 +177,15 @@ enum ReverseProxyMaker {
         guard writer.status == .completed else { throw writer.error ?? Failure.cannotWrite }
     }
 
+    /// A valid CAF header alone does not tell us that its last samples survived.
+    static func completeAudio(_ url: URL, length: Time) -> Bool {
+        guard let file = try? AVAudioFile(forReading: url), file.fileFormat.commonFormat == .pcmFormatFloat32,
+              let frames = Int64(exactly: (length.seconds * file.fileFormat.sampleRate).rounded(.down)),
+              frames > 0, file.length == frames, file.fileFormat.channelCount > 0,
+              let revision = MediaFileIdentity.readOnWorker(url) else { return false }
+        return revision.byteCount / (Int64(file.fileFormat.channelCount) * 4) >= frames
+    }
+
     /// The reversed sound of a track, as 32-bit float samples: decoded forwards into a scratch file, then read back
     /// from its end. The copy is exactly `length` long (silence where the original's sound is shorter).
     static func reverseAudio(_ asset: AVURLAsset, track: AVAssetTrack, length: Time, to url: URL,
@@ -181,8 +196,8 @@ enum ReverseProxyMaker {
               basic.mSampleRate > 0 else { throw Failure.cannotRead }
         let sampleRate = basic.mSampleRate
         let channels = Int(max(1, min(basic.mChannelsPerFrame, 8)))
-        let total = Int64((length.seconds * sampleRate).rounded(.down))
-        guard total > 0 else { throw Failure.cannotRead }
+        guard let total = Int64(exactly: (length.seconds * sampleRate).rounded(.down)),
+              total > 0 else { throw Failure.cannotRead }
 
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -201,31 +216,27 @@ enum ReverseProxyMaker {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let out = try FileHandle(forWritingTo: scratch)
         let frameBytes = channels * MemoryLayout<Float>.size
-        var written: Int64 = 0
+        var staging = try ReverseAudioScratch(output: out, total: total, channels: channels)
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
-            let at = Int64((CMSampleBufferGetPresentationTimeStamp(sample).seconds * sampleRate).rounded())
-            if at > written {
-                // A gap (or a late first sample): silence.
-                let gap = min(at, total) - written
-                if gap > 0 { try out.write(contentsOf: Data(count: Int(gap) * frameBytes)); written += gap }
-            }
-            guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            var data = Data(count: CMBlockBufferGetDataLength(block))
+            let frames = CMSampleBufferGetNumSamples(sample)
+            guard frames > 0 else { continue }
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard let at = Int64(exactly: (time * sampleRate).rounded()),
+                  let block = CMSampleBufferGetDataBuffer(sample),
+                  frames <= Int.max / frameBytes,
+                  CMBlockBufferGetDataLength(block) == frames * frameBytes else { throw Failure.cannotRead }
+            var data = Data(count: frames * frameBytes)
             let ok = data.withUnsafeMutableBytes { raw in
                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: raw.count, destination: raw.baseAddress!)
             }
-            guard ok == kCMBlockBufferNoErr else { continue }
-            let skip = max(0, written - at)   // overlapping what is written already
-            let frames = Int64(data.count / frameBytes) - skip
-            let keep = min(frames, total - written)
-            guard keep > 0 else { continue }
-            try out.write(contentsOf: data.subdata(in: Int(skip) * frameBytes ..< Int(skip + keep) * frameBytes))
-            written += keep
-            progress(0.5 * Double(written) / Double(total))
+            guard ok == kCMBlockBufferNoErr else { throw Failure.cannotRead }
+            try staging.append(data, at: at)
+            progress(0.5 * Double(staging.written) / Double(total))
         }
-        guard reader.status != .failed else { throw reader.error ?? Failure.cannotRead }
-        if written < total { try out.write(contentsOf: Data(count: Int(total - written) * frameBytes)); written = total }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? Failure.cannotRead }
+        try staging.finish()
         try out.close()
 
         // Backwards into the copy.
@@ -235,7 +246,7 @@ enum ReverseProxyMaker {
         let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         let input = try FileHandle(forReadingFrom: scratch)
         defer { try? input.close() }
-        let chunk: Int64 = 65_536
+        let chunk = ReverseAudioScratch.chunk
         var end = total
         while end > 0 {
             try Task.checkCancellation()

@@ -12,6 +12,18 @@ final class TranscriptParagraphTests: XCTestCase {
         return TranscriptDocument(timeline: [], source: id, files: [id: file], rate: .ntsc30)
     }
 
+    func testVoiceOverSelectionDescribesOnlySingleSpeakerPassages() {
+        let doc = document([1, 1, 1, 1, 0])
+        let id = doc.words[0].mediaID
+        let file = Transcript(mediaID: id, locale: "en-US", words: [], speakers: ["Ana", "Bo"])
+        let summary = doc.reviewSummary(0...3, files: [id: file], rate: .ntsc30)
+        XCTAssertEqual(summary, "Bo, \(FrameRate.ntsc30.timecode(.zero)), 4 words, café🎙️ café🎙️ café🎙️")
+        XCTAssertFalse(doc.reviewSummary(0...4, files: [id: file], rate: .ntsc30).contains("Bo"))
+        XCTAssertEqual(doc.reviewSummary(0...5, files: [:], rate: .ntsc30), "No passage selected")
+        XCTAssertNil(doc.selection(NSRange(location: Int.max - 2, length: 3)))
+        XCTAssertEqual(doc.selection(NSRange(location: 0, length: doc.text.utf16.count)), 0...4)
+    }
+
     func testTimecodeNameAndSingleWordTaps() {
         let doc = document([0, 0, 1, 1, nil])
         XCTAssertEqual(doc.tapSelection(at: 0), 0...1)
@@ -111,6 +123,59 @@ final class TranscriptParagraphTests: XCTestCase {
             let sourceIndices = doc.detected.map { doc.words[$0].map(\.index) }
             XCTAssertEqual(sourceIndices, reversed ? [[7, 6], [5], [4], [3], [2]] : [[2], [3], [4], [5], [6, 7]])
         }
+    }
+
+    func testOverlapReviewIncludesBothSidesAndKeepsSourceFlagsAfterACut() {
+        let id = UUID()
+        let timing = [(0, 1), (1, 6), (2, 2), (3, 1), (5, 1), (7, 1), (8, 1)]
+        let words = timing.map { start, length in
+            TranscriptWord(text: "Take", start: Time(seconds: Double(start)), duration: Time(seconds: Double(length)), speaker: 0)
+        }
+        let file = Transcript(mediaID: id, locale: "en", words: words)
+        let source = TranscriptDocument(timeline: [], source: id, files: [id: file], rate: .fps30)
+        XCTAssertEqual(source.runs(.overlap), [1...1, 2...2, 3...3, 4...4])
+        XCTAssertFalse(source.includesOverlap(0...0))
+        XCTAssertTrue(source.includesOverlap(0...5))
+        XCTAssertFalse(source.includesOverlap(5...6))
+        XCTAssertTrue(source.reviewSummary(2...2, files: [id: file], rate: .fps30).contains("overlapping times"))
+        var clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 9))
+        clip.reversed = true
+        let trimmed = clip.timelineWords(file, trackID: UUID()).filter { $0.index >= 4 }
+        let doc = TranscriptDocument(timeline: trimmed, source: nil, files: [id: file], rate: .fps30)
+        XCTAssertEqual(doc.runs(.overlap), [2...2])
+        XCTAssertEqual(doc.words[2].index, 4)
+        XCTAssertEqual(doc.runs(.all), [0...1, 2...2])
+        XCTAssertEqual(doc.speakerPassage(from: 2...2, forward: true, filter: .overlap), 2...2)
+    }
+
+    func testTimelineOverlapAndVoiceReviewNeverPoolMatchingNamesAcrossRecordings() {
+        let a = UUID(), b = UUID()
+        let voiceA = TranscriptDocument.Voice(mediaID: a, speaker: 0)
+        let voiceB = TranscriptDocument.Voice(mediaID: b, speaker: 0)
+        let word = TranscriptWord(text: "Take", start: .zero, duration: Time(seconds: 1), speaker: 0)
+        let files = [a: Transcript(mediaID: a, locale: "en", words: [word], speakers: ["Lee"]),
+                     b: Transcript(mediaID: b, locale: "en", words: [word], speakers: ["Lee"])]
+        func use(_ id: UUID, _ start: Double) -> [TimelineWord] {
+            Clip(mediaID: id, start: Time(seconds: start), duration: Time(seconds: 1))
+                .timelineWords(files[id]!, trackID: UUID())
+        }
+        let timeline = use(a, 0) + use(b, 0.5) + use(a, 2) + use(b, 3)
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: files, rate: .fps30)
+        XCTAssertEqual(doc.runs(.overlap), [0...0, 1...1])
+        XCTAssertEqual(doc.runs(.voice(voiceA)), [0...0, 2...2])
+        XCTAssertEqual(doc.runs(.voice(voiceB)), [1...1, 3...3])
+        XCTAssertEqual(doc.position(of: 2...2, in: .voice(voiceA)), 2)
+        XCTAssertNil(doc.position(of: 1...2, in: .voice(voiceA)))
+        XCTAssertNil(doc.position(of: 1...1, in: .voice(voiceA)))
+        XCTAssertEqual(doc.speakerPassage(from: 2...2, forward: true, filter: .voice(voiceA)), 0...0)
+        XCTAssertTrue(doc.filterOptions(active: .all).contains(.voice(voiceB)))
+        XCTAssertEqual(doc.scope(of: 0...0), .init(recordings: 1, sourceWords: 1, timelineWords: 2))
+        let source = TranscriptDocument(timeline: timeline, source: a, files: files, rate: .fps30)
+        XCTAssertTrue(source.overlaps.isEmpty)
+        XCTAssertFalse(source.filterOptions(active: .all).contains(.voice(voiceA)))
+        XCTAssertTrue(source.filterOptions(active: .voice(voiceA)).contains(.voice(voiceA)))
+        XCTAssertFalse(source.filterOptions(active: .voice(voiceB)).contains(.voice(voiceB)))
+        XCTAssertTrue(source.runs(.voice(voiceB)).isEmpty)
     }
 
     func testReviewLimitUsesOriginalRecordingEvenInReverse() {

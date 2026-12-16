@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct MediaPasteButton: View {
     @ObservedObject var model: EditorModel
     let identifier: String
+    var compact = false
 
     var body: some View {
         // The timeline asks before replacing clips. A provider can offer both a clip and an image.
@@ -19,7 +20,7 @@ struct MediaPasteButton: View {
             Task { @MainActor in await model.pasteMedia(providers) }
         }
         .labelStyle(.iconOnly)
-        .controlSize(.large)
+        .controlSize(compact ? .regular : .large)
         .frame(minWidth: 44, minHeight: 44)
         .disabled(!model.isOpen || model.isImporting)
         .accessibilityLabel("Paste media at playhead")

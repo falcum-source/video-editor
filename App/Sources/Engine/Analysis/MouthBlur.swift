@@ -78,7 +78,8 @@ struct MouthBlur: Sendable {
         }
     }
 
-    func apply(_ path: TrackedPath, to project: inout Project) throws {
+    @discardableResult
+    func apply(_ path: TrackedPath, to project: inout Project) throws -> UUID {
         guard let at = project.locate(clipID), path.samples.first?.time == source.start,
               path.samples.allSatisfy({ sample in
                   let box = sample.box.grown(by: 1.6)
@@ -106,14 +107,15 @@ struct MouthBlur: Sendable {
             if matches.count == 1, let index = matches.first {
                 mask.id = masks[index].id
                 project.tracks[at.track].clips[at.clip].masks[index] = mask
-                return
+                return mask.id
             }
         }
         project.tracks[at.track].clips[at.clip].masks.append(mask)
+        return mask.id
     }
 
-    private func makeMask(_ path: TrackedPath, reversed: Bool) -> Mask {
-        var mask = Mask(shape: .ellipse)
+    fileprivate func makeMask(_ path: TrackedPath, reversed: Bool, id: UUID = UUID()) -> Mask {
+        var mask = Mask(id: id, shape: .ellipse)
         mask.mode = .blur
         mask.feather.value = 12
         // In reverse the source frame is shown at (start, end] instead of
@@ -155,8 +157,84 @@ struct MouthBlur: Sendable {
             }
         }
         var notes: [String] = []
-        if picture { notes.append("Reversing can move mouth blur off the lips. Check the frames or reapply Auto censor with Blur mouth.") }
+        if picture {
+            notes.append("Reversing can move mouth blur off the lips. Check the frames or reapply Auto censor with Blur mouth.")
+        } else if videos.contains(where: { clip in
+            // Removing an audio edit, unlinking sound or switching mics does
+            // not remove a tracked mask. Either direction can own an endpoint.
+            let span = clip.sourceRange
+            return clip.masks.contains { mask in
+                guard mask.hasTrackedRedaction else { return false }
+                return mask.needsRedaction(at: span.start) || mask.needsRedaction(at: span.end)
+                    || mask.opacity.keyframes.contains { span.contains($0.time) && $0.value > 0 }
+            }
+        }) {
+            notes.append("Changing direction can shift a tracked blur or pixelated mask by a frame. Check the covered frames before sharing.")
+        }
         if audio { notes.append("A reversed word can play forwards. Use Mute or Bleep to hide it.") }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+}
+
+/// Only an explicit scan can establish which mask belongs to a word.
+/// Keep the measurements for recent scans in this editor, never the frames.
+/// Reverse and Freeze write ordinary hold keys in their own undo steps.
+struct MouthMaskCache {
+    private struct Scan {
+        let target: MouthBlur
+        let path: TrackedPath
+        let media: UUID
+        let stabilization: Stabilization?
+        let url: URL
+        let revision: MediaFileIdentity
+    }
+
+    private var scans: [UUID: Scan] = [:]
+    private var order: [UUID] = []
+    private var samples = 0
+
+    mutating func remember(_ id: UUID, target: MouthBlur, path: TrackedPath, clip: Clip,
+                           url: URL, revision: MediaFileIdentity) {
+        guard clip.id == target.clipID, path.samples.count <= 4096 else { return }
+        if let old = scans[id] {
+            samples -= old.path.samples.count
+            order.removeAll { $0 == id }
+        }
+        samples += path.samples.count
+        order.append(id)
+        scans[id] = Scan(target: target, path: path, media: clip.mediaID, stabilization: clip.stabilization,
+                         url: url.standardizedFileURL, revision: revision)
+        while samples > 4096 || order.count > 128 {
+            if let evicted = scans.removeValue(forKey: order.removeFirst()) { samples -= evicted.path.samples.count }
+        }
+    }
+
+    /// The copied still receives new mask IDs. Check each exact original and
+    /// its copy at the same index before writing keys under the destination ID.
+    @discardableResult
+    func align(from before: Clip, to id: UUID, in project: inout Project, url: URL,
+               revision: MediaFileIdentity) -> Int {
+        guard !scans.isEmpty, !before.freeze, let at = project.locate(id) else { return 0 }
+        let after = project.tracks[at.track].clips[at.clip]
+        guard before.reversed != after.reversed, before.mediaID == after.mediaID,
+              after.freeze || before.id == id, before.masks.count == after.masks.count,
+              before.stabilization == after.stabilization else { return 0 }
+        var changed = 0
+        for (i, mask) in before.masks.enumerated() {
+            guard let scan = scans[mask.id], scan.target.clipID == before.id, scan.media == before.mediaID,
+                  scan.stabilization == before.stabilization, scan.url == url.standardizedFileURL,
+                  scan.revision == revision,
+                  scan.target.makeMask(scan.path, reversed: before.reversed, id: mask.id) == mask else { continue }
+            var expected = mask
+            if after.freeze { expected.id = after.masks[i].id }
+            guard expected == after.masks[i] else { continue }
+            // One local metadata read per explicit edit, including when the
+            // library still holds an asset replaced at the same path.
+            if changed == 0, MediaFileIdentity.readOnWorker(url) != revision { return 0 }
+            project.tracks[at.track].clips[at.clip].masks[i] =
+                scan.target.makeMask(scan.path, reversed: after.reversed, id: expected.id)
+            changed += 1
+        }
+        return changed
     }
 }

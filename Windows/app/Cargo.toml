@@ -78,3 +78,7 @@ windows = { version = "0.61", features = [
 [build-dependencies]
 # The exe's file version, product name and icon (build.rs; only when building for Windows on Windows).
 winresource = "0.1"
+
+[features]
+# The local models through ONNX Runtime off Windows too (for the ignored tests that run Whisper on Linux).
+onnx = ["cutout/onnx"]

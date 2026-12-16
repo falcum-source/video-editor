@@ -109,6 +109,7 @@ final class PerformanceMonitor: ObservableObject {
     @Published private(set) var stats = PlaybackStats()
 
     private var policy = AdaptivePreviewPolicy()
+    private var observedStart: TimeInterval?
     private weak var player: PlayerEngine?
     private var watching: Set<AnyCancellable> = []
     private var memoryTimer: DispatchWorkItem?
@@ -128,8 +129,9 @@ final class PerformanceMonitor: ObservableObject {
             // `$isPlaying` sends before the value changes: act once it has.
             DispatchQueue.main.async { self?.playingChanged(playing) }
         }.store(in: &watching)
-        player.$stats.dropFirst().sink { [weak self] stats in
-            DispatchQueue.main.async { self?.took(stats) }
+        player.$stats.dropFirst().sink { [weak self, weak player] stats in
+            guard let start = player?.measurementStartedAt else { return }
+            DispatchQueue.main.async { self?.took(stats, startedAt: start) }
         }.store(in: &watching)
         let center = NotificationCenter.default
         center.publisher(for: ProcessInfo.thermalStateDidChangeNotification).sink { [weak self] _ in
@@ -163,13 +165,19 @@ final class PerformanceMonitor: ObservableObject {
         }
     }
 
-    private func took(_ new: PlaybackStats) {
+    private func took(_ new: PlaybackStats, startedAt start: TimeInterval) {
+        guard let player, player.isPlaying, player.measurementStartedAt == start else { return }
         if new != stats { stats = new }
-        guard let player, player.isPlaying else { return }
         // Only at normal speed: the shuttle's 2–8× skips frames on purpose.
         guard player.currentShuttleRate == 1 else {
             policy.playbackStopped()
             return
+        }
+        // Seek, speed changes and compositor replacement can start a new run
+        // without pausing. Give each the same decoder settling interval.
+        if observedStart != start {
+            observedStart = start
+            policy.playbackStarted(at: start)
         }
         let sample = PlaybackSample(framesPerSecond: new.framesPerSecond, targetFramesPerSecond: new.targetFramesPerSecond,
                                     averageRenderMilliseconds: new.averageRenderMilliseconds,

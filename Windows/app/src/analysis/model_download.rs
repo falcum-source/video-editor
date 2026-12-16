@@ -11,6 +11,8 @@
 //! The speech set (for automatic captions, analysis/whisper) is OpenAI's Whisper large-v3-turbo (MIT, OpenAI), as
 //! converted to ONNX by onnx-community on Hugging Face (half floats; that repository carries no licence of its own,
 //! so the model's MIT licence is the one that applies), at a fixed commit, with the same ONNX Runtime and DirectML.
+//! It also has WeSpeaker's ResNet34 speaker model (analysis/speakers: who says each word): weights CC BY 4.0,
+//! trained on VoxCeleb2 (CC BY 4.0), WeSpeaker's code Apache 2.0.
 
 use super::job::{AnalysisError, AnalysisResult, Cancel, Job};
 use sha2::{Digest, Sha256};
@@ -79,7 +81,7 @@ pub const DOWNLOADS: [Download; 4] = [
 
 /// The folder the downloads go to.
 /// Whisper large-v3-turbo for automatic captions, with the runtime it needs (the last two of `DOWNLOADS`).
-pub const SPEECH: [Download; 6] = [
+pub const SPEECH: [Download; 7] = [
     Download {
         title: "Whisper large-v3-turbo: hearing (encoder)",
         url: "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model_fp16.onnx",
@@ -115,6 +117,15 @@ pub const SPEECH: [Download; 6] = [
         licence: "MIT (OpenAI)",
         extract: &[],
         keep_as: "whisper/added_tokens.json",
+    },
+    Download {
+        title: "WeSpeaker ResNet34: who is speaking",
+        url: "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+        sha256: "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+        size: 26_530_309,
+        licence: "CC BY 4.0 (WeSpeaker; trained on VoxCeleb2, CC BY 4.0); WeSpeaker's code Apache 2.0",
+        extract: &[],
+        keep_as: "speakers/voxceleb_resnet34_LM.onnx",
     },
     DOWNLOADS[2],
     DOWNLOADS[3],

@@ -48,6 +48,66 @@ final class SoundMoodTests: XCTestCase {
     }
 
     @MainActor
+    func testBrowseEveryGroupBypassAndUndo() {
+        let previous = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = previous }
+        let app = openAudio()
+        let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
+        func reveal(_ id: String) -> XCUIElement {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.appears(within: 3))
+            for _ in 0..<6 where !button.isHittable { inspector.swipeUp(velocity: .slow) }
+            XCTAssertTrue(button.waitForHittable())
+            assertMinimumTouchTarget(button, name: id)
+            return button
+        }
+        reveal("audio.moods").tap()
+        let groups = [
+            ("muffled", ["behindWall", "nextRoom", "underwater", "muffled", "earRinging"]),
+            ("devices", ["phoneCall", "walkieTalkie", "megaphone", "carRadio", "smallSpeaker"]),
+            ("places", ["farAway", "helmet", "smallRoom", "bigHall", "cave", "stadium"]),
+            ("voices", ["slowed", "chipmunk", "deepVoice", "robot", "alien", "monster"])
+        ]
+        for (group, choices) in groups {
+            let tab = app.buttons["audio.mood.group." + group]
+            XCTAssertTrue(tab.waitForHittable())
+            assertMinimumTouchTarget(tab, name: group)
+            tab.tap()
+            for id in choices {
+                let choice = app.buttons["audio.mood.option." + id]
+                XCTAssertTrue(choice.appears(within: 3), id)
+                XCTAssertTrue(choice.isEnabled, id)
+                XCTAssertFalse(choice.label.isEmpty)
+            }
+        }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Voice moods and descriptions"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let list = app.scrollViews["audio.mood.choices"]
+        let last = app.buttons["audio.mood.option.monster"]
+        if !last.isHittable { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(last.waitForHittable())
+        assertMinimumTouchTarget(last)
+        last.tap()
+        let bypass = reveal("Bypass Monster")
+        bypass.tap()
+        XCTAssertTrue(app.buttons["Enable Monster"].appears(within: 3))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(bypass.appears(within: 3))
+        reveal("audio.mood.change").tap()
+        let original = app.buttons["audio.mood.option.monster"]
+        XCTAssertTrue(original.appears(within: 3))
+        XCTAssertFalse(original.isEnabled)
+        let alternate = app.buttons["audio.mood.option.slowed"]
+        XCTAssertTrue(alternate.waitForHittable())
+        alternate.tap()
+        XCTAssertTrue(app.buttons["Bypass Slowed and dreamy"].appears(within: 3))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(bypass.appears(within: 3))
+    }
+
+    @MainActor
     func testChooseMoodAndAdjustAmount() throws {
         let previous = XCUIDevice.shared.orientation
         defer { XCUIDevice.shared.orientation = previous }
@@ -57,8 +117,9 @@ final class SoundMoodTests: XCTestCase {
         let inspector = app.scrollViews.containing(.button, identifier: "audio.moods").firstMatch
         for _ in 0..<4 where !menu.isHittable { inspector.swipeUp(velocity: .slow) }
         menu.tap()
-        app.buttons["Muffled"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Underwater'")).firstMatch.tap()
+        let underwater = app.buttons["audio.mood.option.underwater"]
+        XCTAssertTrue(underwater.waitForHittable())
+        underwater.tap()
         let amount = app.sliders["audio.mood.amount"]
         XCTAssertTrue(amount.appears(within: 3))
         for _ in 0..<4 where !amount.isHittable { inspector.swipeUp(velocity: .slow) }

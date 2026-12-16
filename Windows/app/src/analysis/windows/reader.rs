@@ -286,9 +286,12 @@ impl FrameSource for MfFrameSource {
     }
 }
 
-/// A file's first sound as 32-bit float samples at its own rate and channels.
+/// A file's sound (its first sound track, or the one a "file?stream=N" path names) as 32-bit float samples at its
+/// own rate and channels.
 pub struct MfSoundSource {
     reader: IMFSourceReader,
+    /// The reader's stream number of the sound track read.
+    stream: u32,
     path: PathBuf,
     rate: u32,
     channels: usize,
@@ -299,14 +302,19 @@ unsafe impl Send for MfSoundSource {}
 
 impl MfSoundSource {
     pub fn open(path: &Path) -> AnalysisResult<MfSoundSource> {
+        let (file, ordinal) = crate::media::maths::split_stream_path(path);
+        let path = file.as_path();
         if !path.is_file() { return Err(AnalysisError::Unreadable(format!("{} is missing.", path.display()))); }
         let reader = open_reader(path, false, None).map_err(unreadable(path))?;
         let no_sound = |_| AnalysisError::Unreadable(format!("{} has no sound.", path.display()));
+        let audio = if ordinal == 0 { AUDIO } else {
+            nth_audio_stream(&reader, ordinal).ok_or_else(|| AnalysisError::Unreadable(format!("{} has no sound track {}.", path.display(), ordinal + 1)))?
+        };
         // SAFETY: plain calls on a reader we own; every result is checked.
         unsafe {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(unreadable(path))?;
-            reader.SetStreamSelection(AUDIO, true).map_err(no_sound)?;
-            let native = reader.GetNativeMediaType(AUDIO, 0).map_err(no_sound)?;
+            reader.SetStreamSelection(audio, true).map_err(no_sound)?;
+            let native = reader.GetNativeMediaType(audio, 0).map_err(no_sound)?;
             let rate = native.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000);
             let channels = native.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2).clamp(1, 8);
             let t = MFCreateMediaType().map_err(unreadable(path))?;
@@ -317,14 +325,28 @@ impl MfSoundSource {
             t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32).map_err(unreadable(path))?;
             t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 4).map_err(unreadable(path))?;
             t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels * 4).map_err(unreadable(path))?;
-            reader.SetCurrentMediaType(AUDIO, None, &t).map_err(unreadable(path))?;
+            reader.SetCurrentMediaType(audio, None, &t).map_err(unreadable(path))?;
             // What it actually hands out.
-            let cur = reader.GetCurrentMediaType(AUDIO).map_err(unreadable(path))?;
+            let cur = reader.GetCurrentMediaType(audio).map_err(unreadable(path))?;
             let rate = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate);
             let channels = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(channels) as usize;
-            Ok(MfSoundSource { reader, path: path.to_path_buf(), rate, channels })
+            Ok(MfSoundSource { reader, stream: audio, path: path.to_path_buf(), rate, channels })
         }
     }
+}
+
+/// The reader's stream number of the file's `ordinal`-th sound track.
+fn nth_audio_stream(reader: &IMFSourceReader, ordinal: usize) -> Option<u32> {
+    let mut seen = 0;
+    for stream in 0..64u32 {
+        // SAFETY: plain getters; an error means there is no such stream.
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { return None };
+        if unsafe { t.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|g| g == MFMediaType_Audio) {
+            if seen == ordinal { return Some(stream); }
+            seen += 1;
+        }
+    }
+    None
 }
 
 impl SoundSource for MfSoundSource {
@@ -336,7 +358,7 @@ impl SoundSource for MfSoundSource {
         for _ in 0..256 {
             let (mut flags, mut stamp, mut sample) = (0u32, 0i64, None::<IMFSample>);
             // SAFETY: every out-pointer points at a live local.
-            unsafe { self.reader.ReadSample(AUDIO, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample)) }
+            unsafe { self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample)) }
                 .map_err(unreadable(&self.path))?;
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 { return Err(AnalysisError::Unreadable(format!("{}'s sound couldn't be decoded.", self.path.display()))); }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { return Ok(None); }

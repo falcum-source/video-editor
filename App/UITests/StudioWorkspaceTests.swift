@@ -151,6 +151,20 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertTrue(source.waitForHittable())
         XCTAssertLessThanOrEqual(source.frame.maxY, app.buttons["Effects panel menu"].frame.minY)
         XCTAssertTrue(app.buttons["Find project media"].isHittable)
+        assertMinimumTouchTarget(source)
+        let undo = app.buttons["Undo"]
+        XCTAssertFalse(undo.isEnabled)
+        let timeline = app.scrollViews["editor.timeline"]
+        XCTAssertTrue(timeline.waitForHittable())
+        // The ruler is directly above the first track and chooses an unlocked
+        // destination automatically, even if this device only shows one row.
+        let ruler = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: -22))
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: ruler)
+        XCTAssertTrue(undo.waitForHittable(), "Dragging project media should add one clip.")
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
         app.buttons["Gallery"].tap()
         XCTAssertTrue(app.buttons["gallery.request"].appears(within: 4))
 
@@ -179,6 +193,24 @@ final class StudioWorkspaceTests: XCTestCase {
             }
             frames.append(button.frame)
         }
+
+        // Browse beside a stack tall enough that the newest effect starts
+        // outside the inspector. Only that inspector should move.
+        let motion = app.buttons["effect.add.motionBlur"]
+        let origin = motion.frame
+        let program = app.buttons["editor.play"].frame
+        let crop = app.buttons["effect.add.crop"]
+        for count in 3...8 {
+            crop.tap()
+            XCTAssertTrue(panel.buttons["Crop, effect \(count)"].waitForExistence(timeout: 4))
+        }
+        motion.tap()
+        let shutter = panel.sliders["effect.parameter.motionBlur.shutterAngle"].firstMatch
+        XCTAssertTrue(shutter.waitForHittable(within: panel.frame))
+        XCTAssertTrue(panel.buttons["Motion blur, effect 9"].waitForHittable(within: panel.frame))
+        XCTAssertEqual(motion.frame.minY, origin.minY, accuracy: 1)
+        XCTAssertEqual(motion.frame.minX, origin.minX, accuracy: 1)
+        XCTAssertEqual(app.buttons["editor.play"].frame.midX, program.midX, accuracy: 1)
         restoreEditorLayout(app)
     }
 

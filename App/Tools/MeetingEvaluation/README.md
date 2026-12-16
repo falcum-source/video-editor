@@ -122,3 +122,158 @@ from 256 to 224 on first scans and from 125 to 107 on guarded rescans. Correct
 counts stayed at 141 and 88. Overlap labels fell from 149 to 131 and 88 to 74.
 Only two meetings (`tst00` and `trn00`) improved. These correlated probes do
 not establish accuracy on new recordings.
+
+## Fixed windows and microphone interference
+
+```bash
+reports=$(mktemp -d)
+FIXED=1 "$tool" "$audio" 'a79aac8d^' > "$reports/before.txt"
+FIXED=1 "$tool" "$audio" a79aac8d > "$reports/after.txt"
+diff -u <(grep -E '^(dev|trn|tst|total|pair)' "$reports/before.txt") <(grep -E '^(dev|trn|tst|total|pair)' "$reports/after.txt")
+```
+
+Run this mode separately from corrections and rescans. The same 14 recordings
+are reused across probes. They are mono and include repeated speakers.
+Numbers below use Swift 6.2.3 and FFmpeg 7.1.5.
+
+**Real mono speech.** Score complete, nonoverlapping windows starting at zero.
+Group all usable measurements before consulting the annotations for scoring.
+A window touching only one voice is solo, even if partly silent. Any simultaneous
+speech counts as overlap. Multiple speakers without overlap count as a handoff.
+Silence means no annotated speech. Fractions count labels over all windows in
+each category, including those without a usable reading.
+
+| ms | Solo labels | Solo readings | Matched | Majority | Overlap labels | Overlap readings | Handoff labels | Silence labels |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 320 | 25/599 | 141 | 22 | 21 | 11/230 | 29 | 0/5 | 0/468 |
+| 200 | 56/959 | 229 | 42 | 47 | 22/353 | 55 | 0/4 | 0/784 |
+| 500 | 6/371 | 85 | 4 | 3 | 1/168 | 26 | 0/6 | 0/295 |
+
+Both revisions gave identical mono results. Only three recordings received solo
+labels at 320 ms. Two of them account for ten of the eleven overlap labels.
+At 200 ms the best anonymous mapping trails the majority guess. The readings
+are sparse and these timings do not model a recognizer's word boundaries.
+
+**Simulated second microphone.** Fractions count accepted primary microphone
+readings before speaker grouping. Use windows fully inside one solo turn.
+Clean pairs the window with silence. Delay pairs it with a copy attenuated by
+24 dB and delayed 20 ms with zero padding. For the three interference tests
+both windows must have usable pitch. Scale the second to 24 dB below the first
+in RMS. Different pairs distinct reference speakers from different clips.
+Similar pitch also requires pitches within two semitones. Same voice uses two
+different excerpts of one speaker from one clip separated by at least a window.
+That is a test of unrelated sound passing as a copy, not a speaker identity error.
+
+For each column separately, in clip and time order, take the first eligible
+unused partner and test both directions. Windows are used at most once per
+pairing scheme. The directions and columns are correlated. Compare only if
+the detector producing the candidate pool is unchanged.
+
+| ms | Clean | Delay | Different | Similar pitch | Same voice |
+|---:|---:|---:|---:|---:|---:|
+| 320 | 147/531 | 96/531 | 24→2 /138 | 22→1 /128 | 20→10 /118 |
+| 200 | 238/890 | 134/890 | 77→3 /224 | 88→20 /202 | 80→14 /206 |
+| 500 | 79/310 | 62/310 | 2→0 /76 | 4→2 /66 | 8→1 /64 |
+
+For a microphone-only veto, require identical per-clip mono, clean and delay
+counts plus fewer accepted interference readings across all three durations.
+This change met that check. It still admits short, similar-pitch interference
+and misses many delayed copies. Actual simultaneous microphone recordings and
+independent speakers are needed before changing thresholds.
+
+## Rejected mono speaker profile experiment
+
+A separate offline test used two public AMI mono recordings and the
+[AMI turn annotations](https://github.com/BUTSpeechFIT/AMI-diarization-setup)
+under `word_and_vocalsounds/rttms`. Development used
+[ES2005a](https://github.com/BUTSpeechFIT/VBx/blob/57466e6e245d5cdfe2e88ee6503702ace3ffdd03/example/audios/16k/ES2005a.wav).
+The independent test used
+[IS1009a](https://github.com/BUTSpeechFIT/DiaPer/blob/3c4af3cbc8e9c1840a276cc07f2c564adcd6bb2e/examples/IS1009a.wav),
+839 seconds with four different speakers. The script, thresholds and scoring
+rules were frozen before opening the test audio. The test has now been used and
+must be treated as development data in future experiments.
+
+1. Use the fixed-window scoring categories above at 320 ms, with 200 and 500 ms
+   sensitivity checks. Keep every usable 48 kHz reading in chronological order.
+   Assign consecutive 30-second blocks to folds 0, 1, 2 cyclically. Exclude the
+   first and last two seconds of each block from scoring and example selection.
+2. Hold out each fold in turn. Give both methods the same corrected numbers from
+   the other folds. Choose up to three or eight measurable windows per speaker
+   fully inside solo turns. Greedily space starts by at least one second, then
+   sample evenly along the resulting list. Score each held window once. All
+   corrections are assumed accurate. No examples cross recording boundaries.
+3. Compute a transient spectral profile at 16 kHz with 0.97 pre-emphasis,
+   25 ms Hann frames every 10 ms, 512-point FFT, 40 log Mel bands from 80 to
+   7,600 Hz and cosine transform coefficients 1–20. Normalize coefficient scales
+   over measured frames. Compute weighted means and standard deviations in each
+   window, with frame weights rising as the square root of energy up to 15% of
+   the window maximum. Standardize both summaries over measured windows, clip
+   at three standard deviations, scale deviations by 0.6 and normalize the
+   combined vector to unit length. This uses unlabeled statistics of the whole file.
+4. Average and normalize examples per voice, requiring three examples each for
+   at least two voices. Only propose a corrected ID where the app abstains.
+   Require the highest cosine score to agree in the window and its neighborhood
+   (two windows on either side at 320 ms). Require neighborhood score ≥0.18,
+   lead ≥0.20, and pitch within three semitones of the example median. The strict
+   diagnostic also requires local score ≥0.25 and pitch within two semitones.
+
+Of 1,334 solo and 371 overlap test windows, 422 and 80 yielded readings.
+The existing app reused no corrected IDs. No proposal landed on a handoff
+or unannotated interval. Treat every overlap assignment as an error.
+
+| Max examples per voice | Rule | Correct | Wrong solo | Overlap | Correct / proposed |
+|---:|---|---:|---:|---:|---:|
+| 3 | Primary | 94 | 29 | 18 | 66.7% |
+| 3 | Strict | 62 | 8 | 13 | 74.7% |
+| 8 | Primary | 81 | 29 | 20 | 62.3% |
+| 8 | Strict | 68 | 16 | 15 | 68.7% |
+
+With up to eight examples, development yielded 94 correct, zero wrong solo
+and eight overlap assignments. On the independent test, 65 of 81 correct
+assignments came from a single voice. Among solo windows whose true speaker
+had an example median within two semitones of a rival, 56 proposals were
+correct and 29 were wrong. The primary rule also assigned 19 overlaps at
+200 ms and 18 at 500 ms. It failed the zero-new-errors requirement for
+automatic assignment and the 90% precision requirement for review suggestions.
+No profiles, recordings, new dependencies or classifier changes ship with this
+experiment. These windows are timing probes and cannot predict transcript
+word accuracy or iPhone latency.
+
+### One corrected microphone
+
+This separate stress check uses real mono speech and **simulated** mic routes.
+To reproduce, compare the speaker code at `a79aac8d` with the current code.
+Use the fixed-clock 320 ms windows above. Keep only windows fully covered by
+one speaker, with no other speaker present. In each recording give the two
+speakers with most annotated time separate streams, breaking ties by speaker
+ID. Skip files with fewer than two speakers. In file and time order, cycle
+the direct RMS through 0.02, 0.05 and 0.09, restarting for each split and
+condition. Copy the same audio to the other mic with (delay ms, gain)
+pairs of (5, .06), (10, .10), (20, .04) and (5, .024). Use preceding samples
+from the recording and zero before its start.
+
+For each pair test a plain copy and three variants, resetting state per window.
+Here x and y are the direct and delayed signals before the copy gain.
+
+- Phase shift the copy with y′[i] = .8 y′[i−1] − .8 y[i] + y[i−1].
+- Compress both with .10 tanh(10 x) and .15 tanh(6.67 y).
+- Invert the copy, adding .33 times the signal 560 samples earlier plus
+  .0005 × ((i mod 19) − 9) when the earlier sample exists. Leave the
+  delayed signal unchanged otherwise.
+
+Resolve each pair as two complete microphones. Group the readings in order
+within each file, correcting only the first measured word of one speaker.
+Repeat with the other speaker. Count only subsequent reuse of the supplied
+ID. Numbered new groups and abstentions are separate from correct matches.
+
+| Split | Correct before and after | Wrong before | Wrong after | Distinct windows behind wrong guesses |
+|---|---:|---:|---:|---:|
+| Ten training excerpts | 662 | 402 | 0 | 28 |
+| Four development and test excerpts | 380 | 63 | 0 | 6 |
+
+Each split's errors came from one recording. Repeated conditions are
+correlated. These fixtures were used in earlier experiments. This check
+doesn't measure recognizer accuracy or solve a physical swap of two assigned
+mics. If one person changes inputs, a genuine repeat may stay blank until
+the editor confirms that person on the new input. The same-voice and
+ambiguous-bleed controls are in `SpeakerCaptureTests` and `SpeakerEvidenceTests`.

@@ -424,7 +424,18 @@ extension Project {
                              duration: .zero)
         media.append(item)
         let length = max(frame, settings.frameRate.floor(duration))
-        return place(Clip(mediaID: item.id, start: start, duration: length, title: content), track: t, mode: mode)
+        var clip = Clip(mediaID: item.id, start: start, duration: length, title: content)
+        if case .overwrite = mode {
+            let snapped = max(.zero, settings.frameRate.snap(start))
+            // A sorted title track ending here has nothing to carve or
+            // unlink. Avoid copying and sorting every earlier caption.
+            if (tracks[t].clips.last?.end ?? .zero) <= snapped {
+                clip.start = snapped
+                tracks[t].clips.append(clip)
+                return clip
+            }
+        }
+        return place(clip, track: t, mode: mode)
     }
 
     /// Changes the words or look of a title clip.

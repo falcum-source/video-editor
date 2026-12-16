@@ -164,8 +164,11 @@ pub fn backend() -> Result<Arc<dyn SegmentationBackend>, BackendError> {
         if let Some(b) = slot.as_ref() { return Ok(b.clone()); }
         let files = find_models().ok_or_else(|| BackendError::Unavailable(missing_models_message()))?;
         let runtime = cutout::runtime::Runtime::load(&files.runtime)?;
+        let sam = cutout::sam2::Sam2::load(&runtime, &files.sam2)?;
+        // The same graphs answer the interactive selection (hover, click, box, lasso) as track the subject.
+        *SELECTOR.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = Some(sam.clone());
         let b: Arc<dyn SegmentationBackend> = Arc::new(cutout::stacked::Stacked {
-            sam: cutout::sam2::Sam2::load(&runtime, &files.sam2)?,
+            sam,
             edges: cutout::ben2::Ben2::load(&runtime, &files.ben2)?,
         });
         *slot = Some(b.clone());
@@ -175,6 +178,18 @@ pub fn backend() -> Result<Arc<dyn SegmentationBackend>, BackendError> {
     {
         Err(BackendError::Unavailable("Remove background's models run on Windows.".into()))
     }
+}
+
+#[cfg(windows)]
+static SELECTOR: OnceLock<Mutex<Option<cutout::sam2::Sam2>>> = OnceLock::new();
+
+/// SAM 2.1 alone, for choosing the subject on one frame (encode the frame once, then quick predictions from
+/// points, a box or a lasso): loaded with [`backend`].
+#[cfg(windows)]
+pub fn selector() -> Result<cutout::sam2::Sam2, BackendError> {
+    backend()?;
+    SELECTOR.get().and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .ok_or_else(|| BackendError::Unavailable(missing_models_message()))
 }
 
 /// The clip's frames for the cutout job: decoded one after the other (the job goes forwards from the first), upright,
@@ -244,7 +259,7 @@ pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, start:
     JobRequest {
         key: JobKey { media_id, source_revision: source.revision.clone(), correction_revision: 1 },
         start: start.min(frame_count.saturating_sub(1)),
-        prompt: Prompt { include: include.to_vec(), exclude: exclude.to_vec(), corrected: None },
+        prompt: Prompt { include: include.to_vec(), exclude: exclude.to_vec(), corrected: None, bbox: None },
         corrections: vec![],
         propagation: if start == 0 { Propagation::Forward } else { Propagation::Both },
         first: 0,
@@ -503,7 +518,7 @@ mod tests {
         let old = save(&folder, media, source.clone(), (8, 4), seeds(list[0].0, &[(0.5, 0.5)], &[]), "t", "1", &first).unwrap();
         // Corrected on frame 3: from there the subject is fully covered.
         let backend = SuppliedMattes::new(8, 4, list.iter().map(|f| (f.0, flat(1.0))));
-        let fix = Prompt { include: vec![(0.4, 0.4)], exclude: vec![(0.9, 0.9)], corrected: None };
+        let fix = Prompt { include: vec![(0.4, 0.4)], exclude: vec![(0.9, 0.9)], corrected: None, bbox: None };
         // The first pick was on frame 0: going back, only frames past halfway (2 and on) are followed again.
         let req = correction_request(media, &source, list.len(), 3, fix.clone(), vec![(0, Prompt::default())], 2);
         assert_eq!((req.first, req.propagation), (2, Propagation::Both));

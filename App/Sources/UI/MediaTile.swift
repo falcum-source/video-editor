@@ -10,15 +10,16 @@ struct MediaTile: View {
     var body: some View {
         Group {
             if compact {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     poster.frame(width: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        name
-                        info
+                        Text(item.name).font(.caption.weight(.medium)).lineLimit(2)
+                        info.foregroundStyle(Studio.muted)
                     }
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(minHeight: 44)
+                .overlay(alignment: .bottom) { Divider().allowsHitTesting(false) }
             } else {
                 VStack(alignment: .leading, spacing: 5) {
                     poster.overlay(alignment: .bottomTrailing) {
@@ -29,6 +30,7 @@ struct MediaTile: View {
             }
         }
         .contentShape(Rectangle())
+        .help(item.name)
         .task(id: model.isOpen) {
             guard model.isOpen, item.kind != .audio, item.kind != .title, item.kind != .sequence, thumbnail == nil else { return }
             model.timelineThumbnail(for: item, at: .zero) { thumbnail = $0 }

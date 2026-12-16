@@ -32,6 +32,30 @@ final class VersionConflictTests: XCTestCase {
         XCTAssertEqual(try disk.project(of: second), project)
     }
 
+    func testDelayedPromptsCannotRemoveRenameOrRestoreAnotherWindowsPinnedVersion() throws {
+        let project = Project(name: "Cut")
+        let folder = try makeFolder(project)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = VersionKeeper(projectFolder: folder)
+        let b = VersionKeeper(projectFolder: folder)
+        let prompt = try XCTUnwrap(a.take(project, kind: .automatic, name: "Automatic"))
+        XCTAssertTrue(b.rename(prompt.id, to: "Approved delivery"))
+        XCTAssertThrowsError(try a.project(of: prompt)) { XCTAssertTrue($0 is VersionKeeper.Changed) }
+        XCTAssertFalse(a.rename(prompt.id, to: "Outdated", reviewed: prompt))
+        XCTAssertFalse(a.remove(prompt.id, reviewed: prompt))
+        let reopened = VersionKeeper(projectFolder: folder)
+        let reviewed = try XCTUnwrap(reopened.versions.first)
+        XCTAssertTrue(reviewed.isPinned)
+        XCTAssertEqual(reviewed.name, "Approved delivery")
+        XCTAssertEqual(try a.project(of: reviewed), project)
+        XCTAssertTrue(a.rename(reviewed.id, to: "Final", reviewed: reviewed))
+        XCTAssertFalse(b.remove(reviewed.id, reviewed: reviewed))
+        let fresh = try XCTUnwrap(b.versions.first)
+        XCTAssertEqual(fresh.name, "Final")
+        XCTAssertTrue(b.remove(fresh.id, reviewed: fresh))
+        XCTAssertTrue(VersionKeeper(projectFolder: folder).versions.isEmpty)
+    }
+
     func testChangedOrNewerIndexAndSwappedSnapshotAreProtected() throws {
         let project = Project(name: "Cut")
         let folder = try makeFolder(project)

@@ -227,9 +227,9 @@ final class PasteMediaTests: XCTestCase {
         let model = try await openDemo()
         pasteboard.items = []
         XCTAssertFalse(model.canPasteMedia(from: pasteboard))
-        var ids = await model.pasteMedia(from: pasteboard)
+        let empty = await model.pasteMedia(from: pasteboard)
         await MainActor.run {
-            XCTAssertTrue(ids.isEmpty)
+            XCTAssertTrue(empty.isEmpty)
             XCTAssertEqual(model.message, "Nothing to paste.")
             model.message = nil
         }
@@ -237,7 +237,7 @@ final class PasteMediaTests: XCTestCase {
         pasteboard.string = "Just words"
         XCTAssertFalse(model.canPasteMedia(from: pasteboard))
         let steps = await MainActor.run { model.undoName }
-        ids = await model.pasteMedia(from: pasteboard)
+        let ids = await model.pasteMedia(from: pasteboard)
         await MainActor.run {
             defer { model.close(); model.versionKeeper.flush() }
             XCTAssertTrue(ids.isEmpty)

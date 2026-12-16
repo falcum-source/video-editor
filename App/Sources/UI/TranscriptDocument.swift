@@ -10,6 +10,18 @@ struct TranscriptDocument: Sendable {
         let text: String
         let speaker: Int?
         let uncertain: Bool
+
+        func speakerLabel(in file: Transcript?) -> String {
+            if let speaker, (0..<64).contains(speaker) {
+                let names = file?.speakers ?? []
+                let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                return name.isEmpty ? "Speaker \(speaker + 1)" : name
+            }
+            if let file, file.words.indices.contains(index), file.words[index].speakerCleared == true {
+                return "Speaker cleared"
+            }
+            return "Unlabelled"
+        }
     }
 
     let id = UUID()
@@ -24,6 +36,9 @@ struct TranscriptDocument: Sendable {
     private(set) var ranges: [NSRange] = []
     private(set) var passages: [ClosedRange<Int>] = []
     private var reviewPassages: [ClosedRange<Int>] = []
+    private(set) var overlaps: [ClosedRange<Int>] = []
+    private var byVoice: [Voice: [ClosedRange<Int>]] = [:]
+    private(set) var repeatedVoices: [Voice] = []
     private(set) var unlabelled: [ClosedRange<Int>] = []
     private(set) var unresolved: [ClosedRange<Int>] = []
     var separatesCleared: Bool { !unresolved.isEmpty && unresolved.count != unlabelled.count }
@@ -43,17 +58,14 @@ struct TranscriptDocument: Sendable {
         // A speaker number can be in use in another source, even without an entry in its names.
         // Collect these once while building the snapshot, off the main thread.
         var used: [UUID: Set<Int>] = [:]
-        // Source words can be omitted by a cut or shown in reverse. Remember
-        // every word starting under earlier speech, including a long utterance
-        // that spans several short words. Do this once in source order.
-        var underSpeech: [UUID: Set<Int>] = [:]
+        // Transcript timing can overlap even when the other word is outside
+        // this cut, or when a clip is reversed. Also check simultaneous clips
+        // in timeline order. Neither check claims to identify a second voice.
+        var conflicts = Self.overlapping(self.timeline) { $0.range }
+        var sourceConflicts: [UUID: Set<Int>] = [:]
         for file in files.values {
-            var latestEnd: Time?
-            for (index, word) in file.words.enumerated() {
-                if let latestEnd, latestEnd > word.start {
-                    underSpeech[file.mediaID, default: []].insert(index)
-                }
-                latestEnd = max(latestEnd ?? word.end, word.end)
+            sourceConflicts[file.mediaID] = Self.overlapping(file.words) { $0.range }
+            for word in file.words {
                 if let speaker = word.speaker, (0..<64).contains(speaker) { used[file.mediaID, default: []].insert(speaker) }
             }
         }
@@ -71,6 +83,9 @@ struct TranscriptDocument: Sendable {
             }
         }
 
+        for (i, word) in words.enumerated() where sourceConflicts[word.mediaID]?.contains(word.index) == true {
+            conflicts.insert(i)
+        }
         // UITextView offsets are UTF-16, even for accents and emoji.
         var offset = 0, paragraph = 0
         var wasCleared = false
@@ -80,17 +95,10 @@ struct TranscriptDocument: Sendable {
                 original[word.index].speakerCleared == true
             if i == 0 || i - paragraph >= 45 || cleared != wasCleared || word.speaker != words[i - 1].speaker ||
                 word.mediaID != words[i - 1].mediaID || (!self.timeline.isEmpty && self.timeline[i].clipID != self.timeline[i - 1].clipID) {
-                if i > 0 { addPassage(paragraph...(i - 1), files: files, underSpeech: underSpeech) }
+                if i > 0 { addPassage(paragraph...(i - 1), files: files, conflicts: conflicts) }
                 paragraph = i
                 var heading = (i == 0 ? "" : "\n\n") + rate.timecode(word.start)
-                if let speaker = word.speaker, (0..<64).contains(speaker) {
-                    let names = files[word.mediaID]?.speakers ?? []
-                    let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    heading += "   " + (name.isEmpty ? "Speaker \(speaker + 1)" : name)
-                } else {
-                    heading += cleared ? "   Speaker cleared" : "   Unlabelled"
-                }
-                heading += "\n"
+                heading += "   " + word.speakerLabel(in: files[word.mediaID]) + "\n"
                 headers.append(NSRange(location: offset, length: heading.utf16.count))
                 text += heading
                 offset += heading.utf16.count
@@ -104,7 +112,7 @@ struct TranscriptDocument: Sendable {
             text += word.text
             offset += length
         }
-        if !words.isEmpty { addPassage(paragraph...(words.count - 1), files: files, underSpeech: underSpeech) }
+        if !words.isEmpty { addPassage(paragraph...(words.count - 1), files: files, conflicts: conflicts) }
 
         updateDetected(inferred)
     }
@@ -171,7 +179,7 @@ struct TranscriptDocument: Sendable {
     /// Keep paragraph selection available for deliberate batch edits. Speaker navigation
     /// and one-tap confirmation use short, consecutive passages in source time, even
     /// on reversed or sped-up clips. A single long word is never cut in two.
-    private mutating func addPassage(_ run: ClosedRange<Int>, files: [UUID: Transcript], underSpeech: [UUID: Set<Int>]) {
+    private mutating func addPassage(_ run: ClosedRange<Int>, files: [UUID: Transcript], conflicts: Set<Int>) {
         passages.append(run)
         let first = words[run.lowerBound]
         let labelled = first.speaker.map { (0..<64).contains($0) } ?? false
@@ -190,24 +198,78 @@ struct TranscriptDocument: Sendable {
                 // Isolate both words at a timing overlap. Neither should be swept
                 // into a correction of its otherwise unambiguous neighbours.
                 if gap >= .zero, gap <= Time(seconds: 1), span <= Time(seconds: 8),
-                   underSpeech[first.mediaID]?.contains(low) != true,
-                   high == original.count - 1 || later.end <= original[high + 1].start { continue }
+                   !conflicts.contains(i - 1), !conflicts.contains(i) { continue }
             }
-            addReview(start...(i - 1), labelled: labelled, cleared: cleared)
+            addReview(start...(i - 1), labelled: labelled, cleared: cleared, overlap: conflicts.contains(start))
             start = i
         }
-        addReview(start...run.upperBound, labelled: labelled, cleared: cleared)
+        addReview(start...run.upperBound, labelled: labelled, cleared: cleared, overlap: conflicts.contains(start))
     }
 
-    private mutating func addReview(_ part: ClosedRange<Int>, labelled: Bool, cleared: Bool) {
+    private mutating func addReview(_ part: ClosedRange<Int>, labelled: Bool, cleared: Bool, overlap: Bool) {
         reviewPassages.append(part)
-        guard !labelled else { return }
+        if overlap { overlaps.append(part) }
+        let first = words[part.lowerBound]
+        if labelled, let speaker = first.speaker {
+            let voice = Voice(mediaID: first.mediaID, speaker: speaker)
+            byVoice[voice, default: []].append(part)
+            if byVoice[voice]?.count == 2 { repeatedVoices.append(voice) }
+            return
+        }
         unlabelled.append(part)
         if !cleared { unresolved.append(part) }
     }
 
-    enum ReviewFilter: CaseIterable {
-        case all, unlabelled, unresolved, detected
+    // Sorted positive-duration intervals. Every interval intersecting the
+    // longest active one has already been flagged when it started.
+    private static func overlapping<T>(_ items: [T], range: (T) -> TimeRange) -> Set<Int> {
+        var result = Set<Int>()
+        var latest: (end: Time, index: Int)?
+        for (index, item) in items.enumerated() {
+            let interval = range(item)
+            guard interval.duration > .zero else { continue }
+            if let latest, interval.start < latest.end {
+                result.insert(latest.index)
+                result.insert(index)
+            }
+            if let latest, interval.end <= latest.end { continue }
+            latest = (interval.end, index)
+        }
+        return result
+    }
+
+    private func firstIntersection(_ selection: ClosedRange<Int>, in runs: [ClosedRange<Int>]) -> Int? {
+        var low = 0, high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            if runs[mid].upperBound < selection.lowerBound { low = mid + 1 } else { high = mid }
+        }
+        return low < runs.count && runs[low].lowerBound <= selection.upperBound ? low : nil
+    }
+
+    func includesOverlap(_ selection: ClosedRange<Int>) -> Bool {
+        firstIntersection(selection, in: overlaps) != nil
+    }
+
+    func position(of selection: ClosedRange<Int>?, in filter: ReviewFilter) -> Int? {
+        let passages = runs(filter)
+        guard let selection, let index = firstIntersection(selection, in: passages),
+              passages[index].contains(selection.lowerBound), passages[index].contains(selection.upperBound) else { return nil }
+        return index + 1
+    }
+
+    struct Voice: Hashable, Sendable {
+        let mediaID: UUID
+        let speaker: Int
+    }
+
+    enum ReviewFilter: Hashable, Sendable {
+        case all, unlabelled, unresolved, detected, overlap, voice(Voice)
+
+        var isVoice: Bool {
+            if case .voice = self { return true }
+            return false
+        }
 
         var title: String {
             switch self {
@@ -215,6 +277,8 @@ struct TranscriptDocument: Sendable {
             case .unlabelled: "Unlabelled"
             case .unresolved: "Unresolved"
             case .detected: "Detected"
+            case .overlap: "Overlaps"
+            case .voice: "Speaker"
             }
         }
     }
@@ -225,7 +289,20 @@ struct TranscriptDocument: Sendable {
         case .unlabelled: unlabelled
         case .unresolved: unresolved
         case .detected: detected
+        case .overlap: overlaps
+        case .voice(let voice): byVoice[voice] ?? []
         }
+    }
+
+    func filterOptions(active: ReviewFilter) -> [ReviewFilter] {
+        var options: [ReviewFilter] = [.all, .unlabelled]
+        if separatesCleared { options.append(.unresolved) }
+        if !detected.isEmpty { options.append(.detected) }
+        if !overlaps.isEmpty { options.append(.overlap) }
+        options += repeatedVoices.map(ReviewFilter.voice)
+        // After correcting all but one occurrence, keep the last one reachable.
+        if case .voice = active, !options.contains(active), !runs(active).isEmpty { options.append(active) }
+        return options
     }
 
     struct Detection {
@@ -236,13 +313,7 @@ struct TranscriptDocument: Sendable {
     }
 
     func detection(_ run: ClosedRange<Int>) -> Detection? {
-        var low = 0, high = detected.count
-        while low < high {
-            let mid = (low + high) / 2
-            if detected[mid].upperBound < run.lowerBound { low = mid + 1 } else { high = mid }
-        }
-        guard low < detected.count, detected[low].contains(run.lowerBound), detected[low].contains(run.upperBound),
-              let speaker = words[run.lowerBound].speaker else { return nil }
+        guard position(of: run, in: .detected) != nil, let speaker = words[run.lowerBound].speaker else { return nil }
         let first = words[run.lowerBound]
         return Detection(mediaID: first.mediaID, speaker: speaker, indices: Set(words[run].map(\.index)),
                          scope: scope(of: run))
@@ -254,23 +325,47 @@ struct TranscriptDocument: Sendable {
                         filter: ReviewFilter) -> ClosedRange<Int>? {
         let runs = runs(filter)
         guard let selection else { return forward ? runs.first : runs.last }
-        if forward {
-            return runs.first { $0.lowerBound > selection.upperBound } ?? runs.first
+        // The ranges are disjoint and sorted in reading order even on a reverse clip.
+        var low = 0, high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            let before = forward ? runs[mid].lowerBound <= selection.upperBound : runs[mid].upperBound < selection.lowerBound
+            if before { low = mid + 1 } else { high = mid }
         }
-        return runs.last { $0.upperBound < selection.lowerBound } ?? runs.last
+        if forward { return low == runs.count ? runs.first : runs[low] }
+        return low == 0 ? runs.last : runs[low - 1]
+    }
+
+    /// Identify the current passage for VoiceOver without reading an entire
+    /// selection. An arbitrary selection can span recordings and speakers.
+    func reviewSummary(_ run: ClosedRange<Int>?, files: [UUID: Transcript], rate: FrameRate) -> String {
+        guard let run, words.indices.contains(run.lowerBound), words.indices.contains(run.upperBound) else {
+            return "No passage selected"
+        }
+        let first = words[run.lowerBound]
+        let count = run.count == 1 ? "1 word" : "\(run.count) words"
+        let start = rate.timecode(first.start)
+        guard paragraph(containing: run) != nil else { return "\(count) selected, starting at \(start)" }
+        let label = first.speakerLabel(in: files[first.mediaID]) + (includesOverlap(run) ? ", overlapping times" : "")
+        let sample = words[run].prefix(3).map { $0.text.prefix(48) }.joined(separator: " ").prefix(48)
+        return "\(label), \(start), \(count), \(sample)"
     }
 
     func selection(_ characters: NSRange) -> ClosedRange<Int>? {
-        guard characters.location != NSNotFound, characters.length > 0 else { return nil }
+        guard characters.location >= 0, characters.length > 0,
+              characters.location <= Int.max - characters.length else { return nil }
         var low = 0, high = ranges.count
         while low < high {
             let mid = (low + high) / 2
             if NSMaxRange(ranges[mid]) <= characters.location { low = mid + 1 } else { high = mid }
         }
-        guard low < ranges.count, ranges[low].location < NSMaxRange(characters) else { return nil }
-        var last = low
-        while last + 1 < ranges.count && ranges[last + 1].location < NSMaxRange(characters) { last += 1 }
-        return low...last
+        let first = low, end = NSMaxRange(characters)
+        high = ranges.count
+        while low < high {
+            let mid = (low + high) / 2
+            if ranges[mid].location < end { low = mid + 1 } else { high = mid }
+        }
+        return first < low ? first...(low - 1) : nil
     }
 }
 

@@ -70,7 +70,42 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertTrue(exists(journal.recording(active)))
         let take = try XCTUnwrap(journal.pending(in: project).first)
         XCTAssertEqual(take.id, interrupted)
-        try journal.discard(take, in: project)
+        try journal.discard(take, in: project, exports: store.exportSources)
+    }
+
+    func testDuplicateRefusesChangedSourcesIncludingOfflineVersionMedia() throws {
+        let store = makeStore()
+        var project = try store.create(name: "Cut")
+        let folder = store.folder(project.id)
+        let media = store.mediaFolder(project.id)
+        let file = folder.appendingPathComponent("project.json")
+        let movie = MediaItem(name: "Dialogue", kind: .video, fileName: "A.mov", duration: Time(seconds: 3),
+                              width: 1280, height: 720, frameRate: .fps30, hasAudio: true)
+        project.media = [movie]
+        try store.save(project)
+        let original = media.appendingPathComponent(movie.fileName)
+        try Data([1]).write(to: original)
+        var older = project
+        older.media[0].fileName = "Old.mov"
+        let revision = try XCTUnwrap(MediaFileIdentity.readOnWorker(file))
+        func reviewed() throws -> ProjectCopySources {
+            try ProjectCopySources(folder: folder, project: project, revision: revision, restoring: older)
+        }
+        let missing = try reviewed()
+        XCTAssertTrue(missing.unchanged)
+        try Data([2]).write(to: media.appendingPathComponent("Old.mov"))
+        XCTAssertFalse(missing.unchanged)
+        let beforeReplacement = try reviewed()
+        try Data([3]).write(to: original, options: .atomic)
+        XCTAssertFalse(beforeReplacement.unchanged)
+        let beforeRevision = try reviewed()
+        var next = project
+        next.name = "Updated"
+        try store.save(next)
+        XCTAssertFalse(beforeRevision.unchanged)
+        let stable = try store.duplicate(next.id, restoring: older)
+        XCTAssertEqual(stable.name, "Updated copy")
+        XCTAssertEqual(try Data(contentsOf: store.mediaFolder(stable.id).appendingPathComponent("A.mov")), Data([3]))
     }
 
     func testDuplicateRenameDelete() throws {

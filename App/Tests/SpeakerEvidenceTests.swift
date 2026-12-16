@@ -16,6 +16,37 @@ final class SpeakerEvidenceTests: XCTestCase {
                        [0, 2, 0, 2, 0, 2, 3, 4, 3, 4, 3, 4])
     }
 
+    func testBriefReplyOnAnotherMicCannotBorrowACorrection() {
+        let file = UUID()
+        let host = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: file, stream: 2))
+        let guest = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: file, stream: 6))
+        let words: [(SpeakerReading, Int?)] = [(host, 7), (host, nil), (guest, nil), (host, nil), (guest, nil)]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [7, 7, nil, 7, nil])
+        // A correction to the less frequent voice cannot spread back either.
+        let other: [(SpeakerReading, Int?)] = [(guest, 7), (host, nil), (guest, nil), (host, nil), (host, nil)]
+        XCTAssertEqual(SpeakerReading.labels(other, reserved: []), [7, nil, 7, nil, nil])
+        // If the editor confirmed both channels, the shared number is intentional.
+        var shared = words
+        shared[2].1 = 7
+        XCTAssertEqual(SpeakerReading.labels(shared, reserved: []), [7, 7, 7, 7, 7])
+        // Once both mics have three examples they can stand on their own.
+        XCTAssertEqual(SpeakerReading.labels(words + [(guest, nil)], reserved: []), [7, 7, 0, 7, 0, 0])
+        // Two independent mics with no corrections retain the existing fallback.
+        XCTAssertEqual(SpeakerReading.labels(words.map { ($0.0, nil) }, reserved: []), [0, 0, 0, 0, 0])
+    }
+
+    func testQuietInputCannotReenableCrossMicrophoneGuess() {
+        let file = UUID()
+        let host = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: file, stream: 0))
+        var guest = host
+        guest.microphone = .init(mediaID: file, stream: 1)
+        var quiet = guest
+        quiet.requiresIndependentMic = true
+        let words: [(SpeakerReading, Int?)] = [(host, 4), (host, nil), (quiet, nil), (guest, nil), (host, nil)]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [4, 4, nil, nil, 4])
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: [], inferred: [0]), [4, nil, nil, nil, nil])
+    }
+
     func testConflictingMicrophoneCorrectionsDoNotSpread() {
         let id = UUID()
         let a = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: id, stream: 0))

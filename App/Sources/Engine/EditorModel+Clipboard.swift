@@ -230,6 +230,11 @@ extension EditorModel {
                     if !Task.isCancelled { message = "The timeline changed during paste. Try again." }
                     return false
                 }
+                guard result.media.destinationUnchanged else {
+                    result.media.discard()
+                    message = "The media changed during paste. Check the files and try again."
+                    return false
+                }
                 transfer = result
                 board = result.media.board
             } catch {

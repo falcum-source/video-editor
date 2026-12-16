@@ -47,7 +47,6 @@ struct TimelineDrag {
     let origin: CGPoint
     let originalTrack: UUID
     private var moving: [UUID] = []
-    private var selectionPoints: [Time]?
     private let kind: TrackKind
     private var points: [Time]
     private let scale: TimelineScale
@@ -76,24 +75,42 @@ struct TimelineDrag {
         points = [scale.rate.snap(playhead)]
     }
 
-    // Freeze the editor’s snap list once, before the first movement changes the timeline.
-    func snapping(using snapPoints: (UUID?, [Time]) -> [Time]) -> Self {
-        var drag = self
-        drag.points = snapPoints(clip.id, points)
-        return drag
-    }
-
     func accepts(_ track: Track) -> Bool { track.kind == kind && !track.locked }
 
-    // Only the clips changing under the finger get ghosts. Their old edges and
-    // audio beats must not attract the selection back to its starting position.
+    func members(in project: Project, selected: [UUID]) -> [UUID] {
+        if selected.contains(clip.id) { return selected }
+        // With neither relation there is no closure to expand.
+        if clip.linkID == nil && clip.groupID == nil { return [clip.id] }
+        return project.selectionClosure([clip.id])
+    }
+
+    // Freeze one snap list before the first edit. Core already excludes
+    // a whole link, including its beats. Only larger selections or partial
+    // groups need a snapshot with the individual moving clips removed.
     mutating func prepare(in project: Project, selected: [UUID], playhead: Time, beats: Bool) -> Set<UUID> {
+        let affected = movingIDs(in: project, selected: selected)
+        guard tool != .slip else { return affected }
+        let extra = [scale.rate.snap(playhead)]
+        if tool == .select, affected.count > 1, clip.groupID != nil || !moving.isEmpty,
+           clip.linkID == nil || Set(project.linkedClips(of: clip.id).map(\.id)) != affected {
+            var stationary = project
+            for t in stationary.tracks.indices where project.tracks[t].clips.contains(where: { affected.contains($0.id) }) {
+                stationary.tracks[t].clips.removeAll { affected.contains($0.id) }
+            }
+            points = stationary.snapPoints(extra: extra, beats: beats)
+        } else {
+            points = project.snapPoints(ignoring: clip.id, extra: extra, beats: beats)
+        }
+        return affected
+    }
+
+    private mutating func movingIDs(in project: Project, selected: [UUID]) -> Set<UUID> {
         if tool == .splitEdit { return [clip.id] }
         guard tool == .select else { return Set(project.linkedClips(of: clip.id).map(\.id)) }
         let affected: Set<UUID>
         switch mode {
         case .move:
-            let ids = selected.contains(clip.id) ? selected : project.selectionClosure([clip.id])
+            let ids = members(in: project, selected: selected)
             if ids.count > 1 { moving = ids }
             affected = Set(ids)
         case .start, .end:
@@ -104,19 +121,12 @@ struct TimelineDrag {
             let members = clip[keyPath: edge] == outer ? own : project.linkedClips(of: clip.id)
             affected = Set(members.filter { $0[keyPath: edge] == clip[keyPath: edge] }.map(\.id))
         }
-        if affected.count > 1, clip.groupID != nil || !moving.isEmpty {
-            var stationary = project
-            for t in stationary.tracks.indices {
-                stationary.tracks[t].clips.removeAll { affected.contains($0.id) }
-            }
-            selectionPoints = stationary.snapPoints(extra: [scale.rate.snap(playhead)], beats: beats)
-        }
         return affected
     }
 
     mutating func prepareCopy(snappingTo points: [Time]) {
         // Originals stay put while copying. Their edges are useful snap targets.
-        selectionPoints = points
+        self.points = points
     }
 
     func target(at x: CGFloat) -> Time {
@@ -127,7 +137,6 @@ struct TimelineDrag {
         // A ripple can reveal earlier source frames even at the start of the timeline.
         let intended = tool == .ripple && mode == .start ? original + delta : max(Time.zero, original + delta)
         let tolerance = Time(seconds: Double(8 / scale.pointsPerSecond))
-        let points = selectionPoints ?? self.points
         var best = Project.snap(intended, to: points, tolerance: tolerance)
         if mode == .move, let end = Project.snap(intended + clip.duration, to: points, tolerance: tolerance) {
             let start = end - clip.duration

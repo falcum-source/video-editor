@@ -56,7 +56,8 @@ pub struct LayerInput {
     /// A compound clip's content, lowest first.
     pub nested: Vec<LayerInput>,
     /// A slowed clip mixing its frames (blending or optical flow, `export::tween`): the media frames either side
-    /// of the moment shown, by the middle of their time in the media (where the drawer asks for them).
+    /// of the moment shown; a clip blurred along its picture's movement (`export::flow_blur`): the frame before and
+    /// this one. By the middle of their time in the media (where the drawer asks for them).
     pub neighbours: Vec<(i64, Arc<Frame>)>,
 }
 
@@ -105,6 +106,17 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
                     if let Some(f) = fetch(p, at, item.kind) { neighbours.push((at.0, f)); }
                 }
             }
+        } else if let (Some(p), MediaKind::Video, true) = (&path, item.kind, crate::export::flow_blur::wanted(clip)) {
+            // A motion blur along the picture's movement needs the media frame before (and this one, by the middle
+            // of its time, where the drawer asks for them).
+            let media_frame = item.frame_rate.map_or(project.frame(), |r| r.frame());
+            let look = ClipLook::read(clip);
+            if let Some((_, _, index)) = crate::export::flow_blur::smear_at(clip, &look, t, media_frame, project.frame()) {
+                for k in [index - 1, index] {
+                    let at = Time(k * media_frame.0 + media_frame.0 / 2);
+                    if let Some(f) = fetch(p, at, item.kind) { neighbours.push((at.0, f)); }
+                }
+            }
         }
         let nested = if item.kind == MediaKind::Sequence {
             let (inner, inner_timeline) = nested(project, clip);
@@ -141,6 +153,7 @@ pub fn is_simple(layers: &[LayerInput]) -> bool {
         && transform.rotation.rem_euclid(360.0) == 0.0
         && transform.fit != FitMode::Original
         && !(look.keys.animates_placement() && look.shutter_angle(l.clip.source_time(l.time)) > 0.0)
+        && !crate::export::flow_blur::wanted(&l.clip)
 }
 
 /// Every picture of the layer list (nested ones too), by file and media time.
@@ -1205,6 +1218,48 @@ mod tests {
         let card = drawn.frame.expect("read back");
         let w = card.rgba[(4 * 16 + 8) * 4];
         assert!(w.abs_diff(v) <= 1, "card {w}, processor {v}");
+    }
+
+    /// A clip with a motion blur (as made on the iPad: only a shutter angle) shows its picture smeared along the
+    /// movement inside it, paused: the frame before is fetched with it and both drawers smear alike.
+    #[test]
+    fn motion_blur_smears_the_pictures_movement_while_paused() {
+        let (w, h) = (320u32, 180u32);
+        let mut p = Project::new("Blur");
+        (p.settings.width, p.settings.height) = (w as i64, h as i64);
+        p.settings.frame_rate = editor_core::FrameRate::new(30, 1);
+        let mut v = item(MediaKind::Video, "game.mp4");
+        v.frame_rate = Some(editor_core::FrameRate::new(30, 1));
+        (v.width, v.height) = (w as i64, h as i64);
+        let mut clip = Clip::new(v.id, s(0.0), s(4.0));
+        clip.effects.push(serde_json::json!({"kind": "motionBlur", "parameters": {"shutterAngle": {"value": 180, "keyframes": []}}}));
+        p.tracks[0].clips.push(clip);
+        p.media.push(v);
+        let timeline = Timeline::new(&p);
+        // Media frame k: a bright square 16 px further right each frame.
+        let mut fetch = |_: &Path, at: Time, _: MediaKind| {
+            let k = (at.as_seconds() * 30.0).floor() as usize;
+            let rgba = crate::render::flow::pattern(w as usize, h as usize, 60 + 16 * k, 70, 32);
+            Some(Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: at }))
+        };
+        let t = s(5.0 / 30.0 + 0.01);
+        let layers = build_layers(&p, &timeline, t, Path::new("media"), true, &mut fetch);
+        assert_eq!(layers[0].neighbours.len(), 2, "the frame before is fetched");
+        assert!(!is_simple(&layers), "drawn by the full-frame drawer");
+        let scene = || Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: layers.clone(), canvas: Canvas { width: w, height: h, frame: p.settings.frame_rate.frame() }, time: t, read_back: true };
+        // Pixels between the background (at most 100) and the square (at least 205) along the middle row: its two
+        // edges' ramps.
+        let soft = |f: &Frame| (0..w as usize).filter(|&x| { let v = f.rgba[((h as usize / 2) * w as usize + x) * 4]; v > 115 && v < 190 }).count();
+        let luts = Arc::new(LutLibrary::new(None));
+        let cpu = draw_cpu(&scene(), &luts, &mut Titles::default());
+        assert!(soft(&cpu) >= 4, "processor: {} soft pixels", soft(&cpu));
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
+        let mut gpu = Gpu::Headless(g);
+        let card = render(&scene(), &luts, &mut Titles::default(), &mut gpu).frame.expect("read back");
+        assert!(soft(&card) >= 4, "card: {} soft pixels", soft(&card));
+        let worst = card.rgba.iter().zip(&cpu.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 3, "card and processor differ by {worst}");
     }
 
     #[test]

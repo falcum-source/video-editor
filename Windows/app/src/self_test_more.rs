@@ -122,7 +122,7 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("cutout speed", cutout_speed_check);
 
     report.group("automatic captions");
-    report.step("Whisper speed", whisper_check);
+    report.step("Whisper on real speech", whisper_check);
 
     report.group("slow motion");
     report.step("optical flow in-between frame", slow_motion_check);
@@ -145,7 +145,7 @@ fn cutout_speed_check(r: &mut Report) -> Result<(), String> {
         let backend = masks::backend().map_err(|e| e.to_string())?;
         let fixture = cutout::fixture::Fixture::constant(1280, 720, FrameRate::FPS30, 5);
         let cancel = CancelToken::new();
-        let prompt = Prompt { include: vec![(0.5, 0.45)], exclude: vec![], corrected: None };
+        let prompt = Prompt { include: vec![(0.5, 0.45)], exclude: vec![], corrected: None, bbox: None };
         let started = Instant::now();
         let (mut tracker, _) = backend.start(&fixture.frame(0), Time::ZERO, &prompt, false, &cancel).map_err(|e| e.to_string())?;
         let first = started.elapsed().as_secs_f64();
@@ -167,35 +167,42 @@ fn cutout_speed_check(r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-/// Whisper on this computer: its files load, and 30 seconds of made-up sound (a voice-like buzz, rising and
-/// falling) is heard without an error; the time it takes and where it ran. Skipped without Whisper's files.
+/// Whisper on this computer: its files load (on a graphics card, checked on real speech first and left for the
+/// processor when the card gets it wrong), 11 s of real speech (JFK, public domain) comes out with its words, and
+/// 30 s of a buzz comes out with none; the times it takes and where it ran. Skipped without Whisper's files.
 fn whisper_check(r: &mut Report) -> Result<(), String> {
     let Some(files) = crate::analysis::whisper::find() else {
-        r.skip("Whisper speed", "Whisper isn't downloaded (Get Whisper for automatic captions)");
+        r.skip("Whisper on real speech", "Whisper isn't downloaded (Get Whisper for automatic captions)");
         return Ok(());
     };
     #[cfg(windows)]
     {
         use crate::analysis::speech::Recognizer;
+        use crate::analysis::whisper::onnx::{self as w, WhisperRecognizer};
+        let cancel = crate::analysis::job::Cancel::new();
         let started = Instant::now();
-        let mut whisper = crate::analysis::whisper::onnx::WhisperRecognizer::new(&files, Some("en")).map_err(|e| e.to_string())?;
+        let mut whisper = WhisperRecognizer::new(&files, None).map_err(|e| e.to_string())?;
         let loading = started.elapsed().as_secs_f64();
-        let sound: Vec<i16> = (0..30 * 16_000).map(|i| {
-            let t = i as f32 / 16_000.0;
-            let level = (t * 1.3).sin().abs();
-            ((t * 2.0 * std::f32::consts::PI * 140.0).sin() * 0.6 + (t * 2.0 * std::f32::consts::PI * 280.0).sin() * 0.3) * level * 12000.0
-        } as i16).collect();
         let hearing = Instant::now();
-        let words = whisper.recognize(&sound, 16_000, &crate::analysis::job::Cancel::new()).map_err(|e| e.to_string())?;
+        let words = whisper.recognize(&w::check_samples(), 16_000, &cancel).map_err(|e| e.to_string())?;
         let seconds = hearing.elapsed().as_secs_f64();
-        r.check("Whisper speed", seconds.is_finite(),
-                format!("loaded in {loading:.1} s; 30 s of sound heard in {seconds:.1} s on the {} ({} word(s) made up from a buzz)",
-                        crate::analysis::whisper::onnx::OnnxWhisper::device(&files), words.len()));
+        let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let first = words.first().map_or(-1.0, |w| w.start.as_seconds());
+        r.check("Whisper on real speech", w::heard_check(&words) && (0.0..1.5).contains(&first),
+                format!("\"{text}\" (from {first:.2} s), 11 s heard in {seconds:.1} s on the {}; loaded in {loading:.1} s",
+                        w::OnnxWhisper::device(&files)));
+        let buzz: Vec<i16> = (0..30 * 16_000).map(|i| {
+            let t = i as f32 / 16_000.0;
+            ((t * std::f32::consts::TAU * 140.0).sin() * 0.6 + (t * std::f32::consts::TAU * 280.0).sin() * 0.3) * (t * 1.3).sin().abs() * 12000.0
+        } as i16).collect();
+        let made_up = whisper.recognize(&buzz, 16_000, &cancel).map_err(|e| e.to_string())?;
+        r.check("Whisper hears no words in a buzz", made_up.is_empty(),
+                made_up.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
     }
     #[cfg(not(windows))]
     {
         let _ = files;
-        r.skip("Whisper speed", "Whisper runs on Windows");
+        r.skip("Whisper on real speech", "Whisper runs on Windows");
     }
     Ok(())
 }

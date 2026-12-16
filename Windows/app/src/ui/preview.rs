@@ -980,10 +980,20 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     p.circle_filled(rect.center(), PLAY_SIZE / 2.0, fill);
     p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 - 0.5, egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
     if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 + 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
-    // The play triangle looks centred a little right of the middle.
-    let nudge = if playing { 0.0 } else { 1.5 };
-    p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(15.0), Color32::WHITE);
+    // Drawn, not a font's glyph (fonts place it a little differently): the triangle centred on its centroid, which
+    // reads as the middle of the disc; the pause sign as two bars.
+    let c = rect.center();
+    let ink = Color32::WHITE;
+    if playing {
+        for dx in [-3.5_f32, 3.5] {
+            p.rect_filled(Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(3.0, 11.0)), 1, ink);
+        }
+    } else {
+        // Points around the centroid: the left edge 1/3 of the width left of it, the tip 2/3 right.
+        let (w, h) = (11.0_f32, 12.0_f32);
+        let pts = vec![c + egui::vec2(-w / 3.0, -h / 2.0), c + egui::vec2(2.0 * w / 3.0, 0.0), c + egui::vec2(-w / 3.0, h / 2.0)];
+        p.add(egui::Shape::convex_polygon(pts, ink, egui::Stroke::NONE));
+    }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }

@@ -347,8 +347,14 @@ Use `model.enhanceVoice(clipID:strength:)` on a picture with linked audio or a s
 is 0.7. Reapplying enables the existing effect and replaces its strength automation with the requested value.
 `model.setVoiceMic(_:of:in:)` changes the microphone without touching automation. The effect uses
 `AudioEffectKind.enhanceVoice`, separate from the older `.voiceEnhance` preset. It stores a `voiceMic` of
-`general`, `headset`, `deskMic`, `laptop` or `phone`. The spectral stage delays the sound by one analysis frame
-(1024 samples at 48 kHz), even with strength set to zero. Bypass the effect to remove the delay.
+`general`, `headset`, `deskMic`, `laptop` or `phone`. Bypass and a strength that stays at zero both pass
+the original audio without delay. Active cleanup adds one analysis frame (1024 samples at 48 kHz). When strength
+changes through zero, the delay stays constant so the sound keeps its place. A seek starts at the destination’s
+strength. A strength-only cut through the same recording and microphone keeps the leading cleanup stages running
+across the cut. Switching streams, changing profiles, adding fades or censoring speech starts a separate pass.
+
+Learning noise uses the selected sound stream and keeps strength keyframes, microphone choice and bypass.
+Choose one stream before learning a profile from a recording with merged audio.
 
 Actions `audio.enhanceVoice` (strength 0–1) and `audio.makeVoiceLevel` (−30 to −10 LUFS, default −16) work on
 the selected clip and selected sound clips respectively. Levelling measures each clip with its effects up to
@@ -3224,6 +3230,18 @@ index, sound (bleep, mute, reverse or custom), pitch and level. The audio tap fa
 Mouth blur requires one visible face and linked picture. Vision outer-lip landmarks drive standard tracked blur
 masks, gated by source time. An ambiguous face or missing path stops the edit. Review the result before sharing,
 especially after stream changes or when several microphones are recorded.
+
+On iOS, a forward frame owns its start time and a reversed frame owns its end time. Auto censor uses hold
+keys offset by one flick for reversed footage. When you switch direction or freeze a reversed picture,
+the editor rebuilds those keys in the same undo step if it can verify the scan, original recording,
+stabilization and unchanged mask. The keys persist as ordinary mask edits. The scan history stays in memory
+for the current editor only, limited to 128 scans and 4,096 sampled positions.
+
+Wait for the reversed copy to finish before checking tracked masks. The temporary preview holds several
+frames at a time. If a mask is a copy, has changed or belongs to an earlier session, check its timing
+frame by frame. Select a treatment again in Auto censor and enable Blur mouth to rescan the moving clip.
+A unique exact match keeps its mask ID. Otherwise, inspect for duplicate masks. Check frozen pictures
+separately and adjust their masks manually.
 
 The review refreshes when transcripts change. A correction or retranscription prompts a new review in Transcript.
 Matching already-treated hits default to Skip, which preserves the existing sound. Speaker metadata changes

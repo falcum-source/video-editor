@@ -157,6 +157,50 @@ final class CaptionTests: XCTestCase {
         XCTAssertEqual(p, before)
     }
 
+    func testTitleAppendMatchesOverwriteForTouchingAndOverlappingFrames() throws {
+        for rate in [FrameRate.fps25, .ntsc24, .ntsc30, .ntsc60] {
+            var actual = Project(name: "Timeline", settings: ProjectSettings(frameRate: rate))
+            let track = try XCTUnwrap(actual.videoTracks.first?.id)
+            let index = try actual.trackIndex(track)
+            for frame in [-1, 2, 4, 9, 10, 11, 12, 12, 16, 20, 19, 40] {
+                var reference = actual
+                let start = rate.time(ofFrame: Int64(frame)) - Time(flicks: 1)
+                let length = rate.time(ofFrame: 2) + Time(flicks: 1)
+                let clip = try actual.insertTitle(TitleContent(text: "At \(frame)"), inTrack: track, at: start,
+                                                  duration: length, mode: .overwrite)
+                // Feed the same IDs to the full carve, place and sort path.
+                reference.media = actual.media
+                var incoming = clip
+                incoming.start = start
+                let result = try reference.placeTogether([(incoming, index)], mode: .overwrite)
+                XCTAssertEqual([clip], result)
+                XCTAssertEqual(actual, reference)
+            }
+            XCTAssertEqual(actual.problems(), [])
+        }
+    }
+
+    func testLongTimedCaptionTrackKeepsSortedWordsAndEveryFrame() throws {
+        let rate = FrameRate.ntsc30
+        let count = 2_500
+        var project = Project(name: "Interview", settings: ProjectSettings(frameRate: rate))
+        var lines: [TimedCaption] = []
+        for i in 0..<count {
+            let start = rate.time(ofFrame: Int64(i * 42))
+            let length = rate.time(ofFrame: 42)
+            let text = "Line\(i)"
+            let word = TranscribedWord(text: text, start: start, duration: length, speaker: i % 3)
+            lines.append(TimedCaption(text: text, range: TimeRange(start: start, duration: length), words: [word]))
+        }
+        let id = try project.addCaptions(timed: lines.reversed())
+        let track = try XCTUnwrap(project.track(id))
+        XCTAssertEqual(track.clips.map(\.range), lines.map(\.range))
+        XCTAssertEqual(track.clips.map { $0.title?.text }, lines.map { Optional($0.text) })
+        XCTAssertEqual(track.clips.map { $0.title?.words.first?.speaker }, lines.map { $0.words.first?.speaker })
+        XCTAssertEqual(project.media.count, count)
+        XCTAssertEqual(project.problems(), [])
+    }
+
     func testChunksCoverEverythingOnce() {
         let chunks = Project.transcriptionChunks(duration: s(130), maxLength: s(55), overlap: s(2))
         XCTAssertEqual(chunks.count, 3)

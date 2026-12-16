@@ -198,6 +198,9 @@ let meetings = try turns.keys.sorted().map { id in
     return Meeting(id: id, samples: samples, turns: turns[id]!)
 }
 
+#if FIXED
+evaluateFixedWindows(meetings)
+#else
 print("Turn-based estimates only. No word timestamps. Samples outside ±1 are clipped.")
 #if RESCAN
 let correctionMode: String? = ProcessInfo.processInfo.environment["CORRECTIONS"] ?? "1"
@@ -233,3 +236,4 @@ for (ms, gain) in probes {
     }
     print("total", ms, gain, total.summary)
 }
+#endif

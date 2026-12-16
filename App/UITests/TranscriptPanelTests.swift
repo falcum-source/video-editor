@@ -77,6 +77,37 @@ final class TranscriptPanelTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testSearchSurvivesKeyboardDismissalAndCloseReturnsToHomeBar() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = previous }
+        let app = openTranscript(["-demo", "-demoSpeakers", "-UIPreferredContentSizeCategoryName",
+                                  "UICTContentSizeCategoryAccessibilityM"])
+        let field = app.textFields["Find words"]
+        XCTAssertTrue(field.waitForHittable())
+        field.tap()
+        field.typeText("you hear")
+        let hide = app.buttons["transcript.hideKeyboard"]
+        XCTAssertTrue(hide.waitForHittable())
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 3))
+        XCTAssertEqual((field.value as? String)?.lowercased(), "you hear")
+        XCTAssertTrue(app.buttons["Review matches"].appears(within: 5))
+        device.orientation = .landscapeLeft
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForHittable())
+        XCTAssertEqual((field.value as? String)?.lowercased(), "you hear")
+        capture(app, "Short transcript with large text")
+        close.tap()
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.waitForHittable())
+        home.tap()
+        XCTAssertTrue(app.buttons["Open Demo"].appears(within: 10))
+    }
+
+    @MainActor
     func testReviewPhraseWithoutDeletingUncheckedWords() {
         continueAfterFailure = false
         let app = openTranscript(["-demo", "-demoSpeakers"])
@@ -149,6 +180,44 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         app.buttons["Close speaker review"].tap()
         XCTAssertTrue(review.appears(within: 5))
+    }
+
+    @MainActor
+    func testFilterOverlappingWordTimesAndCheckOneVoiceWithoutEditingOthers() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers", "-demoSpeakerOverlap"])
+        let review = app.buttons["Review speakers"]
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        let filter = app.buttons["Filter speaker passages"]
+        XCTAssertTrue(filter.waitForHittable())
+        filter.tap()
+        let times = app.buttons["Overlapping word times (2)"].firstMatch
+        XCTAssertTrue(times.waitForHittable())
+        times.tap()
+        XCTAssertTrue(app.staticTexts["Times overlap"].appears(within: 5))
+        XCTAssertTrue(app.staticTexts["1 selected"].exists)
+        let next = app.buttons["Next speaker passage"]
+        next.tap()
+        let reply = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'Speaker 2'"), object: next)
+        XCTAssertEqual(XCTWaiter.wait(for: [reply], timeout: 5), .completed)
+        app.buttons["Clear speaker"].tap()
+        let alert = app.alerts["Clear speaker?"]
+        XCTAssertTrue(alert.appears(within: 5))
+        let scope = NSPredicate(format: "label CONTAINS 'Word times overlap' AND label CONTAINS '1 source word in 1 recording'")
+        XCTAssertTrue(alert.staticTexts.matching(scope).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(filter.waitForHittable())
+        filter.tap()
+        let firstVoice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaker 1 ·' AND label CONTAINS 'Tone'")).firstMatch
+        XCTAssertTrue(firstVoice.waitForHittable())
+        firstVoice.tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].appears(within: 5))
+        next.tap()
+        XCTAssertTrue(app.staticTexts["1 selected"].appears(within: 5))
+        XCTAssertTrue((next.value as? String)?.contains("Speaker 1") == true)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["3 selected"].appears(within: 5))
     }
 
     @MainActor

@@ -89,7 +89,7 @@ final class CaptionEngineTests: XCTestCase {
     }
 
     @MainActor
-    func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() throws {
+    func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         var project = try store.create(name: "Voice")
         let file = MediaItem(name: "Interview", kind: .audio, fileName: "interview.wav",
@@ -98,7 +98,7 @@ final class CaptionEngineTests: XCTestCase {
         try store.save(project)
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
-        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model)
+        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model, speech: true)
         defer { withExtendedLifetime(tracks) {} }
         let hello = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.4))
         let later = TranscriptWord(text: "Kay", start: Time(seconds: 10), duration: Time(seconds: 0.3))
@@ -109,13 +109,13 @@ final class CaptionEngineTests: XCTestCase {
         var review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
                                            result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
         model.correctTranscriptWord(mediaID: file.id, index: 1, to: "Kai")
-        model.acceptTranscriptReplacement(review)
+        await model.acceptTranscriptReplacement(review)
         XCTAssertEqual(model.transcript(of: file.id)?.text, "Hello Kai")
         XCTAssertNotNil(model.message)
         model.message = nil
         review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
                                        result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
-        model.acceptTranscriptReplacement(review)
+        await model.acceptTranscriptReplacement(review)
         XCTAssertNil(model.message)
         XCTAssertEqual(model.transcript(of: file.id), result)
         XCTAssertEqual(model.transcripts.sourceStreams(file.id), [0])

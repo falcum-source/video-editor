@@ -141,6 +141,8 @@ pub struct Timeline {
     pub follow: geometry::Follow,
     /// Heights of the tracks resized by hand.
     heights: HashMap<Id, f32>,
+    /// Alt+wheel's track height, times the chosen track size (1: as chosen).
+    row_zoom: f32,
     /// The time a drag snapped to, shown as a line.
     snap_line: Option<Time>,
     /// While an edge, cut or slip is dragged: its timecode and how far it moved, shown by the pointer.
@@ -206,7 +208,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), row_zoom: 1.0, snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, track_keys: None, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -276,7 +278,7 @@ impl Timeline {
     pub fn choose_look(&mut self, change: look::LookChange) {
         let before = self.look;
         self.look = before.with(change);
-        if self.look.size != before.size { self.heights.clear(); self.header_state.unfold_all(); }
+        if self.look.size != before.size { self.heights.clear(); self.row_zoom = 1.0; self.header_state.unfold_all(); }
         if self.look != before {
             let mut prefs = crate::prefs::get();
             prefs.timeline_look = self.look;
@@ -298,7 +300,7 @@ impl Timeline {
             self.fitted = true;
         }
         let heights = &self.heights;
-        let (mut rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied());
+        let (mut rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale() * self.row_zoom, |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -344,7 +346,7 @@ impl Timeline {
         response.context_menu(|ui| self.menu_ui(ui, editor));
         if editor.project().tracks.iter().map(|t| t.id).ne(tracks_before.iter().copied()) {
             let heights = &self.heights;
-            rows = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied()).0;
+            rows = geometry::sized_rows(editor.project(), self.look.size.scale() * self.row_zoom, |id| heights.get(&id).copied()).0;
         }
 
         if let Some(p) = &self.profile { p.move_view(&mut self.view); ui.ctx().request_repaint(); }
@@ -402,12 +404,22 @@ impl Timeline {
         if self.profile.as_mut().is_some_and(|p| p.note(drawing.elapsed())) { std::process::exit(0); }
     }
 
-    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel or
-    /// Alt+wheel (as in Premiere) zooms around the mouse.
+    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms
+    /// through time around the mouse, Alt+wheel makes the tracks taller or shorter.
     fn wheel(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
         if !response.contains_pointer() { return; }
         let (delta, zoom, shift, alt, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.modifiers.alt, i.pointer.hover_pos()));
-        let zoom = if alt && zoom == 1.0 { alt_wheel_zoom(delta) } else { zoom };
+        if alt && zoom == 1.0 {
+            let factor = alt_wheel_zoom(delta);
+            if factor != 1.0 {
+                let before = self.row_zoom;
+                self.row_zoom = (self.row_zoom * factor).clamp(MIN_ROW_ZOOM, MAX_ROW_ZOOM);
+                let k = self.row_zoom / before;
+                // Tracks sized by hand grow with the rest.
+                for h in self.heights.values_mut() { *h *= k; }
+            }
+            return;
+        }
         if zoom != 1.0 {
             let x = pointer.map_or(self.view.x0, |p| p.x.max(self.view.x0));
             self.view.zoom_around(zoom as f64, x);
@@ -1403,7 +1415,11 @@ fn badge(ui: &mut egui::Ui, name: &str, colour: Option<egui::Color32>) -> egui::
     r
 }
 
-/// Alt+wheel's zoom: up zooms in, down out; Windows may turn Alt+wheel into a sideways scroll, so either way counts.
+/// Alt+wheel makes the tracks between half and three times their chosen height.
+const MIN_ROW_ZOOM: f32 = 0.5;
+const MAX_ROW_ZOOM: f32 = 3.0;
+
+/// Alt+wheel's step: up taller, down shorter; Windows may turn Alt+wheel into a sideways scroll, so either way counts.
 /// One notch (about 50 points) is a step of about 20 %.
 fn alt_wheel_zoom(delta: egui::Vec2) -> f32 {
     let amount = if delta.y != 0.0 { delta.y } else { delta.x };

@@ -235,7 +235,8 @@ impl<'a> Drawer<'a> {
             if img.is_empty() { continue; }
             if item.kind == MediaKind::Title {
                 // Its in and out animation moves its picture before anything is drawn on it.
-                let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                let anim = crate::render::caption_look::animation_for(project, clip, look.title_animation, self.frame);
+                let state = title_motion::state(&anim, t - clip.start, clip.duration, look.title_word_count);
                 if !state.is_at_rest() {
                     let font = TitleLook::read(clip.title.as_ref()).font_size(h as u32);
                     img = title_motion::animate(&img, &state, font);
@@ -294,7 +295,8 @@ impl<'a> Drawer<'a> {
         let (w, h) = (self.size.0 as u32, self.size.1 as u32);
         let path = self.folder.join(&item.file_name);
         // A graphic's shapes (and a counter's words) change as it plays: its picture is made again for each frame.
-        let moving = item.kind == MediaKind::Title && clip.graphic.as_ref().is_some_and(|g| !g.shapes.is_empty() || g.counter.is_some());
+        let snap = (item.kind == MediaKind::Title).then(|| clip.title.as_ref().and_then(crate::render::caption_look::Snap::read)).flatten();
+        let moving = item.kind == MediaKind::Title && (snap.is_some() || clip.graphic.as_ref().is_some_and(|g| !g.shapes.is_empty() || g.counter.is_some()));
         if !self.visuals.contains_key(&clip.id) || moving {
             let opened = match item.kind {
                 MediaKind::Video => {
@@ -307,7 +309,15 @@ impl<'a> Drawer<'a> {
                         let gpu = self.flow_gpu.clone();
                         Some(opened.map(|v| Box::new(super::tween::Tweened::new(v, media_frame, flow, gpu)) as Box<dyn VideoSource>))
                     });
-                    tweened.unwrap_or_else(|| media.video(&path, from)).map(Visual::Video)
+                    // A motion blur along the picture's movement reads the frame before each one, into memory.
+                    let output_frame = self.frame;
+                    let blurred = || super::flow_blur::wanted(clip).then(|| {
+                        let start = Time((from.0 - from.0.rem_euclid(media_frame.0.max(1)) - media_frame.0).max(0));
+                        let opened = media.video_in_memory(&path, start)?;
+                        let gpu = self.flow_gpu.clone();
+                        Some(opened.map(|v| Box::new(super::flow_blur::FlowBlurred::new(v, clip, media_frame, output_frame, gpu)) as Box<dyn VideoSource>))
+                    }).flatten();
+                    tweened.or_else(blurred).unwrap_or_else(|| media.video(&path, from)).map(Visual::Video)
                 }
                 MediaKind::Image => match self.stills.get(&path) {
                     Some(p) => Ok(Visual::Still(p.clone())),
@@ -320,19 +330,34 @@ impl<'a> Drawer<'a> {
                 MediaKind::Title => {
                     let mut look = TitleLook::read(clip.title.as_ref());
                     if let Some(g) = &clip.graphic { look.text = g.words(&look.text, t - clip.start, clip.duration); }
+                    // A snapping caption shows the words said so far, and snaps from when the latest appeared.
+                    let mut snapping = None;
+                    if let (Some(s), Some(title)) = (snap, clip.title.as_ref()) {
+                        let (text, since) = s.shown(title, &look.text, clip.source_time(t), clip.source_time(clip.start));
+                        look.text = text;
+                        snapping = Some((clip.source_time(t) - since, s.length));
+                    }
+                    let decor = clip.title.as_ref().and_then(crate::render::caption_look::Decor::read);
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        (format!("{look:?}"), w, h).hash(&mut hasher);
+                        (format!("{look:?}{decor:?}"), w, h).hash(&mut hasher);
                         hasher.finish()
                     };
                     let words = match self.titles.get(&key) {
                         Some(img) => Some(img.clone()),
                         None => media.title(&look, w, h).ok().map(|p| {
-                            let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
+                            let mut img = Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra);
+                            if let Some(d) = &decor { img = crate::render::caption_look::decorate(&img, d, look.font_size(h)); }
+                            let img = Arc::new(img);
                             self.titles.insert(key, img.clone());
                             img
                         }),
+                    };
+                    let words = match (words, snapping) {
+                        (Some(img), Some((elapsed, length))) if elapsed < length =>
+                            Some(Arc::new(crate::render::caption_look::snapped(&img, elapsed, length))),
+                        (words, _) => words,
                     };
                     Ok(match (words, clip.graphic.as_ref().filter(|g| !g.shapes.is_empty())) {
                         // The shapes under the words, as the iPad draws a graphic.
@@ -432,7 +457,7 @@ impl<'a> Drawer<'a> {
     fn gpu_frame(&mut self, gpu: &mut GpuRenderer, timeline: &Timeline, t: Time, media: &mut dyn Media) -> wgpu::Texture {
         self.used.clear();
         self.used_stills.clear();
-        if self.flow_gpu.is_none() && self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| super::tween::wanted(c) == Some(true)) {
+        if self.flow_gpu.is_none() && self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| super::tween::wanted(c) == Some(true) || super::flow_blur::wanted(c)) {
             self.flow_gpu = crate::render::gpu::flow::FlowGpu::new(gpu.device().clone(), gpu.queue().clone()).map(Arc::new);
         }
         let project = self.project;
@@ -506,7 +531,8 @@ impl<'a> Drawer<'a> {
                 });
                 let (texture, centre) = (texture.clone(), *centre);
                 if is_title {
-                    let state = title_motion::state(&look.title_animation, t - clip.start, clip.duration, look.title_word_count);
+                    let anim = crate::render::caption_look::animation_for(self.project, clip, look.title_animation, self.frame);
+                    let state = title_motion::state(&anim, t - clip.start, clip.duration, look.title_word_count);
                     let font = TitleLook::read(clip.title.as_ref()).font_size(self.size.1 as u32);
                     if let Some(m) = crate::render::gpu::TitleMotion::new(&state, font, centre) {
                         return Some((GpuPicture::Animated(texture, m), size));
