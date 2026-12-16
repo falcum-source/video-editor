@@ -196,7 +196,8 @@ enum ExportFormats {
                              audioMix: built.audioMix, timeRange: export.range.cm, url: url,
                              fileType: export.fileType.avFileType, videoSettings: videoSettings(export),
                              audioSettings: audio?.writer, readerAudioSettings: audio?.reader,
-                             readerPixelFormat: readerPixelFormat(export), audioSources: audio == nil ? nil : built.exportAudio)
+                             readerPixelFormat: readerPixelFormat(export),
+                             audioSources: audio == nil ? built.exportAudio?.pictureOnly : built.exportAudio)
     }
 
     static func audioRequest(_ built: BuiltTimeline, _ format: AudioExportFormat, range: TimeRange,
