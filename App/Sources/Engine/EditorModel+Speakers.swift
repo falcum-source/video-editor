@@ -4,21 +4,37 @@ import EditorCore
 extension EditorModel {
     var supportsSpeakerDetection: Bool { true }
 
+    @MainActor
+    func canSplitStereo(_ item: MediaItem, streams: Set<Int>) -> Bool {
+        guard let current = project.mediaItem(item.id), current.fileName == item.fileName,
+              current.audioStreams == item.audioStreams,
+              let entry = library.reviewedAudio(item, streams: Array(streams)) else { return false }
+        return SplitStereo.stream(item, streams: streams, trackIDs: entry.streams.map { Int($0.trackID) }) != nil
+    }
+
     /// Keep every intermediate transcript private until all the files are done. Cancelling must not leave
     /// half a timeline labelled or replace any corrections made during the scan.
     @MainActor
-    func detectTimelineSpeakers(locale: Locale, microphones: [UUID: Set<Int>] = [:]) async -> Bool {
+    func detectTimelineSpeakers(locale: Locale, microphones: [UUID: Set<Int>] = [:],
+                                splitStereo: Set<UUID> = []) async -> Bool {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
         guard !Task.isCancelled, !isGone else { return false }
         let requested = project
         let recordings = Set(requested.transcribedClips().map { $0.clip.mediaID })
+        // The switch refers to the track the user reviewed, including when
+        // the route came from a saved transcript instead of the picker.
+        let reviewed = Dictionary(uniqueKeysWithValues: splitStereo.map { id in
+            (id, (asset: library.entry(id)?.asset, route: transcripts.sourceStreams(id),
+                  transcribed: transcripts.all[id] != nil))
+        })
         await open()
         guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         await fillAudioStreams(for: requested.media.filter { recordings.contains($0.id) })
         guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         let original = transcripts.all, snapshot = project
+        let inferredSpeakerWords = transcripts.inferredSpeakerWords
         let report = progress.reporter()
         let missing = snapshot.untranscribedMedia(original)
         var working = original
@@ -37,6 +53,7 @@ extension EditorModel {
             // caption mapping for both source validation and measurement.
             let savedWords = CaptionTranscript.words(snapshot, files: original)
             let recorded = Set(missing).union(savedWords.map(\.mediaID))
+            guard splitStereo.isSubset(of: recorded) else { throw SpeakerMicrophones.Failure.changed }
             let saved = Dictionary(uniqueKeysWithValues: recorded.compactMap { id in
                 transcripts.sourceStreams(id).map { (id, $0) }
             })
@@ -49,6 +66,17 @@ extension EditorModel {
                 let streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
                                                             selection: microphones[id], hasTranscript: original[id] != nil,
                                                             saved: saved[id])
+                if splitStereo.contains(id) {
+                    guard let choice = reviewed[id], choice.asset === entry.asset,
+                          choice.route == saved[id], choice.transcribed == (original[id] != nil),
+                          requested.mediaItem(id)?.audioStreams == item.audioStreams,
+                          let index = SplitStereo.stream(item, streams: Set(streams),
+                                                         trackIDs: entry.streams.map { Int($0.trackID) }),
+                          let track = entry.audio(stream: index), let metadata = item.audioStream(index)
+                    else { throw SpeakerMicrophones.Failure.changed }
+                    try await SplitStereo.verify(track, expectedID: metadata.trackID)
+                    guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                }
                 sources[id] = (entry, streams)
             }
             if !missing.isEmpty, !(await TimelineTranscriber.requestPermission()) {
@@ -94,7 +122,8 @@ extension EditorModel {
                 }
                 let indices = Set((grouped[id] ?? []).map(\.index)).sorted()
                 let job = Task.detached(priority: .userInitiated) {
-                    try await Self.readSpeakers(source.entry, item: item, streams: source.streams, transcript: t, indices: indices) {
+                    try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
+                                                splitStereo: splitStereo.contains(id), transcript: t, indices: indices) {
                         report(start + (1 - start) * (Double(i) + $0) / Double(ids.count))
                     }
                 }
@@ -118,7 +147,14 @@ extension EditorModel {
                 try Task.checkCancellation()
                 let observed = Set(observations.compactMap(\.speaker))
                 let reserved = Self.reservedSpeakerIDs(in: working, observed: observed)
-                let labels = SpeakerReading.labels(observations, reserved: reserved)
+                var inferred = Set<Int>()
+                for position in positions {
+                    guard let guesses = inferredSpeakerWords[position.id] else { continue }
+                    for (offset, index) in position.indices.enumerated() where guesses.contains(index) {
+                        inferred.insert(position.start + offset)
+                    }
+                }
+                let labels = SpeakerReading.labels(observations, reserved: reserved, inferred: inferred)
                 try Task.checkCancellation()
                 var hasSpeaker = timeline.contains { $0.speaker != nil }
                 var changes = working.filter { original[$0.key] == nil }
@@ -144,8 +180,12 @@ extension EditorModel {
             } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard CaptionInputs.match(project, snapshot), transcripts.all == original,
-                  recorded.allSatisfy({ transcripts.sourceStreams($0) == saved[$0] &&
-                      library.entry($0)?.asset.url == sources[$0]?.entry.asset.url }) else {
+                  transcripts.inferredSpeakerWords == inferredSpeakerWords,
+                  recorded.allSatisfy({ id in
+                      guard let entry = library.entry(id), let source = sources[id] else { return false }
+                      return transcripts.sourceStreams(id) == saved[id] && entry.asset === source.entry.asset
+                          && entry.streams.map(\.trackID) == source.entry.streams.map(\.trackID)
+                  }) else {
                 message = "The timeline or transcript changed. Try detecting speakers again."
                 return false
             }
@@ -187,7 +227,7 @@ extension EditorModel {
             // Preserve existing provenance as well as manual corrections. A legacy transcript
             // measured with Automatic does not become proof that those tracks were transcribed.
             let fresh = streams.filter { updates[$0.key] != nil && store.all[$0.key] == nil }
-            try store.saveDetected(updates, streams: fresh, chosen: chosen)
+            try store.saveDetected(updates, streams: fresh, chosen: chosen, inferred: true)
         }
         guard !hasSpeaker else { return nil }
         return "Couldn’t distinguish voices reliably. The words are saved. Assign speakers in Layout → Transcript → Speakers."
@@ -222,7 +262,7 @@ extension EditorModel {
 
     /// Decode bounded groups of adjacent words. Keep source times, including an audio track's start offset.
     private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, streams: [Int],
-                                     transcript: Transcript, indices: [Int],
+                                     splitStereo: Bool, transcript: Transcript, indices: [Int],
                                      report: (Double) -> Void) async throws -> [Int: SpeakerReading] {
         var separate = streams.count > 1
         var result: [Int: SpeakerReading] = [:]
@@ -258,7 +298,8 @@ extension EditorModel {
                 let limit = min(window.range.end, source.end)
                 guard offset < limit else { continue }
                 let range = TimeRange(start: offset, end: limit)
-                let pcm = try readMono(asset: entry.asset, track: track, range: range, alignToSource: true)
+                let stereo = splitStereo ? try SplitStereo.read(asset: entry.asset, track: track, range: range) : nil
+                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range, alignToSource: true)
                 for index in window.indices {
                     try Task.checkCancellation()
                     let word = words[index]
@@ -267,8 +308,13 @@ extension EditorModel {
                     guard start < end else { continue }
                     let a = Int(((start - offset).seconds * LoudnessAnalyzer.sampleRate).rounded())
                     let b = Int(((end - offset).seconds * LoudnessAnalyzer.sampleRate).rounded())
-                    guard a < b, b <= pcm.count else { continue }
+                    guard a < b else { continue }
                     let complete = start == word.start && end == word.end
+                    if let stereo {
+                        if complete { result[index] = stereo.reading(a..<b, mediaID: item.id) }
+                        continue
+                    }
+                    guard b <= pcm.count else { continue }
                     if sources.count == 1 {
                         if complete { result[index] = SpeakerReading.measure(pcm[a..<b]) }
                     } else {
