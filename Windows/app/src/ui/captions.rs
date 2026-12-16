@@ -58,6 +58,8 @@ pub struct CaptionsPanel {
     pub(super) export: super::subtitle_export::SubtitleExport,
     /// Where an imported subtitle file starts on the timeline, seconds (its first second lands here).
     import_offset: f64,
+    /// Picking the character a speaker's captions follow.
+    pub(super) follow: super::follow_speaker::Picker,
 }
 
 /// A caption look the person saved.
@@ -119,6 +121,8 @@ pub struct Custom {
     speaker_colours: Option<usize>,
     /// One speaker's own colour and height, chosen on top of the palette (Speakers, under Apply).
     speakers: Vec<SpeakerEdit>,
+    /// "Follow the speaker": captions sit above their speaker's character.
+    follow: Option<bool>,
 }
 
 /// What was chosen for one speaker's captions.
@@ -157,6 +161,7 @@ impl Custom {
             if let Some(c) = e.colour { base.speaker_styles[at].color = Some(json_colour(c)); }
             if let Some(v) = e.vertical { base.speaker_styles[at].vertical_position = Some(v); }
         }
+        if let Some(f) = self.follow { base.title["followSpeaker"] = serde_json::json!(f); }
         if let Some(s) = self.size { base.title["size"] = serde_json::json!(s); }
         if let Some(u) = self.uppercase { base.title["uppercase"] = serde_json::json!(u); }
         if let Some(p) = self.position { base.vertical_position = p; }
@@ -195,7 +200,7 @@ impl Default for CaptionsPanel {
     fn default() -> Self {
         CaptionsPanel { offer_speech_model: false, speech_model_offered: false, job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
             editing: None, problem: None, custom: Custom::default(),
-            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false, export: Default::default(), import_offset: 0.0 }
+            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false, export: Default::default(), import_offset: 0.0, follow: Default::default() }
     }
 }
 
@@ -277,6 +282,8 @@ impl CaptionsPanel {
     pub fn poll(&mut self, editor: &mut Editor) {
         // A drag takes every change into its own undo step: wait for it to end.
         if editor.is_dragging() { return; }
+        let rest = self.style().vertical_position;
+        self.follow.poll(editor, rest);
         if let Some(end) = self.job.poll() {
             let style = self.job_style.take().unwrap_or_default();
             match end {
@@ -320,6 +327,8 @@ impl CaptionsPanel {
     }
 
     /// The caption track shown: the chosen one while it is still a caption track, else the first.
+    pub(super) fn current_caption_track(&self, project: &Project) -> Option<Id> { self.current_track(project) }
+
     fn current_track(&self, project: &Project) -> Option<Id> {
         let tracks = captions::caption_tracks(project);
         self.track.filter(|t| tracks.contains(t)).or_else(|| tracks.first().copied())
@@ -382,6 +391,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
                 }
             });
             speakers_ui(ui, editor, state, track, speakers);
+            if state.follow.is_drawing() {
+                hint(ui, "Draw a box round the character's head and shoulders on the picture, at a moment they are on screen.");
+            }
+            state.follow.progress_ui(ui);
+            if let Some(problem) = &state.follow.problem {
+                ui.label(RichText::new(format!("{} {problem}", icons::ALERT)).size(theme::SMALL_SIZE).color(theme::AMBER));
+            }
         }
     }
 
@@ -456,6 +472,10 @@ fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
         let mut place = now.vertical_position * 100.0;
         if ui.add(egui::Slider::new(&mut place, -45.0..=45.0).text("Height").suffix("%")).on_hover_text("Down from the middle of the picture").changed() {
             c.position = Some(place / 100.0);
+        }
+        let mut follow = super::game_captions::follows(&now);
+        if ui.checkbox(&mut follow, "Follow the speaker").on_hover_text("Each speaker's captions sit just above their character and follow them; pick each character under Speakers").changed() {
+            c.follow = Some(follow);
         }
         // The font and the words' colour.
         let font = now.title.get("fontName").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1092,6 +1112,13 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
                 }
                 if widgets::icon_button(ui, icons::RIGHT, &format!("Next line by speaker {}", speaker + 1), after.is_some()).on_hover_text("Go to this speaker's next caption").clicked() {
                     if let Some(t) = after { editor.pause(); editor.seek(t); }
+                }
+                if super::game_captions::follows(&style) {
+                    let picking = state.follow.picking.is_some_and(|p| p.0 == speaker);
+                    let r = widgets::icon_button(ui, icons::SQUARE_USER, &format!("Pick speaker {}'s character on the picture", speaker + 1), !state.follow.is_busy())
+                        .on_hover_text("Draw a box round this speaker's character on the picture (at a moment they are on screen): their captions then follow them");
+                    if r.clicked() { if picking { state.follow.cancel(); } else { state.follow.start(speaker, track); } }
+                    if picking { r.highlight(); }
                 }
             });
         }

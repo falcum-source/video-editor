@@ -102,7 +102,11 @@ pub fn finish(p: &mut Project, track: Id, style: &CaptionStyle) {
             .and_then(|ws| ws.iter().find_map(|w| w.get("speaker").and_then(Value::as_i64)));
         paint(title, &colour_for(style, speaker));
     }
+    if follows(style) { let _ = super::follow_speaker::follow(p, track, style.vertical_position); }
 }
+
+/// Whether a style's captions follow their speaker's character ("Follow the speaker").
+pub fn follows(style: &CaptionStyle) -> bool { style.title.get("followSpeaker").and_then(Value::as_bool) == Some(true) }
 
 #[cfg(test)]
 mod tests {

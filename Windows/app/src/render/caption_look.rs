@@ -351,3 +351,42 @@ mod tests {
         assert!(Snap::read(&json!({"animation": {"inStyle": "pop"}})).is_none());
     }
 }
+
+#[cfg(test)]
+mod look_check {
+    /// Writes CAPTION_LOOK_PNG: blocky stand-in letters with the Game dialogue look, red and cyan, over grey.
+    #[test]
+    #[ignore]
+    fn write_sample() {
+        let Some(out) = std::env::var_os("CAPTION_LOOK_PNG") else { return };
+        let (w, h) = (640usize, 240usize);
+        let font = 60.0f32;
+        // "OH" in blocks: an O ring and an H.
+        let letters = super::Image::generate(w, h, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            let o = { let (dx, dy) = ((x - 230.0) / 26.0, (y - 70.0) / 32.0); let r = (dx * dx + dy * dy).sqrt(); (0.55..1.0).contains(&r) };
+            let hh = (280.0..296.0).contains(&x) && (38.0..102.0).contains(&y) || (320.0..336.0).contains(&x) && (38.0..102.0).contains(&y)
+                || (280.0..336.0).contains(&x) && (62.0..76.0).contains(&y);
+            if o || hh { [1.0; 4] } else { [0.0; 4] }
+        });
+        let mut canvas = vec![[0.25f32, 0.27, 0.3, 1.0]; w * h];
+        for (row, speaker) in [(0usize, 0i64), (1, 1)] {
+            let (r, g, b) = if speaker == 0 { (0.878, 0.063, 0.118) } else { (0.098, 0.784, 0.902) };
+            let c = serde_json::json!({"red": r, "green": g, "blue": b, "alpha": 1.0});
+            let dark = serde_json::json!({"red": r * 0.45, "green": g * 0.45, "blue": b * 0.45, "alpha": 1.0});
+            let mut title = serde_json::json!({"outline": c, "outlineWidth": 0.07, "extrude": dark, "extrudeOffsetX": 0.05,
+                "extrudeOffsetY": 0.05, "shadow": {"red": 0, "green": 0, "blue": 0, "alpha": 0.55}, "shadowRadius": 0.3,
+                "shadowOffsetX": 0.02, "shadowOffsetY": 0.08});
+            if speaker == 1 { title["glow"] = c.clone(); title["glowRadius"] = serde_json::json!(0.35); }
+            let d = super::Decor::read(&title).unwrap();
+            let img = super::decorate(&letters, &d, font);
+            for y in 0..120 { for x in 0..w {
+                let s = img.at(x, y);
+                let c = &mut canvas[(y + row * 120) * w + x];
+                for i in 0..3 { c[i] = s[i] + c[i] * (1.0 - s[3]); }
+            } }
+        }
+        let bytes: Vec<u8> = canvas.iter().flat_map(|p| [0, 1, 2].map(|i| (crate::render::color::to_display(p[i]).clamp(0.0, 1.0) * 255.0) as u8)).collect();
+        image::save_buffer(out, &bytes, w as u32, h as u32, image::ColorType::Rgb8).unwrap();
+    }
+}
