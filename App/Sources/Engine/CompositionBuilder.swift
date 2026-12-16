@@ -396,7 +396,9 @@ private struct Handles {
         let earlierOnTimeline = speed == 1 ? earlier : earlier.scaled(by: 1 / speed)
         let laterOnTimeline = speed == 1 ? later : later.scaled(by: 1 / speed)
 
-        let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later).cm)
+        let tail = freezeEdges ? hold.shortTail(clip, mediaLength: mediaLength, frame: frame) : nil
+        let missing = tail.map { clip.end - $0.end } ?? .zero
+        let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later - missing).cm)
         let at = clip.start - earlierOnTimeline
         let length = clip.duration + earlierOnTimeline + laterOnTimeline
         // Insert in chronological order. Inserting a missing lead handle
@@ -411,7 +413,11 @@ private struct Handles {
         }
         guard insertHold(at: bounds.start, place: clip.start - before, duration: before - earlierOnTimeline),
               (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
-        if source.duration != length.cm { to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm) }
+        if let tail {
+            to.scaleTimeRange(tail.cm, toDuration: (clip.end - tail.start).cm)
+        } else if source.duration != length.cm {
+            to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm)
+        }
         guard insertHold(at: bounds.end, place: clip.end + laterOnTimeline, duration: after - laterOnTimeline) else { return false }
         return true
     }

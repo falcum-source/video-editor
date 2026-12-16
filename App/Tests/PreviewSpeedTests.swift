@@ -589,3 +589,130 @@ extension PreviewSpeedTests {
         }
     }
 }
+
+extension PreviewSpeedTests {
+    /// A stationary screen followed by an irregular high-rate burst. The
+    /// last capture frame is white and every earlier picture is black.
+    private func makeReplay(at url: URL, end: Int64) async throws -> [Time] {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90,
+            AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false]
+        ])
+        writer.movieTimeScale = 60_000
+        input.mediaTimeScale = 60_000
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 90
+        ])
+        guard writer.canAdd(input) else { throw ProxyFailure.cantWrite }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? ProxyFailure.cantWrite }
+        writer.startSession(atSourceTime: .zero)
+        var times = Array(stride(from: Int64(0), to: 3_390_000, by: 15_000))
+        times += [3_390_000, 3_395_919, 3_396_411, 3_397_033, 3_398_042, end - 1_000, end - 500]
+        let deadline = Date().addingTimeInterval(20)
+        for at in times {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, Date() < deadline else { throw ProxyFailure.cantWrite }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            var made: CVPixelBuffer?
+            let pool = try XCTUnwrap(adaptor.pixelBufferPool)
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made,
+                  CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw ProxyFailure.cantWrite }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                throw ProxyFailure.cantWrite
+            }
+            memset(base, at == times.last ? 255 : 0, CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: at, timescale: 60_000))
+            else { throw writer.error ?? ProxyFailure.cantWrite }
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: end, timescale: 60_000))
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? ProxyFailure.cantWrite }
+        return times.map { Time(CMTime(value: $0, timescale: 60_000)) }
+    }
+
+    @MainActor
+    func testReplayProxyRetainsVariableTimestampsAndRejectsMissingTail() async throws {
+        let original = root.appendingPathComponent("replay.mov")
+        let times = try await makeReplay(at: original, end: 3_400_200)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let item = try await library.importFile(at: original)
+        let loaded = try XCTUnwrap(library.entry(item.id))
+        let track = try XCTUnwrap(loaded.video)
+        let traitsFound = await ProxyMaker.traits(of: track)
+        let traits = try XCTUnwrap(traitsFound)
+        XCTAssertEqual(item.duration, Time(seconds: 56.67))
+        let manager = MediaManager(library: library, projectFolder: root)
+        let url = root.appendingPathComponent("proxy.mov")
+        try await MediaReadWorker().proxy(loaded.asset, id: track.trackID, traits: traits,
+                                          to: url, flag: JobFlag()) { _ in }
+        let opened = await manager.openProxy(url, for: item.id)
+        let copy = try XCTUnwrap(opened)
+        let proxy = try XCTUnwrap(copy.video)
+        XCTAssertEqual(MediaOptimizer.frameTimes(asset: copy.asset, track: proxy, limit: nil), times)
+        XCTAssertEqual(copy.hold.track, loaded.hold.track)
+        let short = root.appendingPathComponent("short.mov")
+        _ = try await makeReplay(at: short, end: 3_400_000)
+        let rejected = await manager.openProxy(short, for: item.id)
+        XCTAssertNil(rejected)
+    }
+
+    @MainActor
+    func testPlainDrawingCannotReuseAVMappingAcrossReverseAndRamp() async throws {
+        let source = root.appendingPathComponent("retimed.mov")
+        try await SampleMedia.makeVideo(at: source, width: 160, height: 90, seconds: 2, color: SampleMedia.demoGreen)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let item = try await library.importFile(at: source)
+        var project = Project(name: "Remap")
+        project.settings.frameRate = .fps30
+        project.media = [item]
+        let index = try XCTUnwrap(project.tracks.firstIndex { $0.kind == .video })
+        let first = Clip(mediaID: item.id, start: .zero, duration: Time(seconds: 1))
+        func build(_ clip: Clip) throws -> BuiltTimeline {
+            project.tracks[index].clips = [clip]
+            return try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil, media: .originals(library)))
+        }
+        let engine = PlayerEngine(previewQuality: .half)
+        engine.load(try build(first))
+        XCTAssertTrue(engine.update(try build(first)))
+        var ramp = first
+        ramp.speedRamp = [SpeedKey(time: .zero, speed: 0.5), SpeedKey(time: first.duration, speed: 1.5)]
+        XCTAssertFalse(engine.update(try build(ramp)))
+        var reverse = first
+        reverse.reversed = true
+        XCTAssertFalse(engine.update(try build(reverse)))
+        XCTAssertTrue(engine.update(try build(first)))
+    }
+
+    func testOffGridAudioOutRetainsLastVideoSampleAtFiftySixSeconds() async throws {
+        let source = root.appendingPathComponent("off-grid.mov")
+        _ = try await makeReplay(at: source, end: 3_400_000)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        var item = try await library.importFile(at: source)
+        // Simulate an existing clip saved with a slightly longer audio out.
+        item.duration = Time(seconds: 56.667)
+        let entry = await library.prepare(item)
+        library.install(entry, for: item.id)
+        var project = Project(name: "Saved off-grid out")
+        project.settings.width = 160
+        project.settings.height = 90
+        project.settings.frameRate = .fps30
+        project.media = [item]
+        let index = try XCTUnwrap(project.tracks.firstIndex { $0.kind == .video })
+        project.tracks[index].clips = [Clip(mediaID: item.id, start: .zero, duration: item.duration)]
+        for preview in [true, false] {
+            let resolver: MediaResolver? = preview ? .originals(library) : nil
+            let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil, media: resolver))
+            XCTAssertEqual(built.duration, item.duration)
+            let last = try frame(built.composition, built.videoComposition, at: 1700.0 / 30)
+            XCTAssertTrue(try color(last, x: 0.5, y: 0.5).allSatisfy { $0 > 200 })
+        }
+    }
+}
