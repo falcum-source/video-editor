@@ -984,7 +984,7 @@ mod tests {
     fn probed_codecs_land_in_the_panel_details_not_the_saved_item() {
         let mut e = temp_editor(Project::new("Codecs"));
         let probe = media::Probe { kind: MediaKind::Video, duration: Time(2 * Time::PER_SECOND), width: 1920, height: 1080,
-            frame_rate: Some(FrameRate::FPS30), has_audio: true, color: None, video_codec: Some("HEVC".into()), audio_codec: Some("AAC".into()) };
+            frame_rate: Some(FrameRate::FPS30), has_audio: true, color: None, audio_streams: vec![], video_codec: Some("HEVC".into()), audio_codec: Some("AAC".into()) };
         let item = probe.media_item("clip".into(), "clip.mp4".into());
         let id = item.id;
         e.add_media(vec![item], None);

@@ -738,7 +738,7 @@ public final class EditorSession {
 
         // The Lumetri tone, creative section and vignette on one colour (LumetriTone.swift), for checks.
         case "lumetri":
-            let grade = try need(r.grade), rgb = try need(r.rgb), point = try need(r.point)
+            let grade = try need(r.grade).active, rgb = try need(r.rgb), point = try need(r.point)
             guard rgb.count == 3 else { throw EditError.outOfRange }
             let c = SIMD3(rgb[0], rgb[1], rgb[2])
             let toned = grade.tone.apply(c), creative = grade.creative.apply(toned)

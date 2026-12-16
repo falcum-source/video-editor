@@ -9,7 +9,7 @@ struct ExportQueueScreen: View {
     var body: some View {
         List {
             Section {
-                if let warning = runner.persistenceWarning {
+                if let warning = runner.persistenceWarning ?? runner.destinationWarning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 if runner.queue.isPaused || runner.queue.items.contains(where: { $0.status.isPending }) {

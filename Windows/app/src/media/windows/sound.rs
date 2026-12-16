@@ -601,7 +601,7 @@ impl Plan {
                 let ring = Ring::new(ch, (rate as f64 * RING_SECONDS) as usize);
                 let effects = parking_lot::Mutex::new(effects_for(&self.clip, rate, ch));
                 self.voice = Some(Feeding {
-                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring, effects }),
+                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring, effects, censors: self.clip.censors.to_vec() }),
                     feed: VoiceFeed::new(ch, rate, self.clip.speed, source, self.end - start),
                     file,
                     ended: false,
