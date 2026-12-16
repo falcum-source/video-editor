@@ -165,6 +165,43 @@ final class AutoCaptionTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testDraftReviewKeepsNextLineAcrossDismissAndSeeksWithoutConfirming() {
+        let app = openDemoCaptions(["-demoCaptionDrafts"])
+        let review = app.buttons["captions.reviewGaps"]
+        XCTAssertTrue(review.waitForHittable(timeout: 10))
+        review.tap()
+        let first = app.buttons["captions.draft.00:00:01:00"]
+        XCTAssertTrue(first.waitForHittable(timeout: 10))
+        XCTAssertTrue(first.label.contains("Here we go."))
+        assertMinimumTouchTarget(first)
+        capture("Unconfirmed captions and review", in: app)
+        first.tap()
+        let confirm = app.buttons["captions.confirmDraft"]
+        XCTAssertTrue(confirm.waitForHittable(timeout: 10))
+        XCTAssertEqual(confirm.label, "Keep wording")
+        assertMinimumTouchTarget(confirm)
+        confirm.tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 10))
+        let second = app.buttons["captions.draft.00:00:05:00"]
+        XCTAssertTrue(second.waitForHittable())
+        XCTAssertTrue(second.label.contains("Check **** now."))
+        second.tap()
+        let seek = app.buttons["Go to line on timeline"]
+        XCTAssertTrue(seek.waitForHittable(timeout: 10))
+        seek.tap()
+        let clock = app.staticTexts["editor.timecode"].firstMatch
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '00:00:05:00'"), object: clock)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        let reopen = app.buttons["Auto captions"]
+        XCTAssertTrue(reopen.waitForHittable(timeout: 10))
+        reopen.tap()
+        XCTAssertTrue(review.waitForHittable(timeout: 10))
+        review.tap()
+        XCTAssertTrue(second.waitForHittable(timeout: 10))
+        XCTAssertFalse(first.exists)
+    }
+
+    @MainActor
     func testLargeTextLanguageChangePreservesPrivateDetectionAndDismisses() {
         let device = XCUIDevice.shared
         let original = device.orientation

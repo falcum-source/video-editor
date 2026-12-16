@@ -75,6 +75,7 @@ struct AutoCaptionSheet: View {
     @State private var submitting = false
     @State private var cancelling = false
     @State private var reviewingGaps = false
+    @State private var wording: CaptionDraft?
     @State private var error: String?
     @State private var review: GenerationReview?
 
@@ -189,8 +190,8 @@ struct AutoCaptionSheet: View {
             generation?.cancel()
             cancelDetection()
         }
-        .onChange(of: progress.reviewGaps.isEmpty) { _, empty in
-            if empty { reviewingGaps = false }
+        .onChange(of: progress.reviewCount) { _, count in
+            if count == 0 { reviewingGaps = false; wording = nil }
         }
         .alert("Captions unavailable", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
@@ -209,10 +210,10 @@ struct AutoCaptionSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if !typeSize.isAccessibilitySize { Image(systemName: "captions.bubble").foregroundStyle(sky) }
-                let heading = reviewingGaps ? "Check possible gaps" : "Auto captions"
+                let heading = reviewingGaps ? "Review captions" : "Auto captions"
                 ViewThatFits(in: .horizontal) {
                     Text(heading).fixedSize()
-                    Text(reviewingGaps ? "Gaps" : "Captions").lineLimit(1).minimumScaleFactor(0.7)
+                    Text(reviewingGaps ? "Review" : "Captions").lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .font(.subheadline.bold())
                 .accessibilityLabel(heading)
@@ -237,6 +238,14 @@ struct AutoCaptionSheet: View {
             Divider()
             if busy {
                 transcription
+            } else if reviewingGaps, let row = wording {
+                CaptionDraftEditor(model: model, row: row, back: { wording = nil }) {
+                    guard model.isOpen, !model.isDragging, progress.reviewDrafts.contains(row) else { return }
+                    model.player.pause()
+                    model.select(row.id)
+                    model.editorSeek(row.start)
+                    dismiss()
+                }
             } else if reviewingGaps {
                 gapReview
             } else if regroup, let trackID {
@@ -251,7 +260,9 @@ struct AutoCaptionSheet: View {
         let rate = model.project.settings.frameRate
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
-                Text("Tap a range to check for missed speech. Try another track or language if words are missing.")
+                Text(progress.reviewDrafts.isEmpty ?
+                     "Tap a range to check for missed speech. Try another track or language if words are missing." :
+                     "Draft lines are already on the timeline. Speech recognition didn’t confirm every word. Check each line before sharing.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
@@ -263,6 +274,31 @@ struct AutoCaptionSheet: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityHint("Review the language or audio tracks before generating captions again.")
+                ForEach(progress.reviewDrafts) { row in
+                    let stamp = rate.timecode(row.start)
+                    Button {
+                        guard progress.reviewDrafts.contains(row) else { return }
+                        wording = row
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label("Draft", systemImage: "pencil").foregroundStyle(.orange)
+                                Text(stamp).monospacedDigit()
+                            }
+                            Text(row.text).multilineTextAlignment(.leading)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
+                        .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 4))
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Draft at \(stamp), \(row.text)")
+                    .accessibilityHint("Check or correct this caption.")
+                    .accessibilityIdentifier("captions.draft.\(stamp)")
+                }
+                if !progress.reviewDrafts.isEmpty, !progress.reviewGaps.isEmpty {
+                    Text("Possible gaps").foregroundStyle(.secondary).padding(.top, 6)
+                }
                 ForEach(progress.reviewGaps, id: \.start) { gap in
                     let start = rate.timecode(gap.start)
                     let end = rate.timecode(rate.ceil(gap.end))
@@ -288,7 +324,7 @@ struct AutoCaptionSheet: View {
                     .accessibilityIdentifier("captions.gap.\(start)")
                     .accessibilityHint("Closes Auto captions and moves the playhead to the start.")
                 }
-                Text("You can reopen this list in Auto captions until you edit the timeline or switch sequences.")
+                Text("Reopen this list in Auto captions. Other timeline edits, switching sequences or leaving the project clear the list.")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -332,12 +368,12 @@ struct AutoCaptionSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(spacing: 0) {
-                    if trackID == nil, source == .audio, !progress.reviewGaps.isEmpty {
+                    if trackID == nil, source == .audio, progress.reviewCount > 0 {
                         Button { reviewingGaps = true } label: {
                             HStack {
-                                Label("Review possible gaps", systemImage: "waveform").foregroundStyle(.orange)
+                                Label(progress.reviewDrafts.isEmpty ? "Review possible gaps" : "Review captions", systemImage: "waveform").foregroundStyle(.orange)
                                 Spacer(minLength: 0)
-                                Text("\(progress.reviewGaps.count)").monospacedDigit()
+                                Text("\(progress.reviewCount)").monospacedDigit()
                                 Image(systemName: "chevron.right").font(.caption2)
                             }
                             .padding(.horizontal, 10)
@@ -875,7 +911,7 @@ struct AutoCaptionSheet: View {
                 }
                 let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
                                                          onDeviceOnly: localOnly, hiding: previous, reviewInSheet: true)
-                if added, !progress.reviewGaps.isEmpty {
+                if added, progress.reviewCount > 0 {
                     submitting = false
                     reviewingGaps = true
                 } else {

@@ -72,7 +72,19 @@ final class AppSession: ObservableObject {
                 }
                 try model.transcripts.save(Transcript(mediaID: mediaID, locale: "en-US", words: words))
             }
-            if ProcessInfo.processInfo.arguments.contains("-demoCaptionGaps"), let model = session.current {
+            if ProcessInfo.processInfo.arguments.contains("-demoCaptionDrafts"), let model = session.current {
+                await model.fillMediaDetails()
+                await model.fillAudioStreams()
+                await model.open()
+                let windows = [TimeRange(start: Time(seconds: 1), end: Time(seconds: 3)),
+                               TimeRange(start: Time(seconds: 5), end: Time(seconds: 7))]
+                let lines = [TimedCaption(text: "Here we go.", range: windows[0]),
+                             TimedCaption(text: "Check **** now.", range: windows[1])]
+                if model.edit("Captions", { _ = try $0.addCaptions(timed: lines) }),
+                   let track = model.project.captionTracks.first {
+                    model.captionProgress.rememberGaps([], drafts: CaptionDraft.lines(in: track, windows: windows), in: model)
+                }
+            } else if ProcessInfo.processInfo.arguments.contains("-demoCaptionGaps"), let model = session.current {
                 // Finish metadata discovery before pinning the sample timecodes.
                 await model.fillMediaDetails()
                 await model.fillAudioStreams()

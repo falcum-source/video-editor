@@ -173,7 +173,9 @@ extension EditorModel {
                     return false
                 }
                 try transcripts.save(result, streams: indices)
-                if let gap = outcome.firstPossibleGap {
+                if let draft = outcome.firstProvisional {
+                    message = "The recognizer did not confirm every word in \(item.name). Check the wording near \(project.settings.frameRate.timecode(draft)) in Transcript before making captions."
+                } else if let gap = outcome.firstPossibleGap {
                     message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."
                 }
                 made += 1

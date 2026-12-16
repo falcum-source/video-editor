@@ -17,16 +17,22 @@ final class CaptionProgress: ObservableObject {
     /// retry leaves the earlier review available. An edit or sequence switch
     /// makes these positions stale, including on Undo.
     @Published private(set) var reviewGaps: [TimeRange] = []
+    @Published private(set) var reviewDrafts: [CaptionDraft] = []
+    var reviewCount: Int { reviewGaps.count + reviewDrafts.count }
     private var invalidateReview: AnyCancellable?
 
-    func rememberGaps(_ ranges: [TimeRange], in model: EditorModel) {
+    func rememberGaps(_ ranges: [TimeRange], drafts: [CaptionDraft] = [], in model: EditorModel) {
         invalidateReview = nil
         reviewGaps = SpeechPass.reviewGaps(ranges, duration: model.project.duration)
-        guard !reviewGaps.isEmpty else { return }
+        reviewDrafts = drafts
+        guard reviewCount > 0 else { return }
         invalidateReview = model.editorTimelineChanges
             .merge(with: model.$timelinePath.dropFirst().map { _ in () })
             .prefix(1)
-            .sink { [weak self] _ in self?.reviewGaps = [] }
+            .sink { [weak self] _ in
+                self?.reviewGaps = []
+                self?.reviewDrafts = []
+            }
     }
 
     /// Cancels the job going on.
@@ -179,12 +185,13 @@ enum TimelineTranscriber {
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
         var possibleGaps: [TimeRange] = []
-        var firstProvisional: Time? = nil
+        var provisional: [TimeRange] = []
+        var firstProvisional: Time? { provisional.first?.start }
         // A quiet retry is weaker evidence. Report an unresolved gap but leave
         // the choice to replace saved words to the quiet-gap review.
         var quietGaps: [TimeRange] = []
         var firstQuietGap: Time? { quietGaps.first?.start }
-        var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
+        var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap, firstProvisional].compactMap { $0 }.min() }
     }
 
     /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
@@ -468,10 +475,9 @@ enum TimelineTranscriber {
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: confirmed)
         let quiet = SpeechPass.unresolvedGaps(quietGaps, after: confirmed)
         try Task.checkCancellation()
-        let review = result.review.isEmpty ? unresolved : (unresolved + result.review).sorted { $0.start < $1.start }
         return Outcome(words: result.words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: review,
-                       firstProvisional: result.review.first?.start, quietGaps: quiet)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved,
+                       provisional: result.review, quietGaps: quiet)
     }
 
     // MARK: Steps
