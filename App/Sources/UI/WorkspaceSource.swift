@@ -39,6 +39,8 @@ struct SourceOpenButton: View {
 /// Owned by one editor window. Only the Source panel observes scrub updates.
 @MainActor final class WorkspaceSourceSession: ObservableObject {
     @Published var draft: WorkspaceSourceRange?
+    @Published var listen: Int?
+    let playback = WorkspaceSourcePlayback()
     private weak var owner: EditorModel?
     private weak var recording: AnyObject?
 
@@ -48,23 +50,27 @@ struct SourceOpenButton: View {
         let project = model.rootProject
         let media = project.panel.subclip(id)?.mediaID ?? id
         let initial = model.defaultSourceTargets(for: media)
-        guard let item = project.mediaItem(media), let entry = model.library.entry(media), entry.canPlay(item),
+        guard let item = project.mediaItem(media), let original = model.sourceRecording(media),
               let next = WorkspaceSourceRange(item: id, project: project, path: model.timelinePath,
-                                              asset: ObjectIdentifier(entry.asset),
+                                              asset: ObjectIdentifier(original),
                                               targets: targets ?? SourceEditTargets(video: initial.video, audio: initial.audio))
         else {
             model.message = "Choose a recording that’s available and at least one frame long."
             return false
         }
+        playback.stop()
+        if targets == nil {
+            listen = item.audioStreamCount == 1 && !project.censoredMediaIDs.contains(media) ? 0 : nil
+        }
         owner = model
-        recording = entry.asset
+        recording = original
         draft = next
         return true
     }
 
     func current(_ model: EditorModel) -> WorkspaceSourceRange? {
-        guard owner === model, let draft, let loaded = model.library.entry(draft.media), recording === loaded.asset,
-              draft.matches(model.rootProject, path: model.timelinePath, asset: ObjectIdentifier(loaded.asset))
+        guard owner === model, let draft, let loaded = model.sourceRecording(draft.media), recording === loaded,
+              draft.matches(model.rootProject, path: model.timelinePath, asset: ObjectIdentifier(loaded))
         else { return nil }
         return draft
     }

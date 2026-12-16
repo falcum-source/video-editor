@@ -1,0 +1,213 @@
+import AVFoundation
+import Combine
+import EditorCore
+import UIKit
+
+extension EditorModel {
+    /// UI holds a weak identity, never a player item or an extra decoder.
+    func sourceRecording(_ media: UUID) -> AnyObject? {
+        guard let item = rootProject.mediaItem(media), let loaded = library.entry(media),
+              loaded.canPlay(item), loaded.asset.url.standardizedFileURL == library.url(item).standardizedFileURL
+        else { return nil }
+        return loaded.asset
+    }
+}
+
+@MainActor final class WorkspaceSourceClock: ObservableObject {
+    @Published var frame: Int64 = 0
+}
+
+/// Installed only for an explicit Source play. Program, recording and speech
+/// review always reclaim transport, even while AVFoundation is preparing.
+@MainActor final class WorkspaceSourcePlayback: ObservableObject {
+    typealias Failure = WorkspaceSourcePlan.Failure
+    enum State: Equatable { case idle, preparing, playing, failed(String) }
+    @Published private(set) var state = State.idle
+    var active: Bool { state == .preparing || state == .playing }
+    var preview: PreviewSurface? { player.map { PreviewSurface(player: $0) } }
+    let clock = WorkspaceSourceClock()
+    private var player: AVPlayer?
+    private var timeObserver: Any?
+    private var status: NSKeyValueObservation?
+    private var preparation: Task<Void, Never>?
+    private var observers = Set<AnyCancellable>()
+    private var fileWatch: MediaFileIdentity.Watch?
+    private var generation = UUID()
+    private var plan: WorkspaceSourcePlan?
+    private var land: ((Int64) -> Void)?
+
+    func stop() { finish(.idle) }
+
+    private func finish(_ result: State, ended: Bool = false) {
+        generation = UUID()
+        preparation?.cancel()
+        preparation = nil
+        observers.removeAll()
+        status?.invalidate()
+        status = nil
+        fileWatch = nil
+        player?.pause()
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        if let player, let plan {
+            let at = player.currentTime()
+            if ended || at.isNumeric { land?(plan.frame(elapsed: ended ? plan.range.duration : Time(at))) }
+        }
+        land = nil
+        plan = nil
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        if state != result { state = result }
+    }
+
+    func start(model: EditorModel, media: UUID, marks: TimeRange, cursor: Int64, stream: Int?,
+               onStop: @escaping (Int64) -> Void) {
+        stop()
+        let token = generation
+        do {
+            guard eligible(model), let source = model.rootProject.mediaItem(media),
+                  let entry = model.library.entry(media), model.sourceRecording(media) === entry.asset,
+                  let identity = entry.fileIdentity else { throw Failure.changed }
+            let request = try WorkspaceSourcePlan(media: source, rate: model.rootProject.settings.frameRate,
+                                                   marks: marks, cursor: cursor, stream: stream,
+                                                   trackIDs: entry.streams.map { Int($0.trackID) },
+                                                   censored: stream != nil && model.rootProject.censoredMediaIDs.contains(media))
+            model.speakerAudition.stop()
+            model.player.pause()
+            state = .preparing
+            clock.frame = request.frame(elapsed: .zero)
+            land = onStop
+            plan = request
+            watch(model, token: token)
+            preparation = Task { @MainActor [weak self, weak model] in
+                do {
+                    let watch = await identity.watch(entry.asset.url) { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.finish(.failed(Failure.changed.localizedDescription))
+                    }
+                    guard let watch else { throw Failure.changed }
+                    try Task.checkCancellation()
+                    let cut = try await Self.composition(request, from: entry, video: source.kind == .video)
+                    try Task.checkCancellation()
+                    guard let self, self.generation == token else { return }
+                    guard let model, self.eligible(model), !model.player.isPlaying, !model.speakerAudition.active,
+                          model.rootProject.mediaItem(media) == source, model.sourceRecording(media) === entry.asset
+                    else { throw Failure.changed }
+                    self.fileWatch = watch
+                    self.play(cut, request: request, token: token)
+                } catch {
+                    guard let self, self.generation == token else { return }
+                    self.finish(.failed((error as? Failure ?? .unavailable).localizedDescription))
+                }
+            }
+        } catch { finish(.failed(error.localizedDescription)) }
+    }
+
+    private func eligible(_ model: EditorModel) -> Bool {
+        model.isOpen && !model.isGone && !model.isDragging && !model.isImporting &&
+        !model.isRecordingVoiceOver && !model.voiceOver.isRecording && !model.exporter.isExporting &&
+        UIApplication.shared.applicationState == .active
+    }
+
+    private func watch(_ model: EditorModel, token: UUID) {
+        let cancel: () -> Void = { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.stop()
+        }
+        model.player.$isPlaying.filter { $0 }.sink { _ in cancel() }.store(in: &observers)
+        model.player.$time.dropFirst().sink { _ in cancel() }.store(in: &observers)
+        model.$history.dropFirst().sink { _ in cancel() }.store(in: &observers)
+        model.$timelinePath.dropFirst().sink { _ in cancel() }.store(in: &observers)
+        model.$isRecordingVoiceOver.filter { $0 }.sink { _ in cancel() }.store(in: &observers)
+        model.$isImporting.filter { $0 }.sink { _ in cancel() }.store(in: &observers)
+        model.exporter.$isExporting.filter { $0 }.sink { _ in cancel() }.store(in: &observers)
+        model.speakerAudition.$state.dropFirst().sink { _ in cancel() }.store(in: &observers)
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                     AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+                     AVAudioSession.mediaServicesWereResetNotification] {
+            NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
+                .sink { _ in cancel() }.store(in: &observers)
+        }
+    }
+
+    private func play(_ cut: AVComposition, request: WorkspaceSourcePlan, token: UUID) {
+        preparation = nil
+        let item = AVPlayerItem(asset: cut)
+        item.forwardPlaybackEndTime = min(cut.duration, request.range.duration.cm)
+        let transport = AVPlayer(playerItem: item)
+        transport.actionAtItemEnd = .pause
+        transport.allowsExternalPlayback = false
+        player = transport
+        let done: (Bool) -> Void = { [weak self] success in
+            guard let self, self.generation == token else { return }
+            self.finish(success ? .idle : .failed(Failure.unavailable.localizedDescription), ended: success)
+        }
+        let center = NotificationCenter.default
+        center.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+            .receive(on: DispatchQueue.main).sink { _ in done(true) }.store(in: &observers)
+        center.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+            .receive(on: DispatchQueue.main).sink { _ in done(false) }.store(in: &observers)
+        status = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            if item.status == .failed { DispatchQueue.main.async { done(false) } }
+        }
+        // Only the scrub display observes these ticks. The native player
+        // layer presents at the source rate without rebuilding the panels.
+        timeObserver = transport.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 12),
+                                                          queue: .main) { [weak self] at in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token, at.isNumeric else { return }
+                self.clock.frame = request.frame(elapsed: Time(at))
+            }
+        }
+        state = .playing
+        transport.play()
+    }
+
+    /// Never attach the raw recording. The player can only select the
+    /// requested track, with no material before In or beyond Out.
+    nonisolated static func composition(_ plan: WorkspaceSourcePlan, from entry: MediaLibrary.Loaded,
+                                        video: Bool) async throws -> AVComposition {
+        guard let identity = entry.fileIdentity, await MediaFileIdentity.read(entry.asset.url) == identity
+        else { throw Failure.changed }
+        let cut = AVMutableComposition()
+        var tracks: [AVAssetTrack] = []
+        if video {
+            guard let picture = entry.video else { throw Failure.changed }
+            tracks.append(picture)
+        }
+        if let index = plan.stream {
+            guard let audio = entry.audio(stream: index) else { throw Failure.changed }
+            tracks.append(audio)
+        }
+        for source in tracks {
+            try Task.checkCancellation()
+            let (own, scale) = try await source.load(.timeRange, .naturalTimeScale)
+            try Task.checkCancellation()
+            guard scale > 0, own.start.isNumeric, own.duration.isNumeric else { throw Failure.unavailable }
+            let sound = source.mediaType == .audio
+            let base = plan.range.start.cm
+            var start = max(own.start, base)
+            var end = min(own.end, plan.range.end.cm)
+            if sound {
+                start = start.convertScale(scale, method: .roundTowardPositiveInfinity)
+                end = end.convertScale(scale, method: .roundTowardNegativeInfinity)
+            }
+            guard end > start else { throw sound ? Failure.audio : Failure.unavailable }
+            guard let track = cut.addMutableTrack(withMediaType: source.mediaType,
+                                                  preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw Failure.unavailable }
+            if sound { track.naturalTimeScale = scale }
+            else { track.preferredTransform = entry.preferredTransform }
+            let offset = CMTimeSubtract(start, base)
+            try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: offset)
+            let pieces = track.segments.filter { !$0.isEmpty }
+            guard !pieces.isEmpty, pieces.allSatisfy({ $0.sourceTrackID == source.trackID }) else { throw Failure.changed }
+            if sound && !pieces.allSatisfy({ $0.timeMapping.source.start >= start && $0.timeMapping.source.end <= end }) {
+                throw Failure.changed
+            }
+        }
+        guard cut.duration.isNumeric, cut.duration > .zero else { throw Failure.unavailable }
+        guard await MediaFileIdentity.read(entry.asset.url) == identity else { throw Failure.changed }
+        return cut
+    }
+}

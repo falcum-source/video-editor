@@ -56,6 +56,11 @@ struct EditorView: View {
     @State private var compactBrowser: Bool?
     @State private var showPlaybackStats = false
 
+    private var coversSource: Bool {
+        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer ||
+            showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
+    }
+
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
     }
@@ -199,13 +204,18 @@ struct EditorView: View {
                     .padding(.top, 44)
             }
         }
-        .onChange(of: homeRequest) { _, _ in showWorkspaces = false }
+        .onChange(of: coversSource) { _, covered in if covered { sourceSession.playback.stop() } }
+        .onChange(of: homeRequest) { _, _ in
+            sourceSession.playback.stop()
+            showWorkspaces = false
+        }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
+            sourceSession.playback.stop()
             sourceSession = WorkspaceSourceSession()
             controlWindowID = UUID()
         }
