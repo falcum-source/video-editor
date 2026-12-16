@@ -59,6 +59,15 @@ impl HueCurve {
     pub fn is_identity(&self) -> bool { self.points.iter().all(|p| p.1 == 1.0) }
 }
 
+/// Luma vs saturation and saturation vs saturation: x 0…1, y the saturation's multiplier 0…2, flat beyond the
+/// ends. All points at 1 (or none): unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelCurve { pub points: Vec<(f64, f64)> }
+
+impl LevelCurve {
+    pub fn is_identity(&self) -> bool { self.points.iter().all(|p| p.1 == 1.0) }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Curves {
     pub luma: ToneCurve,
@@ -66,6 +75,12 @@ pub struct Curves {
     pub green: ToneCurve,
     pub blue: ToneCurve,
     pub hue_vs_saturation: HueCurve,
+    /// Turns each hue by (y − 1) × 180°.
+    pub hue_vs_hue: HueCurve,
+    /// Adds (y − 1) × 0.5 × saturation to each hue's brightness.
+    pub hue_vs_luma: HueCurve,
+    pub luma_vs_saturation: LevelCurve,
+    pub saturation_vs_saturation: LevelCurve,
 }
 
 impl Curves {
@@ -73,12 +88,19 @@ impl Curves {
         let points = |p: &[core_color::CurvePoint]| p.iter().map(|p| (p.x, p.y)).collect();
         let tone = |t: &core_color::ToneCurve| ToneCurve { points: points(&t.points) };
         Curves { luma: tone(&c.luma), red: tone(&c.red), green: tone(&c.green), blue: tone(&c.blue),
-                 hue_vs_saturation: HueCurve { points: points(&c.hue_vs_saturation.points) } }
+                 hue_vs_saturation: HueCurve { points: points(&c.hue_vs_saturation.points) },
+                 hue_vs_hue: HueCurve { points: points(&c.hue_vs_hue.points) },
+                 hue_vs_luma: HueCurve { points: points(&c.hue_vs_luma.points) },
+                 luma_vs_saturation: LevelCurve { points: points(&c.luma_vs_saturation.points) },
+                 saturation_vs_saturation: LevelCurve { points: points(&c.saturation_vs_saturation.points) } }
     }
     pub fn channels_identity(&self) -> bool { self.red.is_identity() && self.green.is_identity() && self.blue.is_identity() }
-    pub fn is_identity(&self) -> bool {
-        self.luma.is_identity() && self.channels_identity() && self.hue_vs_saturation.is_identity()
+    /// Whether a hue or saturation curve is set (they read the colour after the RGB curves).
+    pub fn colour_curves(&self) -> bool {
+        !(self.hue_vs_saturation.is_identity() && self.hue_vs_hue.is_identity() && self.hue_vs_luma.is_identity()
+          && self.luma_vs_saturation.is_identity() && self.saturation_vs_saturation.is_identity())
     }
+    pub fn is_identity(&self) -> bool { self.luma.is_identity() && self.channels_identity() && !self.colour_curves() }
 }
 
 /// HSL secondary: a colour range picked by hue, saturation and luma, and a change made only inside it.
@@ -98,13 +120,21 @@ pub struct Secondary {
     pub saturation: f64,
     pub brightness: f64,
     pub show_mask: bool,
+    /// How the key is shown with `show_mask`: 0 colour on grey, 1 colour on black, 2 white on black.
+    pub preview: u32,
+    /// The key softened in the picture: its mask blurred by `blur` × 2% of the picture's height.
+    pub blur: f64,
+    pub contrast: f64,
+    pub temperature: f64,
+    pub tint: f64,
 }
 
 impl Default for Secondary {
     fn default() -> Self {
         Secondary { hue: 30.0, hue_range: 25.0, hue_softness: 20.0, saturation_low: 0.1, saturation_high: 1.0,
                     saturation_softness: 0.1, luma_low: 0.0, luma_high: 1.0, luma_softness: 0.1, invert: false,
-                    hue_shift: 0.0, saturation: 1.0, brightness: 0.0, show_mask: false }
+                    hue_shift: 0.0, saturation: 1.0, brightness: 0.0, show_mask: false, preview: 0, blur: 0.0, contrast: 0.0,
+                    temperature: 0.0, tint: 0.0 }
     }
 }
 
@@ -113,11 +143,22 @@ impl Secondary {
         Secondary { hue: c.hue, hue_range: c.hue_range, hue_softness: c.hue_softness, saturation_low: c.saturation_low,
                     saturation_high: c.saturation_high, saturation_softness: c.saturation_softness, luma_low: c.luma_low,
                     luma_high: c.luma_high, luma_softness: c.luma_softness, invert: c.invert, hue_shift: c.hue_shift,
-                    saturation: c.saturation, brightness: c.brightness, show_mask: c.show_mask }
+                    saturation: c.saturation, brightness: c.brightness, show_mask: c.show_mask,
+                    preview: match c.mask_preview {
+                        core_color::SecondaryPreview::ColorOnGray => 0,
+                        core_color::SecondaryPreview::ColorOnBlack => 1,
+                        core_color::SecondaryPreview::WhiteOnBlack => 2,
+                    },
+                    blur: c.blur, contrast: c.contrast, temperature: c.temperature, tint: c.tint }
     }
-    /// Whether it changes the picture at all.
+    /// Whether it changes the picture at all (the key's blur alone doesn't).
     pub fn is_identity(&self) -> bool {
         !self.show_mask && self.hue_shift == 0.0 && self.saturation == 1.0 && self.brightness == 0.0
+            && self.contrast == 0.0 && self.temperature == 0.0 && self.tint == 0.0
+    }
+    /// Its key's blur in pixels for a picture `height` high; 0 for none.
+    pub fn blur_px(&self, height: usize) -> f32 {
+        if self.is_identity() || self.blur <= 0.0 { 0.0 } else { (self.blur * 0.02 * height as f64) as f32 }
     }
 }
 
