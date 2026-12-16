@@ -14,12 +14,36 @@ enum KeyframeGraphWindow {
         rate.snap(target - key).clamped(rate.ceil(window.start - key), rate.floor(window.end - key))
     }
 
-    /// Core returns the full source list for navigation. Exclude the keys
-    /// outside a trim even if a freeze maps them all to the same timeline time.
-    static func visible(_ graph: KeyframeGraph, clip: Clip) -> [KeyframeGraphKey] {
+    /// Slow motion can map several timeline flicks to one source flick. Inverting that
+    /// rounded source time can put an end key just past the trim, or in the previous
+    /// timecode frame. Only use a frame or view edge if it shows the exact same source.
+    static func position(_ time: Time, source: Time? = nil, clip: Clip, rate: FrameRate) -> Time {
+        if clip.freeze { return clip.start }
+        let frame = rate.snap(time)
+        if frame == time, (clip.start...clip.end).contains(time) { return time }
+        let original = source ?? clip.sourceTime(at: time)
+        if (clip.start...clip.end).contains(frame), clip.sourceTime(at: frame) == original { return frame }
+        let edge = time.clamped(clip.start, clip.end)
+        if edge != time, clip.sourceTime(at: edge) == original { return edge }
+        return time
+    }
+
+    /// A frame step applies to the inverse source time. After rounding, the
+    /// accepted key may lie a few flicks beyond a zoom edge. Preserve its true
+    /// time and shift the viewport just far enough to keep it reachable.
+    static func following(_ time: Time, in range: TimeRange) -> TimeRange {
+        let start = range.start.clamped(time - range.duration, time)
+        return TimeRange(start: start, duration: range.duration)
+    }
+
+    /// Navigation includes keys outside the zoom window, never outside the trim.
+    static func visible(_ graph: KeyframeGraph, clip: Clip, rate: FrameRate) -> [KeyframeGraphKey] {
         let source = clip.sourceRange
-        let keys = graph.keyframes.filter {
-            (source.start...source.end).contains($0.sourceTime) && (clip.start...clip.end).contains($0.time)
+        let keys = graph.keyframes.compactMap { raw -> KeyframeGraphKey? in
+            guard (source.start...source.end).contains(raw.sourceTime) else { return nil }
+            var key = raw
+            key.time = position(raw.time, source: raw.sourceTime, clip: clip, rate: rate)
+            return (clip.start...clip.end).contains(key.time) ? key : nil
         }
         return clip.reversed ? Array(keys.reversed()) : keys
     }
@@ -89,5 +113,29 @@ struct GraphAxes {
 
     func value(_ y: CGFloat) -> Double {
         low + span * Double((rect.maxY - min(max(y, 8), rect.maxY + 16)) / rect.height)
+    }
+}
+
+/// One entry per open editor. Moving the selection, changing graph mode and
+/// showing feedback don't change the curve. Edits, undo and zoom do.
+final class KeyframeGraphCache {
+    private struct Request: Equatable {
+        let clip: Clip
+        let range: TimeRange
+        let rate: FrameRate
+        let property: KeyframedProperty
+    }
+    private var previous: Request?
+    private var graph: KeyframeGraph?
+
+    func read(clip: Clip, range: TimeRange, rate: FrameRate, property: KeyframedProperty,
+              sample: () -> KeyframeGraph?) -> KeyframeGraph? {
+        let request = Request(clip: clip, range: range, rate: rate, property: property)
+        if request == previous { return graph }
+        guard var next = sample() else { return nil }
+        next.keyframes = KeyframeGraphWindow.visible(next, clip: clip, rate: rate)
+        previous = request
+        graph = next
+        return next
     }
 }
