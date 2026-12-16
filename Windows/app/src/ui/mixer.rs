@@ -175,6 +175,10 @@ pub struct Mixer {
     recording: Option<Time>,
     /// A control held during a pass: its value now.
     live: HashMap<(MixStrip, MixAutomation), f64>,
+    /// Strips picked by their names (click; Ctrl-click for more), for pasting effects to all of them.
+    picked: Vec<MixStrip>,
+    /// Effects copied from a strip ("Copy effects"), with where they came from.
+    copied: Option<(String, Vec<editor_core::audio_effects::AudioEffect>)>,
 }
 
 impl Default for Mixer {
@@ -182,7 +186,7 @@ impl Default for Mixer {
         Mixer {
             meters: HashMap::new(), master: MeterState::new(), last_feed: Instant::now(), drag: None, measuring: None,
             report: None, waiting_gain: None, target: LoudnessTarget::Streaming, demo: false, effects_open: None,
-            modes: HashMap::new(), passes: vec![], recording: None, live: HashMap::new(),
+            modes: HashMap::new(), passes: vec![], recording: None, live: HashMap::new(), picked: vec![], copied: None,
         }
     }
 }
@@ -302,7 +306,9 @@ impl Mixer {
         let master = strip == MixStrip::Master;
         let submix = matches!(strip, MixStrip::Submix(_));
         let fill = if master { theme::BG } else if submix { theme::PANEL } else { theme::RAISED };
-        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
+        let picked = self.picked.contains(&strip);
+        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill,
+            if picked { Stroke::new(2.0_f32, theme::ACCENT) } else { Stroke::new(1.0_f32, theme::LINE) }, egui::StrokeKind::Inside);
         let p = editor.project();
         let (name, volume, pan, muted, solo, audible) = match strip {
             MixStrip::Track(id) => match p.track(id) {
@@ -360,7 +366,7 @@ impl Mixer {
 
         // Past the fader: effects, where it goes, sends.
         let row = |y: f32| Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 18.0));
-        self.effects_button(ui, strip, &name, effects, row(y));
+        self.effects_button(ui, editor, strip, &name, effects, row(y));
         y += 22.0;
         self.mode_menu(ui, editor, strip, row(y));
         y += 22.0;
@@ -393,6 +399,14 @@ impl Mixer {
         let name_pos = Pos2::new(inner.center().x, inner.bottom() - 7.0);
         let shown = if name.chars().count() > 11 { format!("{}…", name.chars().take(10).collect::<String>()) } else { name.clone() };
         let name_r = ui.interact(Rect::from_center_size(name_pos, Vec2::new(inner.width(), 14.0)), ui.id().with(("strip name", strip)), Sense::click());
+        // Picking strips by name, to paste effects to several at once.
+        if name_r.clicked() {
+            if ui.input(|i| i.modifiers.command) {
+                if let Some(i) = self.picked.iter().position(|s| *s == strip) { self.picked.remove(i); } else { self.picked.push(strip); }
+            } else {
+                self.picked = if self.picked == [strip] { vec![] } else { vec![strip] };
+            }
+        }
         if let MixStrip::Submix(id) = strip {
             // A submix is renamed and removed from its name.
             name_r.on_hover_text(format!("{name} (right-click to rename or remove)")).context_menu(|ui| {
@@ -416,7 +430,7 @@ impl Mixer {
     }
 
     /// "FX" and how many effects the strip has; opens its effects window.
-    fn effects_button(&mut self, ui: &mut Ui, strip: MixStrip, name: &str, count: usize, rect: Rect) {
+    fn effects_button(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, name: &str, count: usize, rect: Rect) {
         let open = self.effects_open == Some(strip);
         let label = if count == 0 { "FX".to_string() } else { format!("FX {count}") };
         let r = ui.interact(rect, ui.id().with(("fx", strip)), Sense::click());
@@ -425,8 +439,45 @@ impl Mixer {
         ui.painter().rect(rect, CornerRadius::same(2), fill, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::bold(theme::SMALL_SIZE),
             if open { theme::BG } else if count > 0 { theme::ACCENT } else { theme::TEXT_DIM });
-        if r.on_hover_text(format!("Effects on everything through {name}: EQ, compressor, limiter, reverb…")).clicked() {
+        let r = r.on_hover_text(format!("Effects on everything through {name}: EQ, compressor, limiter, reverb… (right-click to copy or paste them)"));
+        if r.clicked() {
             self.effects_open = if open { None } else { Some(strip) };
+        }
+        r.context_menu(|ui| self.chain_menu(ui, editor, strip, name, count));
+    }
+
+    /// Copying a strip's effects and pasting them on others (Premiere's habit): onto this strip, or onto every
+    /// picked strip when this is one of them. One undo step.
+    fn chain_menu(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, name: &str, count: usize) {
+        if ui.add_enabled(count > 0, egui::Button::new(format!("Copy {name}'s effects"))).clicked() {
+            self.copied = Some((name.to_string(), editor.project().mix_effects(strip)));
+            ui.close();
+        }
+        let targets: Vec<MixStrip> = if self.picked.len() > 1 && self.picked.contains(&strip) { self.picked.clone() } else { vec![strip] };
+        let whom = if targets.len() > 1 { format!("the {} picked strips", targets.len()) } else { name.to_string() };
+        match self.copied.clone() {
+            Some((from, effects)) => {
+                let n = effects.len();
+                let what = if n == 1 { "1 effect".to_string() } else { format!("{n} effects") };
+                if ui.button(format!("Add {from}'s {what} to {whom}")).clicked() {
+                    editor.edit("Paste effects", |p| targets.iter().try_for_each(|t| paste_chain(p, *t, &effects, true)));
+                    ui.close();
+                }
+                if ui.button(format!("Replace {whom}'s effects with {from}'s")).clicked() {
+                    editor.edit("Replace effects", |p| targets.iter().try_for_each(|t| paste_chain(p, *t, &effects, false)));
+                    ui.close();
+                }
+            }
+            None => { ui.add_enabled(false, egui::Button::new("Paste effects (copy a strip's first)")); }
+        }
+        ui.separator();
+        let any = targets.iter().any(|t| !editor.project().mix_effects(*t).is_empty());
+        if ui.add_enabled(any, egui::Button::new(format!("Remove all effects from {whom}"))).clicked() {
+            editor.edit("Remove effects", |p| targets.iter().try_for_each(|t| paste_chain(p, *t, &[], false)));
+            ui.close();
+        }
+        if !self.picked.is_empty() {
+            ui.label(RichText::new("Click a strip's name to pick it; Ctrl-click to pick more.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
         }
     }
 
@@ -881,6 +932,28 @@ impl Mixer {
 }
 
 /// Levels as if the demo project were playing loud music.
+/// A strip's effects set to copies of `effects` (each a new effect of its own), after its own when `append`. The
+/// keyframes come along (they are timeline times, so they stay where they were).
+fn paste_chain(p: &mut Project, strip: MixStrip, effects: &[editor_core::audio_effects::AudioEffect], append: bool) -> Result<(), EditError> {
+    let copies = effects.iter().map(|e| editor_core::audio_effects::AudioEffect { id: Id::new(), ..e.clone() });
+    let mut routing = p.mix();
+    let chain = match strip {
+        MixStrip::Master => &mut routing.master_effects,
+        MixStrip::Submix(id) => &mut routing.submixes.iter_mut().find(|s| s.id == id).ok_or(EditError::NoSuchTrack)?.effects,
+        MixStrip::Track(id) => {
+            if p.track(id).is_none() { return Err(EditError::NoSuchTrack); }
+            if !routing.tracks.iter().any(|t| t.track_id == id) { routing.tracks.push(editor_core::mix::TrackMix::new(id)); }
+            &mut routing.tracks.iter_mut().find(|t| t.track_id == id).ok_or(EditError::NoSuchTrack)?.effects
+        }
+    };
+    if !append { chain.clear(); }
+    chain.extend(copies);
+    // A track left with nothing set has no entry, as the core's own edits leave it.
+    routing.tracks.retain(|t| !t.is_default());
+    p.set_mix(routing);
+    Ok(())
+}
+
 /// A control's own setting (the fader or pan as set, without automation).
 fn fixed_value(p: &Project, strip: MixStrip, param: MixAutomation) -> f64 {
     let pan = param == MixAutomation::Pan;
@@ -1015,6 +1088,29 @@ mod tests {
         assert!(p.mix_automation_value(MixAutomation::Pan, strip, at(1.5)).is_none());
         editor.undo();
         assert!(editor.project().mix_automation_value(MixAutomation::Volume, strip, at(1.5)).is_none());
+    }
+
+    #[test]
+    fn effects_paste_as_copies_onto_several_strips_in_one_step() {
+        let mut p = crate::store::sized_demo_project(1);
+        let track = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let bus = p.add_submix(Some("Bus")).id;
+        p.add_mix_effect("compressor", MixStrip::Master).unwrap();
+        p.add_mix_effect("limiter", MixStrip::Master).unwrap();
+        let chain = p.mix_effects(MixStrip::Master);
+        p.add_mix_effect("reverb", MixStrip::Submix(bus)).unwrap();
+        for t in [MixStrip::Track(track), MixStrip::Submix(bus)] { paste_chain(&mut p, t, &chain, true).unwrap(); }
+        let on_track = p.mix_effects(MixStrip::Track(track));
+        assert_eq!(on_track.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["compressor", "limiter"]);
+        assert!(on_track.iter().all(|e| chain.iter().all(|c| c.id != e.id)), "copies, not the same effects");
+        assert_eq!(p.mix_effects(MixStrip::Submix(bus)).len(), 3, "added after the bus's own reverb");
+        paste_chain(&mut p, MixStrip::Submix(bus), &chain[..1], false).unwrap();
+        assert_eq!(p.mix_effects(MixStrip::Submix(bus)).len(), 1);
+        assert!(p.problems().is_empty(), "{:?}", p.problems());
+        // Taking every effect off a track leaves it with no routing entry.
+        paste_chain(&mut p, MixStrip::Track(track), &[], false).unwrap();
+        assert!(p.mix().track(track).is_none());
+        assert_eq!(paste_chain(&mut p, MixStrip::Submix(Id::new()), &chain, true), Err(EditError::NoSuchTrack));
     }
 
     #[test]
