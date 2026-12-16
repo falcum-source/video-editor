@@ -354,3 +354,73 @@ extension ColorGradeTests {
         XCTAssertEqual(Double(displayPixel(drawn, x: 7, y: 4).x), expected.x, accuracy: 0.009)
     }
 }
+
+extension ColorGradeTests {
+    func testAnimatedBasicAndGradeMatchTheirResolvedFrames() throws {
+        let image = try patch(SIMD3(0.18, 0.41, 0.32), in: CGRect(x: 0, y: 0, width: 32, height: 18))
+        var animated = ColorAdjustment()
+        for parameter in ColorParameter.allCases {
+            let initial = parameter.value(in: animated)
+            let target = initial == 1 ? 0.65 : 0.35
+            animated.keyframes[parameter] = [Keyframe(time: .zero, value: initial),
+                                             Keyframe(time: Time(seconds: 2), value: target)]
+        }
+        for time in [Time.zero, Time(seconds: 1), Time(seconds: 2)] {
+            let expected = Compositor.adjust(image, animated.at(time))
+            let actual = Compositor.adjust(image, animated, sourceTime: time)
+            for x in [0, 16, 25] {
+                let a = displayPixel(actual, x: x, y: 9)
+                let b = displayPixel(expected, x: x, y: 9)
+                for channel in 0..<4 { XCTAssertEqual(a[channel], b[channel], accuracy: 0.003) }
+            }
+        }
+        let first = displayPixel(Compositor.adjust(image, animated), x: 16, y: 9)
+        let last = displayPixel(Compositor.adjust(image, animated, sourceTime: Time(seconds: 2)), x: 16, y: 9)
+        XCTAssertGreaterThan(abs(first.x - last.x), 0.02)
+    }
+
+    func testReverseColourPassthroughUsesSourceTimeAndSectionBypass() {
+        var clip = Clip(mediaID: UUID(), start: Time(seconds: 5), duration: Time(seconds: 2),
+                        sourceStart: Time(seconds: 1), speed: 2)
+        clip.reversed = true
+        let keys = [Keyframe(time: Time(seconds: 3), value: 0), Keyframe(time: Time(seconds: 5), value: 1)]
+        func instruction(_ clip: Clip, nested: Bool = false) -> FrameInstruction {
+            let base = FrameLayer(source: .track(1, orientation: .up), clip: clip)
+            let host = Clip(mediaID: UUID(), start: clip.start, duration: clip.duration)
+            let layer = nested ? FrameLayer(source: .nested([base]), clip: host) : base
+            return FrameInstruction(timeRange: clip.range.cm, layers: [layer], frame: FrameRate.fps30.frame,
+                                    filler: kCMPersistentTrackID_Invalid)
+        }
+        XCTAssertFalse(instruction(clip).containsTweening)
+        clip.color.keyframes[.exposure] = keys
+        XCTAssertTrue(instruction(clip, nested: true).containsTweening)
+        XCTAssertNil(Compositor.plainLayer(instruction(clip), at: clip.start))
+        XCTAssertNotNil(Compositor.plainLayer(instruction(clip), at: Time(seconds: 6)))
+        clip.color.keyframes = [.vibrance: keys]
+        XCTAssertNil(Compositor.plainLayer(instruction(clip), at: clip.start))
+        clip.color.grade.off = [.creative]
+        XCTAssertNotNil(Compositor.plainLayer(instruction(clip), at: clip.start))
+        clip.color.keyframes[.exposure] = keys
+        XCTAssertNil(Compositor.plainLayer(instruction(clip), at: clip.start))
+    }
+
+    func testAnimatedStillChangesColourAndInvalidatesCachedFrames() async throws {
+        var (project, store, id) = try await pictureProject()
+        let settings = RenderCacheSettings(width: 640, height: 360, salt: "color-test")
+        func hashes(_ project: Project) -> [String] {
+            RenderCachePlan.units(project, settings: settings).map(\.hash)
+        }
+        try project.setColorKeyframing(.saturation, true, of: id, at: .zero)
+        let initial = hashes(project)
+        XCTAssertFalse(initial.isEmpty)
+        try project.setColorValue(.saturation, 0, of: id, at: Time(seconds: 1))
+        XCTAssertNotEqual(initial, hashes(project))
+        let greyHashes = hashes(project)
+        let grey = try await middle(project, store)
+        XCTAssertLessThan(abs(grey.g - grey.r), 6)
+        try project.setColorValue(.saturation, 1, of: id, at: Time(seconds: 1))
+        XCTAssertNotEqual(greyHashes, hashes(project))
+        let teal = try await middle(project, store)
+        XCTAssertGreaterThan(teal.g - teal.r, 80)
+    }
+}

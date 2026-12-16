@@ -34,6 +34,15 @@ struct FrameLayer {
     /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
     var previous: ShiftedLane? = nil
 
+    // A photo or slowed source can supply the same decoded picture to several
+    // composition times while the grade continues to change.
+    var animatesColor: Bool {
+        if clip.color.keyframes.values.contains(where: { $0.count > 1 })
+            || (clip.color.lut?.intensityKeyframes.count ?? 0) > 1 { return true }
+        if case .nested(let layers) = source { return layers.contains(where: \.animatesColor) }
+        return false
+    }
+
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
     func strength(at time: Time) -> Double {
         var a = clip.opacity(at: time)
@@ -52,7 +61,7 @@ struct FrameLayer {
 final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     let timeRange: CMTimeRange
     let enablePostProcessing = false
-    let containsTweening = false
+    let containsTweening: Bool
     let requiredSourceTrackIDs: [NSValue]?
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     /// Lowest first.
@@ -65,6 +74,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
         self.timeRange = timeRange
         self.layers = layers
+        containsTweening = layers.contains(where: \.animatesColor)
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.
@@ -415,6 +425,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
               case .track = layer.source, layer.transition == nil else { return nil }
         let clip = layer.clip
         var color = clip.color
+        if !color.keyframes.isEmpty { color = color.at(clip.sourceTime(at: time)) }
         // A saved hue selection or a bypassed section can differ from the
         // default grade without changing any pixels. Match the renderer.
         guard color.grade.active.isIdentity else { return nil }
@@ -504,8 +515,9 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// A clip's colour: the basic correction, then its look and grade (`ColorGradeRenderer`, keyframes read at
     /// `sourceTime`). Nothing is done for the identity. `keepHighlights` (HDR projects): the look and grade, made for
     /// SDR, work on the picture up to reference white and leave what is above it as it is.
-    static func adjust(_ picture: CIImage, _ c: ColorAdjustment, sourceTime: Time = .zero,
+    static func adjust(_ picture: CIImage, _ color: ColorAdjustment, sourceTime: Time = .zero,
                        keepHighlights: Bool = false) -> CIImage {
+        let c = color.at(sourceTime)
         var out = picture
         if c.exposure != 0 {
             out = out.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: c.exposure])
