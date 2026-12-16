@@ -16,6 +16,7 @@ final class MediaLibrary {
         let length: Time
         /// Every sound track of the file, in its order (`MediaItem.audioStreams`); `audio` is the first.
         var audioTracks: [AVAssetTrack] = []
+        var fileIdentity: MediaFileIdentity? = nil
 
         /// The file's sound tracks (just `audio` for an entry made without the list).
         var streams: [AVAssetTrack] { audioTracks.isEmpty ? (audio.map { [$0] } ?? []) : audioTracks }
@@ -66,10 +67,11 @@ final class MediaLibrary {
 
     /// Probe a replacement without changing the source used by the player or export.
     func prepare(_ item: MediaItem) async -> Loaded {
+        let identity = await MediaFileIdentity.read(url(item))
         let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let video = try? await asset.loadTracks(withMediaType: .video).first
         let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-        return await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
+        return await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration, fileIdentity: identity)
     }
 
     /// Keep a bounded set of recent sources so Undo and Redo can switch tracks before the
@@ -118,21 +120,23 @@ final class MediaLibrary {
     }
 
     /// Reads what the timeline builder needs from an opened file.
-    static func load(_ asset: AVURLAsset, video: AVAssetTrack?, audio: [AVAssetTrack], length: Time) async -> Loaded {
+    static func load(_ asset: AVURLAsset, video: AVAssetTrack?, audio: [AVAssetTrack], length: Time,
+                     fileIdentity: MediaFileIdentity? = nil) async -> Loaded {
         var size = CGSize.zero, transform = CGAffineTransform.identity
         if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
         return Loaded(asset: asset, video: video, audio: audio.first, naturalSize: size, preferredTransform: transform,
-                      length: length, audioTracks: audio)
+                      length: length, audioTracks: audio, fileIdentity: fileIdentity)
     }
 
     /// Opens a file that isn't part of a project (the black filler video).
     static func open(_ url: URL) async -> Loaded? {
+        let identity = await MediaFileIdentity.read(url)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let duration = try? await asset.load(.duration), duration.isNumeric, duration > .zero else { return nil }
         let video = try? await asset.loadTracks(withMediaType: .video).first
         let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
         guard video != nil || !audio.isEmpty else { return nil }
-        return await load(asset, video: video, audio: audio, length: Time(duration))
+        return await load(asset, video: video, audio: audio, length: Time(duration), fileIdentity: identity)
     }
 
     enum ImportFailure: LocalizedError {
@@ -197,6 +201,7 @@ final class MediaLibrary {
             item.animation = AnimatedImage.animation(of: source)
             return Staged(item: item, playback: nil)
         }
+        let identity = await MediaFileIdentity.read(url)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
         let video = try await asset.loadTracks(withMediaType: .video).first
@@ -232,7 +237,8 @@ final class MediaLibrary {
             item.color = await MediaLibrary.colorInfo(of: video)
         }
         let playback = Loaded(asset: asset, video: video, audio: audio, naturalSize: naturalSize,
-                              preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks)
+                              preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks,
+                              fileIdentity: identity)
         guard playback.canPlay(item) else { throw ImportFailure.noPictureOrSound }
         return Staged(item: item, playback: playback)
     }

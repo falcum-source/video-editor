@@ -13,6 +13,7 @@ final class SpeakerAudition: ObservableObject {
     @Published private(set) var state: State = .idle
     var active: Bool { state == .preparing || state == .playing }
 
+    private var fileWatch: MediaFileIdentity.Watch?
     private var transport: AVPlayer?
     private var preparation: Task<Void, Never>?
     private var status: NSKeyValueObservation?
@@ -25,6 +26,7 @@ final class SpeakerAudition: ObservableObject {
         generation = UUID()
         preparation?.cancel()
         preparation = nil
+        fileWatch = nil
         watching.removeAll()
         status?.invalidate()
         status = nil
@@ -58,15 +60,24 @@ final class SpeakerAudition: ObservableObject {
             watch(model, token: token)
             preparation = Task { @MainActor [weak self, weak model] in
                 do {
+                    guard let identity = entry.fileIdentity else { throw SpeakerPassage.Failure.changed }
+                    let watch = await identity.watch(entry.asset.url) { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.finish(.failed(SpeakerPassage.Failure.changed.localizedDescription))
+                    }
+                    guard let watch else { throw SpeakerPassage.Failure.changed }
+                    try Task.checkCancellation()
                     let audio = try await Self.audio(passage, from: entry)
+                    guard let model, !Task.isCancelled else { throw SpeakerPassage.Failure.changed }
+                    try await model.transcripts.checkForAudition(id)
                     guard let self, self.generation == token, !Task.isCancelled else { return }
-                    guard let model, !model.isGone, model.isOpen, !model.isRecordingVoiceOver,
+                    self.fileWatch = watch
+                    guard !model.isGone, model.isOpen, !model.isRecordingVoiceOver,
                           !model.player.isPlaying, UIApplication.shared.applicationState == .active,
                           model.rootProject.mediaItem(id) == item, model.transcripts.transcript(id) == file,
                           model.transcripts.sourceStreams(id) == saved,
                           model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset
                     else { throw SpeakerPassage.Failure.changed }
-                    try model.transcripts.checkCurrent([id])
                     self.play(audio, duration: passage.range.duration, token: token)
                 } catch {
                     guard let self, self.generation == token else { return }
@@ -125,6 +136,9 @@ final class SpeakerAudition: ObservableObject {
     /// No preroll or timer-based stop. Only selected audio exists in this
     /// composition. Round inward on each track's grid and preserve late starts.
     static func audio(_ passage: SpeakerPassage, from entry: MediaLibrary.Loaded) async throws -> AVComposition {
+        guard let identity = entry.fileIdentity, await MediaFileIdentity.read(entry.asset.url) == identity else {
+            throw SpeakerPassage.Failure.changed
+        }
         let mix = AVMutableComposition()
         for index in passage.streams {
             try Task.checkCancellation()
@@ -145,6 +159,7 @@ final class SpeakerAudition: ObservableObject {
             }) else { throw SpeakerPassage.Failure.changed }
         }
         guard mix.duration.isNumeric, mix.duration > .zero else { throw SpeakerPassage.Failure.unavailable }
+        guard await MediaFileIdentity.read(entry.asset.url) == identity else { throw SpeakerPassage.Failure.changed }
         return mix
     }
 }

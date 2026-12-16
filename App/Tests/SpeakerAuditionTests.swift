@@ -33,6 +33,22 @@ final class SpeakerAuditionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(segment.timeMapping.source.start, word.start.cm)
         XCTAssertLessThanOrEqual(segment.timeMapping.source.end, word.end.cm)
         XCTAssertEqual(segment.timeMapping.source.duration.seconds, word.duration.seconds, accuracy: 0.0001)
+
+        // The imported file was replaced in Files while the track object was cached.
+        // Even byte-identical audio has the same track IDs but a new file identity.
+        let local = library.url(item)
+        try Data(contentsOf: tone).write(to: local, options: .atomic)
+        do {
+            _ = try await SpeakerAudition.audio(plan, from: entry)
+            XCTFail("Audition accepted a replacement through the cached asset")
+        } catch SpeakerPassage.Failure.changed {}
+        let fresh = await library.prepare(item)
+        _ = try await SpeakerAudition.audio(plan, from: fresh)
+        try FileManager.default.removeItem(at: local)
+        do {
+            _ = try await SpeakerAudition.audio(plan, from: fresh)
+            XCTFail("Audition accepted a deleted file")
+        } catch SpeakerPassage.Failure.changed {}
     }
 
     @MainActor

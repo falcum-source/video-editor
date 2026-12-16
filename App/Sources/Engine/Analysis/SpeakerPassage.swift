@@ -14,7 +14,7 @@ struct SpeakerPassage: Equatable, Sendable {
         var errorDescription: String? {
             switch self {
             case .selection: return "Select consecutive words from one clip or recording."
-            case .changed: return "The recording or microphone tracks changed. Reopen the transcript."
+            case .changed: return "The recording or microphone tracks changed. Check the source file and relink it if needed."
             case .missingRoute: return "This recording has several tracks and no saved microphone choice. Choose microphones and transcribe it again to preview words."
             case .censored: return "This passage contains censored audio. Use timeline playback to hear the edited version."
             case .unavailable: return "Couldn’t play this passage. Check that the recording is available."
