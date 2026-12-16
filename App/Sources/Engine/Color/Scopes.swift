@@ -229,8 +229,10 @@ final class ScopeMonitor {
         let check = { [weak self, weak player] in
             guard let self, let player else { return }
             self.attach(player)
-            guard let item = player.player.currentItem, let composition = item.videoComposition,
-                  let time = position() else {
+            // During playback the tap already has the output frames. Avoid
+            // fetching AVFoundation's paused-frame composition on each tick.
+            guard let time = position(), let item = player.player.currentItem,
+                  let composition = item.videoComposition else {
                 _ = self.paused.observe(nil)
                 return
             }
