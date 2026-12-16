@@ -140,6 +140,21 @@ final class WorkspacePresetUITests: XCTestCase {
         app.buttons["workspace.Review"].tap()
         XCTAssertTrue(app.buttons["Layout"].waitForHittable())
         XCTAssertFalse(effects.exists)
+
+        // Review groups Effects and Sequence in one dock. The last explicit
+        // compact tab choice should survive rotation back to that group.
+        device.orientation = .portrait
+        let timeline = app.buttons["Timeline"]
+        XCTAssertTrue(timeline.waitForHittable())
+        app.buttons["Effects"].tap()
+        XCTAssertTrue(app.buttons["Effects"].isSelected)
+        timeline.tap()
+        XCTAssertTrue(app.scrollViews["editor.timeline"].appears(within: 4))
+        XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+        XCTAssertTrue(app.buttons["Auto captions"].isHittable)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["Sequence panel menu"].waitForHittable())
+
         choose()
         XCTAssertTrue(app.buttons[name].waitForHittable())
         app.buttons[name].tap()
