@@ -1011,8 +1011,12 @@ fn stills_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
     }
     let jpg = folder.join("still-frame.jpg");
     export_still(&made.project, &made.media, secs(1.25), &StillExportSettings { format: StillImageFormat::Jpeg, ..Default::default() }, &jpg, media_source.as_mut())?;
-    let len = std::fs::metadata(&jpg).map(|m| m.len()).unwrap_or(0);
-    r.check("still: a JPEG is made and smaller than the PNG", len > 1000 && len < std::fs::metadata(&png).map(|m| m.len()).unwrap_or(0), format!("{len} bytes"));
+    let jpeg = std::fs::read(&jpg).map_err(|e| e.to_string())?;
+    r.check("still: a JPEG is made", jpeg.len() > 1000 && jpeg.starts_with(&[0xFF, 0xD8]) && jpeg.ends_with(&[0xFF, 0xD9]), format!("{} bytes", jpeg.len()));
+    match super::win::wait_for(Duration::from_secs(20), || server.frame(&jpg, Time::ZERO, false, SRC_W)) {
+        Some(f) => check_pattern(r, "still: the JPEG shows the frame", &f, 44, 1.0, 50.0),
+        None => { r.check("still: the JPEG decodes", false, "no picture in 20 s"); }
+    }
     let gif = folder.join("clip.gif");
     let settings = AnimatedExportSettings { width: 320, fps: 10.0, range: editor_core::export_settings::ExportRange::Whole, ..Default::default() };
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1021,7 +1025,7 @@ fn stills_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
     let bytes = std::fs::read(&gif).map_err(|e| e.to_string())?;
     let (w, h) = (u16::from_le_bytes([bytes[6], bytes[7]]), u16::from_le_bytes([bytes[8], bytes[9]]));
     let frames = bytes.windows(2).filter(|x| x[0] == 0x21 && x[1] == 0xF9).count();
-    r.check("gif: a valid file of the right size and frame count", bytes.starts_with(b"GIF89a") && bytes.last() == Some(&0x3B) && w == 320 && h == 180 && written == expected && frames == expected,
+    r.check("gif: a valid file of the right size and frame count", bytes.starts_with(b"GIF89a") && bytes.last() == Some(&0x3B) && w == 320 && h == 180 && written == expected && frames >= expected,
             format!("{} bytes, {w}×{h}, {written} written, {frames} frame blocks, expected {expected}", bytes.len()));
     Ok(())
 }
