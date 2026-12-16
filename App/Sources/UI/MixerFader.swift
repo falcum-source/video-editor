@@ -16,7 +16,8 @@ struct MixerFader<StaticControl: View>: View {
             Button { open() } label: {
                 Image(systemName: count == 0 ? "diamond" : "diamond.fill")
                     .foregroundStyle(count == 0 ? Studio.sky : Studio.gold)
-                    .frame(width: 44, height: 44)
+                    // Keep the diamond above 44 screen points in inset phone sheets.
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Automate \(channel) \(parameter.rawValue)")

@@ -21,6 +21,7 @@ struct ClipAppearanceControls: View {
     let model: EditorModel
     let clip: Clip
     @State private var renaming = false
+    @State private var choosingLabel = false
     @State private var name = ""
 
     var body: some View {
@@ -40,23 +41,27 @@ struct ClipAppearanceControls: View {
             } message: {
                 Text("Only this timeline clip changes. Leave blank to restore the original name.")
             }
-            Menu {
-                Button("No label", systemImage: "circle.slash") { model.setClipLabel(clip.id, to: nil) }
-                ForEach(ClipLabel.allCases, id: \.self) { colour in
-                    Button {
-                        model.setClipLabel(clip.id, to: colour)
-                    } label: {
-                        Label(colour.title, systemImage: clip.label == colour ? "checkmark.circle.fill" : "circle.fill")
-                    }
-                    .tint(Color(uiColor: colour.swatch))
-                    .accessibilityIdentifier("clip.label.\(colour.rawValue)")
-                }
-            } label: {
+            Button { choosingLabel = true } label: {
                 cell(clip.label?.title ?? "Label", icon: clip.label == nil ? "tag" : "tag.fill",
                      tint: clip.label.map { Color(uiColor: $0.swatch) } ?? Studio.sky)
             }
             .accessibilityLabel("Clip label")
             .accessibilityValue(clip.label?.title ?? "No label")
+            .popover(isPresented: $choosingLabel) {
+                let labels: [ClipLabel?] = [nil] + ClipLabel.allCases.map { Optional($0) }
+                VStack(spacing: 5) {
+                    ForEach(Array(stride(from: 0, to: labels.count, by: 3)), id: \.self) { start in
+                        HStack(spacing: 5) {
+                            ForEach(labels.dropFirst(start).prefix(3), id: \.self) { choice($0) }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(idealWidth: 284)
+                .background(Studio.panel)
+                .preferredColorScheme(.dark)
+                .presentationCompactAdaptation(.popover)
+            }
             Button {
                 model.setClipEnabled(clip.id, to: !clip.isEnabled)
             } label: {
@@ -68,6 +73,23 @@ struct ClipAppearanceControls: View {
             .disabled(model.isRecordingVoiceOver)
         }
         .buttonStyle(.plain)
+    }
+
+    private func choice(_ label: ClipLabel?) -> some View {
+        let selected = clip.label == label
+        let symbol = label == nil ? "circle.slash" : "circle.fill"
+        let title = label?.title ?? "No label"
+        return Button {
+            choosingLabel = false
+            model.setClipLabel(clip.id, to: label)
+        } label: {
+            cell(title, icon: selected ? "checkmark.circle.fill" : symbol,
+                 tint: label.map { Color(uiColor: $0.swatch) } ?? Studio.muted)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("clip.label.\(label?.rawValue ?? "none")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func cell(_ name: String, icon: String, tint: Color = Studio.sky) -> some View {

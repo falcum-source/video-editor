@@ -7,6 +7,9 @@ struct SequenceBrowser: View {
     @State private var name = ""
     @State private var copy: UUID?
 
+    // Leave room for compact sheet scaling while keeping 44 pt touch targets.
+    private let target: CGFloat = 48
+
     var body: some View {
         VStack(spacing: 6) {
             HStack {
@@ -15,7 +18,7 @@ struct SequenceBrowser: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    Image(systemName: "xmark").frame(width: target, height: target).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close sequences")
             }
@@ -25,7 +28,7 @@ struct SequenceBrowser: View {
                         HStack(spacing: 6) {
                             TextField("Sequence name", text: $name)
                                 .padding(.horizontal, 10)
-                                .frame(minHeight: 44)
+                                .frame(minHeight: target)
                                 .background(Studio.canvas, in: .rect(cornerRadius: 5))
                                 .submitLabel(.done)
                                 .onSubmit { create() }
@@ -34,6 +37,7 @@ struct SequenceBrowser: View {
                                     Label("New sequence", systemImage: "plus").fixedSize()
                                     Image(systemName: "plus")
                                 }
+                                .frame(minWidth: target - 16, minHeight: target)
                             }
                             .buttonStyle(StudioButton(emphasized: true))
                             .accessibilityLabel("New sequence")
@@ -90,7 +94,7 @@ struct SequenceBrowser: View {
                     Image(systemName: "chevron.right").font(.caption2)
                 }
                 .padding(8)
-                .frame(minHeight: 44)
+                .frame(minHeight: target)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -98,7 +102,7 @@ struct SequenceBrowser: View {
             .accessibilityValue(multicam ? "Multicam, \(duration)" : duration)
             Divider().frame(height: 24)
             Button { copy = model.duplicateSequence(sequence.id) } label: {
-                Image(systemName: "plus.square.on.square").frame(width: 44, height: 44)
+                Image(systemName: "plus.square.on.square").frame(width: target, height: target).contentShape(Rectangle())
             }
             .accessibilityLabel("Duplicate \(sequence.name)")
             .accessibilityHint(multicam ? "Creates a regular sequence without multicam switching." : "Adds an independent copy.")
