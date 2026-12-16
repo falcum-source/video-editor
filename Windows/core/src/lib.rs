@@ -4,12 +4,14 @@
 
 pub mod archive;
 pub mod attributes;
+pub mod audio_effects;
 pub mod audio_sync;
 pub mod beats;
 pub mod bins;
 pub mod chapters;
 pub mod clipboard;
 pub mod color;
+pub mod ducking;
 pub mod easing;
 pub mod edits;
 pub mod effects;

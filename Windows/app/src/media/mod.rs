@@ -131,6 +131,17 @@ impl FrameServer {
     /// until then instead of checking `take_news` on a timer. `take_news` keeps working either way.
     pub fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>) { self.inner.set_waker(waker) }
 
+    /// Makes small pictures through a video file in the background, behind everything else (`length`: the file's
+    /// length), so that scrubbing anywhere in it shows one at once while the exact picture is decoded. Call it when a
+    /// file first shows in the preview. Elsewhere than Windows: nothing.
+    #[allow(dead_code)]
+    pub fn warm(&self, path: &Path, length: Time) {
+        #[cfg(windows)]
+        self.inner.warm(path, length);
+        #[cfg(not(windows))]
+        let _ = (path, length);
+    }
+
     /// The picture of `path` at media time `t` if it is decoded at this size already. Asks the decoders for nothing
     /// (for drawing frames ahead of the playhead from what reading ahead has decoded). Elsewhere than Windows: None.
     #[allow(dead_code)]
@@ -172,6 +183,8 @@ pub struct MediaStats {
     /// Decoders open now on the graphics chip, and on the processor (no hardware decoder for that file's format).
     pub gpu_decoders: usize,
     pub cpu_decoders: usize,
+    /// Where the time of the last scrub went (None before the first).
+    pub last_scrub: Option<scheduler::ScrubTiming>,
 }
 
 /// How the picture decoding is keeping up (see `MediaStats`). Cheap: call it every frame if needed.

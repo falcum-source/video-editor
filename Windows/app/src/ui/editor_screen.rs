@@ -66,6 +66,8 @@ pub struct EditorScreen {
     versions: super::archive_dialog::VersionsWindow,
     stills: super::stills_dialog::StillsDialog,
     exchange: super::exchange_dialog::ExchangeDialog,
+    ducking: super::ducking_dialog::DuckingDialog,
+    noise: super::ducking_dialog::NoiseLearner,
     markers_panel: super::markers_panel::MarkersPanel,
     templates: super::templates_panel::TemplatesPanel,
     /// The preview's quality and statistics.
@@ -126,7 +128,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), markers_panel: Default::default(), templates: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), markers_panel: Default::default(), templates: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -246,6 +248,8 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.ducking.ui(ctx, &mut self.editor, waveforms);
+        self.noise.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
@@ -266,7 +270,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -404,12 +408,20 @@ impl EditorScreen {
     /// screen; where a system can't open more windows, egui shows them inside the main one). Closing one puts its
     /// panel back in the dock.
     fn panel_windows(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms, out: &mut Requests) {
+        let keys_blocked = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open();
         for panel in self.workspaces.windows().to_vec() {
             let id = egui::ViewportId::from_hash_of(("panel-window", panel));
             let builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
                 .with_inner_size([900.0, 560.0]).with_min_inner_size([320.0, 200.0]);
-            ctx.show_viewport_immediate(id, builder, |vctx, _class| {
+            ctx.show_viewport_immediate(id, builder, |vctx, class| {
                 if vctx.input(|i| i.viewport().close_requested()) { out.dock_back.push(panel); }
+                // The keys pressed while this window has the keyboard: the same commands as in the main window (not
+                // while typing in a field, nor while a dialog of the main window has the keys).
+                // Shown inside the main window (a system without more windows), its keys are the main window's.
+                let typing = vctx.wants_keyboard_input() || keys_blocked || class == egui::ViewportClass::Embedded;
+                let used = shortcuts::pressed(&shortcuts::current(), &vctx.input(|i| i.events.clone()), typing);
+                shortcuts::consume(vctx, &used);
+                out.actions.extend(used.iter().map(|b| b.action).filter(|a| *a != Action::MaximizePanel));
                 egui::CentralPanel::default().frame(widgets::panel_frame(Margin::ZERO)
                     .inner_margin(egui::Margin { left: theme::PANEL_PAD, right: theme::PANEL_PAD, top: 4, bottom: 2 }))
                     .show(vctx, |ui| {
@@ -552,12 +564,8 @@ impl EditorScreen {
         widgets::header_strip(ui, full.min.y);
         let row = ui.horizontal(|ui| {
             ui.set_min_height(widgets::HEADER_HEIGHT);
-            ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let timeline = self.editor.timeline_names().pop().unwrap_or_default();
-            widgets::tab(ui, if self.editor.open_sequence().is_some() { icons::LAYERS } else { icons::FILM }, &timeline, true, false);
+            // The dock's tab names the sequence; the toolbar starts with the tools.
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(6.0);
             let current = &mut self.timeline.tool;
             widgets::tool_group(ui, |ui| {
                 for tool in Tool::ALL {
@@ -654,7 +662,6 @@ impl EditorScreen {
             }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::update::update_banner(ui, &mut crate::update::updater());
                     let s = &this.editor.project().settings;
                     let dim = |t: String| RichText::new(t).color(theme::TEXT_DIM).size(theme::SMALL_SIZE);
                     // Whether the project file has every change, and the newest backup copy (Preferences → General).
@@ -663,6 +670,13 @@ impl EditorScreen {
                         else { ("Saving…".to_string(), "Changes are written to the project file moments after they are made") };
                     ui.label(dim(saved)).on_hover_text(tip);
                     ui.separator();
+                    // Which build this is, at the far right; click it to check for updates.
+                    let build = crate::update::build_label(crate::update::current_build());
+                    if ui.add(egui::Label::new(dim(build)).sense(egui::Sense::click())).on_hover_text("Check for updates").clicked() {
+                        crate::update::open_check_window();
+                    }
+                    ui.separator();
+                    crate::update::update_banner(ui, &mut crate::update::updater());
                     ui.label(dim(format!("Zoom {:.0}%", this.timeline.zoom_percent())));
                     ui.separator();
                     ui.label(dim(widgets::rate_text(s.frame_rate)));
@@ -751,6 +765,8 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
+            ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
+            AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
             Split | SplitAll | Export | ExportFrame | ExportGif | ExportForEditors | NextEdit | PreviousEdit => !p.is_empty(),
             OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
@@ -822,6 +838,8 @@ impl EditorScreen {
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
+            AutoDuck => self.ducking.open(&self.editor),
+            ReduceNoise => self.noise.start(&self.editor),
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
@@ -959,7 +977,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
-            CheckUpdates => crate::update::updater().check_now(),
+            CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }

@@ -3,6 +3,7 @@
 
 mod archive_dialog;
 mod clipboard;
+mod ducking_dialog;
 mod exchange_dialog;
 mod stills_dialog;
 mod command_palette;
@@ -24,6 +25,7 @@ mod look_worker;
 mod media_bin;
 mod detect; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
+mod audio_effects;
 mod preferences;
 mod preview;
 mod program;
@@ -84,6 +86,8 @@ pub struct StudioApp {
     /// frames have been drawn.
     clicks: Vec<crate::DemoClick>,
     drawn: u32,
+    /// Frames drawn since the window opened (for measuring the start).
+    drawn_frames: u64,
     exit_code: Arc<AtomicI32>,
     keys: keys_window::KeysWindow,
     importer: project_import::ProjectImport,
@@ -103,6 +107,7 @@ const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args, exit_code: Arc<AtomicI32>) -> StudioApp {
+        crate::startup::mark("window made");
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
@@ -120,6 +125,7 @@ impl StudioApp {
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
             clicks: args.clicks.clone(),
             drawn: 0,
+            drawn_frames: 0,
             exit_code,
             keys: Default::default(),
             importer: Default::default(),
@@ -146,6 +152,8 @@ impl StudioApp {
                         e.set_up_demo();
                         if args.export_dialog { e.open_export(); }
                     }
+                    // "shortcuts": the Keyboard Shortcuts window, for the build's screenshot of it.
+                    if std::env::var("DESTINOVA_DEMO_SCENE").as_deref() == Ok("shortcuts") { app.keys.show(); }
                 }
                 Err(e) => {
                     eprintln!("{e}");
@@ -153,6 +161,7 @@ impl StudioApp {
                 }
             }
         }
+        crate::startup::mark("project open");
         app
     }
 
@@ -236,6 +245,8 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         timeline::note_whole_frame(frame.info().cpu_usage);
+        self.drawn_frames += 1;
+        crate::startup::frame_drawn(self.drawn_frames);
         let prefs = crate::prefs::get();
         let look = (prefs.ui_scale as f32, prefs.high_contrast);
         if self.look != Some(look) {
@@ -260,6 +271,8 @@ impl eframe::App for StudioApp {
             Go::ShowShortcuts => self.keys.show(),
         }
         self.keys.ui(ctx);
+        crate::update::check_window(ctx);
+        crate::update::update_notice(ctx);
         let editor = match &mut self.screen { Screen::Editor(e) => Some(&mut e.editor), _ => None };
         if let Some(folder) = self.importer.ui(ctx, editor) { self.open_project(folder, None); }
         self.drawn += 1;

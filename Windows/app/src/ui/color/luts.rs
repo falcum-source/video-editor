@@ -439,11 +439,7 @@ fn intensity(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, lut: &LutRefer
             ui.label(RichText::new(percent(value)).monospace().color(theme::ACCENT));
         });
     });
-    let bar = ui.add_enabled_ui(inside || !animated, |ui| {
-        ui.spacing_mut().slider_width = ui.available_width();
-        ui.spacing_mut().interact_size.y = 18.0;
-        ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false))
-    }).inner;
+    let bar = super::super::widgets::slider(ui, inside || !animated, &mut v, 0.0..=1.0);
     bar.widget_info(|| egui::WidgetInfo::slider(true, v, "Look intensity"));
     dragging(editor, &bar, "Look intensity", |editor| {
         if bar.changed() {
