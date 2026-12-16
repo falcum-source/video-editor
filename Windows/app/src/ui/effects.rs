@@ -109,7 +109,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             let duration = clip.transition_in.map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
             editor.set_transition(clip.id, Some(Transition::new(kind, duration)));
         }
-        if super::effect_presets::section(ui, editor) { added = true; }
+        if hit("presets") {
+            folder(ui, "Presets", false, !q.is_empty(), |ui| { if super::effect_presets::section(ui, editor) { added = true; } });
+        }
     });
     if let (Some(kind), Some(clip)) = (chosen, &target) {
         let id = clip.id;

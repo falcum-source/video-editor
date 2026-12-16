@@ -270,8 +270,8 @@ impl EditorScreen {
                 "workspace" => self.new_workspace = Some("My workspace".into()),
                 "about" => self.show_about = true,
                 "multicam" => { let ids: Vec<_> = self.editor.project().tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).take(2).collect(); self.multicam_dialog.open(&ids); }
-                "luts" => self.color.open_luts_for_demo(),
-                "mixer-fx" => { self.mixer.set_up_demo(&mut self.editor); self.mixer.open_master_effects_for_demo(); self.workspaces.focus(Panel::Mixer); }
+                "luts" => { self.color.open_luts_for_demo(); self.maximized = Some(Panel::Color); }
+                "mixer-fx" => { self.mixer.set_up_demo(&mut self.editor); self.mixer.open_master_effects_for_demo(); self.maximized = Some(Panel::Mixer); }
                 "noise" => self.noise.start(&self.editor),
                 "masker" => self.masker.start(&mut self.editor),
                 _ => {}
