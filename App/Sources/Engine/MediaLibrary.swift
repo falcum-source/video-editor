@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 /// edit needs no waiting.
 final class MediaLibrary {
     struct Loaded {
+        /// A fallback cache identity for assets without a file revision.
+        /// Copying the entry preserves it. A new probe gets a fresh value.
+        let loadID = UUID()
         let asset: AVURLAsset
         let video: AVAssetTrack?
         let audio: AVAssetTrack?
