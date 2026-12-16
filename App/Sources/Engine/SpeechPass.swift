@@ -85,7 +85,15 @@ struct SpeechPass {
         var cursor = 0
         return gaps.sorted { $0.start < $1.start }.filter { range in
             while cursor < words.count && words[cursor].end <= range.start { cursor += 1 }
-            return cursor == words.count || words[cursor].start >= range.end
+            // Neither a sliver of the next utterance nor a very weak guess
+            // is evidence that the missing phrase was recovered.
+            var i = cursor
+            while i < words.count, words[i].start < range.end {
+                let word = words[i]
+                if !weak(word), range.contains(word.start + word.duration.scaled(by: 0.5)) { return false }
+                i += 1
+            }
+            return true
         }
     }
 
@@ -163,6 +171,47 @@ struct SpeechPass {
         word.text.lowercased().trimmingCharacters(in: .punctuationCharacters)
     }
 
+    /// Two chunks may segment the same phrase differently ("你", "好" versus
+    /// "你好"). Require the same text and aligned endpoints. Do not remove
+    /// accents or internal punctuation to force an apparent match.
+    private static func splitCount(_ whole: TranscribedWord, parts: ArraySlice<TranscribedWord>) -> Int? {
+        let tolerance = Time(seconds: 0.08)
+        guard parts.count >= 2, let first = parts.first, whole.duration > first.duration,
+              abs((first.start - whole.start).flicks) <= tolerance.flicks else { return nil }
+        func normalized(_ text: String) -> String {
+            text.lowercased().replacingOccurrences(of: "’", with: "'")
+                .filter { !$0.isWhitespace }.trimmingCharacters(in: .punctuationCharacters)
+        }
+        let target = normalized(whole.text)
+        guard !target.isEmpty else { return nil }
+        var text = "", end = first.start
+        for (index, part) in parts.prefix(8).enumerated() {
+            guard abs((part.start - end).flicks) <= tolerance.flicks, part.end > end,
+                  part.end <= whole.end + tolerance, !token(part).isEmpty else { break }
+            text += part.text
+            end = part.end
+            if index > 0, whole.end - end <= tolerance, normalized(text) == target {
+                return index + 1
+            }
+        }
+        return nil
+    }
+
+    /// Apple reports zero for an unknown confidence. Keep normal ownership
+    /// unless two tightly aligned alternatives have sharply different scores.
+    private static func weak(_ word: TranscribedWord) -> Bool {
+        word.confidence > 0 && word.confidence < 0.05
+    }
+
+    private static func preferNew(_ word: TranscribedWord, over old: TranscribedWord, owned: TimeRange) -> Bool {
+        let overlap = min(word.end, old.end) - max(word.start, old.start)
+        if overlap > .zero, overlap >= max(word.duration, old.duration).scaled(by: 0.8) {
+            if weak(word), old.confidence >= 0.8 { return false }
+            if weak(old), word.confidence >= 0.8 { return true }
+        }
+        return owned.contains(word.start + word.duration.scaled(by: 0.5))
+    }
+
     /// Retain words heard on only one side of an overlap. Two recognitions can
     /// place the same word on opposite sides of the nominal ownership boundary.
     static func join(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])]) -> [TranscribedWord] {
@@ -172,25 +221,54 @@ struct SpeechPass {
             var tail = result.count
             while tail > 0 && result[tail - 1].end >= chunk.range.start - jitter { tail -= 1 }
             let previous = result.count
-            var consumed = Set<Int>()
-            for var word in local {
+            var consumed = Set<Int>(), remove = IndexSet()
+            let incoming = local.map { value in
+                var word = value
                 word.start += chunk.range.start
-                let middle = word.start + word.duration.scaled(by: 0.5)
-                let match = (tail..<previous).first { i in
-                    guard !consumed.contains(i) else { return false }
+                return word
+            }
+            var next = 0
+            for (index, word) in incoming.enumerated() where index >= next {
+                var match: Int?, closest = Int64.max
+                for i in tail..<previous where !consumed.contains(i) {
                     let old = result[i]
                     let overlap = min(word.end, old.end) - max(word.start, old.start)
-                    let shorter = min(old.duration, word.duration)
-                    if overlap > shorter.scaled(by: 0.5) { return true }
-                    return abs((old.start - word.start).flicks) <= jitter.flicks && token(old) == token(word)
+                    let shorter = min(word.duration, old.duration)
+                    // Prefer the closest onset, even when the second half of
+                    // a split word lasts longer. Disjoint repeats are real.
+                    let distance = abs((old.start - word.start).flicks)
+                    guard distance < closest else { continue }
+                    let aligned = overlap > .zero || (shorter == .zero && distance == 0)
+                    guard aligned, overlap > shorter.scaled(by: 0.5) ||
+                        (distance <= jitter.flicks && token(old) == token(word)) else { continue }
+                    match = i
+                    closest = distance
                 }
-                if let match {
-                    consumed.insert(match)
-                    if chunk.owned.contains(middle) { result[match] = word }
-                } else {
+                guard let match else {
                     result.append(word)
+                    continue
+                }
+                let old = result[match]
+                consumed.insert(match)
+                if let count = splitCount(word, parts: result[match..<previous]),
+                   consumed.isDisjoint(with: (match + 1)..<(match + count)) {
+                    let rest = (match + 1)..<(match + count)
+                    consumed.formUnion(rest)
+                    if chunk.owned.contains(word.start + word.duration.scaled(by: 0.5)) {
+                        result[match] = word
+                        remove.insert(integersIn: rest)
+                    }
+                } else if let count = splitCount(old, parts: incoming[index...]) {
+                    next = index + count
+                    if chunk.owned.contains(old.start + old.duration.scaled(by: 0.5)) {
+                        result[match] = word
+                        result.append(contentsOf: incoming[(index + 1)..<next])
+                    }
+                } else if preferNew(word, over: old, owned: chunk.owned) {
+                    result[match] = word
                 }
             }
+            for i in remove.reversed() { result.remove(at: i) }
             if tail < previous { result[tail...].sort { $0.start < $1.start } }
         }
         return result

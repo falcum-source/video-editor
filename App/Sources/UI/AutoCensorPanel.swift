@@ -106,7 +106,7 @@ struct AutoCensorPanel: View {
                         }.pickerStyle(.segmented).frame(minHeight: 44)
                     }
                     if review == request, !visible.gaps.isEmpty {
-                        Text("Auto censor missed audio at these cuts. Mute those sections manually and check the captions.")
+                        Text("Some speech may be unfiltered. Check the marked times, mute as needed and review the captions.")
                             .font(.caption).foregroundStyle(.orange)
                     }
                     TextField("Also censor, comma separated", text: $extra)
@@ -191,8 +191,8 @@ struct AutoCensorPanel: View {
                     hits: request.project.censorHits(request.files, cleanup: request.rules, sourceStreams: request.sourceStreams),
                     previous: request.project.previousCensors(request.files, cleanup: request.rules,
                                                               sourceStreams: request.sourceStreams))
-                result.checkCuts(in: request.project, files: request.files, rules: request.rules,
-                                 sourceStreams: request.sourceStreams)
+                result.checkCoverage(in: request.project, files: request.files, rules: request.rules,
+                                     sourceStreams: request.sourceStreams)
                 return result
             }.value
             guard !Task.isCancelled else { return }

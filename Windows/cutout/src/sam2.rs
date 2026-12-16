@@ -44,8 +44,19 @@ struct Graphs {
     candidates: Option<Session>,
 }
 
+/// Cloning shares the loaded graphs (the stacked backend and the interactive selection use the same ones).
+#[derive(Clone)]
 pub struct Sam2 {
     graphs: Arc<Lock<Graphs>>,
+}
+
+/// One frame encoded once (the heavy part), for any number of quick predictions from prompts on it (hovering,
+/// clicking, a box, a lasso): only SAM's light mask decoder runs for each.
+pub struct Embedding {
+    features: Features,
+    pix: Vec<f32>,
+    pub width: u32,
+    pub height: u32,
 }
 
 fn err(e: impl std::fmt::Display) -> BackendError { BackendError::Failed(format!("SAM 2: {e}")) }
@@ -87,6 +98,27 @@ impl Sam2 {
             candidates: open("sam2_decoder_candidates").ok(),
         };
         Ok(Sam2 { graphs: Arc::new(Lock::new(graphs)) })
+    }
+
+    /// Encodes a frame for [`Sam2::predict`]: run once per frame.
+    pub fn embed(&self, frame: &RgbaImage) -> Result<Embedding, BackendError> {
+        let mut g = self.graphs.get();
+        let features = encode(&mut g, frame)?;
+        let pix = run(&mut g.no_memory, vec![("vision", f32t(&[1, 256, 64, 64], features.vision.clone())?)])?.remove(0).1;
+        Ok(Embedding { features, pix, width: frame.width, height: frame.height })
+    }
+
+    /// The subject a prompt (points, a box) picks on an encoded frame: its coverage at `size` (width, height), as
+    /// probabilities 0…1, and SAM's confidence. Only the decoder runs: quick enough to follow the pointer.
+    pub fn predict(&self, e: &Embedding, prompt: &Prompt, size: (u32, u32)) -> Result<(Vec<f32>, f32), BackendError> {
+        let (points, labels) = crate::select::sam_points(prompt, SIZE as f32);
+        if points.is_empty() { return Ok((vec![0.0; size.0 as usize * size.1 as usize], 0.0)); }
+        let mut g = self.graphs.get();
+        let graphs = &mut *g;
+        let session = if points.len() <= 1 { &mut graphs.multi } else { &mut graphs.single };
+        let d = decode(session, e.pix.clone(), &e.features, &points, &labels)?;
+        let up = resample::bilinear(&d.low, 256, 256, size.0 as usize, size.1 as usize);
+        Ok((up.into_iter().map(|l| 1.0 / (1.0 + (-l.clamp(-32.0, 32.0)).exp())).collect(), confidence(d.iou, d.score)))
     }
 
     /// A click's three candidate masks (SAM's part / larger part / whole) at the frame's size, as probabilities,
@@ -190,10 +222,8 @@ impl SegmentationBackend for Sam2 {
             let (mem, pos) = encode_memory(&mut g, &f, high, score, false)?;
             (Memory { mem, pos, ptr }, Segmentation { matte: corrected.clone(), confidence: 1.0 })
         } else {
-            let mut points: Vec<[f32; 2]> = Vec::new();
-            let mut labels = Vec::new();
-            for &(x, y) in &prompt.include { points.push([x * SIZE as f32, y * SIZE as f32]); labels.push(1); }
-            for &(x, y) in &prompt.exclude { points.push([x * SIZE as f32, y * SIZE as f32]); labels.push(0); }
+            // Points on and off the subject, and a box round it (its corners as SAM's labels 2 and 3).
+            let (points, labels) = crate::select::sam_points(prompt, SIZE as f32);
             if points.is_empty() { return Err(BackendError::Failed("click on the subject first".into())); }
             let pix = run(&mut g.no_memory, vec![("vision", f32t(&[1, 256, 64, 64], f.vision.clone())?)])?.remove(0).1;
             let graphs = &mut *g;

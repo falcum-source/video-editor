@@ -37,7 +37,11 @@ extension EditorModel {
     func setReversed(_ on: Bool) -> Bool {
         guard let id = selection else { return false }
         let changed = project.clip(id)?.reversed != on
-        let done = edit(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(id, on) }
+        let done = edit(on ? "Reverse" : "Play forwards") { p in
+            let previous = p.linkedClips(of: id).filter { !$0.masks.isEmpty && $0.reversed != on }
+            _ = try p.setReversed(id, on)
+            for clip in previous { alignMouthMasks(from: clip, to: clip.id, in: &p) }
+        }
         if done, changed, let warning = MouthBlur.reversalWarning(in: project, clipID: id) {
             message = warning
         }
@@ -53,9 +57,32 @@ extension EditorModel {
             clip.range.contains(project.settings.frameRate.snap(time)) ? clip.id : nil
         }
         var still: UUID?
-        let done = edit("Freeze frame") { still = try $0.freezeFrame(at: time, duration: duration, in: target).id }
-        if done, let still { selection = still }
+        var checkStill = false
+        let done = edit("Freeze frame") { p in
+            let before = p
+            let frame = try p.freezeFrame(at: time, duration: duration, in: target)
+            still = frame.id
+            // Look up the actual source on the chosen track before the split.
+            if let at = p.locate(frame.id),
+               let source = before.track(p.tracks[at.track].id)?.clip(at: frame.start),
+               source.reversed, !source.masks.isEmpty {
+                let aligned = alignMouthMasks(from: source, to: frame.id, in: &p)
+                checkStill = source.masks.filter { $0.hasTrackedRedaction }.count > aligned
+            }
+        }
+        if done, let still {
+            selection = still
+            if checkStill { message = "Check the blur on the frozen frame. A reversed clip can hold a different picture." }
+        }
         return done
+    }
+
+    @discardableResult
+    private func alignMouthMasks(from clip: Clip, to id: UUID, in p: inout Project) -> Int {
+        guard let item = p.mediaItem(clip.mediaID), let entry = library.entry(item.id),
+              let revision = entry.fileIdentity,
+              entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return 0 }
+        return mouthMasks.align(from: clip, to: id, in: &p, url: entry.asset.url, revision: revision)
     }
 
     /// How the selected clip is drawn where it plays slower than its media's frames.

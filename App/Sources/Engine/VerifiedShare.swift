@@ -38,6 +38,60 @@ final class VerifiedShare: Identifiable, Sendable {
         }
     }
 
+    /// Only run once per process, even when a second iPad scene opens. A
+    /// share extension may still be reading a recent handoff after a crash.
+    private static let startupSweep: Void = {
+        let now = Date()
+        Task.detached(priority: .utility) {
+            removeAbandonedCopies(in: FileManager.default.temporaryDirectory, now: now)
+        }
+    }()
+
+    static func scheduleCleanup() { _ = startupSweep }
+
+    /// Never enumerate Documents, project storage, or Nearby's resumable
+    /// Caches/Nearby-* batches. Match only our flat temporary share folders.
+    static func removeAbandonedCopies(in temporary: URL, now: Date) {
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: temporary.path) else { return }
+        let cutoff = now.timeIntervalSince1970 - 24 * 60 * 60
+        for name in names where name.hasPrefix("Share-") {
+            guard let id = UUID(uuidString: String(name.dropFirst(6))), name == "Share-" + id.uuidString else { continue }
+            let folder = temporary.appendingPathComponent(name, isDirectory: true)
+            let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            func expired(_ name: String, type: mode_t) -> Bool {
+                var info = stat()
+                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      info.st_mode & mode_t(S_IFMT) == type else { return false }
+                #if canImport(Darwin)
+                let modified = info.st_mtimespec
+                #else
+                let modified = info.st_mtim
+                #endif
+                return Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9 < cutoff
+            }
+            guard expired(".", type: mode_t(S_IFDIR)),
+                  let entries = try? manager.contentsOfDirectory(atPath: folder.path),
+                  entries.count <= 64,
+                  entries.allSatisfy({ expired($0, type: mode_t(S_IFREG)) }) else { continue }
+            // No recursive removal. A new entry or a directory swapped in
+            // underneath us cannot redirect deletion outside the open folder.
+            for entry in entries { _ = unlinkat(fd, entry, 0) }
+            _ = rmdir(folder.path)
+        }
+    }
+
+    /// Provider and coordinator errors may include filenames, paths and URLs.
+    static func message(for error: Error) -> String {
+        if let failure = error as? Failure, let message = failure.errorDescription { return message }
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace || (error as? POSIXError)?.code == .ENOSPC {
+            return "Free space on this device before sharing a private copy."
+        }
+        return "Couldn’t prepare a private copy. Check the file in Files and try again."
+    }
+
     // A regular copy API can silently fall back to duplicating an entire
     // recording. Ask explicitly for copy-on-write and cap any fallback.
     static func clone(_ source: URL, _ target: URL) -> Bool {

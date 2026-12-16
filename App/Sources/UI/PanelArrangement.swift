@@ -99,6 +99,33 @@ struct PanelArrangement: Codable, Equatable {
         return Array(first.dropLast()) + [chosen]
     }
 
+    /// Reserve the slot for the whole group, never only for its active tab.
+    /// Leave room for readable names and prefer the menu over hiding a tab.
+    func hasCloseSlot(_ dock: PanelDock, width: CGFloat, labelWidth: CGFloat) -> Bool {
+        guard let items = groups[dock], items.contains(where: EditorPane.tools.contains) else { return false }
+        return width >= 88 + CGFloat(items.count) * max(44, labelWidth)
+    }
+
+    /// A tap on a window's menu can also bring it forward. Other layout
+    /// changes invalidate its actions, including Move after a window closed.
+    func acceptsWindowAction(_ pane: EditorPane, from snapshot: Self) -> Bool {
+        guard windows.contains(pane), snapshot.windows.contains(pane) else { return false }
+        if self == snapshot { return true }
+        var raised = snapshot
+        raised.reveal(pane)
+        return self == raised
+    }
+
+    /// Selecting a sibling or opening a new tool from Layout can happen
+    /// outside its tab strip. Never arm a second close under the same finger.
+    func focus(after old: Self, current: EditorPane?) -> EditorPane? {
+        if let front = windows.last, !old.windows.contains(front) { return front }
+        if old.groups == groups {
+            for dock in PanelDock.allCases where old.active(dock) != active(dock) { return active(dock) }
+        }
+        return current.flatMap { isVisible($0) ? $0 : nil }
+    }
+
     mutating func closeTool(_ pane: EditorPane) {
         guard EditorPane.tools.contains(pane) else { return }
         if let source = dock(of: pane) {

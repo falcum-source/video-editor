@@ -4,15 +4,28 @@ struct FloatingPanel<Content: View>: View {
     let pane: EditorPane
     let area: CGSize
     @Binding var arrangement: PanelArrangement
+    @Binding var focus: EditorPane?
     let restore: () -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        FloatingSurface(pane: pane, placement: arrangement.floatingPlacement(for: pane, in: area),
+        let snapshot = arrangement
+        return FloatingSurface(pane: pane, placement: arrangement.floatingPlacement(for: pane, in: area),
                         front: arrangement.windows.last == pane, bringForward: bringForward,
                         place: place, content: content()) {
-            menu
-            Button { arrangement.dock(pane) } label: {
+            if EditorPane.tools.contains(pane) {
+                Color.clear.frame(width: 44, height: 44)
+                    .overlay {
+                        if focus == pane {
+                            PanelCloseButton(pane: pane) {
+                                guard focus == pane else { return }
+                                perform(from: snapshot) { focus = nil; arrangement.closeTool(pane) }
+                            }
+                        }
+                    }
+            }
+            menu(snapshot)
+            Button { perform(from: snapshot) { arrangement.dock(pane) } } label: {
                 Text("Dock").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.4)
                     .frame(width: 50, height: 44)
             }
@@ -20,9 +33,15 @@ struct FloatingPanel<Content: View>: View {
         }
     }
 
+    private func perform(from snapshot: PanelArrangement, _ action: () -> Void) {
+        guard arrangement.acceptsWindowAction(pane, from: snapshot) else { return }
+        action()
+    }
+
     private func bringForward() {
-        guard arrangement.windows.last != pane, arrangement.windows.contains(pane) else { return }
-        arrangement.reveal(pane)
+        guard arrangement.windows.contains(pane) else { return }
+        focus = pane
+        if arrangement.windows.last != pane { arrangement.reveal(pane) }
     }
 
     private func place(_ frame: CGRect, from start: FloatingPlacement) {
@@ -31,24 +50,31 @@ struct FloatingPanel<Content: View>: View {
         if next != arrangement { arrangement = next }
     }
 
-    private var menu: some View {
+    private func menu(_ snapshot: PanelArrangement) -> some View {
         Menu {
-            Menu("Bring to front") {
-                ForEach(arrangement.windows, id: \.self) { window in
-                    Button(window.rawValue) { arrangement.reveal(window) }
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") {
+                    perform(from: snapshot) { focus = nil; arrangement.closeTool(pane) }
                 }
             }
-            ForEach(arrangement.destinations, id: \.self) { target in
-                Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
+            Menu("Bring to front") {
+                ForEach(snapshot.windows, id: \.self) { window in
+                    Button(window.rawValue) {
+                        perform(from: snapshot) { focus = window; arrangement.reveal(window) }
+                    }
+                }
+            }
+            ForEach(snapshot.destinations, id: \.self) { target in
+                Button("Move to \(target.rawValue)") {
+                    perform(from: snapshot) { arrangement.move(pane, to: target) }
+                }
             }
             Divider()
-            if EditorPane.tools.contains(pane) {
-                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
-            }
-            Button("Restore layout", action: restore)
+            Button("Restore layout") { perform(from: snapshot, restore) }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44)
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Floating \(pane.rawValue) menu")
     }
 }

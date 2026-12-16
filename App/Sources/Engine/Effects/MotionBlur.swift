@@ -28,18 +28,22 @@ enum MotionBlur {
     /// `original`: see `FrameLayer.original`.
     static func place(_ picture: CIImage, in size: CGSize, clip: Clip, at time: Time, frame: Time, shutter: Double,
                       original: CGFloat = 0) -> CIImage {
-        let still = clip.transform(at: time)
+        guard clip.keyframes.animatesPlacement else {
+            return Compositor.place(picture, in: size, clip.transform, original: original)
+        }
         let extent = picture.extent
-        guard shutter > 0, clip.keyframes.animatesPlacement, extent.width > 0, extent.height > 0 else {
-            return Compositor.place(picture, in: size, still, original: original)
+        guard shutter > 0, extent.width > 0, extent.height > 0 else {
+            return Compositor.place(picture, in: size, clip.transform(at: time), original: original)
         }
         let open = frame.scaled(by: shutter / 360)
         let first = time - open.scaled(by: 0.5)
-        func at(_ share: Double) -> ClipTransform { clip.transform(at: first + open.scaled(by: share)) }
+        let path = ShutterPlacement(clip, from: first, to: first + open)
+        let still = path.transform(at: time)
+        func at(_ share: Double) -> ClipTransform { path.transform(at: first + open.scaled(by: share)) }
 
         // How far the picture's corners travel while the shutter is open (through the middle, for turns).
         let a = Compositor.placement(extent, in: size, at(0), original: original)
-        let m = Compositor.placement(extent, in: size, at(0.5), original: original)
+        let m = Compositor.placement(extent, in: size, still, original: original)
         let b = Compositor.placement(extent, in: size, at(1), original: original)
         let corners = [CGPoint(x: extent.minX, y: extent.minY), CGPoint(x: extent.maxX, y: extent.minY),
                        CGPoint(x: extent.minX, y: extent.maxY), CGPoint(x: extent.maxX, y: extent.maxY)]

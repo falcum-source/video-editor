@@ -11,6 +11,8 @@ struct PanelWorkspace<Content: View>: View {
     @ViewBuilder let content: (EditorPane) -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var focus: EditorPane?
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 72
     @State private var menuCache = PanelMenuCache()
     private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
@@ -23,6 +25,7 @@ struct PanelWorkspace<Content: View>: View {
             ForEach(EditorPane.allCases, id: \.self) { pane in
                 if let dock = arrangement.dock(of: pane), arrangement.active(dock) == pane, let rect = frames[dock] {
                     panel(dock, pane: pane, height: rect.height)
+                        .simultaneousGesture(TapGesture().onEnded { focus = pane })
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
@@ -49,13 +52,17 @@ struct PanelWorkspace<Content: View>: View {
                               browserPercent: $browserPercent)
             }
             ForEach(arrangement.windows, id: \.self) { pane in
-                FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, restore: restore) {
+                FloatingPanel(pane: pane, area: layout.size, arrangement: $arrangement, focus: $focus, restore: restore) {
                     content(pane)
                 }
                 .zIndex(Double(arrangement.windows.firstIndex(of: pane) ?? 0) + 1)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
+        .environment(\.focusedPanel, focus)
+        .onChange(of: arrangement) { old, next in
+            focus = next.focus(after: old, current: focus)
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: arrangement.groups)
     }
 
@@ -83,13 +90,14 @@ struct PanelWorkspace<Content: View>: View {
     }
 
     private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
-        let tabs = arrangement.visibleTabs(dock, width: width)
+        let snapshot = arrangement
+        let tabs = snapshot.visibleTabs(dock, width: width)
         return HStack(spacing: 0) {
             // A horizontal scroll gesture here competes with PanelTabDrag and
             // can commit a drop when the user is only trying to reveal a tab.
             HStack(spacing: 0) {
                 ForEach(tabs, id: \.self) { item in
-                    Button { select(item) } label: {
+                    Button { focus = item; select(item) } label: {
                         WorkspaceTab(title: item.rawValue, selected: item == pane, adaptivePane: item)
                     }
                     .buttonStyle(.plain)
@@ -101,7 +109,19 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            menu(pane, dock: dock, overflow: tabs.count < (arrangement.groups[dock]?.count ?? 0))
+            if snapshot.hasCloseSlot(dock, width: width, labelWidth: labelWidth) {
+                Color.clear.frame(width: 44, height: 44)
+                    .overlay {
+                        if focus == pane && EditorPane.tools.contains(pane) {
+                            PanelCloseButton(pane: pane) {
+                                guard focus == pane, arrangement == snapshot else { return }
+                                focus = nil
+                                arrangement.closeTool(pane)
+                            }
+                        }
+                    }
+            }
+            menu(pane, dock: dock, overflow: tabs.count < (snapshot.groups[dock]?.count ?? 0))
         }
         .frame(height: 44)
         .background { WorkspaceStrip() }
@@ -116,6 +136,11 @@ struct PanelWorkspace<Content: View>: View {
             action()
         }
         return Menu {
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") {
+                    perform { focus = nil; arrangement.closeTool(pane) }
+                }
+            }
             if overflow {
                 Section("Tabs") {
                     ForEach(panels.groups[dock] ?? [], id: \.self) { item in
@@ -153,13 +178,10 @@ struct PanelWorkspace<Content: View>: View {
             Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
                 perform { arrangement.float(pane) }
             }
-            if EditorPane.tools.contains(pane) {
-                Button("Close \(pane.rawValue)", systemImage: "xmark") { perform { arrangement.closeTool(pane) } }
-            }
             if !panels.windows.isEmpty {
                 Menu("Bring to front") {
                     ForEach(panels.windows, id: \.self) { window in
-                        Button(window.rawValue) { perform { select(window) } }
+                        Button(window.rawValue) { perform { focus = window; select(window) } }
                     }
                 }
             }
@@ -167,6 +189,7 @@ struct PanelWorkspace<Content: View>: View {
         } label: {
             Image(systemName: "ellipsis").foregroundStyle(sky).frame(width: 44, height: 44)
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("\(pane.rawValue) panel menu")
     }
 }

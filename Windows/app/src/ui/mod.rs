@@ -9,6 +9,7 @@ mod ducking_dialog;
 mod effect_previews;
 mod hdr_prompt;
 mod remix;
+mod object_select;
 mod subject_masker;
 mod model_download;
 mod exchange_dialog;
