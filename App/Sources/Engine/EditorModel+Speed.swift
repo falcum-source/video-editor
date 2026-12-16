@@ -71,7 +71,7 @@ extension EditorModel {
         var needed = Set<UUID>()
         func collect(_ tracks: [Track]) {
             for track in tracks {
-                for clip in track.clips where clip.reversed && !clip.freeze { needed.insert(clip.mediaID) }
+                for clip in track.clips where clip.isEnabled && clip.reversed && !clip.freeze { needed.insert(clip.mediaID) }
             }
         }
         collect(root.tracks)

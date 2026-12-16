@@ -23,10 +23,13 @@ final class ColourGradingTests: XCTestCase {
         let tool = app.descendants(matching: .any)["grade.tool"].firstMatch
         let luma = app.sliders["Luma"].firstMatch
         XCTAssertTrue(luma.waitForExistence(timeout: 5))
+        let originalLuma = luma.value as? String
+        XCTAssertNotNil(originalLuma)
         dragInspectorSlider(luma, in: app, from: 0.5, to: 0.65)
         XCTAssertTrue(app.buttons["Reset Lift"].isEnabled)
         capture("Colour wheels", app)
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Luma")
+        XCTAssertEqual(luma.value as? String, originalLuma)
         XCTAssertFalse(app.buttons["Reset Lift"].isEnabled)
 
         tool.tap()

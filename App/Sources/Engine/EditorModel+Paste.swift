@@ -47,12 +47,13 @@ extension EditorModel {
             await pasteClips(board)
             return []
         }
+        let png = MediaTransfer.PasteboardPNG(pasteboard)
         let providers = pasteboard.itemProviders
         guard !providers.isEmpty else {
             message = "Nothing to paste."
             return []
         }
-        return await pasteMedia(providers)
+        return await pasteMedia(providers, pngFallback: providers.count == 1 ? png : nil)
     }
 
     /// The same for items the system's paste control (`UIPasteControl`'s `paste(itemProviders:)`, SwiftUI's
@@ -60,11 +61,16 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func pasteMedia(_ providers: [NSItemProvider]) async -> [UUID] {
+        await pasteMedia(providers, pngFallback: nil)
+    }
+
+    @MainActor
+    private func pasteMedia(_ providers: [NSItemProvider], pngFallback: MediaTransfer.PasteboardPNG?) async -> [UUID] {
         if let board = await clipboard(in: providers) {
             await pasteClips(board)
             return []
         }
-        return await transfer(providers, at: nil, track: nil, verb: .paste)
+        return await transfer(providers, at: nil, track: nil, verb: .paste, pngFallback: pngFallback)
     }
 
     /// Media dragged in from another app (`.onDrop`, `dropDestination`, `UIDropInteraction`): placed at `time` on
@@ -92,17 +98,21 @@ extension EditorModel {
     }
 
     @MainActor
-    private func transfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb) async -> [UUID] {
+    private func transfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb,
+                          pngFallback: MediaTransfer.PasteboardPNG? = nil) async -> [UUID] {
         guard !providers.isEmpty else {
             if verb == .paste { message = "Nothing to paste." }
             return []
         }
         // A task of its own, so it runs to its end even if the screen that started it goes away.
-        return await Task { @MainActor in await self.runTransfer(providers, at: time, track: track, verb: verb) }.value
+        return await Task { @MainActor in
+            await self.runTransfer(providers, at: time, track: track, verb: verb, pngFallback: pngFallback)
+        }.value
     }
 
     @MainActor
-    private func runTransfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb) async -> [UUID] {
+    private func runTransfer(_ providers: [NSItemProvider], at time: Time?, track: UUID?, verb: TransferVerb,
+                             pngFallback: MediaTransfer.PasteboardPNG?) async -> [UUID] {
         imports += 1
         defer { imports -= 1 }
         let progress = pasteProgress
@@ -122,7 +132,8 @@ extension EditorModel {
             let chosen = names
             let file: MediaTransfer.File
             do {
-                file = try await MediaTransfer.load(provider, name: { chosen[$0] ?? verb.namePrefix }) { part in
+                file = try await MediaTransfer.load(provider, pngFallback: pngFallback,
+                                                    name: { chosen[$0] ?? verb.namePrefix }) { part in
                     Task { @MainActor in progress.within(index, part) }
                 }
             } catch {

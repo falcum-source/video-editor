@@ -4,13 +4,35 @@ import EditorCore
 /// while recognition is running. Check the edit and audio sources without depending
 /// on picture dimensions, bin details or unused recordings' newly discovered tracks.
 enum CaptionInputs {
+    /// Resolve linked sound before filtering. Removing a disabled sound clip first
+    /// would make its picture look like a second selectable recording.
+    static func audioSources(in project: Project) -> [CaptionAudioSource] {
+        guard project.tracks.contains(where: { $0.clips.contains { !$0.isEnabled || $0.muted } }) else {
+            return project.captionAudioSources()
+        }
+        let eligible = Set(project.transcribedClips().map { $0.clip.id })
+        var picker = project
+        for i in picker.tracks.indices {
+            picker.tracks[i].clips.removeAll { !eligible.contains($0.id) }
+        }
+        return picker.captionAudioSources()
+    }
+
+    /// Picking a track overrides its fader and mute switch, never an individual clip's mute or Enable state.
+    static func canListen(_ choice: CaptionAudioChoice, in project: Project) -> Bool {
+        let clips = project.transcribedClips()
+        guard case .tracks(let ids) = choice else { return !clips.isEmpty }
+        let available = Set(clips.map { $0.trackID })
+        return !ids.isEmpty && ids.allSatisfy(available.contains)
+    }
+
     static func match(_ current: Project, _ snapshot: Project) -> Bool {
         guard current.id == snapshot.id, current.focusedSequence == snapshot.focusedSequence,
               current.settings == snapshot.settings, current.tracks == snapshot.tracks,
               current.nested == snapshot.nested, current.masterVolume == snapshot.masterVolume,
               current.mix == snapshot.mix, current.media.count == snapshot.media.count else { return false }
         let tracks = snapshot.tracks + snapshot.nested.flatMap(\.tracks)
-        let used = Set(tracks.flatMap { $0.clips.map(\.mediaID) })
+        let used = Set(tracks.flatMap { $0.clips.filter(\.isEnabled).map(\.mediaID) })
         for (now, before) in zip(current.media, snapshot.media) {
             guard now.id == before.id, now.fileName == before.fileName, now.kind == before.kind,
                   now.duration == before.duration, now.hasAudio == before.hasAudio else { return false }

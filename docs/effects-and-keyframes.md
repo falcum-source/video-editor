@@ -1641,19 +1641,30 @@ by look id, 64 MB in all; `CubeCache` by the match's value), each with one CICol
 ```swift
 public struct ColorGrade {
     var match: ColorMatch?             // "Match to"; strength 0…1
-    var curves: ColorCurves            // luma, red, green, blue: ToneCurve; hueVsSaturation: HueCurve
+    var curves: ColorCurves            // luma, red, green, blue: ToneCurve; hueVsSaturation, hueVsHue, hueVsLuma: HueCurve;
+                                       // lumaVsSaturation, saturationVsSaturation: LevelCurve
     var lift, gamma, gain: ColorWheel  // red, green, blue, luma, each −1…1
     var secondary: HSLSecondary?
 }
 ToneCurve(points: [CurvePoint(x, y)])  // 0…1 both; up to 16 points; monotone cubic; empty or the two corners = none
-HueCurve(points:)                      // x = hue in turns (0 red, 1/3 green, 2/3 blue; wraps), y = saturation ×0…2
+HueCurve(points:)                      // x = hue in turns (0 red, 1/3 green, 2/3 blue; wraps), y 0…2 (1 = no change):
+                                       // hueVsSaturation ×y; hueVsHue turns the hue (y − 1)·180°;
+                                       // hueVsLuma adds (y − 1)·0.5 × the colour's saturation
+LevelCurve(points:)                    // x = luma (lumaVsSaturation) or HSV saturation (saturationVsSaturation), 0…1,
+                                       // y = saturation ×0…2; flat beyond the ends
 ColorWheel(hue: degrees, strength: 0…1, luma: −1…1)   // a puck position; wheel.puck reads it back
 HSLSecondary: hue, hueRange, hueSoftness (degrees); saturationLow/High/Softness, lumaLow/High/Softness (0…1);
-              invert; hueShift (−180…180), saturation (0…2), brightness (−1…1); showMask (picked part in colour, the rest grey)
+              invert; hueShift (−180…180), saturation (0…2), brightness (−1…1), contrast, temperature, tint (−1…1);
+              showMask with maskPreview (.colorOnGray, .colorOnBlack, .whiteOnBlack); blur 0…1 (the key's edges,
+              blurred by the renderer: 1 ≈ 2 % of the frame's height)
+secondary.picked(from: [SIMD3<Double>]) -> HSLSecondary?   // the eyedropper: ranges around sampled colours
 ```
+The references the renderers follow: `ColorCurves.apply` (RGB curves, then saturation ×hueVsSat×lumaVsSat×satVsSat,
+then hue vs hue, then hue vs luma, all read from the colour after the RGB curves) and `HSLSecondary.apply` / `mask`
+(the change: hue shift, saturation, brightness, contrast around 0.5, then temperature and tint).
 Wheels per channel: x·(1 + gain), then + lift·(1 − x), then x^(2^−gamma). Model: `model.adjustGrade(_ name: = "Grade",
-_ change: (inout ColorGrade) -> Void) -> Bool` (wrap drags in beginDrag/endDrag), `model.resetGrade()`. Only the look's
-intensity can be keyframed.
+_ change: (inout ColorGrade) -> Void) -> Bool` (wrap drags in beginDrag/endDrag), `model.resetGrade()`. The look's
+intensity and the numbers in "Animated colour" can be keyframed; curves, wheels and the secondary can't.
 
 ### Auto and Match to
 ```swift
@@ -1687,8 +1698,9 @@ A "Colour" inspector with collapsible sections, in the order of drawing:
   remove), and a Hue vs Saturation strip below it.
 - **Colour wheels**: three wheels (Shadows = lift, Midtones = gamma, Highlights = gain), each with a brightness slider
   beside it; double tap resets.
-- **HSL secondary**: an eyedropper or hue picker, range sliders for hue, saturation and luma with softness, a
-  "Show mask" switch, then hue shift, saturation and brightness.
+- **HSL secondary**: an eyedropper (`picked(from:)`) or hue picker, range sliders for hue, saturation and luma with
+  softness, blur, a "Show mask" switch with its three previews, then hue shift, saturation, brightness, contrast,
+  temperature and tint.
 - **Match**: "Match to…" (pick a clip), strength, remove.
 - **Scopes**: a panel over or beside the preview with a picker for the four kinds (call `showScopes` when it opens
   or changes and `showScopes([])` when it closes).

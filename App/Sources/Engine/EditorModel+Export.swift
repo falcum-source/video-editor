@@ -111,7 +111,7 @@ extension EditorModel {
                     transitionClips.insert(transition.incoming.id)
                 }
             }
-            for clip in track.clips where clip.range.overlaps(range) || transitionClips.contains(clip.id) {
+            for clip in track.clips where clip.isEnabled && (clip.range.overlaps(range) || transitionClips.contains(clip.id)) {
                 guard let item = project.mediaItem(clip.mediaID), item.hasFile else { continue }
                 let needsPicture = picture && (item.kind == .video || item.kind == .image)
                 let needsSound = audible && !clip.muted && flat.playsOwnSound(clip)

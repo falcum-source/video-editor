@@ -57,8 +57,7 @@ impl TemplatesPanel {
         ui.add_space(2.0);
         let found = GraphicTemplate::search(&self.query, self.category);
         if found.is_empty() {
-            ui.add_space(16.0);
-            ui.vertical_centered(|ui| { ui.label(RichText::new("No templates match.").color(theme::TEXT_DIM)); });
+            super::widgets::empty_state(ui, super::icons::SEARCH, "No templates match", "Try other words, or another category.");
             return;
         }
         let mut add_now: Option<GraphicTemplate> = None;

@@ -261,8 +261,12 @@ pub fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, clickable: bool) -> Re
 
 /// An empty state: a large faint icon in a soft circle, a heading and a line of help, centred in the space left.
 pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.25).clamp(12.0, 80.0));
+    // A column at most 340 points wide in the middle, so the help wraps into an even block.
+    let avail = ui.available_rect_before_wrap();
+    let w = avail.width().min(340.0);
+    let column = egui::Rect::from_min_size(egui::pos2(avail.center().x - w / 2.0, avail.min.y), egui::vec2(w, avail.height()));
+    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.add_space((avail.height() * 0.2).clamp(12.0, 80.0));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 28.0, theme::SURFACE);
         ui.painter().circle_stroke(rect.center(), 28.0, egui::Stroke::new(1.0_f32, theme::LINE));
@@ -270,8 +274,9 @@ pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
         ui.add_space(10.0);
         ui.label(RichText::new(heading).font(theme::bold(theme::HEADING_SIZE - 1.0)).color(theme::TEXT));
         ui.add_space(2.0);
-        ui.label(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM));
+        ui.add(egui::Label::new(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM)).halign(egui::Align::Center));
     });
+    ui.advance_cursor_after_rect(egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, r.response.rect.max.y)));
 }
 
 /// Whether media files are there, asked of the disk at most every few seconds per file rather than on every
