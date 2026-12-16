@@ -14,6 +14,8 @@ struct Params { v: array<vec4<f32>, 16> }
 // The colour match's and the look's 3D tables.
 @group(0) @binding(5) var L0: texture_3d<f32>;
 @group(0) @binding(6) var L1: texture_3d<f32>;
+// A third picture, for the few passes that mix three (Remove background: the picture, its mask, what goes behind).
+@group(0) @binding(7) var C: texture_2d<f32>;
 
 fn pf(i: u32) -> f32 { return P.v[i / 4u][i % 4u]; }
 fn pu(i: u32) -> u32 { return bitcast<u32>(pf(i)); }

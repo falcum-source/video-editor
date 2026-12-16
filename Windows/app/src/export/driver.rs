@@ -447,7 +447,11 @@ impl<'a> Drawer<'a> {
                             LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
                         } else {
                             let pic = v.picture()?;
-                            LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                            match &pic.deep {
+                                // An HDR file read in 10 bits: its 16 bits, not the 8-bit copy.
+                                Some(deep) => LayerSource::Rgba16 { size: (pic.width, pic.height), pixels: deep },
+                                None => LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true },
+                            }
                         }
                     }
                     _ => return None,
@@ -679,6 +683,12 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             Some(FinishedMix::new(OfflineMix::new(project, folder, open), gain, LoudnessTarget::TRUE_PEAK_CEILING))
         }
     };
+    // Routing (track, submix and master effects, sends) and compound clips' content are heard only through the
+    // whole mix, as in playback; plain projects keep the export plan's own sound.
+    let mut whole_mix = (finished_mix.is_none() && mix::Played::needs_mix(project)).then(|| {
+        let open: Box<OpenSound> = Box::new(|p: &Path, f: Time| media.borrow_mut().sound(p, f));
+        OfflineMix::new(project, folder, open)
+    });
 
     let (to_encoder, packets) = bounded::<Packet>(3);
     let (recycle, recycled) = bounded::<Packet>(4);
@@ -733,7 +743,7 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let s0 = plan::sample_index(t);
             let s1 = plan::sample_index(range.start + plan::frame_time(n + 1, rate));
             let until = Time(s1 * FLICKS_PER_SAMPLE);
-            while finished_mix.is_none() && next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
+            while finished_mix.is_none() && whole_mix.is_none() && next_sound < sounds.len() && sounds[next_sound].envelope.first < until {
                 let s = sounds[next_sound];
                 next_sound += 1;
                 let clip = &project.tracks[s.track].clips[s.clip];
@@ -754,6 +764,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             }
             if let Some(finish) = finished_mix.as_mut() {
                 finish.render(s0, s1, &mut mix);
+            } else if let Some(whole) = whole_mix.as_mut() {
+                whole.render(s0, s1, &mut mix);
             } else {
                 mix.clear();
                 mix.resize((s1 - s0).max(0) as usize * 2, 0.0);
@@ -779,6 +791,9 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
         drop(to_encoder);
         if let Some(finish) = &finished_mix {
             drawer.missing.extend(finish.missing().iter().cloned());
+        }
+        if let Some(whole) = &whole_mix {
+            drawer.missing.extend(whole.missing.iter().cloned());
         }
         let mut names: Vec<String> = drawer.missing.into_iter().collect();
         names.sort();

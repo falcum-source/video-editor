@@ -389,6 +389,8 @@ impl SecondaryOps {
 /// Everything after the basic correction, ready to draw at one moment: match, look (by its intensity), curves,
 /// wheels, secondary. Works on display (encoded) colours.
 pub struct GradeOps {
+    tone: Option<ToneOps>,
+    creative: Option<CreativeOps>,
     color_match: Option<Arc<CubeLut>>,
     look: Option<(Arc<CubeLut>, f32)>,
     curves: Option<CurveOps>,
@@ -408,6 +410,8 @@ impl GradeOps {
         });
         let w = |w: &Wheel| w.offsets().map(|v| v as f32);
         let ops = GradeOps {
+            tone: (!g.tone.is_identity()).then(|| ToneOps::new(&g.tone)),
+            creative: CreativeOps::new(&g.creative),
             color_match: g.color_match.as_ref().map(|m| luts.match_table(m)),
             look,
             curves: (!g.curves.is_identity()).then(|| CurveOps::new(&g.curves)),
@@ -417,21 +421,97 @@ impl GradeOps {
                 SecondaryOps { s, cos: turn.cos() as f32, sin: turn.sin() as f32 }
             }),
         };
-        let nothing = ops.color_match.is_none() && ops.look.is_none() && ops.curves.is_none() && ops.wheels.is_none()
+        let nothing = ops.tone.is_none() && ops.creative.is_none() && ops.color_match.is_none() && ops.look.is_none() && ops.curves.is_none() && ops.wheels.is_none()
             && ops.secondary.is_none();
         (!nothing).then_some(ops)
     }
 
     #[inline]
-    pub fn apply(&self, mut c: [f32; 3]) -> [f32; 3] {
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] { self.after_sharpen(self.before_sharpen(c)) }
+
+    /// Tone, match, look, creative: the part before the creative section's sharpen (`ColorGradeRenderer`).
+    #[inline]
+    pub fn before_sharpen(&self, mut c: [f32; 3]) -> [f32; 3] {
+        if let Some(t) = &self.tone { c = t.apply(c); }
         if let Some(t) = &self.color_match { c = t.apply(c); }
         if let Some((t, k)) = &self.look {
             let looked = t.apply(c);
             c = std::array::from_fn(|i| c[i] + (looked[i] - c[i]) * k);
         }
+        if let Some(cr) = &self.creative { c = cr.apply(c); }
+        c
+    }
+
+    /// Curves, wheels, secondary: the part after sharpen.
+    #[inline]
+    pub fn after_sharpen(&self, mut c: [f32; 3]) -> [f32; 3] {
         if let Some(curves) = &self.curves { c = curves.apply(c); }
         if let Some((l, g, e)) = &self.wheels { c = wheels(c, *l, *g, *e); }
         if let Some(s) = &self.secondary { c = s.apply(c); }
+        c
+    }
+}
+
+// MARK: Lumetri's tone and creative section (editor_core::color, LumetriTone.swift)
+
+/// `ColorTone::apply` in single precision: one push on all three channels, by where the luma is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToneOps { pub highlights: f32, pub shadows: f32, pub whites: f32, pub blacks: f32 }
+
+impl ToneOps {
+    pub fn new(t: &editor_core::color::ColorTone) -> ToneOps {
+        ToneOps { highlights: t.highlights as f32, shadows: t.shadows as f32, whites: t.whites as f32, blacks: t.blacks as f32 }
+    }
+    #[inline]
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        let y = luma(c).clamp(0.0, 1.0);
+        let (s, h) = (1.0 - ramp(y, 0.0, 0.6), ramp(y, 0.4, 1.0));
+        let (b, w) = (1.0 - ramp(y, 0.0, 0.25), ramp(y, 0.75, 1.0));
+        let push = 0.25 * (self.shadows * s + self.highlights * h) + 0.15 * (self.blacks * b + self.whites * w);
+        c.map(|v| v + push)
+    }
+}
+
+/// `CreativeLook::apply` in single precision, the tints' colours worked out once. Sharpen is drawn on the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CreativeOps {
+    pub vibrance: f32,
+    pub faded_film: f32,
+    /// Each tint's colour less its luma, already times 0.3 × its amount.
+    pub shadow: [f32; 3],
+    pub highlight: [f32; 3],
+    /// Where shadows end and highlights begin (0.5 + 0.25 × balance).
+    pub pivot: f32,
+}
+
+impl CreativeOps {
+    /// None when it changes no colour (sharpen alone, or nothing).
+    pub fn new(c: &editor_core::color::CreativeLook) -> Option<CreativeOps> {
+        if c.vibrance == 0.0 && c.faded_film == 0.0 && c.shadow_tint_amount == 0.0 && c.highlight_tint_amount == 0.0 { return None; }
+        let tint = |hue: f64, amount: f64| {
+            let h = editor_core::color::hue_color(hue);
+            let l = editor_core::color::luma(h);
+            h.map(|v| ((v - l) * 0.3 * amount) as f32)
+        };
+        Some(CreativeOps {
+            vibrance: c.vibrance as f32, faded_film: c.faded_film as f32,
+            shadow: tint(c.shadow_tint_hue, c.shadow_tint_amount), highlight: tint(c.highlight_tint_hue, c.highlight_tint_amount),
+            pivot: (0.5 + 0.25 * c.tint_balance) as f32,
+        })
+    }
+    #[inline]
+    pub fn apply(&self, mut c: [f32; 3]) -> [f32; 3] {
+        if self.vibrance != 0.0 {
+            let y = luma(c);
+            let k = (1.0 + self.vibrance * (1.0 - hue_sat(c).1)).max(0.0);
+            c = c.map(|v| y + (v - y) * k);
+        }
+        if self.faded_film != 0.0 { c = c.map(|v| v + (0.12 + v * 0.82 - v) * self.faded_film); }
+        if self.shadow != [0.0; 3] || self.highlight != [0.0; 3] {
+            let y = luma(c).clamp(0.0, 1.0);
+            let (s, h) = (1.0 - ramp(y, 0.0, 2.0 * self.pivot), ramp(y, 2.0 * self.pivot - 1.0, 1.0));
+            c = std::array::from_fn(|i| c[i] + (self.shadow[i] * s + self.highlight[i] * h));
+        }
         c
     }
 }
@@ -678,6 +758,34 @@ mod tests {
         let light = BuiltInLook::TealOrange.transform([0.9; 3]);
         assert!(light[0] > light[2]);
         assert!(BuiltInLook::read("tealOrange").is_some() && BuiltInLook::read("x").is_none());
+    }
+
+    /// Lumetri's tone and creative section agree with the core's (double precision) maths, and come in the order
+    /// the core gives: tone before the match and look, creative after.
+    #[test]
+    fn tone_and_creative_as_the_core_does_them() {
+        use editor_core::color::{ColorTone, CreativeLook};
+        let tone = ColorTone { highlights: -0.6, shadows: 0.4, whites: 0.3, blacks: -0.5 };
+        let creative = CreativeLook { vibrance: 0.7, faded_film: 0.4, sharpen: 0.5, shadow_tint_hue: 200.0, shadow_tint_amount: 0.6,
+                                      highlight_tint_hue: 35.0, highlight_tint_amount: 0.8, tint_balance: -0.3 };
+        let (t, c) = (ToneOps::new(&tone), CreativeOps::new(&creative).unwrap());
+        for i in 0..200 {
+            let x = [(i % 7) as f64 / 6.0, (i % 11) as f64 / 10.0, (i % 13) as f64 / 12.0];
+            let want = creative.apply(tone.apply(x));
+            let got = c.apply(t.apply(x.map(|v| v as f32)));
+            for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-5, "{x:?}: {got:?} against {want:?}"); }
+        }
+        // Sharpen alone changes no colour; a tint's hue alone changes nothing.
+        assert!(CreativeOps::new(&CreativeLook { sharpen: 1.0, shadow_tint_hue: 90.0, ..Default::default() }).is_none());
+        let mut a = ColorAdjustment::default();
+        a.grade.tone = tone;
+        a.grade.creative = creative;
+        let luts = LutLibrary::new(None);
+        let ops = GradeOps::new(&a, Time::ZERO, &luts).unwrap();
+        let x = [0.3f32, 0.5, 0.7];
+        let want = creative.apply(tone.apply(x.map(|v| v as f64)));
+        let got = ops.apply(x);
+        for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-5); }
     }
 
     #[test]

@@ -526,7 +526,7 @@ fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, t
                             ui.label(RichText::new(icons::RIGHT).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                             let e = captions::format_time(*end, '.');
                             if let Some(t) = field(ui, &mut state.editing, *id, Field::End, &e, 94.0, false, !locked, &format!("Caption {} end", i + 1)) { commit = Some((*id, Field::End, t)); }
-                            ui.label(RichText::new(rate.timecode(*end - *start)).monospace().size(theme::SMALL_SIZE - 1.0).color(theme::TEXT_DIM))
+                            ui.label(RichText::new(crate::ui::widgets::time_text(rate, *end - *start)).monospace().size(theme::SMALL_SIZE - 1.0).color(theme::TEXT_DIM))
                                 .on_hover_text("How long it shows");
                         });
                         let width = ui.available_width();

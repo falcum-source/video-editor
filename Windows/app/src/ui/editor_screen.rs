@@ -32,6 +32,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
 
+/// K held with J or L: a quarter of normal speed.
+const SLOW: f64 = 0.25;
+
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
@@ -63,6 +66,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
+    project_settings: super::project_settings::ProjectSettingsWindow,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -130,6 +134,8 @@ pub struct EditorScreen {
     window_motion: WindowMotion,
     /// The program shown full screen on a display of its own (program_output.rs).
     output: super::program_output::ProgramOutput,
+    /// When K and J (or L) began to be held together, for slow motion.
+    slow_since: Option<std::time::Instant>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -146,12 +152,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -239,6 +245,7 @@ impl EditorScreen {
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            "command-palette-edit" => self.palette.set_up_demo("edit"),
             // Safe margins and guides over the program, side by side with the selected clip before its look.
             "monitor-view" => {
                 self.layout.safe_margins = true;
@@ -268,6 +275,13 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            "project-settings" => {
+                let p = self.editor.project().clone();
+                self.project_settings.open(&p);
+                // A new frame rate and size, so the window shows what each does to this project.
+                self.project_settings.preview(&p, (1080, 1920), editor_core::FrameRate::FPS25);
+            }
+            "preferences-audio" => self.preferences.open_on_audio(),
             "history" => {
                 // A few changes, the last one undone, so the History panel has done and undone steps to show.
                 self.editor.add_marker();
@@ -296,6 +310,7 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
@@ -380,6 +395,7 @@ impl EditorScreen {
         }
         self.export_queue.tick(ctx);
         self.export_queue.ui(ctx);
+        self.project_settings.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
@@ -410,7 +426,7 @@ impl EditorScreen {
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
-        let chosen = palette.ui(ctx, |a| self.can(a));
+        let chosen = palette.ui(ctx, |a| if self.can(a) { None } else { Some(super::command_palette::why_not(a)) });
         self.palette = palette;
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
@@ -749,6 +765,7 @@ impl EditorScreen {
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
         rect.max.x = full.max.x + theme::PANEL_PAD as f32;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.timeline.follow = self.layout.follow;
         self.timeline.ui(&mut child, &mut self.editor, frames, waveforms);
         ui.advance_cursor_after_rect(rect);
     }
@@ -968,13 +985,15 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
             OpenCompound => super::nesting::can_open_selection(&self.editor),
             CloseCompound => self.editor.open_sequence().is_some(),
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
+            CloseGaps => !p.is_empty(),
             _ => true,
         }
     }
@@ -986,6 +1005,12 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
+        {
+            use super::timeline::geometry::Follow;
+            for (a, f) in [(Action::FollowPage, Follow::Page), (Action::FollowSmooth, Follow::Smooth), (Action::FollowNone, Follow::None)] {
+                s.checked.insert(a, self.layout.follow == f);
+            }
+        }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
@@ -1021,6 +1046,13 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
+            PlayAround => {
+                if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                let prefs = crate::prefs::get();
+                self.editor.play_around(Time::seconds(prefs.pre_roll_seconds), Time::seconds(prefs.post_roll_seconds));
+            }
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
@@ -1179,6 +1211,26 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             ProgramOutput => self.output.toggle(),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => {
+                let frames = match a { NudgeClipBack => -1, NudgeClipForward => 1, NudgeClipBackFive => -5, _ => 5 };
+                let delta = Time(e.project().frame().0 * frames);
+                let ids = e.selected_ids();
+                e.edit("Nudge", |p: &mut Project| super::multi_select::move_group(p, &ids, delta));
+            }
+            CloseGaps => {
+                // The selected clip's track, else every track that isn't locked.
+                let p = e.project();
+                let tracks: Vec<editor_core::Id> = match e.selected_clip().and_then(|c| p.locate(c.id)) {
+                    Some((t, _)) => vec![p.tracks[t].id],
+                    None => p.tracks.iter().filter(|t| !t.locked).map(|t| t.id).collect(),
+                };
+                let mut closed = 0;
+                e.edit("Close gaps", |p: &mut Project| { for t in &tracks { closed += p.close_gaps(*t)?; } Ok(()) });
+                if closed == 0 { e.show_message("No gap could be closed (a linked clip in the way leaves its gap)."); }
+            }
+            FollowPage => self.layout.follow = super::timeline::geometry::Follow::Page,
+            FollowSmooth => self.layout.follow = super::timeline::geometry::Follow::Smooth,
+            FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
             ClearBeats => {
@@ -1396,6 +1448,20 @@ impl EditorScreen {
 
     /// Moves the playhead while shuttling; a click anywhere or reaching an end stops it.
     fn shuttle_step(&mut self, ctx: &egui::Context) {
+        // K held with J or L held too: slow motion, backwards or forwards (Premiere's quarter speed), while held.
+        let (k, j, l) = ctx.input(|i| (i.key_down(egui::Key::K), i.key_down(egui::Key::J), i.key_down(egui::Key::L)));
+        let typing = ctx.wants_keyboard_input();
+        if k && (j != l) && !typing {
+            let since = *self.slow_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_millis(300) {
+                self.editor.pause();
+                self.shuttle = if l { SLOW } else { -SLOW };
+            }
+            ctx.request_repaint();
+        } else {
+            self.slow_since = None;
+            if self.shuttle.abs() == SLOW { self.shuttle = 0.0; }
+        }
         if self.shuttle == 0.0 { return; }
         if ctx.input(|i| i.pointer.any_pressed()) || self.editor.is_playing() { self.shuttle = 0.0; return; }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
@@ -1497,7 +1563,7 @@ impl EditorScreen {
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
         painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
-            Some(t) => format!("Drop to import and place at {}", self.editor.project().settings.frame_rate.timecode(t)),
+            Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), egui::Color32::WHITE);

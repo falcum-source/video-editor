@@ -2,6 +2,45 @@ import XCTest
 @testable import Editor
 
 final class PanelSplitTests: XCTestCase {
+    func testShortStandardWorkspaceKeepsTimelineAndDropGuidesAligned() throws {
+        for first in [false, true] {
+            for height: CGFloat in [276, 355, 356, 460, 720] {
+                let size = CGSize(width: 720, height: height)
+                for percent in [40, 50, 60] {
+                    let ratio = CGFloat(percent) / 100
+                    let canvas = PanelLayout(size: size, rowFraction: ratio, sideFraction: 0.25, timelineFirst: first)
+                    let program = PanelSplit.programHeight(size, fraction: ratio)
+                    let sequence = canvas.sequenceFrame(sideBySide: false)
+                    XCTAssertGreaterThanOrEqual(program, 136)
+                    XCTAssertEqual(program + sequence.height + 3, height, accuracy: 0.001)
+                    if height >= 355 { XCTAssertGreaterThanOrEqual(sequence.height, 216) }
+                    let frames = canvas.frames(PanelArrangement(), standardWidth: 208)
+                    XCTAssertEqual(frames[.bottom], sequence)
+                    let split = PanelSplit(direction: .rows, layout: canvas, panels: nil)
+                    let grip = try XCTUnwrap(split.grip(percent))
+                    XCTAssertEqual(grip.y, first ? sequence.maxY + 1.5 : sequence.minY - 1.5, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
+    func testFiveColumnToolsAndPlaybackRemainReachable() throws {
+        var panels = PanelArrangement()
+        _ = try XCTUnwrap(panels.insertColumn(.effects, at: 1))
+        _ = try XCTUnwrap(panels.insertColumn(.sequence, at: 4))
+        let canvas = PanelLayout(size: CGSize(width: 720, height: 450), rowFraction: 0.5,
+                                 sideFraction: 0.25, timelineFirst: false)
+        let frames = canvas.frames(panels)
+        let width = try XCTUnwrap(frames[try XCTUnwrap(panels.dock(of: .sequence))]).width
+        XCTAssertEqual(width, 141.6, accuracy: 0.001)
+        XCTAssertTrue(PanelLayout.scrollsTransport(width: width))
+        XCTAssertTrue(PanelLayout.pinsExport(available: width - 44))
+        XCTAssertFalse(PanelLayout.pinsExport(available: width - 44 - 44))
+        // A 320-point phone can keep Export pinned even in a nested sequence.
+        XCTAssertTrue(PanelLayout.pinsExport(available: (320 - 44) * 0.70))
+        XCTAssertFalse(PanelLayout.scrollsTransport(width: 320))
+    }
+
     func testDraggedMiddleRowStaysStableAcrossShortWindowBoundary() throws {
         for first in [false, true] {
             let panels = PanelArrangement()
