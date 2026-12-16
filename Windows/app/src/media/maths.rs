@@ -782,6 +782,94 @@ pub fn mix_block(
     if let Some(l) = lanes { l.finish(out, time_of_frame(from, first, rate), flicks_per_frame, Some(peaks)); }
 }
 
+/// Several sound tracks of one file added together as they are decoded (a clip that plays them all). Each track's
+/// pieces come with their first frame; the sum is handed out as far as every track still going has sound.
+pub struct StreamSum {
+    ch: usize,
+    parts: Vec<SumPart>,
+    /// The next frame to hand out; None before any sound.
+    pos: Option<i64>,
+}
+
+struct SumPart {
+    buf: Vec<f32>,
+    /// The frame of `buf`'s first; None before its first piece.
+    start: Option<i64>,
+    ended: bool,
+}
+
+impl SumPart {
+    fn end(&self, ch: usize) -> Option<i64> { self.start.map(|s| s + (self.buf.len() / ch) as i64) }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Summed {
+    /// The sum from a frame on.
+    Sound(i64, Vec<f32>),
+    /// A track still going needs reading first (`wanted`).
+    Waiting,
+    Ended,
+}
+
+impl StreamSum {
+    pub fn new(tracks: usize, channels: usize) -> StreamSum {
+        StreamSum { ch: channels.max(1), parts: (0..tracks).map(|_| SumPart { buf: vec![], start: None, ended: false }).collect(), pos: None }
+    }
+
+    /// The tracks to read before the next `take`: those still going with nothing waiting.
+    pub fn wanted(&self) -> Vec<usize> {
+        self.parts.iter().enumerate().filter(|(_, p)| !p.ended && p.buf.is_empty()).map(|(k, _)| k).collect()
+    }
+
+    pub fn end(&mut self, k: usize) { self.parts[k].ended = true; }
+
+    /// A piece of track `k` from frame `first`. A gap stays silent; an overlap loses its first part.
+    pub fn push(&mut self, k: usize, first: i64, samples: &[f32]) {
+        let ch = self.ch;
+        let p = &mut self.parts[k];
+        let usable = samples.len() / ch * ch;
+        if usable == 0 { return; }
+        let start = *p.start.get_or_insert(first);
+        let end = start + (p.buf.len() / ch) as i64;
+        if first > end { p.buf.resize(p.buf.len() + (first - end) as usize * ch, 0.0); }
+        let skip = ((end - first).max(0) as usize * ch).min(usable);
+        p.buf.extend_from_slice(&samples[skip..usable]);
+    }
+
+    pub fn take(&mut self) -> Summed {
+        let ch = self.ch;
+        if self.parts.iter().all(|p| p.ended && p.buf.is_empty()) { return Summed::Ended; }
+        if self.parts.iter().any(|p| !p.ended && p.buf.is_empty()) { return Summed::Waiting; }
+        let Some(first) = self.parts.iter().filter(|p| !p.buf.is_empty()).filter_map(|p| p.start).min() else { return Summed::Ended };
+        let pos = self.pos.unwrap_or(first);
+        let until = match self.parts.iter().filter(|p| !p.ended).filter_map(|p| p.end(ch)).min() {
+            Some(u) => u,
+            // Only ended tracks left: what they still hold.
+            None => self.parts.iter().filter_map(|p| p.end(ch)).max().unwrap_or(pos),
+        };
+        if until <= pos {
+            // What is waiting lies before the place reached (an overlap): drop it.
+            for p in &mut self.parts {
+                if let Some(end) = p.end(ch) { if end <= pos { p.buf.clear(); p.start = Some(end); } }
+            }
+            return Summed::Waiting;
+        }
+        let mut out = vec![0.0f32; (until - pos) as usize * ch];
+        for p in &mut self.parts {
+            let Some(start) = p.start else { continue };
+            let from = ((pos - start).max(0) as usize * ch).min(p.buf.len());
+            let to = ((until - start).max(0) as usize * ch).min(p.buf.len());
+            let at = (start - pos).max(0) as usize * ch;
+            if from < to { for (o, s) in out[at..].iter_mut().zip(&p.buf[from..to]) { *o += s; } }
+            let drained = to.max(from);
+            p.buf.drain(..drained);
+            p.start = Some(start + (drained / ch) as i64);
+        }
+        self.pos = Some(until);
+        Summed::Sound(pos, out)
+    }
+}
+
 /// What the meters gather on the sound thread between readings (the iPad's `AudioMeterBus`).
 pub struct MeterAccumulator {
     pub peak: [f32; 2],
@@ -861,6 +949,36 @@ pub fn peaks(out: &[f32], ch: usize) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_sound_tracks_add_up_as_far_as_all_have_sound() {
+        let mut sum = StreamSum::new(2, 1);
+        assert_eq!(sum.wanted(), vec![0, 1]);
+        assert_eq!(sum.take(), Summed::Waiting);
+        sum.push(0, 0, &[1.0, 1.0, 1.0, 1.0]);
+        sum.push(1, 0, &[0.5, 0.5]);
+        assert_eq!(sum.take(), Summed::Sound(0, vec![1.5, 1.5]));
+        assert_eq!(sum.wanted(), vec![1]);
+        // The second track starts its next piece late: the gap is silent.
+        sum.push(1, 3, &[0.25, 0.25, 0.25]);
+        assert_eq!(sum.take(), Summed::Sound(2, vec![1.0, 1.25]));
+        sum.end(0);
+        assert_eq!(sum.take(), Summed::Sound(4, vec![0.25, 0.25]));
+        sum.end(1);
+        assert_eq!(sum.take(), Summed::Ended);
+    }
+
+    #[test]
+    fn a_track_that_starts_later_is_silent_until_then() {
+        let mut sum = StreamSum::new(2, 2);
+        sum.push(0, 10, &[1.0; 8]);
+        sum.push(1, 12, &[2.0; 4]);
+        assert_eq!(sum.take(), Summed::Sound(10, vec![1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0]));
+        sum.end(1);
+        assert_eq!(sum.wanted(), vec![0]);
+        sum.end(0);
+        assert_eq!(sum.take(), Summed::Ended);
+    }
 
     fn clip(start: f64, duration: f64) -> SoundClip {
         SoundClip::plain(PathBuf::from("a.wav"), Time::seconds(start), Time::seconds(duration), Time::ZERO, 1.0, 1.0)
