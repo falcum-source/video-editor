@@ -218,7 +218,7 @@ extension EditorModel {
     func resegmentCaptions(trackID: UUID, style: CaptionStyle, keepLooks: Bool = true) -> Bool {
         let preview = CaptionTimingPreview(.init(project: project, trackID: trackID, style: style))
         if let issue = preview.issue { message = issue; return false }
-        let done = edit("Caption timing") { try preview.apply(to: &$0, keepLooks: keepLooks) }
+        let done = editProject("Caption timing") { try preview.apply(to: &$0, keepLooks: keepLooks) }
         if !done { message = "Couldn't cut the captions again. Is the track locked?" }
         return done
     }

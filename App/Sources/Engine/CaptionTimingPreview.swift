@@ -65,34 +65,54 @@ struct CaptionTimingPreview: Sendable {
     /// Core's unbounded regrouping can place a final title after the last
     /// picture. Build the reviewed lines with Core's normal title/word mapping
     /// and move only their clips back to the original, already checked track.
-    func apply(to project: inout Project, keepLooks: Bool) throws {
+    func apply(to root: inout Project, keepLooks: Bool) throws {
         let id = request.trackID
-        guard project == request.project, issue == nil, !lines.isEmpty,
-              let old = project.track(id), old.kind == .video else { throw CaptionError.nothingToCaption }
-        var owners: [Time: UUID] = [:]
-        if keepLooks {
-            for entry in try project.captionTrackWords(trackID: id) where owners[entry.word.start] == nil {
-                owners[entry.word.start] = entry.clipID
-            }
+        var updated = request.project
+        let focus = updated.focusedSequence
+        let current = focus.flatMap { root.focused(on: $0) } ?? root
+        guard root.focusedSequence == nil, current == updated,
+              issue == nil, !lines.isEmpty, let old = updated.track(id), old.kind == .video else {
+            throw CaptionError.nothingToCaption
         }
-        let originals = Dictionary(uniqueKeysWithValues: old.clips.map { ($0.id, $0) })
-        var updated = project
         let made = try updated.addCaptions(timed: lines, style: request.style)
         guard let temporary = updated.tracks.firstIndex(where: { $0.id == made }) else { throw CaptionError.nothingToCaption }
         var clips = updated.tracks.remove(at: temporary).clips
         guard clips.count == lines.count, let track = updated.tracks.firstIndex(where: { $0.id == id }) else {
             throw CaptionError.nothingToCaption
         }
-        for i in clips.indices where keepLooks {
-            guard let time = lines[i].words.first?.start, let owner = owners[time],
-                  let source = originals[owner], let look = source.title, let title = clips[i].title else {
-                throw CaptionError.nothingToCaption
+        if keepLooks {
+            // Trimming can clamp two adjacent words to the same time. The
+            // reviewed word order still identifies both clips unambiguously.
+            let words = try updated.captionTrackWords(trackID: id)
+            let originals = Dictionary(uniqueKeysWithValues: old.clips.map { ($0.id, $0) })
+            var next = 0
+            for i in clips.indices {
+                guard next < words.count, let source = originals[words[next].clipID],
+                      let look = source.title, let title = clips[i].title else { throw CaptionError.nothingToCaption }
+                clips[i].title = title.withLook(of: look)
+                clips[i].transform = source.transform
+                next += TitleContent.wordRanges(in: lines[i].text).count
             }
-            clips[i].title = title.withLook(of: look)
-            clips[i].transform = source.transform
         }
         updated.tracks[track].clips = clips
         CaptionTimelineBounds.ensureVisible(trackID: id, in: &updated)
-        project = updated
+        if focus == nil { root = updated } else { root.absorb(updated) }
+        Self.removeReplacedTitles(old.clips, from: &root)
+    }
+
+    /// Only discard untouched media created by insertTitle for the replaced
+    /// clips. Check references after absorb so Main and every sequence count.
+    private static func removeReplacedTitles(_ clips: [Clip], from root: inout Project) {
+        var keep = root.mediaUsedAnywhere
+        keep.formUnion(root.panel.entries.map(\.id))
+        keep.formUnion(root.panel.subclips.map(\.mediaID))
+        keep.formUnion(root.sourceMarks.map(\.mediaID))
+        var generated: [UUID: MediaItem] = [:]
+        for clip in clips where !keep.contains(clip.mediaID) {
+            guard let first = clip.title?.text.split(whereSeparator: \.isNewline).first else { continue }
+            generated[clip.mediaID] = MediaItem(id: clip.mediaID, name: String(first.prefix(40)), kind: .title,
+                                                fileName: "", duration: .zero)
+        }
+        root.media.removeAll { generated[$0.id] == $0 }
     }
 }
