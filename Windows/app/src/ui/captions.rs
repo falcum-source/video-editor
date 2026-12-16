@@ -30,6 +30,10 @@ enum FileKind { Import, Srt, Vtt, VttWords }
 
 /// The panel's own state: the job hearing the speech, the chosen look and caption track, and typing in progress.
 pub struct CaptionsPanel {
+    /// Set when Generate captions should first offer Whisper's download (the editor opens the models window).
+    pub offer_speech_model: bool,
+    /// Whisper was offered once this session: the next Generate goes ahead with what there is.
+    speech_model_offered: bool,
     job: JobSlot<Vec<TimedCaption>>,
     /// The look the running job's captions get.
     job_style: Option<CaptionStyle>,
@@ -189,7 +193,7 @@ impl Custom {
 
 impl Default for CaptionsPanel {
     fn default() -> Self {
-        CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
+        CaptionsPanel { offer_speech_model: false, speech_model_offered: false, job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
             editing: None, problem: None, custom: Custom::default(),
             user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false, export: Default::default(), import_offset: 0.0 }
     }
@@ -214,6 +218,14 @@ impl CaptionsPanel {
     pub fn start_auto_captions(&mut self, editor: &mut Editor) {
         if self.job.is_running() { return; }
         if editor.project().is_empty() { self.problem = Some("Put something with speech on the timeline first.".into()); return; }
+        // Without Whisper: offer it once; the next press uses Windows' speech recognition.
+        if cfg!(windows) && crate::analysis::model_download::OFFERED && !self.speech_model_offered && crate::analysis::whisper::find().is_none() {
+            self.speech_model_offered = true;
+            self.offer_speech_model = true;
+            self.problem = Some("Whisper hears speech much better than Windows' recogniser. Download it, or press Generate captions \
+                                 again to use Windows' speech recognition.".into());
+            return;
+        }
         editor.pause();
         let folder = editor.media_folder();
         let style = self.style();
@@ -320,8 +332,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     let project_empty = editor.project().is_empty();
 
     widgets::section(ui, "Auto captions");
-    hint(ui, "Turns the timeline's speech into editable captions on a new Captions track. Windows' own speech \
-        recogniser listens, offline, in the language chosen in Windows' speech settings.");
+    hint(ui, &format!("Turns the timeline's speech into editable captions on a new Captions track, heard offline by {}.",
+                      crate::analysis::speech::recognizer_name()));
     if state.job.is_running() {
         state.job.progress_ui(ui);
     } else {
