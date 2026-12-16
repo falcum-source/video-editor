@@ -45,6 +45,7 @@ struct ColourGrading: View {
                 .pickerStyle(.menu)
                 .frame(minHeight: 44)
                 .accessibilityLabel("Grading tool")
+                .accessibilityIdentifier("grade.tool")
                 switch tool {
                 case .wheels: GradeWheel(model: model, grade: grade)
                 case .curves: GradeCurve(model: model, curves: grade.curves)
