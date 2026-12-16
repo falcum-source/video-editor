@@ -17,6 +17,7 @@ pub mod audio_fx;
 pub(crate) mod excerpt;
 pub(crate) mod maths;
 #[allow(dead_code)]
+pub mod lanes;
 pub mod mix;
 // The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -232,8 +233,10 @@ pub struct SoundClip {
     pub mix: mix::TrackMix,
     /// Its switched-on audio effects with the clip (for their keyframes' source times); None: no effects.
     pub effects: Option<Arc<ClipEffects>>,
-    /// Its track's place in the project, for the track meters.
+    /// Its track's place in the played project (`mix::Played`), for its lane.
     pub track: usize,
+    /// The timeline track whose meter shows it (for a compound clip's content, the compound clip's track).
+    pub meter: usize,
     /// The censored words on this sound track of the clip.
     pub censors: Arc<Vec<maths::CensorSpan>>,
 }
@@ -251,7 +254,7 @@ impl SoundClip {
     pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
         SoundClip {
             path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
-            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0, censors: Default::default(),
+            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0, meter: 0, censors: Default::default(),
         }
     }
 
@@ -268,8 +271,11 @@ impl SoundClip {
 /// not muted; on tracks heard by the mixer's mute and solo), with its loudness (volume keyframes, fades,
 /// transitions), its track's fader, master and pan, and its audio effects, in timeline order. Give it to
 /// `AudioPlayer::play` / `update`.
-pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
-    let mut out: Vec<SoundClip> = mix::heard_clips(project)
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { played_clips(&mix::Played::of(project), media_folder) }
+
+fn played_clips(played: &mix::Played, media_folder: &Path) -> Vec<SoundClip> {
+    let project = &played.project;
+    let mut out: Vec<SoundClip> = mix::heard_clips(played)
         .into_iter()
         .flat_map(|h| {
             let clip = &project.tracks[h.track].clips[h.clip];
@@ -293,12 +299,31 @@ pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
                 mix: h.mix,
                 effects: effects.clone(),
                 track: h.track,
+                meter: h.meter,
                 censors: Arc::new(maths::CensorSpan::of_clip(clip, s)),
             }).collect()
         })
         .collect();
     out.sort_by_key(|c| c.heard().0);
     out
+}
+
+/// What playback plays: the heard clips and, when the project has routing (track or master effects, submixes,
+/// sends), the lanes they go through (`lanes`). Without routing the clips carry their fader and pan themselves.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SoundMix {
+    pub clips: Vec<SoundClip>,
+    pub routing: Option<Arc<lanes::RoutingPlan>>,
+}
+
+impl From<Vec<SoundClip>> for SoundMix {
+    fn from(clips: Vec<SoundClip>) -> SoundMix { SoundMix { clips, routing: None } }
+}
+
+/// The project's sound for playback: `sound_clips` with the routing.
+pub fn sound_mix(project: &Project, media_folder: &Path) -> SoundMix {
+    let played = mix::Played::of(project);
+    SoundMix { clips: played_clips(&played, media_folder), routing: mix::routing_plan(&played).map(Arc::new) }
 }
 
 /// One channel of the meters, dBFS (never under `AudioLevels::FLOOR`).
@@ -363,10 +388,10 @@ impl AudioPlayer {
     pub fn new() -> AudioPlayer { AudioPlayer { inner: imp::AudioPlayer::new() } }
 
     /// Starts playing the mix from timeline time `from`. Replaces whatever was playing.
-    pub fn play(&mut self, clips: Vec<SoundClip>, from: Time) { self.inner.play(clips, from) }
+    pub fn play(&mut self, mix: impl Into<SoundMix>, from: Time) { self.inner.play(mix.into(), from) }
 
     /// Changes the mix while playing (an edit was made), keeping the place.
-    pub fn update(&mut self, clips: Vec<SoundClip>) { self.inner.update(clips) }
+    pub fn update(&mut self, mix: impl Into<SoundMix>) { self.inner.update(mix.into()) }
 
     pub fn stop(&mut self) { self.inner.stop() }
 
