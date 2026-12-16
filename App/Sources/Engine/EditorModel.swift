@@ -204,13 +204,15 @@ final class EditorModel: ObservableObject {
     /// The picker can hold a project while another window replaces a recording.
     /// Check before creating TranscriptStore: opening a stale source could switch
     /// the other editor's words back before the first autosave even runs.
-    convenience init(opening project: Project, store: ProjectStore) throws {
+    convenience init(opening project: Project, store: ProjectStore,
+                     preparedTranscripts: TranscriptStore.Preparation? = nil) throws {
         guard store.savedProject(project.id) == project else { throw ProjectStore.Failure.changed }
-        self.init(project: project, store: store)
+        self.init(project: project, store: store, preparedTranscripts: preparedTranscripts)
         saveBase = project
     }
 
-    init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
+    init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false,
+         preparedTranscripts: TranscriptStore.Preparation? = nil) {
         self.store = store
         self.exportOnly = exportOnly
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
@@ -223,7 +225,7 @@ final class EditorModel: ObservableObject {
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
         transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true),
-                                      media: exportOnly ? [] : project.media)
+                                      media: exportOnly ? [] : project.media, prepared: preparedTranscripts)
         history = History(project)
         versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.

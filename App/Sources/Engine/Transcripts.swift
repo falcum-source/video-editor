@@ -188,7 +188,7 @@ final class TranscriptStore: ObservableObject {
     /// A transcript is still usable if the private receipt is missing or
     /// damaged. Never use such words as confirmed training or audition examples.
     private func bindReview(_ value: Transcript, source: String?, data: Data = Data(),
-                            hash: SpeakerReviewReceipt.DocumentHash? = nil, restoring: Bool = false) {
+                            hash: SpeakerReviewReceipt.DocumentHash? = nil) {
         let id = value.mediaID
         guard value.words.contains(where: { $0.speaker != nil }) else {
             reviews[id] = nil
@@ -197,13 +197,8 @@ final class TranscriptStore: ObservableObject {
         }
         let review = SpeakerReviewReceipt(file(id), source: source, hash: hash ?? .init(data), count: value.words.count)
         reviews[id] = review
-        if restoring {
-            let pending = review?.pending(value.words) ?? Self.labelled(value)
-            inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
-        } else {
-            do { try saveReview(id, pending: inferredSpeakerWords[id] ?? []) }
-            catch { inferredSpeakerWords[id] = Self.labelled(value) }
-        }
+        do { try saveReview(id, pending: inferredSpeakerWords[id] ?? []) }
+        catch { inferredSpeakerWords[id] = Self.labelled(value) }
     }
 
     /// Call only after the disk write succeeds. Editing text or renaming a
@@ -234,25 +229,98 @@ final class TranscriptStore: ObservableObject {
         folder.deletingLastPathComponent().appendingPathComponent(".optimized-audio-sources.json")
     }
 
-    init(folder: URL, media: [MediaItem] = []) {
+    /// Read-only work for opening from the projects list. No source switching,
+    /// backup cleanup or receipt writes before the editor owns the project.
+    struct Preparation: Sendable {
+        fileprivate struct File: Sendable {
+            let owner: MediaFileIdentity
+            let record: StoredTranscript?
+            let hash: SpeakerReviewReceipt.DocumentHash?
+            let review: SpeakerReviewReceipt?
+            let pending: Set<Int>?
+
+            init(_ url: URL, id: UUID, owner: MediaFileIdentity, cached: File? = nil) {
+                if let cached, cached.owner == owner, cached.review?.current != false {
+                    self = cached
+                    return
+                }
+                self.owner = owner
+                if let cached, cached.owner == owner {
+                    // A confirmation changed but the transcript did not.
+                    record = cached.record
+                    hash = cached.hash
+                } else if let data = try? Data(contentsOf: url),
+                          let stored = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+                          stored.value.mediaID == id {
+                    record = stored
+                    hash = stored.value.words.contains(where: { $0.speaker != nil }) ? .init(data) : nil
+                } else {
+                    record = nil
+                    hash = nil
+                }
+                if let hash, let stored = record {
+                    let words = stored.value.words
+                    let receipt = SpeakerReviewReceipt(url, source: stored.source, hash: hash, count: words.count)
+                    review = receipt
+                    let guesses = receipt?.pending(words) ?? TranscriptStore.labelled(stored.value)
+                    pending = guesses.isEmpty ? nil : guesses
+                } else {
+                    review = nil
+                    pending = nil
+                }
+            }
+        }
+
+        fileprivate var files: [URL: File] = [:]
+    }
+
+    // Limit simultaneous decoders across scenes and cancelled retries. An
+    // in-progress JSONDecoder cannot stop until its current file is finished.
+    private actor Reader {
+        func read(_ folder: URL) throws -> Preparation {
+            try Task.checkCancellation()
+            var result = Preparation()
+            for file in TranscriptStore.transcriptFiles(folder) {
+                try Task.checkCancellation()
+                guard let id = StoredTranscript.fileID(file.lastPathComponent),
+                      let owner = MediaFileIdentity.readOnWorker(file) else { continue }
+                result.files[file] = Preparation.File(file, id: id, owner: owner)
+            }
+            try Task.checkCancellation()
+            return result
+        }
+    }
+
+    private static let reader = Reader()
+
+    static func prepare(folder: URL) async throws -> Preparation {
+        try await reader.read(folder)
+    }
+
+    private static func transcriptFiles(_ folder: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    }
+
+    init(folder: URL, media: [MediaItem] = [], prepared: Preparation? = nil) {
         self.folder = folder
         if let data = try? Data(contentsOf: sourceMap),
            let saved = try? JSONDecoder().decode([String: String].self, from: data) { originals = saved }
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var found: [UUID: Transcript] = [:]
-        for file in files {
+        // Re-enumerate and recheck identities. Another window can edit the
+        // transcript, confirm a speaker or relink media while decoding.
+        for file in Self.transcriptFiles(folder) {
             guard let id = StoredTranscript.fileID(file.lastPathComponent),
-                  let owner = MediaFileIdentity.readOnWorker(file),
-                  let data = try? Data(contentsOf: file),
-                  let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
-                  record.value.mediaID == id, MediaFileIdentity.readOnWorker(file) == owner else { continue }
+                  let owner = MediaFileIdentity.readOnWorker(file) else { continue }
+            let opened = Preparation.File(file, id: id, owner: owner, cached: prepared?.files[file])
+            guard let record = opened.record, MediaFileIdentity.readOnWorker(file) == owner else { continue }
             // A legacy lowercase UUID is valid. Prefer the canonical entry
             // deterministically if the volume supports both spellings.
             if found[id] != nil, file.lastPathComponent != id.uuidString + ".json" { continue }
             existingFiles[id] = file
             confirmed.remove(id)
             found[record.value.mediaID] = record.value
-            bindReview(record.value, source: record.source, data: data, restoring: true)
+            reviews[id] = opened.review
+            inferredSpeakerWords[id] = opened.pending
             sources[record.value.mediaID] = record.source
             routes[record.value.mediaID] = record.streams
             if record.confirmed { confirmed.insert(record.value.mediaID) }
