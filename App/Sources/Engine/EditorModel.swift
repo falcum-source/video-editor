@@ -438,6 +438,9 @@ final class EditorModel: ObservableObject {
         defer { exporting = false }
         // The media must be open, or the file would come out black and silent.
         await open()
+        await waitForReversedMedia()
+        try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
+                                  video: true, audio: true)
         // The whole project, also while a nested sequence is open.
         // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
         let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
