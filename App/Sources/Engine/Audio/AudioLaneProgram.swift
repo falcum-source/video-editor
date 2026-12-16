@@ -357,18 +357,30 @@ final class AudioLaneRenderer {
             let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
-            for (range, word, edit, replacement) in pieces[p].censors {
+            let edits = pieces[p].censors
+            for index in edits.indices {
+                let (range, word, edit, replacement) = edits[index]
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
                 let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
                 let hi = min(n, samples(from: t, to: range.end, flicksPerSample))
                 guard lo < hi else { continue }
+                // Crossfade with the original only where it is allowed to play.
+                // Two touching words otherwise restore a full-volume burst
+                // between them. A hard cut may put the next word on another tap.
+                let protectStart = range.start == pieces[p].range.start
+                    || (index > 0 && edits[index - 1].range.end == range.start)
+                let protectEnd = range.end == pieces[p].range.end
+                    || (index + 1 < edits.count && edits[index + 1].range.start == range.end)
+                let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
                 var point = 0
                 for j in lo..<hi {
                     let elapsed = (t - word.start).seconds + Double(j) * step
-                    let gains = edit.gains(elapsed: elapsed, duration: word.duration.seconds, samples: replacement)
+                    let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
+                    let protectedEdge = elapsed <= duration / 2 ? protectStart : protectEnd
+                    let original: Float = protectedEdge ? 0 : gains.original
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step
@@ -378,7 +390,7 @@ final class AudioLaneRenderer {
                         let fraction = width > 0 ? max(0, (time - (a.time - t).seconds) / width) : 0
                         tone *= Float(a.gain + (b.gain - a.gain) * fraction) / max(1, pieces[p].boost)
                     }
-                    for c in 0..<count { stretch[c][j] = stretch[c][j] * gains.original + tone }
+                    for c in 0..<count { stretch[c][j] = stretch[c][j] * original + tone }
                 }
             }
             let boost = pieces[p].boost

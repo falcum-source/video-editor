@@ -746,7 +746,8 @@ extension AudioStreamEngineTests {
         await model.open()
         let words = [
             TranscriptWord(text: "one", start: Time(seconds: 0.3), duration: Time(seconds: 0.25)),
-            TranscriptWord(text: "two", start: Time(seconds: 0.65), duration: Time(seconds: 0.25)),
+            TranscriptWord(text: "two", start: Time(seconds: 0.65), duration: Time(seconds: 0.1)),
+            TranscriptWord(text: "more", start: Time(seconds: 0.75), duration: Time(seconds: 0.15)),
             TranscriptWord(text: "three", start: Time(seconds: 1), duration: Time(seconds: 0.4)),
             TranscriptWord(text: "four", start: Time(seconds: 1.5), duration: Time(seconds: 0.25))
         ]
@@ -756,7 +757,7 @@ extension AudioStreamEngineTests {
         let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: words.map(\.text))
         let hits = model.project.censorHits(files, cleanup: cleanup, sourceStreams: routes)
         XCTAssertEqual(hits.map(\.text), words.map(\.text))
-        let treatments: [WordCensor.Sound] = [.bleep, .mute, .reverse, .custom]
+        let treatments: [WordCensor.Sound] = [.bleep, .mute, .mute, .reverse, .custom]
         let choices = Dictionary(uniqueKeysWithValues: zip(hits.map(\.id), treatments))
         let custom = try XCTUnwrap(hits.last)
         // Cancel on the same actor before yielding. Even an otherwise valid
@@ -817,23 +818,26 @@ extension AudioStreamEngineTests {
             let samples = channels[channel]
             // 100 ms contains an integer number of cycles of every test tone.
             // Use both quadratures so encoder delay and phase cannot hide leaks.
-            func amplitude(_ frequency: Double, at start: Double) -> Double {
+            func amplitude(_ frequency: Double, at start: Double, count: Int = 4800) -> Double {
                 let index = Int(((start - offset) * 48_000).rounded())
-                guard index >= 0, index + 4800 <= Int(buffer.frameLength) else {
+                guard index >= 0, index + count <= Int(buffer.frameLength) else {
                     XCTFail("Missing samples at \(start) in \(url.lastPathComponent)")
                     return 0
                 }
                 var real = 0.0, imaginary = 0.0
-                for i in 0..<4800 {
+                for i in 0..<count {
                     let phase = 2 * Double.pi * frequency * Double(i) / 48_000
                     let sample = Double(samples[index + i])
                     real += sample * cos(phase)
                     imaginary += sample * sin(phase)
                 }
-                return hypot(real, imaginary) / 2400
+                return hypot(real, imaginary) * 2 / Double(count)
             }
             let game = amplitude(440, at: 0.15)
             XCTAssertGreaterThan(game, 0.1)
+            // A 25 ms probe isolates the join of two muted words. Both
+            // game and mic still have an exact number of cycles here.
+            XCTAssertLessThan(amplitude(1000, at: 0.7375, count: 1200), game * 0.025, url.lastPathComponent)
             let probes: [(Double, Double?)] = [(0.15, 1000), (0.35, 800), (0.7, nil), (1.05, 1400),
                                                (1.25, 1000), (1.55, 1600), (1.78, 1000)]
             for (time, wanted) in probes {
