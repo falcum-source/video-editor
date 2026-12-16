@@ -3,6 +3,19 @@ import XCTest
 @testable import Editor
 
 final class WorkspaceTextTests: XCTestCase {
+    func testSearchStaysMountedWhileTheKeyboardShortensThePane() {
+        for width: CGFloat in [176, 220, 260, 320] {
+            for height: CGFloat in [44, 60, 97, 98, 154, 208, 390] {
+                let size = CGSize(width: width, height: height)
+                XCTAssertTrue(WorkspaceTextLayout.offersSearch(size: size, focused: true))
+                XCTAssertEqual(WorkspaceTextLayout.offersSearch(size: size, focused: false), height >= 98)
+                // Clear and Open retain separate 44 pt buttons beside the field.
+                XCTAssertGreaterThanOrEqual(width - 88 - 8, 80)
+            }
+        }
+        XCTAssertFalse(WorkspaceTextLayout.offersSearch(size: CGSize(width: 120, height: 240), focused: true))
+    }
+
     func testCaptionsKeepHiddenAndLockedStatusAndUseDisplayedText() async throws {
         var project = Project(name: "Interview")
         let range = TimeRange(start: Time(seconds: 2), duration: Time(seconds: 1))

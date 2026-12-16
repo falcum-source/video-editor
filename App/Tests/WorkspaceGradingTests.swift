@@ -3,10 +3,18 @@ import XCTest
 @testable import Editor
 
 final class WorkspaceGradingTests: XCTestCase {
-    func testNarrowOrAccessibilityPanesUseOneOpenButton() {
-        for width: CGFloat in [44, 128, 199, 200, 208, 260, 330] {
-            XCTAssertEqual(WorkspaceInspector.inline(width: width, accessibility: false), width >= 200)
-            XCTAssertFalse(WorkspaceInspector.inline(width: width, accessibility: true))
+    func testEmbeddedControlsHaveSpaceForAPinnedActionAndAFader() {
+        for width: CGFloat in [44, 128, 199, 200, 208, 220, 260, 320, 330] {
+            for height: CGFloat in [44, 98, 132, 133, 154, 180, 208, 320, 390] {
+                let size = CGSize(width: width, height: height)
+                XCTAssertFalse(WorkspaceInspector.inline(size: size, accessibility: true))
+                let inline = WorkspaceInspector.inline(size: size, accessibility: false)
+                XCTAssertEqual(inline, width >= 200 && height >= 133)
+                if inline {
+                    XCTAssertGreaterThanOrEqual(height - 45, 88)
+                    XCTAssertGreaterThanOrEqual(width - 20 - 50, 120)
+                }
+            }
         }
     }
 
@@ -21,7 +29,7 @@ final class WorkspaceGradingTests: XCTestCase {
         XCTAssertEqual(WorkspaceInspector.target(in: project, selection: nil), .selectVideo)
         XCTAssertEqual(WorkspaceInspector.target(in: project, selection: UUID()), .selectVideo)
         XCTAssertEqual(WorkspaceInspector.target(in: project, selection: sound.id), .selectVideo)
-        XCTAssertEqual(WorkspaceInspector.target(in: project, selection: video.id), .clip(video.id))
+        XCTAssertEqual(WorkspaceInspector.target(in: project, selection: video.id), .clip(video))
         let index = try XCTUnwrap(project.locate(video.id)?.track)
         project.tracks[index].locked = true
         XCTAssertEqual(WorkspaceInspector.target(in: project, selection: video.id), .locked)

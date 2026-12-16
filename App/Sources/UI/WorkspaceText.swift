@@ -19,6 +19,14 @@ struct WorkspaceTranscript: View {
     }
 }
 
+enum WorkspaceTextLayout {
+    // The keyboard may shorten the pane while someone is still typing.
+    // Keep the same field mounted until they dismiss it.
+    static func offersSearch(size: CGSize, focused: Bool) -> Bool {
+        size.width >= 176 && size.height >= (focused ? 44 : 98)
+    }
+}
+
 /// Only navigation lives in the dock. The original dialogs own permission, progress,
 /// cancellation, speaker review and all confirmation steps, even if a pane moves.
 private struct WorkspaceText: View {
@@ -31,6 +39,7 @@ private struct WorkspaceText: View {
     @State private var found: Search?
     @State private var selected: WorkspaceTextIndex.Row?
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct Search: Equatable {
         let revision: UUID?
@@ -50,16 +59,22 @@ private struct WorkspaceText: View {
 
     var body: some View {
         GeometryReader { area in
-            if area.size.height < 98 || area.size.width < 176 {
+            if !WorkspaceTextLayout.offersSearch(size: area.size, focused: focused) {
                 openButton(label: area.size.width >= 172)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 0) {
                     if index?.isEmpty == true {
-                        openButton(label: true)
-                        Text(captions ? "No caption clips" : "No timeline words")
-                            .font(.caption).foregroundStyle(Studio.muted)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ScrollView {
+                            VStack(spacing: 4) {
+                                openButton(label: true)
+                                Text(captions ? "No caption clips" : "No timeline words")
+                                    .font(.caption).foregroundStyle(Studio.muted)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
                     } else {
                         toolbar
                         Divider()
@@ -124,9 +139,14 @@ private struct WorkspaceText: View {
             model.player.pause()
             _ = model.requestInterface(captions ? "text.captions" : "transcript.transcribe", nil)
         } label: {
-            HStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                if label {
+                    Label(action, systemImage: captions ? "captions.bubble" : "text.quote")
+                        .font(.footnote.weight(.semibold)).fixedSize()
+                    Text("Open").font(.footnote.weight(.semibold)).fixedSize()
+                }
                 Image(systemName: captions ? "captions.bubble" : "text.quote")
-                if label { Text(action).font(.footnote.weight(.semibold)).lineLimit(1) }
+                    .font(.system(size: 18, weight: .semibold))
             }
             .foregroundStyle(Studio.sky)
             .frame(minWidth: 44, minHeight: 44)
@@ -148,10 +168,12 @@ private struct WorkspaceText: View {
                 .onSubmit { focused = false }
                 .padding(.leading, 8)
                 .frame(minHeight: 44)
+                .accessibilityLabel(captions ? "Find captions" : "Find words")
                 .accessibilityIdentifier(prefix + ".search")
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Studio.muted).frame(width: 44, height: 44)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18)).foregroundStyle(Studio.muted).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Clear search")
             }
@@ -180,6 +202,28 @@ private struct WorkspaceText: View {
         }
     }
 
+    private func metadata(_ row: WorkspaceTextIndex.Row) -> some View {
+        let stamp = Text(row.timecode).monospacedDigit().foregroundStyle(Studio.sky)
+        let detail = HStack(spacing: 5) {
+            if row.hidden { Image(systemName: "eye.slash") }
+            if row.locked { Image(systemName: "lock") }
+            if !row.detail.isEmpty { Text(row.detail).lineLimit(typeSize.isAccessibilitySize ? nil : 1) }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                stamp
+                detail
+            }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: 2) {
+                stamp.lineLimit(1).minimumScaleFactor(0.65)
+                detail
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(Studio.muted)
+    }
+
     private func result(_ row: WorkspaceTextIndex.Row) -> some View {
         let active = model.selection == row.clip && (captions || selected?.id == row.id)
         let request = search
@@ -192,15 +236,8 @@ private struct WorkspaceText: View {
             selected = row
         } label: {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(row.timecode).monospacedDigit().foregroundStyle(Studio.sky).fixedSize()
-                    if row.hidden { Image(systemName: "eye.slash") }
-                    if row.locked { Image(systemName: "lock") }
-                    Text(row.detail).lineLimit(1)
-                }
-                .font(.caption2)
-                .foregroundStyle(Studio.muted)
-                Text(row.text).lineLimit(3).font(.footnote)
+                metadata(row)
+                Text(row.text).lineLimit(typeSize.isAccessibilitySize ? nil : 3).font(.footnote)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
