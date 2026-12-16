@@ -14,6 +14,7 @@ use crate::export::{
 use editor_core::hdr::ProjectDynamicRange;
 use crate::media::audio_fx::LoudnessTarget;
 use crossbeam_channel::Receiver;
+use editor_core::platform_presets::PlatformPreset;
 use editor_core::{FrameRate, Project, TimeRange};
 use egui::{Color32, RichText};
 use std::path::{Path, PathBuf};
@@ -69,12 +70,17 @@ struct Choice {
     mode: Mode,
     loudness: Option<LoudnessTarget>,
     part: Part,
+    /// At most this many megabytes: the bitrate (and if needed the size and the sound) worked out to fit, by the
+    /// core's size target (editor_core::export_size). None: as set.
+    fit_mb: Option<f64>,
+    /// The site the export is checked against (a platform preset's id): its limits and covered areas.
+    site: Option<&'static str>,
 }
 
 impl Default for Choice {
     fn default() -> Self {
         Choice { size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, rate: None, options: EncodeOptions::default(),
-                 mode: Mode::Video, loudness: None, part: Part::All }
+                 mode: Mode::Video, loudness: None, part: Part::All, fit_mb: None, site: None }
     }
 }
 
@@ -132,6 +138,106 @@ impl Choice {
         (self.options.ten_bit, self.options.hardware, self.options.captions, self.options.burn_timecode) =
             (u.ten_bit, u.hardware, u.captions, u.burn_timecode);
     }
+}
+
+impl Choice {
+    /// A site's ready-made export (editor_core::platform_presets) as the dialog's choices, and checked against it.
+    fn apply_platform(&mut self, preset: &PlatformPreset) {
+        use editor_core::export_settings::{ExportAudio, ExportBitrate, ExportCodec, ExportFrameRate, ExportResolution};
+        let st = preset.settings;
+        self.size = match st.resolution {
+            ExportResolution::Custom { width, height } if width < height => SizePreset::Vertical,
+            ExportResolution::Custom { width, height } if width == height => SizePreset::Square,
+            ExportResolution::Uhd4K => SizePreset::Uhd,
+            ExportResolution::FullHd1080 | ExportResolution::Qhd1440 => SizePreset::Hd,
+            ExportResolution::Hd720 => SizePreset::Sd,
+            _ => SizePreset::Project,
+        };
+        self.quality = Quality::High;
+        self.codec = if st.codec == ExportCodec::H264 { Codec::H264 } else { Codec::Hevc };
+        self.rate = match st.frame_rate {
+            ExportFrameRate::Project => None,
+            ExportFrameRate::Fps24 => Some(FrameRate::FPS24),
+            ExportFrameRate::Fps25 => Some(FrameRate::FPS25),
+            ExportFrameRate::Fps30 => Some(FrameRate::FPS30),
+            ExportFrameRate::Fps50 => Some(FrameRate::FPS50),
+            ExportFrameRate::Fps60 => Some(FrameRate::FPS60),
+        };
+        self.options.container = Container::Mp4;
+        self.options.bitrate = match st.bitrate { ExportBitrate::Custom { mbps } => VideoBitrate::Mbps(mbps), _ => VideoBitrate::Auto };
+        self.options.keyframe_seconds = st.keyframe_interval;
+        // This app's AAC goes up to 192 kbps: the site's higher rates are 192 here.
+        self.options.sound = match st.audio {
+            ExportAudio::Aac(r) if r.kbps() <= 128 => VideoSound::Aac(AacBitrate::Kbps128),
+            ExportAudio::Aac(_) => VideoSound::Aac(AacBitrate::Kbps192),
+            _ => VideoSound::Off,
+        };
+        self.mode = Mode::Video;
+        self.fit_mb = st.size_target.map(|t| t.bytes as f64 / 1_000_000.0);
+        self.site = Some(preset.id);
+    }
+}
+
+/// The export worked out to fit `choice.fit_mb`, with a line saying how (or why it can't). Unchanged without one.
+fn fitted(choice: &Choice, mut s: ExportSettings, seconds: f64) -> (ExportSettings, EncodeOptions, Option<Result<String, String>>) {
+    use editor_core::export_settings::{AacBitrate as CoreAac, ExportAudio, ExportCodec};
+    use editor_core::export_size::{megabytes_text, ExportSizeTarget};
+    let mut o = choice.options;
+    let Some(mb) = choice.fit_mb.filter(|m| choice.mode == Mode::Video && m.is_finite() && *m > 0.0) else { return (s, o, None) };
+    // AV1 needs about what HEVC needs for the same picture.
+    let codec = if s.codec == Codec::H264 { ExportCodec::H264 } else { ExportCodec::Hevc };
+    let kbps = match o.sound { VideoSound::Off => 0, VideoSound::Aac(r) => r.kbps(), VideoSound::Auto => s.audio_bytes_per_second() * 8 / 1000 };
+    let audio = match kbps { 0 => ExportAudio::None, 1..=128 => ExportAudio::Aac(CoreAac::Kbps128), _ => ExportAudio::Aac(CoreAac::Kbps192) };
+    let normal = match o.bitrate { VideoBitrate::Mbps(m) => (m * 1e6) as i64, VideoBitrate::Auto => s.video_bitrate() as i64 };
+    let target = ExportSizeTarget::megabytes(mb, true);
+    match target.plan(codec, s.width as i64, s.height as i64, s.frame_rate.per_second(), audio, editor_core::Time::seconds(seconds), normal) {
+        Ok(plan) => {
+            let mbps = plan.video_bits_per_second as f64 / 1e6;
+            o.bitrate = VideoBitrate::Mbps(mbps);
+            let mut note = format!("Fits {}: {mbps:.2} Mb/s", megabytes_text(target.bytes));
+            if plan.lowered_resolution {
+                (s.width, s.height) = (plan.width as u32, plan.height as u32);
+                note += &format!(", made {}×{}", plan.width, plan.height);
+            }
+            if plan.lowered_audio { o.sound = VideoSound::Aac(AacBitrate::Kbps128); note += ", sound at 128 kbps"; }
+            (s, o, Some(Ok(note)))
+        }
+        Err(e) => (s, o, Some(Err(e.message()))),
+    }
+}
+
+/// The export as the core's settings, for the sites' checks (platform_presets, safe_zones).
+fn core_settings(p: &Project, s: &ExportSettings, o: &EncodeOptions) -> editor_core::export_settings::ExportSettings {
+    use editor_core::export_settings::*;
+    let fps = s.frame_rate.per_second();
+    let frame_rate = if s.frame_rate == p.settings.frame_rate { ExportFrameRate::Project } else {
+        [(24.0, ExportFrameRate::Fps24), (25.0, ExportFrameRate::Fps25), (30.0, ExportFrameRate::Fps30), (50.0, ExportFrameRate::Fps50),
+         (60.0, ExportFrameRate::Fps60)].into_iter().min_by(|a, b| (a.0 - fps).abs().total_cmp(&(b.0 - fps).abs())).map(|r| r.1).unwrap()
+    };
+    let video = match o.bitrate { VideoBitrate::Mbps(m) => m, VideoBitrate::Auto => s.video_bitrate() as f64 / 1e6 };
+    let audio = match o.sound {
+        VideoSound::Off => ExportAudio::None,
+        VideoSound::Aac(r) if r.kbps() <= 128 => ExportAudio::Aac(AacBitrate::Kbps128),
+        _ => ExportAudio::Aac(AacBitrate::Kbps192),
+    };
+    ExportSettings {
+        codec: if s.codec == Codec::H264 { ExportCodec::H264 } else { ExportCodec::Hevc },
+        resolution: ExportResolution::Custom { width: s.width as i64, height: s.height as i64 },
+        frame_rate, bitrate: ExportBitrate::Custom { mbps: video }, keyframe_interval: o.keyframe_seconds, audio,
+        range: s.range.map_or(ExportRange::Whole, ExportRange::Range),
+        file_type: if o.container == Container::Mov { ExportFileType::Mov } else { ExportFileType::Mp4 },
+        include_captions: o.captions, ..ExportSettings::default()
+    }
+}
+
+/// What the chosen site would object to, and titles under its buttons or near the edge: (words, blocks the upload).
+fn site_warnings(p: &Project, choice: &Choice, s: &ExportSettings, o: &EncodeOptions) -> Vec<(String, bool)> {
+    let Some(preset) = choice.site.and_then(PlatformPreset::preset) else { return vec![] };
+    let core = core_settings(p, s, o);
+    // The size target is already worked into the bitrate: its own checks would only repeat it.
+    let mut out: Vec<(String, bool)> = preset.warnings(p, Some(&core)).iter().map(|w| (w.message(), w.is_blocking())).collect();
+    out.extend(p.safe_zone_warnings(Some(preset.platform), &core).iter().map(|w| (w.message(), false)));
+    out
 }
 
 /// Frame rates offered besides the project's own.
@@ -321,8 +427,9 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     // A part that is gone (marks cleared, selection changed) falls back to all of it.
     if choice.part != Part::All && part_range(choice.part, editor).is_none() { choice.part = Part::All; }
     let range = part_range(choice.part, editor);
-    let settings = choice.settings(p, range);
-    let seconds = settings.resolved_range(p).map_or(0.0, |r| r.duration.as_seconds());
+    let asked = choice.settings(p, range);
+    let seconds = asked.resolved_range(p).map_or(0.0, |r| r.duration.as_seconds());
+    let (settings, options, fit) = fitted(choice, asked, seconds);
     super::widgets::dialog_title(ui, "Export", true);
     ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(seconds))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     ui.add_space(6.0);
@@ -341,6 +448,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
             ui.end_row();
             if video {
                 video_rows(ui, p, &base, &settings, choice, encoders, combo_width);
+                size_rows(ui, choice, &fit);
             }
             sound_rows(ui, choice, combo_width);
             range_rows(ui, editor, choice);
@@ -350,13 +458,14 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     ui.separator();
 
     let spec = match choice.mode {
-        Mode::Video => Spec::Video(settings, choice.options),
+        Mode::Video => Spec::Video(settings, options),
         Mode::Sound(format) => Spec::Sound(AudioExportSettings { format, range, loudness_target: choice.loudness }),
     };
     // Settings the encoders can't do stop here, in words; what falls back is said, and the export can go on.
-    let checked = match spec {
-        Spec::Video(s, o) => o.resolve(&s, encoders).map(|plan| (estimate(&s, &plan, seconds), plan.notes)).map_err(|e| e.to_string()),
-        Spec::Sound(a) => Ok((a.estimated_file_size(p) as f64, vec![])),
+    let checked = match (spec, &fit) {
+        (_, Some(Err(why))) => Err(why.clone()),
+        (Spec::Video(s, o), _) => o.resolve(&s, encoders).map(|plan| (estimate(&s, &plan, seconds), plan.notes)).map_err(|e| e.to_string()),
+        (Spec::Sound(a), _) => Ok((a.estimated_file_size(p) as f64, vec![])),
     };
     ui.horizontal(|ui| {
         match &checked {
@@ -372,6 +481,13 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     match &checked {
         Err(why) => { ui.label(RichText::new(why).color(theme::DANGER)); }
         Ok((_, notes)) => for note in notes { ui.label(RichText::new(format!("{}  {note}", icons::ALERT)).color(theme::AMBER).size(theme::SMALL_SIZE)); },
+    }
+    if let Spec::Video(s, o) = spec {
+        // The site's limits and covered areas, before exporting (the export can still go ahead).
+        for (warning, blocking) in site_warnings(p, choice, &s, &o) {
+            let colour = if blocking { theme::DANGER } else { theme::AMBER };
+            ui.label(RichText::new(format!("{}  {warning}", icons::ALERT)).color(colour).size(theme::SMALL_SIZE));
+        }
     }
     if queued > 0 {
         ui.add_space(6.0);
@@ -415,7 +531,8 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
         probe.size == choice.size && probe.quality == choice.quality && probe.codec == choice.codec && probe.rate == choice.rate
             && probe.options == choice.options
     };
-    let current = saved.iter().find(|u| matches_saved(u)).map(|u| u.name.clone())
+    let site = PlatformPreset::all().into_iter().find(|pp| { let mut probe = *choice; probe.apply_platform(pp); probe == *choice });
+    let current = site.map(|pp| pp.title.to_string()).or_else(|| saved.iter().find(|u| matches_saved(u)).map(|u| u.name.clone()))
         .or_else(|| PRESETS.iter().find(|x| x.size == choice.size && x.quality == choice.quality && x.codec == choice.codec
             && x.container == choice.options.container && choice.rate.is_none()).map(|x| x.name.to_string()))
         .unwrap_or_else(|| "Custom".into());
@@ -425,7 +542,14 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
                 if ui.selectable_label(current == x.name, x.name).clicked() {
                     (choice.size, choice.quality, choice.codec, choice.rate) = (x.size, x.quality, x.codec, None);
                     choice.options.container = x.container;
+                    (choice.fit_mb, choice.site) = (None, None);
                 }
+            }
+            ui.separator();
+            ui.weak("For a site");
+            for pp in PlatformPreset::all() {
+                let r = ui.selectable_label(current == pp.title, pp.title).on_hover_text(pp.note);
+                if r.clicked() { choice.apply_platform(&pp); }
             }
             if !saved.is_empty() { ui.separator(); ui.weak("Your presets"); }
             for u in &saved {
@@ -574,6 +698,36 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
     ui.label("Encoder");
     ui.checkbox(&mut choice.options.hardware, "Use the graphics chip (faster)")
         .on_hover_text(encoder_list_text(encoders));
+    ui.end_row();
+}
+
+/// The file size limit, and the site the export is checked against.
+fn size_rows(ui: &mut egui::Ui, choice: &mut Choice, fit: &Option<Result<String, String>>) {
+    ui.label("File size");
+    ui.horizontal(|ui| {
+        let mut on = choice.fit_mb.is_some();
+        if ui.checkbox(&mut on, "Fit to").on_hover_text("Work out the bitrate from the length so the file stays under this size (Discord's 10 MB…); the picture gets smaller when the bitrate would be too thin for it").changed() {
+            choice.fit_mb = on.then_some(10.0);
+        }
+        if let Some(mb) = &mut choice.fit_mb {
+            ui.add(egui::DragValue::new(mb).range(1.0..=100_000.0).speed(0.5).max_decimals(1).suffix(" MB"));
+            for (label, value) in [("10", 10.0), ("50", 50.0), ("500", 500.0)] {
+                if ui.small_button(format!("{label} MB")).clicked() { *mb = value; }
+            }
+        }
+    });
+    ui.end_row();
+    if let Some(Ok(note)) = fit {
+        ui.label("");
+        ui.label(RichText::new(note).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+        ui.end_row();
+    }
+    ui.label("Check for");
+    let shown = choice.site.and_then(PlatformPreset::preset).map_or("No site", |pp| pp.platform.title());
+    egui::ComboBox::from_id_salt("export-site").selected_text(shown).show_ui(ui, |ui| {
+        ui.selectable_value(&mut choice.site, None, "No site");
+        for pp in PlatformPreset::all() { ui.selectable_value(&mut choice.site, Some(pp.id), pp.title); }
+    }).response.on_hover_text("Warns, before exporting, about the site's limits (length, file size, shape) and titles under its buttons");
     ui.end_row();
 }
 
@@ -996,5 +1150,61 @@ mod tests {
         let s = c.settings(&p, Some(r));
         assert_eq!(s.range, Some(r));
         assert_eq!(s.loudness_target, Some(LoudnessTarget::Podcast));
+    }
+
+    /// A 1080p30 project with a minute (or `seconds`) of video on it.
+    fn game(seconds: f64) -> Project {
+        use editor_core::{MediaItem, MediaKind, PlaceMode, Time};
+        let mut p = Project::new("Clips");
+        p.settings.frame_rate = FrameRate::FPS30;
+        let mut v = MediaItem::new("game", MediaKind::Video, "game.mov", Time::seconds(seconds));
+        (v.width, v.height, v.has_audio) = (1920, 1080, true);
+        p.media.push(v.clone());
+        let v1 = p.tracks[0].id;
+        p.insert(v.id, v1, Time::ZERO, PlaceMode::NearestFree, true).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_site_preset_sets_the_choices_and_a_size_limit() {
+        let mut c = Choice::default();
+        c.apply_platform(&PlatformPreset::discord10());
+        assert_eq!((c.size, c.codec, c.rate, c.fit_mb, c.site), (SizePreset::Sd, Codec::H264, Some(FrameRate::FPS30), Some(10.0), Some("discord10")));
+        let mut tall = Choice::default();
+        tall.apply_platform(&PlatformPreset::tik_tok());
+        assert_eq!((tall.size, tall.options.bitrate, tall.fit_mb), (SizePreset::Vertical, VideoBitrate::Mbps(16.0), None));
+    }
+
+    #[test]
+    fn fitting_to_a_size_lowers_the_bitrate_then_the_size() {
+        let p = game(180.0);
+        let mut c = Choice::default();
+        c.apply_platform(&PlatformPreset::discord10());
+        let asked = c.settings(&p, None);
+        let (s, o, fit) = fitted(&c, asked, 180.0);
+        assert!(matches!(fit, Some(Ok(_))), "{fit:?}");
+        assert_eq!((s.width, s.height), (640, 360), "three minutes in 10 MB: the smallest size");
+        let VideoBitrate::Mbps(m) = o.bitrate else { panic!() };
+        // What it comes to stays under the limit.
+        let sound = match o.sound { VideoSound::Aac(r) => r.kbps() as f64 * 1000.0, _ => 0.0 };
+        assert!((m * 1e6 + sound) * 180.0 / 8.0 * 1.01 <= 10_000_000.0, "{m}");
+        // Ten minutes don't fit at all: said in words.
+        assert!(matches!(fitted(&c, c.settings(&game(600.0), None), 600.0).2, Some(Err(_))));
+        // Without a limit nothing changes.
+        let plain = Choice::default();
+        let (s2, o2, none) = fitted(&plain, plain.settings(&p, None), 180.0);
+        assert!(none.is_none() && (s2.width, s2.height) == (1920, 1080) && o2 == plain.options);
+    }
+
+    #[test]
+    fn a_site_warns_before_the_export() {
+        let p = game(200.0);
+        let mut c = Choice::default();
+        c.apply_platform(&PlatformPreset::youtube_shorts());
+        let (s, o, _) = fitted(&c, c.settings(&p, None), 200.0);
+        let warnings = site_warnings(&p, &c, &s, &o);
+        assert!(warnings.iter().any(|(w, blocking)| *blocking && w.contains("3:00")), "{warnings:?}");
+        c.site = None;
+        assert!(site_warnings(&p, &c, &s, &o).is_empty());
     }
 }

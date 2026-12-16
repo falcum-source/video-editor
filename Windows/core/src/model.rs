@@ -365,6 +365,10 @@ pub struct Track {
     pub pan: f64,
     #[serde(default)]
     pub solo: bool,
+    /// Sync lock (as Premiere's): a ripple edit on other tracks moves this track's later clips too (edits.rs
+    /// `ripple_shift`). Older files: off; only written when on, so a project that never uses it saves as before.
+    #[serde(rename = "syncLocked", default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_locked: bool,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -373,7 +377,7 @@ pub struct Track {
 impl Track {
     pub fn new(kind: TrackKind, name: String) -> Track {
         Track { id: Id::new(), kind, name, clips: vec![], muted: false, hidden: false, locked: false, volume: 1.0, pan: 0.0,
-                solo: false, extra: Default::default() }
+                solo: false, sync_locked: false, extra: Default::default() }
     }
     pub fn end(&self) -> Time { self.clips.last().map(|c| c.end()).unwrap_or(Time::ZERO) }
     pub fn clip_at(&self, t: Time) -> Option<&Clip> { self.clips.iter().find(|c| c.range().contains(t)) }

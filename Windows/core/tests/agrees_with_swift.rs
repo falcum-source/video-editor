@@ -136,6 +136,9 @@ fn grade(rng: &mut Rng) -> Value {
         let mut curves = json!({});
         for key in ["luma", "red", "green", "blue"] { if rng.chance(50) { curves[key] = curve_points(rng, 1.0); } }
         if rng.chance(50) { curves["hueVsSaturation"] = curve_points(rng, 2.0); }
+        for key in ["hueVsHue", "hueVsLuma", "lumaVsSaturation", "saturationVsSaturation"] {
+            if rng.chance(30) { curves[key] = curve_points(rng, 2.0); }
+        }
         g["curves"] = curves;
     }
     for key in ["lift", "gamma", "gain"] { if rng.chance(50) { g[key] = wheel(rng); } }
@@ -149,6 +152,10 @@ fn grade(rng: &mut Rng) -> Value {
         }
         if rng.chance(30) { s["invert"] = json!(true); }
         if rng.chance(20) { s["showMask"] = json!(true); }
+        if rng.chance(40) { s["maskPreview"] = json!(rng.pick(&["colorOnGray", "colorOnBlack", "whiteOnBlack", "future"])); }
+        for (key, low, high) in [("blur", 0.0, 1.0), ("temperature", -1.0, 1.0), ("tint", -1.0, 1.0), ("contrast", -1.0, 1.0)] {
+            if rng.chance(30) { s[key] = json!(around(rng, low, high)); }
+        }
         g["secondary"] = s;
     }
     if rng.chance(25) { g["match"] = color_match(rng); }
@@ -722,7 +729,19 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // The Lumetri maths on one colour: both sides must give the same numbers.
         94 | 95 => {
-            let grade = loop { let g = grade(rng); if g.get("tone").is_some() || g.get("creative").is_some() || g.get("vignette").is_some() { break g } };
+            let grade = loop {
+                let g = grade(rng);
+                if ["tone", "creative", "vignette", "curves", "secondary"].iter().any(|k| g.get(k).is_some()) { break g }
+            };
+            if rng.chance(30) {
+                // The eyedropper: a few colours sampled from the picture, some grey, now and then none.
+                let colors: Vec<Value> = (0..rng.below(6)).map(|_| if rng.chance(20) {
+                    let v = rng.unit(); json!([v, v, v])
+                } else {
+                    json!([rng.unit() * 1.2 - 0.1, rng.unit(), rng.unit()])
+                }).collect();
+                return (json!({"op": "pickSecondary", "colors": colors, "grade": grade}), vec![]);
+            }
             (json!({"op": "lumetri", "grade": grade, "rgb": [rng.unit() * 1.2 - 0.1, rng.unit(), rng.unit()],
                     "point": {"x": rng.unit() - 0.5, "y": rng.unit() - 0.5}, "aspect": rng.pick(&[16.0 / 9.0, 1.0, 9.0 / 16.0])}), vec![])
         }
@@ -768,6 +787,8 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
         123..=127 => random_caption_request(rng),
+        // Sync lock: on and off, so ripples meet sync-locked tracks.
+        119 | 120 => (json!({"op": "setTrack", "syncLocked": rng.chance(70)}), vec![("trackID", Target::Track(rng.below(8)))]),
         111..=114 => {
             let pieces: Vec<(f64, f64)> = (0..1 + rng.below(4)).map(|_| { let a = rng.unit() * 0.8; (a, (a + 0.05 + rng.unit() * 0.4).min(1.05)) }).collect();
             let mut r = json!({"op": "applyMusicRemix", "remixPieces": pieces,
@@ -1069,7 +1090,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(56) {
+    match rng.below(58) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1274,6 +1295,8 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip)])
         }
         55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
+        // Split edits: one edge of a linked clip alone.
+        56 | 57 => (json!({"op": "trimEdgeAlone", "atStart": rng.chance(50), "time": rng.time(30)}), vec![("clipID", clip)]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});

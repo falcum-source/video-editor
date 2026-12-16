@@ -124,6 +124,45 @@ final class MixStageEngineTests: XCTestCase {
         XCTAssertEqual(out.right[0], 1)
     }
 
+    func testAutomationMatchesCoreAcrossDenseKeysAndBackwardSeeks() {
+        let step = Time.perSecond / 48_000
+        let keys = (0..<2_000).map { i in
+            Keyframe(time: Time(flicks: Int64(i + 1) * 48 * step), value: Double(i % 13) / 12)
+        }
+        var gain = Animatable(value: 1, keyframes: keys)
+        gain.keyframes[998].easing = .hold
+        gain.keyframes[999].easing = .easeInOut
+        gain.keyframes[1_000].temporal = KeyframeTemporal(outgoing: .hold)
+        gain.keyframes[1_001].temporal = KeyframeTemporal()
+        let pan = Animatable(value: 0, keyframes: keys.map { Keyframe(time: $0.time, value: 2 * $0.value - 1) })
+        var lane = AudioLaneProgram()
+        lane.stages = [.init(effects: [], gain: 1, pan: 0, gainAutomation: gain, panAutomation: pan)]
+        let renderer = AudioLaneRenderer(lane, format: format)
+        // Reuse the renderer across a backward seek, a forward jump, and
+        // buffers crossing the first, last, linear, hold and eased keyframes.
+        for offset in [95_807, 0, 47_806] {
+            let start = Time(flicks: Int64(offset) * step)
+            var left = [Float](repeating: 1, count: 512)
+            var right = left
+            renderer.reset()
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in
+                    [l.baseAddress!, r.baseAddress!].withUnsafeBufferPointer { channels in
+                        renderer.render(channels.baseAddress!, count: 2, frames: 512, start: start,
+                                        flicksPerSample: Double(step))
+                    }
+                }
+            }
+            for i in 0..<512 {
+                let t = start + Time(flicks: step * Int64(i))
+                let volume = Float(gain.value(at: t))
+                let balance = Mixer.panGains(pan.value(at: t))
+                XCTAssertEqual(left[i], volume * Float(balance.left), accuracy: 1e-6)
+                XCTAssertEqual(right[i], volume * Float(balance.right), accuracy: 1e-6)
+            }
+        }
+    }
+
     func testALaneWithNothingToDoNeedsNoTap() {
         var program = AudioLaneProgram()
         program.stages = [AudioLaneProgram.Stage(effects: [], gain: 1, pan: 0)]
