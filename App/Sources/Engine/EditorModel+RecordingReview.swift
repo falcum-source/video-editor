@@ -1,7 +1,16 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
-struct RecordingReview: Identifiable {
+struct RecordingReviewScope: Hashable, Sendable {
+    var range: ExportRange = .whole
+    var video = true
+    var audio = true
+    var openSequence = false
+}
+
+struct RecordingReview: Identifiable, Sendable {
+    let scope: RecordingReviewScope
     let source: RecordingReviews.Source
     let title: String
     let reason: String
@@ -16,46 +25,61 @@ struct RecordingReview: Identifiable {
 extension EditorModel {
     /// Derive a binding only from a real open asset. The file in Files may
     /// have been replaced even though its dimensions and track IDs survived.
-    private func recordingRevision(_ source: RecordingReviews.Source) -> MediaFileIdentity? {
-        guard let item = rootProject.mediaItem(source.media), item.fileName == source.name,
+    private func recordingRevision(_ source: RecordingReviews.Source, item: MediaItem? = nil) -> MediaFileIdentity? {
+        guard let item = item ?? rootProject.mediaItem(source.media), item.fileName == source.name,
               let loaded = library.entry(item.id), loaded.canPlay(item),
               loaded.asset.url.standardizedFileURL == library.url(item).standardizedFileURL,
               source.treatment != .audio || loaded.matchesCensorTracks(of: item),
-              source.treatment != .picture || loaded.video != nil,
-              let token = loaded.fileIdentity, source.current(in: library.folder) == token else { return nil }
-        return token
+              source.treatment != .picture || loaded.video != nil else { return nil }
+        return loaded.fileIdentity
     }
 
     @MainActor
-    func pendingRecordingReviews() -> [RecordingReview] {
+    func pendingRecordingReviews(_ scope: RecordingReviewScope = .init()) async -> [RecordingReview] {
         let project = rootProject
-        var required = RecordingReviews.required(project, range: .init(start: .zero, duration: project.duration),
-                                                  video: true, audio: true)
-        // Export Still uses the open nested timeline rather than the root.
-        if !timelinePath.isEmpty {
-            let open = self.project
-            required.formUnion(RecordingReviews.required(open, range: .init(start: .zero, duration: open.duration),
-                                                         video: true, audio: false))
+        let timeline = scope.openSequence ? self.project : project
+        let folder = library.folder
+        let reviews = store.recordingReviews(project.id)
+        // Only value snapshots cross the actor boundary. Keep AVFoundation
+        // tracks and assets in the editor, including when a scene deactivates.
+        let worker = Task.detached(priority: .userInitiated) { () -> [(RecordingReviews.Source, MediaItem, MediaFileIdentity?, RecordingReviews.Snapshot)] in
+            guard !Task.isCancelled, let range = scope.range.resolve(in: timeline) else { return [] }
+            let required = RecordingReviews.required(timeline, range: range, video: scope.video, audio: scope.audio)
+            guard !Task.isCancelled, !required.isEmpty else { return [] }
+            let saved = reviews.read()
+            let media = Dictionary(project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return required.sorted { $0.key < $1.key }.compactMap { source in
+                guard !Task.isCancelled, let item = media[source.media] else { return nil }
+                let token = source.current(in: folder)
+                return (source, item, token, saved)
+            }
         }
-        guard !required.isEmpty else { return [] }
-        let saved = store.recordingReviews(project.id).read()
-        return required.sorted { $0.key < $1.key }.compactMap { source in
-            let revision = recordingRevision(source)
-            guard !saved.permits(source, revision?.renderToken) else { return nil }
+        let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, !isGone, project == rootProject else { return [] }
+        return rows.compactMap { source, item, current, saved in
+            if library.entry(source.media)?.fileIdentity == current,
+               saved.permits(source, current?.renderToken) { return nil }
+            let revision = recordingRevision(source, item: item) == current ? current : nil
             let reason = revision == nil ? "Reopen the project or relink the original before reviewing." : saved.reason(for: source)
-            return RecordingReview(source: source, title: project.mediaItem(source.media)?.name ?? source.name,
-                                   reason: reason, project: project, saved: saved, opened: revision)
+            return RecordingReview(scope: scope, source: source, title: item.name, reason: reason,
+                                   project: project, saved: saved, opened: revision)
         }
     }
 
     @MainActor
-    func confirmRecording(_ review: RecordingReview) throws {
-        guard !isGone, !isDragging, ownsSavedSource(), rootProject == review.project,
-              let revision = review.opened, recordingRevision(review.source) == revision else {
-            throw ExportError.failed("The edit or recording changed. Reopen the project and check it again.")
+    func confirmRecording(_ review: RecordingReview) async throws {
+        let changed = ExportError.failed("The edit or recording changed. Reopen the project and check it again.")
+        guard let revision = review.opened else { throw changed }
+        let reviews = store.recordingReviews(review.project.id)
+        let folder = library.folder
+        let worker = Task.detached(priority: .userInitiated) {
+            try reviews.prepare(review.source, revision: revision, in: folder, expected: review.saved)
         }
-        try store.recordingReviews(rootProject.id).confirm(review.source, revision: revision, in: library.folder,
-                                                           expected: review.saved)
+        let staged = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        guard !isGone, !isDragging, ownsSavedSource(), rootProject == review.project,
+              recordingRevision(review.source) == revision else { throw changed }
+        try staged.publish()
     }
 
     /// First treatment on an open source or a manual Locate with its own

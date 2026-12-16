@@ -89,18 +89,30 @@ extension RedactionExportTests {
         let first = EditorModel(project: project, store: store)
         defer { first.close(); first.release() }
         await first.open()
-        let prompt = try XCTUnwrap(first.pendingRecordingReviews().first)
+        let audioOnly = await first.pendingRecordingReviews(.init(video: false))
+        XCTAssertTrue(audioOnly.isEmpty)
+        let pictureOnly = await first.pendingRecordingReviews(.init(audio: false))
+        XCTAssertEqual(pictureOnly.count, 1)
+        let prompt = try XCTUnwrap(pictureOnly.first)
         let original = library.url(item)
         try Data(contentsOf: file).write(to: original, options: .atomic)
-        XCTAssertThrowsError(try first.confirmRecording(prompt))
+        do {
+            try await first.confirmRecording(prompt)
+            XCTFail("Stale approval accepted")
+        } catch is ExportError {}
         let second = EditorModel(project: try store.open(project.id), store: store)
         defer { second.close(); second.release() }
         await second.open()
-        let checked = try XCTUnwrap(second.pendingRecordingReviews().first)
+        let pending = await second.pendingRecordingReviews()
+        let checked = try XCTUnwrap(pending.first)
         XCTAssertThrowsError(try second.validateExportSources(project, range: clip.range, video: true, audio: false))
-        try second.confirmRecording(checked)
-        XCTAssertTrue(second.pendingRecordingReviews().isEmpty)
-        XCTAssertThrowsError(try first.confirmRecording(prompt))
+        try await second.confirmRecording(checked)
+        let current = await second.pendingRecordingReviews()
+        XCTAssertTrue(current.isEmpty)
+        do {
+            try await first.confirmRecording(prompt)
+            XCTFail("Stale approval accepted")
+        } catch is ExportError {}
         XCTAssertNoThrow(try second.validateExportSources(project, range: clip.range, video: true, audio: false))
         let duplicate = try store.duplicate(project.id)
         let copied = try store.open(duplicate.id)
@@ -108,7 +120,8 @@ extension RedactionExportTests {
         let copy = EditorModel(project: copied, store: disk)
         defer { copy.close(); copy.release() }
         await copy.open()
-        XCTAssertTrue(copy.pendingRecordingReviews().isEmpty)
+        let copiedChecks = await copy.pendingRecordingReviews()
+        XCTAssertTrue(copiedChecks.isEmpty)
         XCTAssertNoThrow(try copy.validateExportSources(copied, range: clip.range, video: true, audio: false))
 
         try Data(contentsOf: file).write(to: original, options: .atomic)
@@ -116,11 +129,16 @@ extension RedactionExportTests {
         defer { reopened.close(); reopened.release() }
         await reopened.open()
         XCTAssertThrowsError(try reopened.validateExportSources(project, range: clip.range, video: true, audio: false))
-        let late = try XCTUnwrap(reopened.pendingRecordingReviews().first)
+        let changed = await reopened.pendingRecordingReviews()
+        let late = try XCTUnwrap(changed.first)
         var other = project
         other.name = "Changed in another window"
         try store.save(other)
-        XCTAssertThrowsError(try reopened.confirmRecording(late))
-        XCTAssertTrue(copy.pendingRecordingReviews().isEmpty)
+        do {
+            try await reopened.confirmRecording(late)
+            XCTFail("Confirmed a different edit")
+        } catch is ExportError {}
+        let final = await copy.pendingRecordingReviews()
+        XCTAssertTrue(final.isEmpty)
     }
 }

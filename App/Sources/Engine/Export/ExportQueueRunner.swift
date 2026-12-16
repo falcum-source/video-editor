@@ -35,6 +35,7 @@ final class ExportQueueRunner: ObservableObject {
     private let launch: @MainActor (EditorModel, ExportSettings, URL) -> ExportJob
     private var loaded = false
     private var unreadableQueue = false
+    private var preparingReviews = false
     private var runningID: UUID?
     private var runningURL: URL?
     private var runningModel: EditorModel?
@@ -265,8 +266,8 @@ final class ExportQueueRunner: ObservableObject {
 
     /// A background restart without GPU permission would spend another attempt
     /// before the first frame can render. Becoming active pumps the queue again.
-    private func pump() {
-        guard loaded, runningID == nil else { return }
+    private func pump(prepared: UUID? = nil) {
+        guard loaded, !preparingReviews, runningID == nil else { return }
         guard persistenceWarning == nil else { background.end(success: false); return }
         guard !queue.hasPending || applicationState() != .background || background.allowsGPU else {
             background.end(success: false)
@@ -289,6 +290,18 @@ final class ExportQueueRunner: ObservableObject {
         }
         guard let item = queue.next else {
             background.end(success: destinationWarning == nil)
+            return
+        }
+        let reviews = store.recordingReviews(item.projectID)
+        if prepared != item.projectID, reviews.needsPreparation {
+            // Nothing has started yet. Respect a pause, cancellation, new
+            // queue head or background transition while the worker reads.
+            preparingReviews = true
+            Task { @MainActor [weak self] in
+                await reviews.prepareIfNeeded()
+                self?.preparingReviews = false
+                self?.pump(prepared: item.projectID)
+            }
             return
         }
         run(item)

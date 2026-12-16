@@ -17,7 +17,7 @@ extension EditorModel {
     @MainActor
     func exportStill(at time: Time? = nil, settings: StillExportSettings = StillExportSettings()) async throws -> URL {
         guard StillRenderer.canWrite(settings.format) else { throw StillExportError.formatNotSupported(settings.format.title) }
-        await open()
+        await openForExport()
         await waitForReversedMedia()
         // The open timeline: the playhead's time is on it (a nested sequence's own, when one is open).
         let project = self.project.withoutGradePreviews()
@@ -48,7 +48,7 @@ extension EditorModel {
     func exportFrames(_ settings: FrameSequenceSettings, progress: ((Double) -> Void)? = nil) async throws -> [URL] {
         let format = settings.still.format
         guard StillRenderer.canWrite(format) else { throw StillExportError.formatNotSupported(format.title) }
-        await open()
+        await openForExport()
         await waitForReversedMedia()
         let project = self.project.withoutGradePreviews()
         let times = settings.times(in: project)
@@ -130,7 +130,7 @@ extension EditorModel {
             guard StillRenderer.canWrite(settings.format) else {
                 throw StillExportError.formatNotSupported(settings.format.title)
             }
-            await self.open()
+            await self.openForExport()
             await self.waitForReversedMedia()
             let project = self.rootProject.withoutGradePreviews()
             guard let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }

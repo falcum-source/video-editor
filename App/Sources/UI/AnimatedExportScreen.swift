@@ -4,6 +4,7 @@ import SwiftUI
 struct AnimatedExportScreen: View {
     @ObservedObject var model: EditorModel
     @Binding var job: ExportJob?
+    @State private var recordingReviews: [RecordingReview] = []
     @State private var settings: AnimatedExportSettings
     private let formats: [AnimatedImageFormat]
 
@@ -24,6 +25,9 @@ struct AnimatedExportScreen: View {
                                        description: Text("This device can’t write animated images."))
             } else {
                 Form {
+                    if !recordingReviews.isEmpty {
+                        ExportRecordingReview(model: model, reviews: $recordingReviews)
+                    }
                     Section {
                         Picker("Format", selection: $settings.format) {
                             ForEach(formats) { format in Text(format.title).tag(format) }
@@ -62,6 +66,7 @@ struct AnimatedExportScreen: View {
                         Text("Dithering softens colour bands and can increase file size.")
                     }
                 }
+                .loadRecordingReviews(model, scope: .init(range: settings.range, audio: false), into: $recordingReviews)
                 .environment(\.defaultMinListRowHeight, 44)
                 .safeAreaInset(edge: .bottom, spacing: 0) { exportBar }
             }

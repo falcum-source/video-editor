@@ -5,6 +5,7 @@ import SwiftUI
 struct ExportRecordingReview: View {
     let model: EditorModel
     @Binding var reviews: [RecordingReview]
+    @State private var pending: RecordingReview?
     @State private var selected: UUID?
     @State private var error: String?
 
@@ -32,7 +33,7 @@ struct ExportRecordingReview: View {
                                 HStack {
                                     Button { selected = nil } label: { Text("Cancel").frame(minHeight: 44) }
                                     Spacer()
-                                    Button { confirm(row) } label: {
+                                    Button { pending = row } label: {
                                         Text(row.isAudio ? "I checked the audio" : "I checked the masks")
                                             .fontWeight(.semibold).frame(minHeight: 44)
                                     }
@@ -57,20 +58,49 @@ struct ExportRecordingReview: View {
             .accessibilityIdentifier("export.review")
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
         }
-    }
-
-    private func confirm(_ review: RecordingReview) {
-        do {
-            try model.confirmRecording(review)
-            error = nil
-        } catch {
-            self.error = (error as? ExportError)?.errorDescription ?? "Couldn’t save the review. Check free space and try again."
+        .disabled(pending != nil)
+        .task(id: pending?.id) { @MainActor in
+            guard let review = pending else { return }
+            defer { pending = nil }
+            do {
+                try await model.confirmRecording(review)
+                error = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = (error as? ExportError)?.errorDescription ?? "Couldn’t save the review. Check free space and try again."
+            }
+            selected = nil
+            let refreshed = await model.pendingRecordingReviews(review.scope)
+            if !Task.isCancelled { reviews = refreshed }
         }
-        refresh()
     }
+}
 
-    private func refresh() {
-        selected = nil
-        reviews = model.pendingRecordingReviews()
+extension View {
+    /// Load on the screen itself so an initially empty section never needs
+    /// to become visible before it can discover its first review.
+    @MainActor
+    func loadRecordingReviews(_ model: EditorModel, scope: RecordingReviewScope,
+                              into rows: Binding<[RecordingReview]>) -> some View {
+        modifier(RecordingReviewLoader(model: model, scope: scope, rows: rows))
+    }
+}
+
+private struct RecordingReviewLoader: ViewModifier {
+    let model: EditorModel
+    let scope: RecordingReviewScope
+    @Binding var rows: [RecordingReview]
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content.task(id: phase == .active ? scope : nil) { @MainActor in
+            rows = []
+            guard phase == .active else { return }
+            await model.open()
+            guard !Task.isCancelled else { return }
+            let refreshed = await model.pendingRecordingReviews(scope)
+            if !Task.isCancelled { rows = refreshed }
+        }
     }
 }
