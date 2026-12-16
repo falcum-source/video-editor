@@ -290,7 +290,7 @@ is closed (see the appendix above). What is still missing on Windows:
 | 4 | Motion path and spatial keyframes on the preview | `MotionPathTools`, `MotionOverlay` | core has it (`set_motion_path`…); no preview handles | M |
 | 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
 | 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
-| 7 | Caption translation | `CaptionTranslation.swift` | core has the data; no translation engine | L |
+| 7 | Caption translation | `CaptionTranslation.swift` | needs a translation source: the iPad uses Apple's on-device Translation; Windows has no offline translator in the app, and a cloud service would send the owner's captions out, so it waits for the owner to choose one (a downloadable open model such as Opus-MT / NLLB needs the same licence check as the face models) | L |
 | 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); names (kept in the transcripts as the iPad does, written into WebVTT as voices) and play-first-line done | - |
 | 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | done: Clip → Source shots… (scan, choose, subclips in a new bin) | - |
 | 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
@@ -302,3 +302,9 @@ is closed (see the appendix above). What is still missing on Windows:
 Built from this audit (Dec 16): #1 Fit music to length (done on main as the Remix music screen), #2 copy and paste keyframes (a value's graph), and the
 core of #4: "Smooth motion path" and the path point kind in Motion (the preview already draws along the path; dragging the
 path's points and tangents on the preview is still missing, M).
+
+Subtitles (Dec 16): File → Export subtitles… now has the iPad's choices (track, SRT / WebVTT / plain transcript, keep styling,
+speaker names as voices, whole timeline or in to out); Import SRT / VTT can start the file later or earlier on the timeline;
+a test checks that the captions burned into the export are the track's own clips and match the subtitle cues (and that
+"Captions off" hides them). Still missing: "Embed switchable subtitles" (a text track inside the MP4 or MOV; the core has the
+sample writer in `subtitles::timed_text`, the Windows writer has no text track), and "Embed marker chapters" (M each).

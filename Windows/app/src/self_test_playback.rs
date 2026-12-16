@@ -655,6 +655,57 @@ pub fn long_play_check(report: &mut Report, project: &editor_core::Project, medi
     report.step("long play", |r| long_play(r, project, media_dir, seconds));
 }
 
+/// The sound of scrubbing and shuttling, from the test project's own files: the tone clip's stretch mixed (as the
+/// app does in the background), then read as J and L read it. Plain shuttling must raise the pitch by the speed;
+/// pitch-kept shuttling must keep it, forwards and backwards; a scrub grain is short.
+pub fn scrub_sound_check(report: &mut Report, project: &editor_core::Project, media_dir: &Path) {
+    use crate::media::scrub_sound::{self, Opener, ShuttleSound, Voice};
+    use std::sync::Arc;
+    report.group("sound while scrubbing and shuttling");
+    report.step("shuttle sound", |r| {
+        let open: Arc<Opener> = Arc::new(|p: &Path, t: Time| media::open_sound_source(p, t));
+        let frame = |s: f64| (s * 48_000.0) as i64;
+        // The tone clip: 3.5 s to 5.5 s.
+        let started = Instant::now();
+        let window = scrub_sound::render(project, media_dir, &*open, frame(3.55), frame(5.45));
+        let took = started.elapsed().as_secs_f64() * 1000.0;
+        let loud = window.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        r.check("shuttle sound: the window mixed", loud > 0.05, format!("1.9 s of the timeline's sound in {took:.0} ms, peak {loud:.2}"));
+        let hz = |rate: f64, sound: ShuttleSound| -> (f64, f32) {
+            let mut v = Voice::default();
+            let from = if rate < 0.0 { 5.4 } else { 3.6 };
+            v.shuttle(rate, sound, Time::seconds(from));
+            let mut out = vec![0.0f32; 4800 * 2];
+            v.fill(Some(&window), &mut out, 2, 48_000);
+            let left: Vec<f32> = out.chunks(2).map(|f| f[0]).skip(960).collect();
+            let crossings = left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+            let peak = left.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            (crossings as f64 / 2.0 / (left.len() as f64 / 48_000.0), peak)
+        };
+        let (base, _) = hz(1.0, ShuttleSound::Plain);
+        let mut lines = vec![format!("1×: {base:.0} Hz")];
+        let mut ok = base > 100.0;
+        for (rate, sound) in [(2.0, ShuttleSound::Plain), (4.0, ShuttleSound::Plain), (-1.0, ShuttleSound::Plain),
+                              (2.0, ShuttleSound::KeepPitch), (8.0, ShuttleSound::KeepPitch), (-4.0, ShuttleSound::KeepPitch)] {
+            let (f, peak) = hz(rate, sound);
+            let want = if sound == ShuttleSound::Plain { base * rate.abs() } else { base };
+            let good = (f - want).abs() < want * 0.08 && peak > 0.05;
+            ok &= good;
+            lines.push(format!("{rate}× {}: {f:.0} Hz (want {want:.0}){}", if sound == ShuttleSound::Plain { "sped up" } else { "pitch kept" },
+                               if good { "" } else { " WRONG" }));
+        }
+        r.check("shuttle sound: speeds and pitch", ok, lines.join("; "));
+        // A scrub: a 70 ms grain at the playhead, then nothing until it moves.
+        let mut v = Voice::default();
+        v.scrub(Time::seconds(4.0));
+        let mut out = vec![0.0f32; 4800 * 2];
+        v.fill(Some(&window), &mut out, 2, 48_000);
+        let sounding = out.chunks(2).rposition(|f| f[0].abs() > 1e-3).map_or(0.0, |i| i as f64 / 48.0);
+        r.check("shuttle sound: a scrub grain", sounding > 40.0 && sounding < 80.0, format!("sounds for {sounding:.0} ms, then quiet"));
+        Ok(())
+    });
+}
+
 /// `project` repeated back to back until it lasts `seconds`.
 fn repeated(project: &editor_core::Project, seconds: f64) -> editor_core::Project {
     let mut p = project.clone();

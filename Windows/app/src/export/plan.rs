@@ -353,6 +353,35 @@ mod tests {
         p
     }
 
+    /// The captions burned into the video are the track's own clips: at every cue's time the export draws exactly
+    /// that caption, nothing between cues, and nothing when captions are switched off (`hiding_captions`).
+    #[test]
+    fn burned_in_captions_match_the_subtitle_cues() {
+        use editor_core::subtitles::{SubtitleFormat, SubtitleOptions};
+        let mut p = project_with(&[(0.0, 10.0)]);
+        let lines = [("Hello there", 1.0, 2.0), ("Second line", 4.0, 2.5)];
+        let heard: Vec<crate::analysis::captions::TimedCaption> = lines.iter()
+            .map(|(t, a, d)| crate::analysis::captions::TimedCaption::new(t, TimeRange::new(s(*a), s(*d)))).collect();
+        crate::analysis::captions::add_captions(&mut p, &heard, &Default::default()).unwrap();
+        let cues = p.subtitle_cues(&SubtitleOptions::default());
+        assert_eq!(cues.len(), 2);
+        let timeline = Timeline::new(&p);
+        let caption_at = |p: &Project, tl: &Timeline, t: Time| -> Vec<String> {
+            tl.layers_at(p, t).iter().filter_map(|l| p.tracks[l.track].clips[l.clip].title.as_ref()
+                .and_then(|v| v.get("text")).and_then(|v| v.as_str()).map(str::to_string)).collect()
+        };
+        for cue in &cues {
+            let inside = cue.range.start + Time(cue.range.duration.0 / 2);
+            assert_eq!(caption_at(&p, &timeline, inside), vec![cue.text.clone()], "{:?}", cue.range);
+            assert!(caption_at(&p, &timeline, cue.range.end()).iter().all(|t| *t != cue.text));
+        }
+        assert!(caption_at(&p, &timeline, s(3.2)).is_empty());
+        // Switched off: nothing is drawn, and the files still have the cues.
+        let hidden = p.hiding_captions();
+        assert!(caption_at(&hidden, &Timeline::new(&hidden), cues[0].range.start).is_empty());
+        assert!(p.subtitle_text(SubtitleFormat::Srt, &SubtitleOptions::default()).contains("Hello there"));
+    }
+
     #[test]
     fn frame_and_sample_times() {
         let r = FrameRate::NTSC30;
