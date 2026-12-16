@@ -2,6 +2,11 @@ import Foundation
 
 enum WorkspaceSelection: String, Codable {
     case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
+
+    static func restored(_ raw: String?, from panels: SavedPanelReader.Snapshot) -> Self {
+        guard !panels.corrupt, let raw else { return .project }
+        return Self(rawValue: raw) ?? .project
+    }
 }
 
 struct WorkspaceConfiguration: Codable, Equatable {
@@ -13,8 +18,21 @@ struct WorkspaceConfiguration: Codable, Equatable {
     var monitorPercent = 50
     var browserPercent = 42
 
+    // Individual defaults are read independently from the dock data. A bad
+    // preference should affect only its own divider, even before first layout.
+    private static let monitorRange = 40...60
+    private static let browserRange = 36...48
+
+    static func restoredMonitor(_ value: Int) -> Int {
+        monitorRange.contains(value) ? value : Self().monitorPercent
+    }
+
+    static func restoredBrowser(_ value: Int) -> Int {
+        browserRange.contains(value) ? value : Self().browserPercent
+    }
+
     var isValid: Bool {
-        (40...60).contains(monitorPercent) && (36...48).contains(browserPercent)
+        Self.monitorRange.contains(monitorPercent) && Self.browserRange.contains(browserPercent)
             && (panels?.containsEachPanelOnce ?? true)
     }
 

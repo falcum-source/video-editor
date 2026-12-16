@@ -92,4 +92,60 @@ final class VerifiedShareTests: XCTestCase {
             XCTFail("A full-size duplicate was made")
         } catch VerifiedShare.Failure.needsFiles {}
     }
+
+    func testRestartCleansOnlyExpiredFlatShareFoldersAndKeepsNearbyPrefixes() throws {
+        let manager = FileManager.default
+        let now = Date().addingTimeInterval(48 * 60 * 60)
+        func makeFolder(_ name: String = "Share-" + UUID().uuidString) throws -> URL {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            return folder
+        }
+        func staged(_ folder: URL) throws -> URL {
+            let file = folder.appendingPathComponent("Clip.mov")
+            try Data([1, 2, 3]).write(to: file)
+            return file
+        }
+        let abandoned = try makeFolder()
+        _ = try staged(abandoned)
+        try Data([4]).write(to: abandoned.appendingPathComponent("Take.wav"))
+        let empty = try makeFolder()
+        let recent = try makeFolder()
+        let current = try staged(recent)
+        let updating = try staged(makeFolder())
+        let recentDate = now.addingTimeInterval(-23 * 60 * 60)
+        for url in [recent, updating] {
+            try manager.setAttributes([.modificationDate: recentDate], ofItemAtPath: url.path)
+        }
+        let partial = try staged(makeFolder("Nearby-" + String(repeating: "a", count: 64)))
+        let saved = try staged(makeFolder("Received-" + UUID().uuidString))
+        let unknown = try staged(makeFolder("Share-" + UUID().uuidString + "-extra"))
+        let nested = try makeFolder()
+        let withSubfolder = try staged(nested)
+        try manager.createDirectory(at: nested.appendingPathComponent("Media"), withIntermediateDirectories: false)
+        let other = try makeFolder()
+        let withLink = try staged(other)
+        try manager.createSymbolicLink(at: other.appendingPathComponent("alias"), withDestinationURL: partial)
+        let linkedFolder = root.appendingPathComponent("Share-" + UUID().uuidString)
+        try manager.createSymbolicLink(at: linkedFolder, withDestinationURL: saved.deletingLastPathComponent())
+
+        VerifiedShare.removeAbandonedCopies(in: root, now: now)
+        XCTAssertFalse(manager.fileExists(atPath: abandoned.path))
+        XCTAssertFalse(manager.fileExists(atPath: empty.path))
+        XCTAssertTrue(manager.fileExists(atPath: linkedFolder.path))
+        for file in [current, updating, partial, saved, unknown, withSubfolder, withLink] {
+            XCTAssertEqual(try Data(contentsOf: file), Data([1, 2, 3]))
+        }
+    }
+
+    func testPrivateCopyErrorsNeverDisplayProviderDetails() {
+        let provider = NSError(domain: "Provider", code: 123,
+                               userInfo: [NSLocalizedDescriptionKey: "private-name.mov?access=private-token"])
+        XCTAssertFalse(VerifiedShare.message(for: provider).contains("private-name"))
+        XCTAssertFalse(VerifiedShare.message(for: provider).contains("private-token"))
+        XCTAssertTrue(VerifiedShare.message(for: CocoaError(.fileWriteOutOfSpace)).contains("Free space"))
+        XCTAssertTrue(VerifiedShare.message(for: POSIXError(.ENOSPC)).contains("Free space"))
+        XCTAssertEqual(VerifiedShare.message(for: VerifiedShare.Failure.changed),
+                       VerifiedShare.Failure.changed.errorDescription)
+    }
 }

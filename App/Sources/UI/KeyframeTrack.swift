@@ -98,49 +98,47 @@ enum KeyframeTrack {
         return Set(times.filter(visible.contains).map(rate.snap).filter(visible.contains)).sorted()
     }
 
-    static func positions(in clip: Clip) -> Set<Time> {
-        var times = Set<Time>()
-        for property in ClipProperty.allCases {
-            for key in clip.keyframes[property] {
-                if let time = position(key, in: clip) { times.insert(time) }
-            }
+    /// Nonempty channels only. Swift arrays share their storage with the
+    /// mounted clip until edited. No per-key work on this path.
+    static func channels(in clip: Clip) -> [[Keyframe]] {
+        var tracks: [[Keyframe]] = []
+        func include(_ keys: [Keyframe]) {
+            if !keys.isEmpty { tracks.append(keys) }
         }
-        for keys in clip.color.keyframes.values {
-            for key in keys {
-                if let time = position(key, in: clip) { times.insert(time) }
-            }
-        }
-        for key in clip.color.lut?.intensityKeyframes ?? [] {
-            if let time = position(key, in: clip) { times.insert(time) }
-        }
+        for property in ClipProperty.allCases { include(clip.keyframes[property]) }
+        for keys in clip.color.keyframes.values { include(keys) }
+        if let lut = clip.color.lut { include(lut.intensityKeyframes) }
         for effect in clip.audioEffects {
-            for parameter in effect.parameters.values {
-                for key in parameter.keyframes {
-                    if let time = position(key, in: clip) { times.insert(time) }
-                }
-            }
+            for parameter in effect.parameters.values { include(parameter.keyframes) }
         }
         for effect in clip.effects {
-            for parameter in effect.parameters.values {
-                for key in parameter.keyframes {
-                    if let time = position(key, in: clip) { times.insert(time) }
-                }
-            }
+            for parameter in effect.parameters.values { include(parameter.keyframes) }
         }
         for shape in clip.graphic?.shapes ?? [] {
-            for parameter in shape.parameters.values {
-                for key in parameter.keyframes {
-                    if let time = position(key, in: clip) { times.insert(time) }
-                }
-            }
+            for parameter in shape.parameters.values { include(parameter.keyframes) }
         }
         for mask in clip.masks {
-            for parameter in MaskParameter.allCases {
-                for key in mask[parameter].keyframes {
-                    if let time = position(key, in: clip) { times.insert(time) }
-                }
+            for parameter in MaskParameter.allCases { include(mask[parameter].keyframes) }
+        }
+        return tracks
+    }
+
+    static func positions(in clip: Clip) -> Set<Time> {
+        positions(channels(in: clip), in: clip)
+    }
+
+    /// Tracking often keys several parameters at the exact same instant.
+    /// Invert the speed ramp once per source time. Different source times
+    /// can still land on one flick, so keep the final set as well.
+    static func positions(_ channels: [[Keyframe]], in clip: Clip) -> Set<Time> {
+        guard clip.speed > 0, !channels.isEmpty else { return [] }
+        let end = clip.sourceRange.end
+        var source = Set<Time>()
+        for keys in channels {
+            for key in keys where key.time >= clip.sourceStart && key.time <= end {
+                source.insert(key.time)
             }
         }
-        return times
+        return Set(source.lazy.map { clip.timelineTime(atSource: $0) })
     }
 }

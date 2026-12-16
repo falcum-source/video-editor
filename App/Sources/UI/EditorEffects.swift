@@ -131,7 +131,8 @@ struct EditorEffects: View {
                         LabeledContent("Duration", value: rate.timecode(clip.duration))
                     }
                 } else {
-                    Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                    Text(controls ? "Select a clip on the timeline first." : "Tap to preview. Select a video clip to add effects.")
+                        .foregroundStyle(Studio.muted)
                     if !controls {
                         EffectBrowser(model: model, clip: nil, revealControls: revealControls)
                     }
@@ -271,6 +272,7 @@ struct EditorEffects: View {
 
     private func action(_ name: String, id: UUID, detach: Bool) -> some View {
         Button {
+            guard !model.isDragging, model.selection == id else { return }
             var result: Clip?
             let changed = model.edit(name) { project in
                 result = detach ? try project.detachAudio(id) : try project.duplicate(id)
@@ -294,7 +296,9 @@ struct EditorEffects: View {
     }
 
     private func preset(_ name: String, change: @escaping (inout Clip) -> Void) -> some View {
-        Button {
+        let target = model.selection
+        return Button {
+            guard !model.isDragging, let target, model.selection == target else { return }
             model.adjustSelection(name, change)
             if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                 tool.wrappedValue = model.project.tracks[location.track].kind == .audio ? .audio : .colour
