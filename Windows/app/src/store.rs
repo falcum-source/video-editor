@@ -195,8 +195,10 @@ pub fn demo_project() -> Result<Project, String> {
 
 /// A long demo for measuring the timeline (`--demo-large`): 500 clips on 8 video and 4 sound tracks, about three
 /// minutes, with gaps, cross dissolves, fades and markers. Always the same project. The files aren't there.
-pub fn create_large_demo() -> Result<(PathBuf, Project), String> { save_demo(large_demo_project()) }
+/// `times`: how many times as many clips (4: 2,000, for `--demo-huge`).
+pub fn create_large_demo(times: usize) -> Result<(PathBuf, Project), String> { save_demo(sized_demo_project(times)) }
 
+#[cfg(test)]
 fn large_demo_project() -> Project { sized_demo_project(1) }
 
 /// The large demo with `times` as many clips on each track (1: 500 clips; 2: a thousand).

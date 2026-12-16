@@ -51,6 +51,9 @@ pub struct CaptionsPanel {
     /// in them when changed, so WebVTT export names the voices as the iPad's does.
     speaker_names: std::collections::BTreeMap<i64, String>,
     names_read: bool,
+    pub(super) export: super::subtitle_export::SubtitleExport,
+    /// Where an imported subtitle file starts on the timeline, seconds (its first second lands here).
+    import_offset: f64,
 }
 
 /// A caption look the person saved.
@@ -188,7 +191,7 @@ impl Default for CaptionsPanel {
     fn default() -> Self {
         CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
             editing: None, problem: None, custom: Custom::default(),
-            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false }
+            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false, export: Default::default(), import_offset: 0.0 }
     }
 }
 
@@ -234,6 +237,18 @@ impl CaptionsPanel {
             .add_filter("Subtitles", &["srt", "vtt"]).pick_file());
     }
 
+    /// File → Export subtitles…: the window with every choice (track, format, styling, speaker names, range).
+    pub fn open_subtitle_export(&mut self, editor: &Editor) {
+        if !self.names_read { self.names_read = true; self.speaker_names = read_speaker_names(editor); }
+        self.export.open(editor);
+    }
+
+    /// Draws that window; called every frame, whether or not the panel is shown.
+    pub fn export_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+        let names: std::collections::BTreeMap<i64, String> = self.speaker_names.iter().filter(|(_, n)| !n.trim().is_empty()).map(|(k, v)| (*k, v.clone())).collect();
+        self.export.tick(ctx, editor, &names);
+    }
+
     /// Asks where to save the shown caption track as SRT (`srt`) or WebVTT.
     pub fn ask_export(&mut self, ctx: &egui::Context, editor: &mut Editor, srt: bool) { self.ask_export_as(ctx, editor, if srt { FileKind::Srt } else { FileKind::Vtt }); }
 
@@ -274,7 +289,8 @@ impl CaptionsPanel {
                     Err(e) => { editor.show_message(format!("Couldn't read {}: {e}", path.display())); return; }
                 };
                 let style = self.style();
-                if let Some(track) = editor.apply_change("Import captions", |p| captions::import_subtitles(p, &text, &style)) {
+                let offset = Time::seconds(self.import_offset);
+                if let Some(track) = editor.apply_change("Import captions", |p| import_shifted(p, &text, &style, offset)) {
                     self.track = Some(track);
                 }
             }
@@ -360,6 +376,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
         if widgets::flat_tool(ui, icons::DOWNLOAD, "Import SRT / VTT…", "Import a subtitle file (SRT or WebVTT) as a new Captions track", !busy, true, None).clicked() {
             state.ask_import(ui.ctx());
         }
+        ui.add(egui::DragValue::new(&mut state.import_offset).range(-3600.0..=36_000.0).speed(0.1).prefix("starting at ").suffix(" s"))
+            .on_hover_text("Where the file's first moment lands on the timeline (for a file made for a video with a slate or an intro)");
         for (kind, label, tip) in [(FileKind::Srt, "Export SRT…", "Save the track's captions as a SRT file"),
                                    (FileKind::Vtt, "Export VTT…", "Save the track's captions as a WebVTT file"),
                                    (FileKind::VttWords, "VTT with word times…", "WebVTT with each word's time, so another editor or player can highlight word by word")] {
@@ -852,6 +870,20 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_file_can_start_later_and_keeps_its_spacing() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:04,000 --> 00:00:05,000\nTwo\n";
+        let mut p = crate::store::demo_project().unwrap();
+        let id = import_shifted(&mut p, srt, &CaptionStyle::default(), Time::seconds(10.0)).unwrap();
+        let starts: Vec<Time> = p.track(id).unwrap().clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, vec![Time::seconds(11.0), Time::seconds(14.0)]);
+        // Earlier than zero: the first caption is left out.
+        let mut q = crate::store::demo_project().unwrap();
+        let id = import_shifted(&mut q, srt, &CaptionStyle::default(), Time::seconds(-2.0)).unwrap();
+        assert_eq!(q.track(id).unwrap().clips.len(), 1);
+        assert_eq!(q.track(id).unwrap().clips[0].start, Time::seconds(2.0));
+    }
+
+    #[test]
     fn colours_read_as_the_project_writes_them() {
         assert_eq!(colour_of(Some(&captions::rgba(1.0, 0.0, 0.0, 0.5))), Some(Color32::from_rgba_unmultiplied(255, 0, 0, 128)));
         assert_eq!(colour_of(Some(&json!({"red": 1.0}))), None);
@@ -1060,4 +1092,17 @@ fn write_speaker_names(editor: &Editor, names: &std::collections::BTreeMap<i64, 
         }).collect();
         if t.speakers != before { let _ = crate::analysis::transcripts::save(&editor.folder, &t); }
     }
+}
+
+/// A subtitle file's captions put on the timeline as a new Captions track, all moved `offset` later (or earlier:
+/// ones that would start before zero are left out).
+fn import_shifted(p: &mut Project, text: &str, style: &CaptionStyle, offset: Time) -> Result<Id, String> {
+    if offset == Time::ZERO { return captions::import_subtitles(p, text, style); }
+    let mut parsed = captions::parse_subtitles(text).map_err(|e| e.to_string())?;
+    for c in &mut parsed {
+        c.range = editor_core::TimeRange::new(c.range.start + offset, c.range.duration);
+        for w in &mut c.words { w.start = w.start + offset; }
+    }
+    parsed.retain(|c| c.range.start >= Time::ZERO);
+    captions::add_captions(p, &parsed, style).map_err(|e| e.to_string())
 }

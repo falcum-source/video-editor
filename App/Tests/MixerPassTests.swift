@@ -15,6 +15,52 @@ final class MixerPassTests: XCTestCase {
         XCTAssertEqual(pass.points.map(\.value), [0.5, 0.5, 0.2])
     }
 
+    func testSingleFrameAndStopBeforeReleaseProduceOneEdit() throws {
+        var touch = MixerTouch()
+        touch.begin(rate: .fps30, strip: .master, parameter: .volume)
+        touch.record(0.25, at: .zero)
+        touch.begin(rate: .fps30, strip: .master, parameter: .volume)
+        touch.record(0.75, at: .zero)
+        let saved = try XCTUnwrap(touch.finish(at: .zero, strip: .master, parameter: .volume))
+        XCTAssertEqual(saved.map(\.time), [.zero])
+        XCTAssertEqual(saved.map(\.value), [0.75])
+        touch.record(0.1, at: .zero)
+        XCTAssertNil(touch.finish(at: .zero, strip: .master, parameter: .volume))
+        XCTAssertNil(touch.pass)
+    }
+
+    func testLoopBackCannotOverwriteOrExtendOriginalLap() throws {
+        var touch = MixerTouch()
+        touch.begin(rate: .fps30, strip: .master, parameter: .volume)
+        touch.record(0.5, at: .zero)
+        touch.record(0.75, at: Time(seconds: 1))
+        touch.record(0.2, at: .zero)
+        touch.record(0.3, at: Time(seconds: 1))
+        touch.record(0.4, at: Time(seconds: 2))
+        let saved = try XCTUnwrap(touch.finish(at: Time(seconds: 3), strip: .master, parameter: .volume))
+        XCTAssertEqual(saved.last?.time, Time(seconds: 1))
+        XCTAssertEqual(saved.last?.value, 0.75)
+    }
+
+    func testDeselectAndCancelDiscardPendingPoints() throws {
+        var touch = MixerTouch()
+        let original = MixStrip.track(UUID())
+        for (strip, parameter) in [(MixStrip.master, MixAutomationParameter.volume), (original, .pan)] {
+            touch.begin(rate: .fps30, strip: original, parameter: .volume)
+            touch.record(0.8, at: .zero)
+            XCTAssertNil(touch.finish(at: .zero, strip: strip, parameter: parameter))
+            XCTAssertNil(touch.pass)
+        }
+        touch.begin(rate: .fps30, strip: original, parameter: .pan)
+        touch.record(-0.8, at: .zero)
+        touch.cancel()
+        XCTAssertNil(touch.finish(at: .zero, strip: original, parameter: .pan))
+        touch.begin(rate: .fps30, strip: original, parameter: .pan)
+        touch.record(0.9, at: Time(seconds: 1))
+        let saved = try XCTUnwrap(touch.finish(at: Time(seconds: 2), strip: original, parameter: .pan))
+        XCTAssertEqual(saved.map(\.value), [0.9, 0.9])
+    }
+
     @MainActor
     func testMixPassIsOneEditAndClearRestoresStaticLevel() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

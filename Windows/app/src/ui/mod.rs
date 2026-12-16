@@ -29,7 +29,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam; mod new_project;
+pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam; mod subtitle_export; mod new_project;
 #[cfg(test)]
 mod access_audit;
 mod menu;
@@ -173,7 +173,7 @@ impl StudioApp {
         app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
         if let (Some(file), false, Screen::Projects(p)) = (args.open.clone(), args.demo, &mut app.screen) { p.open_archive_file(file); }
         if args.demo {
-            match if args.large { store::create_large_demo() } else { store::create_demo() } {
+            match if args.large > 0 { store::create_large_demo(args.large) } else { store::create_demo() } {
                 Ok((folder, project)) => {
                     app.open_project(folder, Some(project));
                     if let Screen::Editor(e) = &mut app.screen {
