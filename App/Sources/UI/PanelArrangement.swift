@@ -150,3 +150,35 @@ struct PanelArrangement: Codable, Equatable {
                       height: min(area.height - y, max(minHeight, height + resize.height)))
     }
 }
+
+/// Decode once per saved layout, including failed reads. Empty data means the user
+/// chose the standard panels and can still opt into a separate Controls column.
+final class SavedPanelReader {
+    struct Snapshot {
+        let custom: PanelArrangement?
+        let corrupt: Bool
+
+        func landscapeSplit(requested: Bool) -> Bool { requested && !corrupt }
+    }
+
+    private var previous = Data()
+    private var snapshot = Snapshot(custom: nil, corrupt: false)
+
+    func read(_ data: Data) -> Snapshot {
+        guard data != previous else { return snapshot }
+        previous = data
+        let panels = data.isEmpty ? nil : try? JSONDecoder().decode(PanelArrangement.self, from: data)
+        let valid = panels.flatMap { $0.containsEachPanelOnce ? $0 : nil }
+        snapshot = Snapshot(custom: valid, corrupt: !data.isEmpty && valid == nil)
+        return snapshot
+    }
+}
+
+private extension PanelArrangement {
+    var containsEachPanelOnce: Bool {
+        // Before stackingOrder, only Effect Controls could be absent from the docks.
+        if stackingOrder == nil && windows.contains(where: { $0 != .controls }) { return false }
+        let panes = groups.values.flatMap { $0 } + windows
+        return panes.count == EditorPane.allCases.count && Set(panes) == Set(EditorPane.allCases)
+    }
+}
