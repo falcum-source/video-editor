@@ -2,6 +2,8 @@
 //! build uses.
 
 mod archive_dialog;
+#[cfg(test)]
+mod panel_bench;
 mod clipboard;
 mod ducking_dialog;
 mod effect_previews;

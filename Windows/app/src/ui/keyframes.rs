@@ -50,7 +50,7 @@ impl Target {
     pub fn keys(self, clip: &Clip) -> Vec<Keyframe> {
         match self {
             Target::Property(p) => looks::clip_keys(clip, p),
-            Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
+            Target::Effect { effect, key } => looks::effect(clip, effect)
                 .map(|e| e.keys(key).to_vec()).unwrap_or_default(),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map(|a| a.keyframes.clone()).unwrap_or_default(),
             Target::Color(p) => clip.color_adjustment().keyframes.get(&p).cloned().unwrap_or_default(),
@@ -61,7 +61,7 @@ impl Target {
     pub fn value(self, clip: &Clip, time: Time) -> f64 {
         match self {
             Target::Property(p) => looks::clip_value(clip, p, time),
-            Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
+            Target::Effect { effect, key } => looks::effect(clip, effect)
                 .map(|e| e.value(key, clip.source_time(time))).unwrap_or(0.0),
             Target::Shape { shape, parameter } => shape_of(clip, shape).map_or(parameter.default_value(), |s| s.value(parameter, clip.source_time(time))),
             Target::Color(p) => clip.color_adjustment().value_of(p, clip.source_time(time)),
@@ -72,7 +72,7 @@ impl Target {
     pub fn range(self, clip: &Clip) -> (f64, f64) {
         match self {
             Target::Property(p) => p.range(),
-            Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
+            Target::Effect { effect, key } => looks::effect(clip, effect)
                 .and_then(|e| e.info().and_then(|k| k.param(key))).map_or((0.0, 1.0), |p| (p.min, p.max)),
             Target::Shape { parameter, .. } => parameter.range(),
             Target::Color(p) => p.range(),
