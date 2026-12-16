@@ -123,6 +123,10 @@ pub struct EditorScreen {
     tab_shown: Option<editor_core::Id>,
     tab_playheads: HashMap<Option<editor_core::Id>, Time>,
     renaming_tab: Option<(editor_core::Id, String)>,
+    /// How the panels' own windows have been moved (to dock one dropped back over the main window).
+    window_motion: WindowMotion,
+    /// The program shown full screen on a display of its own (program_output.rs).
+    output: super::program_output::ProgramOutput,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -144,7 +148,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -227,6 +231,8 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
+            // The program full screen on the (only) display.
+            "program-output" => self.output.toggle(),
             "sequences" => {
                 // A second sequence with a clip in it, on its own tab beside the main one, and open in the Source
                 // monitor to edit into the main sequence.
@@ -339,6 +345,11 @@ impl EditorScreen {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
+        // The program full screen on a display of its own, the same picture as the Program monitor's.
+        self.output.chooser(ctx);
+        let size = { let st = self.editor.project().settings; egui::vec2(st.width.max(1) as f32, st.height.max(1) as f32) };
+        let preview = &self.preview;
+        self.output.show(ctx, |painter, rect| preview.draw_output(painter, rect, size));
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
         let proxies = &self.analysis.proxies;
@@ -432,6 +443,11 @@ impl EditorScreen {
                 .show_close_buttons(false).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
                 .show_inside(ui, &mut viewer);
             *self.workspaces.live_mut() = dock;
+            // A tab dragged out and let go against the window's edge goes into a window of its own, there.
+            if !ui.input(|i| i.pointer.any_down()) {
+                let origin = ctx.input(|i| i.viewport().inner_rect.map(|r| r.min)).unwrap_or(egui::Pos2::ZERO);
+                if self.workspaces.float_out_at_edges(ctx, ui.max_rect(), origin) > 0 { ctx.request_repaint(); }
+            }
         });
         self.panel_windows(ctx, frames, waveforms, &mut viewer_out);
         if let Some(p) = viewer_out.pop_out { self.workspaces.pop_out(p); }
@@ -450,10 +466,27 @@ impl EditorScreen {
         let keys_blocked = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open();
         for panel in self.workspaces.windows().to_vec() {
             let id = egui::ViewportId::from_hash_of(("panel-window", panel));
-            let builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
-                .with_inner_size([900.0, 560.0]).with_min_inner_size([320.0, 200.0]);
+            // Opens where it was last (or, the first time, near the main window's middle).
+            let last = self.workspaces.window_rect(panel);
+            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
+                .with_inner_size(last.map_or(egui::vec2(900.0, 560.0), |r| r.size())).with_min_inner_size([320.0, 200.0]);
+            if let Some(r) = last { builder = builder.with_position(r.min); }
+            let main = ctx.input(|i| i.viewport().inner_rect);
+            let mut moved_to = None;
+            let mut dock_now = false;
             ctx.show_viewport_immediate(id, builder, |vctx, class| {
                 if vctx.input(|i| i.viewport().close_requested()) { out.dock_back.push(panel); }
+                // Where the window is now (kept in the workspace), and whether it was moved and left over the main
+                // window: dropped back, it docks again.
+                if class != egui::ViewportClass::Embedded {
+                    if let Some(r) = vctx.input(|i| i.viewport().outer_rect) {
+                        // Opened again at its outer corner, with its inner size (not growing by the title bar).
+                        let inner = vctx.input(|i| i.viewport().inner_rect).map_or(r.size(), |i| i.size());
+                        moved_to = Some(egui::Rect::from_min_size(r.min, inner));
+                        dock_now = self.window_motion.settled_over(panel, r, main);
+                        if !dock_now { vctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+                    }
+                }
                 // The keys pressed while this window has the keyboard: the same commands as in the main window (not
                 // while typing in a field, nor while a dialog of the main window has the keys).
                 // Shown inside the main window (a system without more windows), its keys are the main window's.
@@ -469,6 +502,8 @@ impl EditorScreen {
                         viewer.ui(ui, &mut tab);
                     });
             });
+            if let Some(r) = moved_to { if self.workspaces.window_rect(panel) != Some(r) { self.workspaces.set_window_rect(panel, r); } }
+            if dock_now { out.dock_back.push(panel); self.window_motion.forget(panel); }
         }
     }
 
@@ -888,6 +923,7 @@ impl EditorScreen {
         for (a, p) in PANEL_ACTIONS { s.checked.insert(a, self.workspaces.in_front(p)); }
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ProgramOutput, self.output.is_showing());
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
@@ -1063,6 +1099,7 @@ impl EditorScreen {
             AddAdjustmentLayer => { super::nesting::add_adjustment_layer(e); }
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            ProgramOutput => self.output.toggle(),
             Preferences => self.preferences.open(),
             ToggleSnap => {
                 let mut p = crate::prefs::get();
@@ -1430,7 +1467,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             self.out.maximize = Some(*tab);
             ui.close();
         }
-        if widgets::menu_item(ui, "Open in a separate window", "", true) {
+        if widgets::menu_item(ui, "Float in its own window", "", true) {
             self.out.pop_out = Some(*tab);
             ui.close();
         }
@@ -1534,4 +1571,51 @@ fn proxy_tag(ui: &egui::Ui, frame: egui::Rect, editor: &Editor, proxies: &std::c
     let at = egui::pos2(frame.min.x + 12.0, frame.max.y - galley.size().y - 10.0);
     painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0)), 3, theme::BG.gamma_multiply(0.85));
     painter.galley(at, galley, colour);
+}
+
+/// The panels' own windows' movements: a window moved by its title bar and left with its middle over the main
+/// window for half a second is "dropped back" there and docks again. A window that opens over the main window
+/// isn't: it has to have been moved first.
+#[derive(Default)]
+struct WindowMotion(HashMap<Panel, (egui::Rect, std::time::Instant, bool)>);
+
+impl WindowMotion {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn settled_over(&mut self, panel: Panel, now: egui::Rect, main: Option<egui::Rect>) -> bool {
+        let entry = self.0.entry(panel).or_insert((now, std::time::Instant::now(), false));
+        if entry.0 != now { *entry = (now, std::time::Instant::now(), true); return false; }
+        let over = main.is_some_and(|m| m.shrink(40.0).contains(now.center()));
+        entry.2 && over && entry.1.elapsed() >= Self::SETTLE
+    }
+
+    fn forget(&mut self, panel: Panel) { self.0.remove(&panel); }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_dropped_back_over_the_main_window_docks_again() {
+        let main = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0)));
+        let over = egui::Rect::from_min_size(egui::pos2(500.0, 300.0), egui::vec2(400.0, 300.0));
+        let away = over.translate(egui::vec2(2000.0, 0.0));
+        let mut m = WindowMotion::default();
+        // Opened over the main window and never moved: stays a window.
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        // Moved away, then back over it and left there: docks.
+        assert!(!m.settled_over(Panel::Mixer, away, main));
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(m.settled_over(Panel::Mixer, over, main));
+        // Left beside it: doesn't.
+        let mut m = WindowMotion::default();
+        m.settled_over(Panel::Scopes, over, main);
+        m.settled_over(Panel::Scopes, away, main);
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(!m.settled_over(Panel::Scopes, away, main));
+    }
 }
