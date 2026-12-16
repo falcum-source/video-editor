@@ -321,10 +321,11 @@ struct EditorView: View {
         timelineZoom.request(step, in: model)
     }
 
-    private func showTimeline() {
+    private func showTimeline(browser: Bool? = nil) {
+        if let browser { compactBrowser = browser }
         tab = .timeline
         if let panels = savedPanels.custom {
-            let next = panels.revealingCompactTimeline
+            let next = browser.map { panels.revealingCompactViewer(browser: $0) } ?? panels.revealingCompactTimeline
             if next != panels { arrangement = next }
         }
     }
@@ -372,11 +373,22 @@ struct EditorView: View {
         switch pane {
         case .effects: tab = .effects
         case .controls: tab = .controls
-        case .project: tab = .project
-        case .sequence, .program: tab = .timeline
+        case .project:
+            compactBrowser = true
+            tab = .project
+        case .program:
+            compactBrowser = false
+            tab = .timeline
+        case .sequence: tab = .timeline
         case .source, .colour, .mixer, .captions, .transcript: break
         }
-        if savedPanels.custom != nil { arrangement.reveal(pane) }
+        // An already active dock tab only changes focus. Avoid writing
+        // the same layout or elevating a window unless it is behind another.
+        if var panels = savedPanels.custom,
+           !panels.isVisible(pane) || (panels.windows.contains(pane) && panels.windows.last != pane) {
+            panels.reveal(pane)
+            arrangement = panels
+        }
     }
 
     private var sourceAction: OpenInSource? {
@@ -763,8 +775,7 @@ struct EditorView: View {
             }
             if !docked {
                 Button {
-                    compactBrowser = !showBrowser
-                    showTimeline()
+                    showTimeline(browser: !showBrowser)
                 } label: {
                     WorkspaceIcon(symbol: showBrowser ? "play.rectangle" : "photo.on.rectangle")
                 }

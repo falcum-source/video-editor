@@ -12,6 +12,7 @@ struct PanelWorkspace<Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focus: EditorPane?
+    @State private var overflowSlot: [PanelDock: EditorPane] = [:]
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 72
     @State private var menuCache = PanelMenuCache()
     private let slate = WorkspaceStrip.surface
@@ -62,6 +63,9 @@ struct PanelWorkspace<Content: View>: View {
         .environment(\.focusedPanel, focus)
         .onChange(of: arrangement) { old, next in
             focus = next.focus(after: old, current: focus)
+            for dock in overflowSlot.keys where old.groups[dock] != next.groups[dock] {
+                overflowSlot[dock] = nil
+            }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: arrangement.groups)
     }
@@ -97,13 +101,18 @@ struct PanelWorkspace<Content: View>: View {
 
     private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
         let snapshot = arrangement
-        let tabs = snapshot.visibleTabs(dock, width: width)
+        let tabs = snapshot.visibleTabs(dock, width: width, keeping: overflowSlot[dock])
+        let hidden = (snapshot.groups[dock] ?? []).filter { !tabs.contains($0) }
         return HStack(spacing: 0) {
             // A horizontal scroll gesture here competes with PanelTabDrag and
             // can commit a drop when the user is only trying to reveal a tab.
             HStack(spacing: 0) {
                 ForEach(tabs, id: \.self) { item in
-                    Button { focus = item; select(item) } label: {
+                    Button {
+                        if !hidden.isEmpty && overflowSlot[dock] != tabs.last { overflowSlot[dock] = tabs.last }
+                        focus = item
+                        select(item)
+                    } label: {
                         WorkspaceTab(title: item.rawValue, selected: item == pane, adaptivePane: item)
                     }
                     .buttonStyle(.plain)
@@ -127,13 +136,13 @@ struct PanelWorkspace<Content: View>: View {
                         }
                     }
             }
-            menu(pane, dock: dock, overflow: tabs.count < (snapshot.groups[dock]?.count ?? 0))
+            menu(pane, dock: dock, hidden: hidden)
         }
         .frame(height: 44)
         .background { WorkspaceStrip() }
     }
 
-    private func menu(_ pane: EditorPane, dock: PanelDock, overflow: Bool = false) -> some View {
+    private func menu(_ pane: EditorPane, dock: PanelDock, hidden: [EditorPane] = []) -> some View {
         let panels = arrangement
         let plans = menuCache.plans(for: pane, layout: layout, panels: panels)
         let destinations = panels.destinations.filter { $0 != dock }
@@ -142,17 +151,16 @@ struct PanelWorkspace<Content: View>: View {
             action()
         }
         return Menu {
+            if !hidden.isEmpty {
+                Section("More tabs") {
+                    ForEach(hidden, id: \.self) { item in
+                        Button(item.rawValue) { perform { select(item) } }
+                    }
+                }
+            }
             if EditorPane.tools.contains(pane) {
                 Button("Close \(pane.rawValue)", systemImage: "xmark") {
                     perform { focus = nil; arrangement.closeTool(pane) }
-                }
-            }
-            if overflow {
-                Section("Tabs") {
-                    ForEach(panels.groups[dock] ?? [], id: \.self) { item in
-                        Button(item.rawValue) { perform { select(item) } }
-                            .disabled(item == pane)
-                    }
                 }
             }
             if !plans.insertions.isEmpty {
@@ -193,10 +201,24 @@ struct PanelWorkspace<Content: View>: View {
             }
             Button("Restore layout") { perform(restore) }
         } label: {
-            WorkspaceIcon(symbol: "ellipsis").foregroundStyle(sky)
+            if hidden.isEmpty {
+                WorkspaceIcon(symbol: "ellipsis").foregroundStyle(sky)
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "ellipsis")
+                    Text("+\(hidden.count)").monospacedDigit()
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(sky)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+            }
         }
         .menuOrder(.fixed)
         .accessibilityLabel("\(pane.rawValue) panel menu")
+        .accessibilityValue(hidden.isEmpty ? "" : "More tabs, " + hidden.map(\.rawValue).joined(separator: ", "))
+        .help(hidden.isEmpty ? "Panel menu" : "More tabs and panel menu")
     }
 }
 
