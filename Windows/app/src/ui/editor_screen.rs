@@ -38,8 +38,8 @@ const SLOW: f64 = 0.25;
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 /// The actions that open a dialog, for the accessibility audit (nothing here may start a file dialog of Windows').
 #[cfg(test)]
-const AUDIT_DIALOGS: [Action; 16] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
-    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam];
+const AUDIT_DIALOGS: [Action; 17] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
+    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam, Action::SoundReview];
 
 /// How many steps the audit has: every panel, then every dialog.
 #[cfg(test)]
@@ -76,6 +76,7 @@ pub struct EditorScreen {
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
     project_settings: super::project_settings::ProjectSettingsWindow,
+    sound_review: super::sound_review::SoundReview,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -164,7 +165,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), remix: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), sound_review: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), remix: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -267,6 +268,8 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
+            "sound-review" => self.sound_review.set_up_demo(&self.editor, false),
+            "sound-review-sync" => self.sound_review.set_up_demo(&self.editor, true),
             "title-styles" | "graphic-styles" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
@@ -364,6 +367,7 @@ impl EditorScreen {
         self.analysis.tick(ctx, &mut self.editor);
         if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.sound_review.ui(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
         if let Some((clip, end)) = self.timeline.remix_request.take() { self.remix.remix_to(&mut self.editor, clip, end); }
@@ -720,12 +724,13 @@ impl EditorScreen {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
             r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
             if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Resolution: {}", quality.title())).width(124.0)
+            let (quality_text, quality_why) = preview.quality_status(*quality);
+            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {quality_text}")).width(190.0)
                 .show_ui(ui, |ui| {
                     for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
                 });
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
-            combo.response.on_hover_text("Playback resolution: Full, 1/2 or 1/4 of the project's size decode and draw fewer pixels, so heavy timelines play smoothly. Exports are always full quality.");
+            combo.response.on_hover_text(quality_why);
         });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
@@ -1082,7 +1087,7 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround | SoundReview => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
@@ -1158,6 +1163,7 @@ impl EditorScreen {
         else if is("About Destinova Studio") { self.show_about = false; }
         else if is("mixer effects") { self.mixer.close_effects(); }
         else if is("Create multicam") { self.multicam_dialog.open = false; }
+        else if is("Sound review") { self.sound_review.close(); }
         else if is("Picture in picture") { self.clip_tools.close_pip(); }
         else if is("Relink media") { self.relink.close_unless_busy(); }
         else { return; }
@@ -1185,6 +1191,7 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            SoundReview => self.sound_review.open(&self.editor),
             ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
             PlayAround => {
                 if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
