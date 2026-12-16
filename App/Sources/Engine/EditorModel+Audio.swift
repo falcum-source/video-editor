@@ -73,12 +73,14 @@ extension EditorModel {
     /// Measure privately, including the clip's compressor, so every pass can be undone together.
     @MainActor
     func makeVoiceLevel(target: Double = VoiceLevel.defaultTarget) async -> Bool {
+        guard !isGone, !Task.isCancelled else { return false }
         let progress = loudnessProgress
-        let ids = project.voiceClips(for: selectedIDs)
+        let original = project
+        let ids = original.voiceClips(for: selectedIDs)
         guard !ids.isEmpty, target.isFinite, progress.begin() else { return false }
         defer { progress.end(nil) }
         await open()
-        let original = project
+        guard !isGone, !Task.isCancelled, project == original else { return false }
         var trial = original
         var gains = [UUID: Double]()
         for (index, id) in ids.enumerated() {
@@ -132,20 +134,23 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func normalizeLoudness(target: LoudnessTarget, scope: LoudnessScope) async -> Bool {
+        guard !isGone, !Task.isCancelled else { return false }
         guard loudnessProgress.begin() else {
             message = "A loudness measurement is already going on."
             return false
         }
         defer { loudnessProgress.end(nil) }
+        let original = project
         snapshotBefore("Normalise loudness")
         let progress = loudnessProgress
 
         switch scope {
         case .mix:
-            guard let report = await measureIsolated(.mix, progress: { progress.report($0) }),
+            guard let report = await measureIsolated(.mix, from: original, progress: { progress.report($0) }),
                   let gain = report.gain(to: target) else { return nothingToNormalise() }
-            let wanted = project.masterVolume * Mixer.gain(decibels: gain)
-            let done = await editAfterDrag("Normalise loudness") { try $0.setMasterVolume(wanted) }
+            let wanted = original.masterVolume * Mixer.gain(decibels: gain)
+            guard await readyForAudioEdit(measuring: original) else { return false }
+            let done = proEdit("Normalise loudness") { try $0.setMasterVolume(wanted) }
             if done, wanted > Mixer.volumeRange.upperBound {
                 message = "The mix is too quiet to reach \(Int(target.lufs.rounded())) LUFS with the master alone."
             }
@@ -165,14 +170,17 @@ extension EditorModel {
             var gains: [UUID: Double] = [:]
             for (n, id) in ids.enumerated() {
                 let count = Double(ids.count)
-                guard let report = await measureIsolated(.clip(id), progress: { progress.report((Double(n) + $0) / count) })
-                else { return false }
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                guard let report = await measureIsolated(.clip(id), from: original, progress: {
+                    progress.report((Double(n) + $0) / count)
+                }) else { return false }
                 if let gain = report.gain(to: target) { gains[id] = gain }
             }
             guard !gains.isEmpty else { return nothingToNormalise() }
             var short = false
-            let done = await editAfterDrag("Normalise loudness") { p in
-                for (id, gain) in gains where p.clip(id) != nil {
+            guard await readyForAudioEdit(measuring: original) else { return false }
+            let done = proEdit("Normalise loudness") { p in
+                for (id, gain) in gains {
                     let got = try p.changeClipGain(id, by: gain)
                     if got < gain - 0.05 { short = true }
                 }
@@ -183,7 +191,7 @@ extension EditorModel {
     }
 
     private func nothingToNormalise() -> Bool {
-        if !loudnessProgress.isCancelled { message = "There's no sound there to normalise." }
+        if !loudnessProgress.isCancelled, !Task.isCancelled, !isGone { message = "There's no sound there to normalise." }
         return false
     }
 
@@ -209,18 +217,21 @@ extension EditorModel {
     @MainActor
     private func measureIsolated(_ scope: LoudnessScope, from source: Project? = nil, progress: @escaping (Double) -> Void) async -> LoudnessReport? {
         await open()
+        guard !isGone, !Task.isCancelled, !loudnessProgress.isCancelled else { return nil }
         guard let found = loudnessProject(scope, from: source) else { return .silent }
         let (isolated, range) = found
         guard let made = CompositionBuilder.build(isolated, library: library, filler: nil) else { return .silent }
         let timeline = MeasuredTimeline(built: made)
         let state = loudnessProgress
-        let result = await Task.detached(priority: .userInitiated) { () -> Result<LoudnessReport, Error> in
+        let job = Task.detached(priority: .userInitiated) { () -> Result<LoudnessReport, Error> in
             Result {
                 try LoudnessAnalyzer.measure(timeline.built, range: range, progress: { value in
                     DispatchQueue.main.async { progress(value) }
-                }, isCancelled: { state.isCancelled })
+                }, isCancelled: { state.isCancelled || Task.isCancelled })
             }
-        }.value
+        }
+        let result = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        guard !Task.isCancelled, !state.isCancelled, !isGone else { return nil }
         switch result {
         case .success(let report): return report
         case .failure(let error):
@@ -272,10 +283,20 @@ extension EditorModel {
 
     /// An edit made once no drag is going on (a drag takes every change into its own undo step).
     @MainActor
-    private func editAfterDrag(_ name: String, _ change: @escaping (inout Project) throws -> Void) async -> Bool {
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone else { return false }
-        return proEdit(name, change)
+    private func readyForAudioEdit(measuring original: Project? = nil) async -> Bool {
+        while isDragging, !isGone {
+            if original != nil, loudnessProgress.isCancelled { return false }
+            do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return false }
+        }
+        guard !isGone, !Task.isCancelled else { return false }
+        if let original {
+            guard !loudnessProgress.isCancelled else { return false }
+            guard project == original else {
+                message = "The timeline changed during measurement. Try again."
+                return false
+            }
+        }
+        return true
     }
 
     // MARK: Noise reduction
@@ -287,9 +308,17 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func learnNoiseProfile(clipID: UUID, range: TimeRange?) async -> Bool {
+        guard !isGone, !Task.isCancelled else { return false }
+        guard let target = NoiseLearningTarget(project, clipID: clipID) else {
+            message = "Choose one audio stream to learn its background noise."
+            return false
+        }
         await open()
-        guard let sound = project.soundClip(for: clipID), let item = project.mediaItem(sound.mediaID),
-              let media = library.entry(item.id), let track = media.audio(for: sound).first?.track else {
+        let sound = target.sound
+        guard !isGone, !Task.isCancelled, target.matches(project) else { return false }
+        guard let media = library.entry(target.item.id),
+              media.asset.url.standardizedFileURL == library.url(target.item).standardizedFileURL,
+              let track = media.audio(stream: sound.audioStreamIndex) else {
             message = "That clip has no sound to learn the noise from."
             return false
         }
@@ -307,26 +336,28 @@ extension EditorModel {
         source = TimeRange(start: source.start, duration: min(source.duration, EditorModel.noiseReadLimit))
         let marked = range != nil
         let asset = media.asset
-        let learned = await Task.detached(priority: .userInitiated) { () -> NoiseProfile? in
-            guard let samples = try? EditorModel.readMono(asset: asset, track: track, range: source) else { return nil }
+        let job = Task.detached(priority: .userInitiated) { () -> NoiseProfile? in
+            guard let samples = try? EditorModel.readMono(asset: asset, track: track, range: source),
+                  !Task.isCancelled else { return nil }
             let rate = LoudnessAnalyzer.sampleRate
             return NoiseProfile.learn(from: samples, sampleRate: rate, range: marked ? 0..<samples.count : nil,
                                       transform: AccelerateFFT(size: SpectralFrames.size(sampleRate: rate)))
-        }.value
+        }
+        let learned = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        guard await readyForAudioEdit() else { return false }
+        let current = await MediaFileIdentity.read(asset.url)
+        guard !isGone, !Task.isCancelled else { return false }
+        guard !isDragging, target.matches(project), library.entry(target.item.id)?.asset === asset,
+              media.fileIdentity == nil || media.fileIdentity == current else {
+            message = "The audio changed during the scan. Learn the noise again."
+            return false
+        }
         guard let learned else {
             message = marked ? "That stretch is too short or silent: mark at least a tenth of a second of noise."
                 : "No noise could be found in that clip."
             return false
         }
-        return await editAfterDrag("Learn noise") { p in
-            let id: UUID
-            if let existing = p.clip(sound.id)?.audioEffects.first(where: { $0.kind == .denoise || $0.kind == .enhanceVoice }) {
-                id = existing.id
-            } else {
-                id = try p.addAudioEffect(.denoise, to: sound.id).id
-            }
-            try p.setNoiseProfile(learned, of: id, in: sound.id)
-        }
+        return proEdit("Learn noise") { try target.apply(learned, to: &$0) }
     }
 
     /// The most of a file read to learn noise from.
