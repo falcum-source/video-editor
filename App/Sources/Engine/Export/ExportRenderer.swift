@@ -149,6 +149,7 @@ final class ExportRenderer: @unchecked Sendable {
         for track in request.textTracks {
             let input = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: track.format)
             input.expectsMediaDataInRealTime = false
+            input.mediaTimeScale = track.mediaTimeScale
             input.languageCode = track.languageCode
             // A chapter track isn't shown as a track of its own: players read it through the video's association.
             if track.role == .chapters { input.marksOutputTrackAsEnabled = false }

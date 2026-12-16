@@ -27,8 +27,15 @@ final class GraphicShapeTests: XCTestCase {
         XCTAssertEqual(app.buttons["Shape keyframe options"].value as? String, "Ease in and out")
         capture(app, "Star with animated width")
         app.buttons["Shape style"].tap()
-        app.switches["Gradient"].tap()
-        XCTAssertTrue(app.switches["Radial"].waitForExistence(timeout: 3))
+        let gradient = app.switches["Gradient"]
+        XCTAssertTrue(gradient.waitForHittable())
+        // A Form can report the entire labelled row as the switch. Target the
+        // trailing control even when tapping the label would leave it unchanged.
+        let trailing = gradient.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+        trailing.withOffset(CGVector(dx: -min(32, gradient.frame.width / 2), dy: 0)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: gradient)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        XCTAssertTrue(app.switches["Radial"].waitForExistence(timeout: 5))
         capture(app, "Gradient and outline")
         app.buttons["Apply"].tap()
         app.buttons["Remove shape keyframe"].tap()

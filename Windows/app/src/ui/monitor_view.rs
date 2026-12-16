@@ -1,0 +1,134 @@
+//! How the Program monitor shows the picture, as Premiere's monitor settings: its zoom (Fit, or 25–400 % of the
+//! frame's own size, panned with the middle button), a before/after comparison of the selected clip (split down
+//! the middle or side by side; "before" is the clip's picture without its colour and effects), and overlays: the
+//! title and action safe margins and guides (thirds and the centre). This is only the arithmetic and the drawing
+//! of the overlays; the preview uses it. (When the core has its safe zones, they replace the plain 90 % and 80 %.)
+
+use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+
+/// The zooms offered besides Fit, as a fraction of the frame's own size.
+pub const ZOOMS: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
+
+/// Before and after, for the selected clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Compare {
+    #[default]
+    Off,
+    /// One picture: before on the left half, after on the right.
+    Split,
+    /// Two pictures next to each other.
+    SideBySide,
+}
+
+impl Compare {
+    pub const ALL: [Compare; 3] = [Compare::Off, Compare::Split, Compare::SideBySide];
+    pub fn title(self) -> &'static str {
+        match self { Compare::Off => "Off", Compare::Split => "Split (before | after)", Compare::SideBySide => "Side by side" }
+    }
+}
+
+/// Where the frame (`frame`: its size in pixels) is drawn in `room`: fitted, or at `zoom` of its own size
+/// (`ppp`: pixels per point), centred and moved by `pan`.
+pub fn frame_rect(frame: Vec2, room: Rect, zoom: Option<f32>, ppp: f32, pan: Vec2) -> Rect {
+    let size = match zoom {
+        None => fit(frame, room).size(),
+        Some(z) => frame * z / ppp.max(0.1),
+    };
+    Rect::from_center_size(room.center() + pan, size.max(Vec2::splat(1.0)))
+}
+
+/// `size` as large as fits in `room`, its shape kept, centred.
+pub fn fit(size: Vec2, room: Rect) -> Rect {
+    let aspect = size.x.max(1.0) / size.y.max(1.0);
+    let mut s = Vec2::new(room.width(), room.width() / aspect);
+    if s.y > room.height() { s = Vec2::new(room.height() * aspect, room.height()); }
+    Rect::from_center_size(room.center(), s)
+}
+
+/// A pan kept so that some of the picture always stays on screen (half the overflow each way).
+pub fn clamp_pan(pan: Vec2, picture: Vec2, room: Rect) -> Vec2 {
+    let max = ((picture - room.size()) * 0.5).max(Vec2::ZERO);
+    Vec2::new(pan.x.clamp(-max.x, max.x), pan.y.clamp(-max.y, max.y))
+}
+
+/// Side by side: the room's two halves (a small gap between), before on the left.
+pub fn halves(room: Rect) -> (Rect, Rect) {
+    let gap = 6.0;
+    let w = (room.width() - gap) / 2.0;
+    (Rect::from_min_size(room.min, Vec2::new(w, room.height())), Rect::from_min_size(Pos2::new(room.min.x + w + gap, room.min.y), Vec2::new(w, room.height())))
+}
+
+/// The action safe (90 %) and title safe (80 %) rectangles of a frame drawn at `frame`.
+pub fn safe_rects(frame: Rect) -> (Rect, Rect) {
+    (frame.shrink2(frame.size() * 0.05), frame.shrink2(frame.size() * 0.10))
+}
+
+/// The safe margins over the picture, thin and light as Premiere draws them.
+pub fn draw_safe_margins(p: &Painter, frame: Rect) {
+    let (action, title) = safe_rects(frame);
+    let stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(140));
+    p.rect_stroke(action, 0, stroke, egui::StrokeKind::Middle);
+    p.rect_stroke(title, 0, stroke, egui::StrokeKind::Middle);
+    // The centre cross Premiere draws with them.
+    let c = frame.center();
+    let arm = frame.width().min(frame.height()) * 0.03;
+    p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
+    p.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], stroke);
+}
+
+/// Guides: the thirds, to place things by.
+pub fn draw_guides(p: &Painter, frame: Rect) {
+    let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 190, 255, 110));
+    for k in [1.0 / 3.0, 2.0 / 3.0] {
+        let x = frame.min.x + frame.width() * k;
+        let y = frame.min.y + frame.height() * k;
+        p.line_segment([Pos2::new(x, frame.min.y), Pos2::new(x, frame.max.y)], stroke);
+        p.line_segment([Pos2::new(frame.min.x, y), Pos2::new(frame.max.x, y)], stroke);
+    }
+}
+
+/// A small label in a corner of the picture ("Before", "After").
+pub fn tag(p: &Painter, at: Pos2, text: &str, left: bool) {
+    let font = egui::FontId::proportional(11.0);
+    let galley = p.layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    let size = galley.size() + Vec2::new(10.0, 4.0);
+    let rect = if left { Rect::from_min_size(at + Vec2::new(6.0, 6.0), size) } else { Rect::from_min_size(at + Vec2::new(-6.0 - size.x, 6.0), size) };
+    p.rect_filled(rect, 3, Color32::from_black_alpha(160));
+    p.galley(rect.min + Vec2::new(5.0, 2.0), galley, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_fits_or_takes_its_zoom() {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let frame = Vec2::new(1920.0, 1080.0);
+        let fitted = frame_rect(frame, room, None, 1.0, Vec2::ZERO);
+        assert_eq!(fitted.size(), Vec2::new(800.0, 450.0));
+        assert_eq!(fitted.center(), room.center());
+        // 50 % of 1920 is 960 pixels: 480 points at 2 pixels a point.
+        assert_eq!(frame_rect(frame, room, Some(0.5), 2.0, Vec2::ZERO).size(), Vec2::new(480.0, 270.0));
+        assert_eq!(frame_rect(frame, room, Some(1.0), 1.0, Vec2::new(10.0, 0.0)).center(), Pos2::new(410.0, 300.0));
+    }
+
+    #[test]
+    fn panning_keeps_the_picture_on_screen() {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        assert_eq!(clamp_pan(Vec2::new(5000.0, -5000.0), Vec2::new(1920.0, 1080.0), room), Vec2::new(560.0, -240.0));
+        // A picture smaller than the room doesn't move.
+        assert_eq!(clamp_pan(Vec2::new(50.0, 50.0), Vec2::new(400.0, 300.0), room), Vec2::ZERO);
+    }
+
+    #[test]
+    fn safe_margins_and_halves() {
+        let frame = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0));
+        let (action, title) = safe_rects(frame);
+        assert_eq!(action, Rect::from_min_max(Pos2::new(50.0, 25.0), Pos2::new(950.0, 475.0)));
+        assert_eq!(title, Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(900.0, 450.0)));
+        let (l, r) = halves(Rect::from_min_size(Pos2::ZERO, Vec2::new(806.0, 300.0)));
+        assert_eq!((l.width(), r.min.x, r.max.x), (400.0, 406.0, 806.0));
+    }
+}

@@ -144,6 +144,57 @@ extension ExportQueueEngineTests {
 }
 
 extension ExportQueueEngineTests {
+    func testPartialExportIncludesBothTransitionHandlesOnlyInsidePlayedWindow() async throws {
+        let (store, project) = try await makeStore()
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        var edit = project
+        let video = try XCTUnwrap(edit.tracks.firstIndex { $0.kind == .video && $0.clips.count >= 2 })
+        let incoming = edit.tracks[video].clips[1]
+        try edit.setTransition(incoming.id, Transition())
+        let window = try XCTUnwrap(edit.playedTransitions(trackIndex: video).first).window
+        let frame = edit.settings.frameRate.frame
+        func validatePicture(_ time: Time) throws {
+            try model.validateExportSources(edit, range: TimeRange(start: time, duration: frame), video: true, audio: false)
+        }
+
+        // The incoming reverse copy is unavailable before the cut, even with its original open.
+        try validatePicture(incoming.start - frame)
+        edit.tracks[video].clips[1].reversed = true
+        XCTAssertThrowsError(try validatePicture(incoming.start - frame))
+        XCTAssertNoThrow(try validatePicture(window.start - frame))
+        edit.tracks[video].clips[1].reversed = false
+        let outgoing = edit.tracks[video].clips[0]
+        let index = try XCTUnwrap(edit.media.firstIndex { $0.id == outgoing.mediaID })
+        edit.media[index].fileName = "offline.mov"
+        XCTAssertThrowsError(try validatePicture(incoming.start))
+        XCTAssertNoThrow(try validatePicture(window.end))
+
+        // The audio mix also draws on the incoming handle before the cut.
+        let audio = try XCTUnwrap(edit.tracks.firstIndex { $0.kind == .audio && !$0.clips.isEmpty })
+        let tone = edit.tracks[audio].clips[0].mediaID
+        let missing = MediaItem(name: "Mic", kind: .audio, fileName: "missing.wav", duration: Time(seconds: 9), hasAudio: true)
+        edit.media.append(missing)
+        edit.tracks[audio].clips = [
+            Clip(mediaID: tone, start: .zero, duration: incoming.start),
+            Clip(mediaID: missing.id, start: incoming.start, duration: Time(seconds: 3),
+                 sourceStart: Time(seconds: 1), transitionIn: Transition())
+        ]
+        let before = TimeRange(start: incoming.start - frame, duration: frame)
+        XCTAssertThrowsError(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        let bus = edit.addSubmix()
+        try edit.setSubmixSolo(bus.id, true)
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        _ = try edit.addSend(from: edit.tracks[audio].id, to: bus.id)
+        XCTAssertThrowsError(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        edit.tracks[audio].clips[1].muted = true
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        edit.tracks[audio].clips[1].muted = false
+        edit.tracks[audio].clips[1].sourceStart = .zero
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+    }
+
     func testMissingOriginalFailsOnlyWhenUsedByTheRequestedRange() async throws {
         let (store, project) = try await makeStore()
         let model = EditorModel(project: project, store: store, exportOnly: true)
@@ -162,5 +213,70 @@ extension ExportQueueEngineTests {
         snapshot.media[index].fileName = try XCTUnwrap(project.mediaItem(last.mediaID)).fileName
         XCTAssertThrowsError(try model.validateExportSources(snapshot, range: first.range, video: true, audio: false))
         XCTAssertNoThrow(try model.validateExportSources(project, range: first.range, video: true, audio: false))
+    }
+}
+
+extension ExportQueueEngineTests {
+    func testBlockedExportsFolderPreservesBatchAcrossLaunchUntilResumed() async throws {
+        let (store, project) = try await makeStore()
+        let runner = makeRunner(store)
+        let obstacle = root.appendingPathComponent("Exports", isDirectory: false)
+        let original = Data("a user file".utf8)
+        try original.write(to: obstacle)
+        runner.pause()
+        let first = try runner.add(project: project, settings: ExportSettings(), title: "First")
+        let second = try runner.add(project: project, settings: ExportSettings(), title: "Second")
+        runner.resume()
+        XCTAssertTrue(runner.queue.isPaused)
+        XCTAssertNil(runner.job)
+        XCTAssertNotNil(runner.destinationWarning)
+        XCTAssertEqual(runner.queue.waiting.map(\.id), [first.id, second.id])
+        XCTAssertEqual(runner.queue.items.map(\.attempts), [0, 0])
+
+        let again = makeRunner(store)
+        again.startIfNeeded()
+        XCTAssertTrue(again.queue.isPaused)
+        XCTAssertNotNil(again.destinationWarning)
+        XCTAssertEqual(try Data(contentsOf: obstacle), original)
+        try FileManager.default.moveItem(at: obstacle, to: root.appendingPathComponent("Moved"))
+        again.resume()
+        XCTAssertNil(again.destinationWarning)
+        XCTAssertEqual(again.queue.running?.id, first.id)
+        XCTAssertEqual(again.queue.waiting.map(\.id), [second.id])
+        XCTAssertTrue(try again.outputFolder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+        again.cancel(second.id)
+        again.cancel(first.id)
+        let deadline = Date().addingTimeInterval(30)
+        while again.job != nil, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertNil(again.job)
+    }
+
+    func testRelaunchSkipsDeletedProjectAndMissingMediaThenFinishesNextJob() async throws {
+        let (store, project) = try await makeStore()
+        let runner = makeRunner(store)
+        var short = ExportSettings(codec: .h264, resolution: .hd720, frameRate: .fps30)
+        short.range = .range(TimeRange(start: .zero, duration: Time(seconds: 0.5)))
+        var deleted = try ExportQueueItem(project: project, settings: short, title: "Deleted", keepSnapshot: false)
+        deleted.projectID = UUID()
+        var missing = project
+        let first = try XCTUnwrap(missing.videoTracks.first?.clips.first)
+        let index = try XCTUnwrap(missing.media.firstIndex { $0.id == first.mediaID })
+        missing.media[index].fileName = "offline.mov"
+        let offline = try ExportQueueItem(project: missing, settings: short, title: "Missing media")
+        let good = try ExportQueueItem(project: project, settings: short, title: "Available")
+        var saved = ExportQueue(items: [deleted, offline, good])
+        saved.start(deleted.id)
+        try FileManager.default.createDirectory(at: runner.folder, withIntermediateDirectories: true)
+        try ExportQueue.encode(saved).write(to: runner.folder.appendingPathComponent("queue.json"))
+        runner.startIfNeeded()
+        let deadline = Date().addingTimeInterval(90)
+        while runner.queue.hasPending, Date() < deadline { try await Task.sleep(nanoseconds: 100_000_000) }
+        let items = runner.queue.items
+        XCTAssertEqual(items.map(\.id), [deleted.id, offline.id, good.id])
+        guard items.count == 3, case .failed = items[0].status, case .failed = items[1].status,
+              case .finished = items[2].status else { return XCTFail("Unexpected states: \(items.map(\.status))") }
+        XCTAssertEqual(items.map(\.attempts), [2, 1, 1])
+        XCTAssertNotNil(runner.fileURL(for: items[2]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runner.outputFolder.path).count, 1)
     }
 }

@@ -131,6 +131,15 @@ final class PreviewSpeedTests: XCTestCase {
         }
         let mid = Time(seconds: 2)
         XCTAssertNotNil(Compositor.plainLayer(instruction([clip]), at: mid))
+        var selected = clip
+        selected.color.grade.secondary = HSLSecondary(hue: 125)
+        XCTAssertNotNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.grade.secondary?.showMask = true
+        XCTAssertNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.grade.off = [.secondary]
+        XCTAssertNotNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.exposure = 0.5
+        XCTAssertNil(Compositor.plainLayer(instruction([selected]), at: mid))
         var fill = clip
         fill.transform.fit = .fill
         XCTAssertNotNil(Compositor.plainLayer(instruction([fill]), at: mid), "a fit mode alone only sizes it")
@@ -183,6 +192,25 @@ final class PreviewSpeedTests: XCTestCase {
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testConcurrentStillTimelineOpensKeepOneReadableFiller() async throws {
+        let cache = SampleMedia.FillerStore()
+        let folder = root.appendingPathComponent("Filler")
+        async let first = cache.open(in: folder)
+        async let second = cache.open(in: folder)
+        let pair = await (first, second)
+        let a = try XCTUnwrap(pair.0)
+        let b = try XCTUnwrap(pair.1)
+        XCTAssertEqual(a.asset.url, b.asset.url)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+        for source in [a, b] {
+            let generator = AVAssetImageGenerator(asset: source.asset)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let image = try generator.copyCGImage(at: CMTime(value: 1, timescale: 1), actualTime: nil)
+            XCTAssertEqual(image.width, 128)
+        }
     }
 
     private func demo() async throws -> (Project, BuiltTimeline) {
@@ -297,6 +325,10 @@ final class PreviewSpeedTests: XCTestCase {
         let purple: SampleMedia.RGB = (150, 60, 200)
         try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 2, color: purple, marker: false)
         let item = try await library.importFile(at: file, name: "Plain")
+        let imported = try XCTUnwrap(library.entry(item.id))
+        XCTAssertNotNil(imported.video)
+        XCTAssertEqual(imported.asset.url.standardizedFileURL, library.url(item).standardizedFileURL)
+        XCTAssertEqual(item.audioStreams, [])
         project.media.append(item)
         let track = try XCTUnwrap(project.videoTracks.first).id
         try project.insert(media: item.id, inTrack: track, at: .zero)
@@ -382,7 +414,14 @@ extension PreviewSpeedTests {
         engine.load(built)
         defer { engine.load(nil) }
         let item = try XCTUnwrap(engine.player.currentItem)
-        engine.scrub(to: Time(seconds: 6))
+        // All these taps arrive before the first seek completion can run on main.
+        for _ in 0..<5 {
+            engine.scrub(to: Time(seconds: 6))
+            engine.scrub(to: engine.duration)
+            engine.play()
+            XCTAssertEqual(engine.clock.time, .zero)
+            engine.pause()
+        }
         engine.scrub(to: engine.duration)
         engine.play()
         // The end notification can already be on the main queue when Play is tapped.

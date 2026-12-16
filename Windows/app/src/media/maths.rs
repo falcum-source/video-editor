@@ -4,7 +4,8 @@
 
 use super::audio_fx::{EffectChain, Loudness};
 use super::{AudioLevels, ChannelLevel, ClipEffects, Frame, SoundClip};
-use editor_core::{FrameRate, Time};
+use editor_core::censor::WordCensor;
+use editor_core::{Clip, FrameRate, Time, TimeRange};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -38,6 +39,49 @@ pub fn time_from_hns(hns: i64) -> Time {
     let f = (hns as i128 * HNS_TO_FLICKS.0 * 2 + HNS_TO_FLICKS.1).div_euclid(HNS_TO_FLICKS.1 * 2);
     Time(f.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
 }
+
+/// A video codec's name for people, from the first four bytes of Media Foundation's subtype (a FourCC such as "H264").
+/// Unknown ones show their four letters when those are plain, so a rare codec is still named; None otherwise.
+pub fn video_codec_name(fourcc: u32) -> Option<String> {
+    let code = fourcc.to_le_bytes();
+    let name = match &code {
+        b"H264" | b"h264" | b"avc1" | b"AVC1" | b"X264" | b"x264" => "H.264",
+        b"HEVC" | b"hevc" | b"hvc1" | b"HVC1" | b"hev1" | b"HEVS" => "HEVC",
+        b"AV01" | b"av01" => "AV1",
+        b"VP90" | b"vp09" => "VP9",
+        b"VP80" | b"vp08" => "VP8",
+        b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "ProRes",
+        b"MJPG" | b"mjpg" => "MJPEG",
+        b"MP4V" | b"mp4v" | b"MP4S" | b"M4S2" | b"XVID" | b"DIVX" | b"FMP4" => "MPEG-4",
+        b"MPG1" | b"mpg1" => "MPEG-1",
+        b"MPG2" | b"mpg2" | b"MP2V" => "MPEG-2",
+        b"WMV1" | b"WMV2" | b"WMV3" | b"WVC1" | b"WMVA" | b"WMVP" => "WMV",
+        b"dvsd" | b"dvhd" | b"dv25" | b"dv50" | b"DVSD" => "DV",
+        b"H263" | b"h263" | b"s263" => "H.263",
+        _ => {
+            return code.iter().all(|b| b.is_ascii_alphanumeric() || *b == b' ')
+                .then(|| String::from_utf8_lossy(&code).trim().to_string()).filter(|n| !n.is_empty());
+        }
+    };
+    Some(name.to_string())
+}
+
+/// A sound codec's name, from the first four bytes of Media Foundation's audio subtype (the wave format tag).
+pub fn audio_codec_name(tag: u32) -> Option<String> {
+    Some(match tag {
+        0x0001 | 0x0003 | 0xFFFE => "PCM",
+        0x0055 => "MP3",
+        0x1610 | 0x00FF => "AAC",
+        0x2000 | 0xE06D_802C => "AC-3",
+        0xA7FB_87AF => "E-AC-3",
+        0xF1AC => "FLAC",
+        0x704F => "Opus",
+        0x6C61 => "ALAC",
+        0x0160 | 0x0161 | 0x0162 | 0x0163 => "WMA",
+        _ => return None,
+    }.to_string())
+}
+
 
 /// Media Foundation stores pairs (width and height, frame-rate numerator and denominator) in one 64-bit number,
 /// the first in the high half.
@@ -98,6 +142,22 @@ pub fn decode_size(native_w: u32, native_h: u32, rotation: u32, max_width: u32) 
 }
 
 /// Picture files are read with Windows' picture decoders (WIC), everything else with Media Foundation.
+/// A file's sound track other than the first, as a path the sound readers understand: "clip.mkv?stream=2" is the
+/// third sound track of clip.mkv (a file name can't hold a question mark, so it can't be a real file). Track 0 is
+/// the plain path.
+pub fn stream_path(path: &Path, stream: usize) -> PathBuf {
+    if stream == 0 { path.to_path_buf() } else { PathBuf::from(format!("{}?stream={stream}", path.display())) }
+}
+
+/// The file and the sound track a path from `stream_path` stands for (a plain path: track 0).
+pub fn split_stream_path(path: &Path) -> (PathBuf, usize) {
+    let text = path.to_string_lossy();
+    match text.rsplit_once("?stream=").and_then(|(file, n)| n.parse::<usize>().ok().map(|n| (file, n))) {
+        Some((file, n)) => (PathBuf::from(file), n),
+        None => (path.to_path_buf(), 0),
+    }
+}
+
 pub fn is_picture_path(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     matches!(
@@ -440,7 +500,7 @@ impl Gain {
 /// What makes two clips sound the same apart from volume and fades: such a clip keeps its decoded sound when the
 /// mix changes, so turning a volume up while playing has no gap.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64, heard: (i64, i64) }
+pub struct VoiceKey { path: PathBuf, start: i64, duration: i64, source_start: i64, speed_bits: u64, heard: (i64, i64), censors: Vec<(i64, i64)> }
 
 impl VoiceKey {
     pub fn of(clip: &SoundClip) -> VoiceKey {
@@ -452,6 +512,7 @@ impl VoiceKey {
             source_start: clip.source_start.0,
             speed_bits: clip.speed.to_bits(),
             heard: (a.0, b.0),
+            censors: clip.censors.iter().map(|c| (c.timeline.start.0, c.timeline.duration.0)).collect(),
         }
     }
 }
@@ -691,6 +752,37 @@ impl Ring {
     }
 }
 
+/// One censored word as the mixer plays it: where it is heard on the timeline, how it is covered, and the
+/// replacement's samples (decoded once).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CensorSpan {
+    pub timeline: TimeRange,
+    pub censor: WordCensor,
+    pub samples: Vec<f32>,
+}
+
+impl CensorSpan {
+    /// The censors of a clip on one of its sound tracks, with where each is heard (those the clip doesn't play are
+    /// left out).
+    pub fn of_clip(clip: &Clip, stream: i64) -> Vec<CensorSpan> {
+        clip.censors().into_iter().filter(|c| c.stream == stream).filter_map(|c| {
+            let timeline = c.interval(clip)?;
+            (timeline.duration > Time::ZERO).then(|| { let samples = c.decoded(); CensorSpan { timeline, censor: c, samples } })
+        }).collect()
+    }
+
+    /// One frame of sound heard at timeline time `t`, covered if the word is being said: the original is faded
+    /// out and the bleep (or the replacement) put in, at `gain` (the clip's loudness then).
+    pub fn cover(spans: &[CensorSpan], t: Time, frame: &mut [f32], gain: f32) {
+        for s in spans {
+            if t < s.timeline.start || t >= s.timeline.end() { continue; }
+            let (keep, put) = s.censor.gains((t - s.timeline.start).as_seconds(), s.timeline.duration.as_seconds(), &s.samples);
+            for v in frame.iter_mut() { *v = *v * keep + put * gain; }
+            return;
+        }
+    }
+}
+
 /// A clip's audio effects while it plays: made by the feeder (it allocates), run by the sound thread.
 pub struct VoiceEffects {
     pub chain: EffectChain,
@@ -705,6 +797,8 @@ pub struct Voice {
     pub ring: Ring,
     /// Its effects; the sound thread only ever tries the lock (the feeder holds it briefly after an edit).
     pub effects: parking_lot::Mutex<Option<VoiceEffects>>,
+    /// The words of the clip that are covered (bleeped or silenced).
+    pub censors: Vec<CensorSpan>,
 }
 
 impl Voice {
@@ -749,8 +843,10 @@ pub fn mix_block(
         let got = voice.ring.pop(scratch, (b - at) as usize);
         let heard = &mut scratch[..got * ch];
         for (i, frame) in heard.chunks_exact_mut(ch).enumerate() {
-            let g = gain.at(time_of_frame(from, at + i as i64, rate));
+            let t = time_of_frame(from, at + i as i64, rate);
+            let g = gain.at(t);
             frame.iter_mut().for_each(|s| *s *= g);
+            if !voice.censors.is_empty() { CensorSpan::cover(&voice.censors, t, frame, g); }
         }
         if let Some(mut fx) = voice.effects.try_lock() {
             if let Some(fx) = fx.as_mut() {
@@ -783,94 +879,6 @@ pub fn mix_block(
         }
     }
     if let Some(l) = lanes { l.finish(out, time_of_frame(from, first, rate), flicks_per_frame, Some(peaks)); }
-}
-
-/// Several sound tracks of one file added together as they are decoded (a clip that plays them all). Each track's
-/// pieces come with their first frame; the sum is handed out as far as every track still going has sound.
-pub struct StreamSum {
-    ch: usize,
-    parts: Vec<SumPart>,
-    /// The next frame to hand out; None before any sound.
-    pos: Option<i64>,
-}
-
-struct SumPart {
-    buf: Vec<f32>,
-    /// The frame of `buf`'s first; None before its first piece.
-    start: Option<i64>,
-    ended: bool,
-}
-
-impl SumPart {
-    fn end(&self, ch: usize) -> Option<i64> { self.start.map(|s| s + (self.buf.len() / ch) as i64) }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Summed {
-    /// The sum from a frame on.
-    Sound(i64, Vec<f32>),
-    /// A track still going needs reading first (`wanted`).
-    Waiting,
-    Ended,
-}
-
-impl StreamSum {
-    pub fn new(tracks: usize, channels: usize) -> StreamSum {
-        StreamSum { ch: channels.max(1), parts: (0..tracks).map(|_| SumPart { buf: vec![], start: None, ended: false }).collect(), pos: None }
-    }
-
-    /// The tracks to read before the next `take`: those still going with nothing waiting.
-    pub fn wanted(&self) -> Vec<usize> {
-        self.parts.iter().enumerate().filter(|(_, p)| !p.ended && p.buf.is_empty()).map(|(k, _)| k).collect()
-    }
-
-    pub fn end(&mut self, k: usize) { self.parts[k].ended = true; }
-
-    /// A piece of track `k` from frame `first`. A gap stays silent; an overlap loses its first part.
-    pub fn push(&mut self, k: usize, first: i64, samples: &[f32]) {
-        let ch = self.ch;
-        let p = &mut self.parts[k];
-        let usable = samples.len() / ch * ch;
-        if usable == 0 { return; }
-        let start = *p.start.get_or_insert(first);
-        let end = start + (p.buf.len() / ch) as i64;
-        if first > end { p.buf.resize(p.buf.len() + (first - end) as usize * ch, 0.0); }
-        let skip = ((end - first).max(0) as usize * ch).min(usable);
-        p.buf.extend_from_slice(&samples[skip..usable]);
-    }
-
-    pub fn take(&mut self) -> Summed {
-        let ch = self.ch;
-        if self.parts.iter().all(|p| p.ended && p.buf.is_empty()) { return Summed::Ended; }
-        if self.parts.iter().any(|p| !p.ended && p.buf.is_empty()) { return Summed::Waiting; }
-        let Some(first) = self.parts.iter().filter(|p| !p.buf.is_empty()).filter_map(|p| p.start).min() else { return Summed::Ended };
-        let pos = self.pos.unwrap_or(first);
-        let until = match self.parts.iter().filter(|p| !p.ended).filter_map(|p| p.end(ch)).min() {
-            Some(u) => u,
-            // Only ended tracks left: what they still hold.
-            None => self.parts.iter().filter_map(|p| p.end(ch)).max().unwrap_or(pos),
-        };
-        if until <= pos {
-            // What is waiting lies before the place reached (an overlap): drop it.
-            for p in &mut self.parts {
-                if let Some(end) = p.end(ch) { if end <= pos { p.buf.clear(); p.start = Some(end); } }
-            }
-            return Summed::Waiting;
-        }
-        let mut out = vec![0.0f32; (until - pos) as usize * ch];
-        for p in &mut self.parts {
-            let Some(start) = p.start else { continue };
-            let from = ((pos - start).max(0) as usize * ch).min(p.buf.len());
-            let to = ((until - start).max(0) as usize * ch).min(p.buf.len());
-            let at = (start - pos).max(0) as usize * ch;
-            if from < to { for (o, s) in out[at..].iter_mut().zip(&p.buf[from..to]) { *o += s; } }
-            let drained = to.max(from);
-            p.buf.drain(..drained);
-            p.start = Some(start + (drained / ch) as i64);
-        }
-        self.pos = Some(until);
-        Summed::Sound(pos, out)
-    }
 }
 
 /// What the meters gather on the sound thread between readings (the iPad's `AudioMeterBus`).
@@ -952,36 +960,6 @@ pub fn peaks(out: &[f32], ch: usize) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn several_sound_tracks_add_up_as_far_as_all_have_sound() {
-        let mut sum = StreamSum::new(2, 1);
-        assert_eq!(sum.wanted(), vec![0, 1]);
-        assert_eq!(sum.take(), Summed::Waiting);
-        sum.push(0, 0, &[1.0, 1.0, 1.0, 1.0]);
-        sum.push(1, 0, &[0.5, 0.5]);
-        assert_eq!(sum.take(), Summed::Sound(0, vec![1.5, 1.5]));
-        assert_eq!(sum.wanted(), vec![1]);
-        // The second track starts its next piece late: the gap is silent.
-        sum.push(1, 3, &[0.25, 0.25, 0.25]);
-        assert_eq!(sum.take(), Summed::Sound(2, vec![1.0, 1.25]));
-        sum.end(0);
-        assert_eq!(sum.take(), Summed::Sound(4, vec![0.25, 0.25]));
-        sum.end(1);
-        assert_eq!(sum.take(), Summed::Ended);
-    }
-
-    #[test]
-    fn a_track_that_starts_later_is_silent_until_then() {
-        let mut sum = StreamSum::new(2, 2);
-        sum.push(0, 10, &[1.0; 8]);
-        sum.push(1, 12, &[2.0; 4]);
-        assert_eq!(sum.take(), Summed::Sound(10, vec![1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0]));
-        sum.end(1);
-        assert_eq!(sum.wanted(), vec![0]);
-        sum.end(0);
-        assert_eq!(sum.take(), Summed::Ended);
-    }
 
     fn clip(start: f64, duration: f64) -> SoundClip {
         SoundClip::plain(PathBuf::from("a.wav"), Time::seconds(start), Time::seconds(duration), Time::ZERO, 1.0, 1.0)
@@ -1256,7 +1234,7 @@ mod tests {
         let from = Time::ZERO;
         let mut c = clip(0.2, 0.5); // frames 2..7
         c.volume = 0.5;
-        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16), effects: Default::default() });
+        let voice = Arc::new(Voice { start_frame: 2, end_frame: 7, ring: Ring::new(1, 16), effects: Default::default(), censors: vec![] });
         voice.ring.push(&[1.0; 5]);
         let voices = vec![(voice.clone(), Gain::of(&c))];
         let mut out = vec![0.0; 4];
@@ -1266,7 +1244,7 @@ mod tests {
         mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new(), None);
         assert_eq!(out, vec![0.5, 0.5, 0.5, 0.0]);
         // A voice whose sound arrives late is skipped forward to the right frame.
-        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default() });
+        let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default(), censors: vec![] });
         let voices = vec![(late.clone(), Gain::of(&clip(0.0, 1.0)))];
         mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new(), None); // nothing decoded yet: silence
         assert_eq!(out, vec![0.0; 4]);
@@ -1285,5 +1263,70 @@ mod tests {
         assert_eq!(&out[..4], &[0.25, 0.25, 0.0, 0.0]);
         assert_eq!(peaks(&[0.1, -0.7, 0.3, 0.2], 2), (0.3, 0.7));
         assert_eq!(peaks(&[0.4], 1), (0.4, 0.4));
+    }
+
+    #[test]
+    fn sound_tracks_travel_in_the_path_and_come_back_out() {
+        let p = Path::new("C:\\Media\\game.mkv");
+        assert_eq!(stream_path(p, 0), p);
+        let third = stream_path(p, 2);
+        assert_eq!(split_stream_path(&third), (p.to_path_buf(), 2));
+        assert_eq!(split_stream_path(p), (p.to_path_buf(), 0));
+        // Something that only looks alike is left alone.
+        assert_eq!(split_stream_path(Path::new("a?stream=x")), (PathBuf::from("a?stream=x"), 0));
+    }
+
+    #[test]
+    fn a_censored_word_is_covered_and_the_rest_is_left_alone() {
+        use editor_core::censor::CensorSound;
+        let span = |sound| CensorSpan {
+            timeline: TimeRange::new(Time::seconds(1.0), Time::seconds(0.5)),
+            censor: WordCensor { source: TimeRange::new(Time::seconds(1.0), Time::seconds(0.5)), stream: 0, sound, pitch: 1000.0, level: 1.0, replacement: None },
+            samples: vec![],
+        };
+        // Outside the word nothing changes.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(0.9), &mut frame, 1.0);
+        assert_eq!(frame, [0.5, 0.5]);
+        // Silence, in the middle of the word.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(1.25), &mut frame, 1.0);
+        assert_eq!(frame, [0.0, 0.0]);
+        // A bleep takes the original's place: not the original any more, and not silent (a quarter second in, at
+        // 1000 Hz, the sine is at its start).
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Bleep)], Time::seconds(1.2503), &mut frame, 1.0);
+        assert!(frame[0] != 0.5 && frame[0].abs() > 0.1, "{frame:?}");
+        // The ends fade, so there is no click: right at the start most of the original is still there.
+        let mut frame = [0.5f32, 0.5];
+        CensorSpan::cover(&[span(CensorSound::Mute)], Time::seconds(1.0), &mut frame, 1.0);
+        assert!(frame[0] > 0.4, "{frame:?}");
+    }
+
+    #[test]
+    fn codec_names_for_people() {
+        let four = |b: &[u8; 4]| u32::from_le_bytes(*b);
+        assert_eq!(video_codec_name(four(b"H264")).as_deref(), Some("H.264"));
+        assert_eq!(video_codec_name(four(b"avc1")).as_deref(), Some("H.264"));
+        assert_eq!(video_codec_name(four(b"HEVC")).as_deref(), Some("HEVC"));
+        assert_eq!(video_codec_name(four(b"hvc1")).as_deref(), Some("HEVC"));
+        assert_eq!(video_codec_name(four(b"AV01")).as_deref(), Some("AV1"));
+        assert_eq!(video_codec_name(four(b"VP90")).as_deref(), Some("VP9"));
+        assert_eq!(video_codec_name(four(b"apch")).as_deref(), Some("ProRes"));
+        assert_eq!(video_codec_name(four(b"ap4h")).as_deref(), Some("ProRes"));
+        // A codec not in the list shows its letters; unprintable bytes name nothing.
+        assert_eq!(video_codec_name(four(b"FOO2")).as_deref(), Some("FOO2"));
+        assert_eq!(video_codec_name(0x0000_0001), None);
+        assert_eq!(video_codec_name(0), None);
+    }
+
+    #[test]
+    fn audio_codec_names_for_people() {
+        assert_eq!(audio_codec_name(0x1610).as_deref(), Some("AAC"));
+        assert_eq!(audio_codec_name(0x55).as_deref(), Some("MP3"));
+        assert_eq!(audio_codec_name(1).as_deref(), Some("PCM"));
+        assert_eq!(audio_codec_name(3).as_deref(), Some("PCM"));
+        assert_eq!(audio_codec_name(0xF1AC).as_deref(), Some("FLAC"));
+        assert_eq!(audio_codec_name(0x9999), None);
     }
 }

@@ -21,13 +21,14 @@ extension EditorModel {
         await waitForReversedMedia()
         // The open timeline: the playhead's time is on it (a nested sequence's own, when one is open).
         let project = self.project
-        guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
-            throw Failure.nothingToExport
-        }
         let rate = project.settings.frameRate
         // On a frame, and inside the timeline (the frame at the very end is the last one).
         let last = max(.zero, project.duration - rate.frame)
         let at = rate.floor(time ?? player.time).clamped(.zero, last)
+        try validateExportSources(project, range: TimeRange(start: at, duration: rate.frame), video: true, audio: false)
+        guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
+            throw Failure.nothingToExport
+        }
         let size = settings.size(for: project.settings)
         let generator = StillRenderer.generator(built, width: size.width, height: size.height, frameRate: rate)
         let image = try await generator.image(at: at.cm).image
@@ -49,7 +50,8 @@ extension EditorModel {
         await waitForReversedMedia()
         let project = self.project
         let times = settings.times(in: project)
-        guard !times.isEmpty else { throw StillExportError.nothingInRange }
+        guard !times.isEmpty, let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
+        try validateExportSources(project, range: range, video: true, audio: false)
         guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
             throw Failure.nothingToExport
         }
@@ -125,7 +127,8 @@ extension EditorModel {
             await self.open()
             await self.waitForReversedMedia()
             let project = self.rootProject
-            guard !settings.frames(in: project).isEmpty else { throw StillExportError.nothingInRange }
+            guard let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
+            try self.validateExportSources(project, range: range, video: true, audio: false)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
                 throw Failure.nothingToExport
             }

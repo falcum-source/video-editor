@@ -57,13 +57,19 @@ struct AudioLaneProgram: Sendable {
                       rise: TimeRange? = nil, fall: TimeRange? = nil) {
         let effects = clip.audioEffects.filter(\.enabled)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
+        let range = TimeRange(start: clip.start - before, end: clip.end + after)
+        guard !range.isEmpty else { return }
         let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor, [Float])? in
-            guard edit.stream == stream, let span = edit.interval(in: clip) else { return nil }
+            guard edit.stream == stream, !clip.freeze else { return nil }
+            // Crossfades play extra source audio outside the cut. Clip the stored
+            // word to the full lane interval so its edges cannot leak there.
+            let a = clip.timelineTime(atSource: edit.source.start)
+            let b = clip.timelineTime(atSource: edit.source.end)
+            let span = TimeRange(start: max(range.start, min(a, b)), end: min(range.end, max(a, b)))
+            guard !span.isEmpty else { return nil }
             return (span, edit, edit.decoded())
         }.sorted { $0.0.start < $1.0.start }
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
-        let range = TimeRange(start: clip.start - before, end: clip.end + after)
-        guard !range.isEmpty else { return }
         pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost,
                             envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors))
         pieces.sort { $0.range.start < $1.range.start }

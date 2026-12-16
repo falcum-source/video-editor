@@ -39,6 +39,50 @@ static float2 gradeHueSat(float3 c) {
     return float2(hue, hi > 0.0 ? delta / hi : 0.0);
 }
 
+// LumetriTone.swift, before match and LUT. weights: highlights, shadows, whites, blacks.
+float4 gradeTone(sample_t s, float4 weights) {
+    if (s.a <= 0.0) return s;
+    float y = clamp(gradeLuma(s.rgb / s.a), 0.0, 1.0);
+    float4 ranges = float4(gradeRamp(y, 0.4, 1.0), 1.0 - gradeRamp(y, 0.0, 0.6),
+                           gradeRamp(y, 0.75, 1.0), 1.0 - gradeRamp(y, 0.0, 0.25));
+    return float4(s.rgb + dot(weights, ranges) * s.a, s.a);
+}
+
+// The tint vectors include strength and have zero luma. controls: vibrance, fade, pivot.
+float4 gradeCreative(sample_t s, float3 controls, float3 shadows, float3 highlights) {
+    if (s.a <= 0.0) return s;
+    float3 c = s.rgb / s.a;
+    float y = gradeLuma(c);
+    c = y + (c - y) * max(0.0, 1.0 + controls.x * (1.0 - gradeHueSat(c).y));
+    c += (0.12 - 0.18 * c) * controls.y;
+    y = clamp(gradeLuma(c), 0.0, 1.0);
+    c += shadows * (1.0 - gradeRamp(y, 0.0, controls.z))
+       + highlights * gradeRamp(y, controls.z - 1.0, 1.0);
+    return float4(c * s.a, s.a);
+}
+
+// Five taps, one pixel of padding. Normalize by coverage so a cutout gets no dark halo.
+float4 gradeDetail(sampler src, float amount, destination dest) {
+    float2 p = dest.coord();
+    float4 s = src.sample(src.transform(p));
+    if (s.a <= 0.0) return s;
+    float4 sum = 4.0 * s + src.sample(src.transform(p + float2(1.0, 0.0)))
+                         + src.sample(src.transform(p - float2(1.0, 0.0)))
+                         + src.sample(src.transform(p + float2(0.0, 1.0)))
+                         + src.sample(src.transform(p - float2(0.0, 1.0)));
+    return float4(s.rgb + amount * (s.rgb - sum.rgb * (s.a / sum.a)), s.a);
+}
+
+// geometry: centre, distance scale. shape: power, inner radius, outer radius, signed amount.
+float4 gradeVignette(sampler src, float4 geometry, float4 shape, destination dest) {
+    float4 s = src.sample(src.coord());
+    float2 q = abs(dest.coord() - geometry.xy) * geometry.zw;
+    float d = length(q);
+    if (shape.x > 2.0) d = pow(pow(q.x, shape.x) + pow(q.y, shape.x), 1.0 / shape.x);
+    float m = gradeRamp(d, shape.y, shape.z) * shape.w;
+    return float4(s.rgb * (1.0 - abs(m)) + s.a * max(0.0, m), s.a);
+}
+
 // Colour wheels. Each wheel is (red, green, blue, luma) pushes; per channel x·(1 + gain), then + lift·(1 − x),
 // then x^(2^−gamma), the sign kept for values below 0.
 float4 gradeWheels(sample_t s, float4 lift, float4 gamma, float4 gain) {

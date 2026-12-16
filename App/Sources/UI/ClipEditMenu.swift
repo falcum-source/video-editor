@@ -10,6 +10,7 @@ struct ClipEditMenu: View {
     @State private var confirming = false
     @State private var running = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var phase
     @State private var pasteAvailable = false
     let inline: Bool
@@ -101,7 +102,8 @@ struct ClipEditMenu: View {
                 }
                     .frame(idealWidth: hasTools || menu.commands.count > 3 ? 370 : 260, idealHeight: panelHeight)
                     .presentationCompactAdaptation(.sheet)
-                    .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(panelHeight), .large])
+                    .presentationDetents(verticalSizeClass == .compact || typeSize.isAccessibilitySize
+                                         ? [.large] : [.height(panelHeight), .large])
                     .onDisappear(perform: runPending)
                     .preferredColorScheme(.dark)
             }
@@ -150,6 +152,7 @@ struct ClipEditMenu: View {
             .padding(.leading, 14)
             .padding(.trailing, 4)
             .frame(minHeight: 46)
+            .padding(.top, verticalSizeClass == .compact ? 12 : 0)
             .background(Color.white.opacity(0.04))
             Divider()
             ScrollView {

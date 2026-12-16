@@ -157,6 +157,79 @@ final class NearbyTransferTests: XCTestCase {
         }
     }
 
+    func testDiskFullRollsBackTornChunkAndResumeSkipsVerifiedPrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "empty.wav"].map { root.appendingPathComponent($0) }
+        let source = Data(repeating: 23, count: TransferPlan.defaultChunkSize + 100)
+        try source.write(to: urls[0])
+        try Data().write(to: urls[1])
+
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, urls)
+        do {
+            defer { receiver.close() }
+            let link = NearbyLink(receiver)
+            try await link.pair(sending: false) { await codes.check($0) }
+            _ = try await link.download(accept: { _ in }, progress: { _, _ in }, writeChunk: { file, data in
+                if data.count == 100 {
+                    try file.write(contentsOf: data.prefix(50))
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                try file.write(contentsOf: data)
+            }, folders: (cache, documents))
+            XCTFail("Published a torn write")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let result: Void? = try? await upload
+        XCTAssertNil(result)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+        let partial = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil).first)
+        let saved = try Data(contentsOf: partial.appendingPathComponent("clip.mov"))
+        XCTAssertEqual(saved, source.prefix(TransferPlan.defaultChunkSize))
+
+        let (retry, destination) = Pipe.pair()
+        let nextCodes = Comparison()
+        async let resumed: Void = send(retry, nextCodes, urls)
+        let receipt = try await receive(destination, nextCodes, root, drop: .none)
+        try await resumed
+        XCTAssertLessThan(retry.sent, 100_000)
+        XCTAssertEqual(try Data(contentsOf: receipt.files[0]), source)
+    }
+
+    func testReplacingStagedFileAfterHashingCannotPublishDifferentBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("clip.mov")
+        try Data([42]).write(to: source)
+
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, [source])
+        do {
+            defer { receiver.close() }
+            let link = NearbyLink(receiver) {
+                let files = try FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)
+                let staged = try XCTUnwrap(files.first).appendingPathComponent("clip.mov")
+                try Data([99]).write(to: staged, options: .atomic)
+            }
+            try await link.pair(sending: false) { await codes.check($0) }
+            _ = try await link.download(accept: { _ in }, progress: { _, _ in }, folders: (cache, documents))
+            XCTFail("Published a replacement that was never verified")
+        } catch TransferPlan.Failure.integrity {}
+        do { try await upload; XCTFail("Unexpected confirmation") }
+        catch NearbyError.unconfirmed {}
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+    }
+
     func testFinalWriteCanFailAfterReceiverGetsDone() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let documents = root.appendingPathComponent("Documents")

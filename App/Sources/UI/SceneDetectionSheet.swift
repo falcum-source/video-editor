@@ -191,6 +191,7 @@ private struct SceneDetectionSheet: View {
                             let name = EditorModel.shotBinName(item.name)
                             Label(name, systemImage: "folder")
                                 .foregroundStyle(sky).lineLimit(1).truncationMode(.middle)
+                                .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("New bin, \(name)")
                                 .accessibilityIdentifier("scene.newBin")
                         } else {

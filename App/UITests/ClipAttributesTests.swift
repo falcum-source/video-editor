@@ -20,11 +20,10 @@ final class ClipAttributesTests: XCTestCase {
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
         app.buttons["Monochrome"].tap()
-        let settings = app.buttons["Clip settings"]
-        if settings.exists { settings.tap() }
+        app.revealClipActions()
 
-        let menu = app.buttons["Clip attributes"]
-        let inspector = app.scrollViews.containing(.button, identifier: "Clip attributes").firstMatch
+        let menu = app.descendants(matching: .any)["Clip attributes"].firstMatch
+        let inspector = app.scrollViews["editor.clipInspector"].firstMatch
         for _ in 0..<12 where !menu.isHittable {
             guard inspector.exists else { break }
             inspector.swipeUp()
