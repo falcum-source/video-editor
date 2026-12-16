@@ -22,29 +22,25 @@ struct EditorTools: View {
             let nested = !model.timelinePath.isEmpty
             let pathWidth = nested ? min(260, max(44, area.size.width * 0.30)) : 0
             let width = max(0, area.size.width - pathWidth)
+            let pinned = PanelLayout.pinsExport(available: width)
             HStack(spacing: 0) {
                 if nested {
                     SequencePath(model: model, width: pathWidth)
                 }
                 GeometryReader { strip in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        tools(wide: width >= 740, inline: width >= 980)
-                            .frame(minWidth: strip.size.width, minHeight: strip.size.height)
+                        HStack(spacing: 0) {
+                            tools(wide: width >= 740, inline: width >= 980)
+                                .frame(minWidth: strip.size.width, minHeight: strip.size.height)
+                            if !pinned { exportButton(width: width) }
+                        }
                     }
                     .accessibilityIdentifier("editor.tools")
                 }
-                Divider().frame(height: 28)
-                Button {
-                    model.player.pause()
-                    showExport = true
-                } label: {
-                    tool("Export", "square.and.arrow.up", wide: width >= 740)
+                if pinned {
+                    Divider().frame(height: 28)
+                    exportButton(width: width)
                 }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Studio.sky)
-                .accessibilityLabel("Export video")
-                .disabled(!model.isOpen || model.project.isEmpty || model.isImporting)
             }
         }
         .background(Studio.card)
@@ -55,6 +51,20 @@ struct EditorTools: View {
         .sheet(isPresented: $showTitle) {
             TitleInspector(model: model)
         }
+    }
+
+    private func exportButton(width: CGFloat) -> some View {
+        Button {
+            model.player.pause()
+            showExport = true
+        } label: {
+            tool("Export", "square.and.arrow.up", wide: width >= 740, iconOnly: width < 180)
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(Studio.sky)
+        .accessibilityLabel("Export video")
+        .disabled(!model.isOpen || model.project.isEmpty || model.isImporting)
     }
 
     private func tools(wide: Bool, inline: Bool) -> some View {
@@ -176,11 +186,11 @@ struct EditorTools: View {
         }
     }
 
-    private func tool(_ title: String, _ symbol: String, wide: Bool) -> some View {
+    private func tool(_ title: String, _ symbol: String, wide: Bool, iconOnly: Bool = false) -> some View {
         let layout = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 3))
         return layout {
             Image(systemName: symbol).font(.system(size: wide ? 14 : 16, weight: .medium))
-            if showsTitles {
+            if showsTitles && !iconOnly {
                 Text(title).font(wide ? .caption : .caption2).lineLimit(1)
             }
         }
