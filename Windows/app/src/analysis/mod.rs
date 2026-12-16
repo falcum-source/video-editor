@@ -29,6 +29,7 @@ pub mod model_download;
 pub mod proxies;
 pub mod reframe;
 pub mod reverse;
+pub mod highlights;
 pub mod scenes;
 pub mod silence;
 pub mod sound_signal;
