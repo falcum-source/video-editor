@@ -2,45 +2,49 @@ import EditorCore
 import SwiftUI
 
 struct EffectBrowser: View {
-    @ObservedObject var model: EditorModel
-    let clip: Clip?
+    // EditorEffects observes the model. Only the selected ID and the latest
+    // effect change the catalog, so don't subscribe the grid a second time.
+    let model: EditorModel
+    let clipID: UUID?
+    let latest: EffectKind?
     let revealControls: () -> Void
 
+    init(model: EditorModel, clip: Clip?, revealControls: @escaping () -> Void) {
+        self.model = model
+        self.clipID = clip?.id
+        self.latest = clip?.effects.last?.kind
+        self.revealControls = revealControls
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .caption2) private var captionWidth: CGFloat = 66
+    @ScaledMetric(relativeTo: .caption2) private var captionWidth = EffectPreviewGrid.minimum
+    @State private var grid = EffectPreviewGrid(width: 121, scaledMinimum: EffectPreviewGrid.minimum, accessibility: false)
 
     var body: some View {
         StudioHeading("Video effects")
-        // Size the grid from its own panel. A landscape phone can have much less
-        // room here than the horizontal size class suggests.
-        ViewThatFits(in: .horizontal) {
-            if !typeSize.isAccessibilitySize { previews(columns: 3) }
-            previews(columns: 2)
-            previews(columns: 1)
-        }
+        previews
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) { menus }
             VStack(spacing: 5) { menus }
         }
         .buttonStyle(.plain)
-        .disabled(clip == nil)
+        .disabled(clipID == nil)
         Divider()
     }
 
-    private func previews(columns: Int) -> some View {
-        let width = columns == 1 ? 44 : CGFloat(columns) * max(captionWidth, 66) + CGFloat(columns - 1) * 5
-        let column = GridItem(.flexible(minimum: 44), spacing: 5, alignment: .top)
-        return LazyVGrid(columns: Array(repeating: column, count: columns), spacing: 6) {
-            tile(.motionBlur)
-            // Show Crop directly while keeping its entry in the Gaming menu.
-            tile(.crop)
-            ForEach(EffectKind.allCases.filter {
-                $0 != .motionBlur && $0 != .crop && !EffectKind.gaming.contains($0)
-            }, id: \.self) { kind in
+    private var previews: some View {
+        let scaled = captionWidth
+        let accessibility = typeSize.isAccessibilitySize
+        let column = GridItem(.flexible(minimum: 44), spacing: EffectPreviewGrid.gap, alignment: .top)
+        return LazyVGrid(columns: Array(repeating: column, count: grid.columns), spacing: 6) {
+            ForEach(EffectPreviewGrid.kinds, id: \.self) { kind in
                 tile(kind)
             }
         }
-        .frame(minWidth: width, idealWidth: width, maxWidth: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: EffectPreviewGrid.self) { proxy in
+            EffectPreviewGrid(width: proxy.size.width, scaledMinimum: scaled, accessibility: accessibility)
+        } action: { grid = $0 }
     }
 
     @ViewBuilder private var menus: some View {
@@ -62,9 +66,9 @@ struct EffectBrowser: View {
         Menu {
             ForEach(EffectPreset.builtIn) { preset in
                 Button(preset.name) {
-                    guard let clip, model.selection == clip.id else { return }
+                    guard let clipID, model.selection == clipID else { return }
                     model.player.pause()
-                    if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+                    if model.applyEffectPreset(preset, to: clipID) { revealControls() }
                 }
             }
         } label: {
@@ -89,15 +93,14 @@ struct EffectBrowser: View {
     }
 
     private func add(_ kind: EffectKind) {
-        guard let clip, model.selection == clip.id else { return }
+        guard let clipID, model.selection == clipID else { return }
         model.player.pause()
-        let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
+        let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clipID) }
         if added { revealControls() }
     }
 
     private func tile(_ kind: EffectKind) -> some View {
-        let title = kind == .gaussianBlur ? "Gaussian blur" : kind.title
-        let latest = clip?.effects.last?.kind == kind
+        let title = EffectPreviewGrid.title(kind)
         return Button {
             add(kind)
         } label: {
@@ -107,11 +110,13 @@ struct EffectBrowser: View {
                     .resizable()
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .overlay {
-                        if latest { Rectangle().strokeBorder(Studio.sky, lineWidth: 2) }
+                        Rectangle().strokeBorder(latest == kind ? Studio.sky : Studio.line,
+                                                 lineWidth: latest == kind ? 2 : 1)
                     }
                     .accessibilityHidden(true)
-                Text(title)
+                Text(grid.caption(kind))
                     .font(.caption2.weight(.medium))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.9)
                     .fixedSize(horizontal: false, vertical: true)
@@ -120,7 +125,8 @@ struct EffectBrowser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(clip == nil)
+        .disabled(clipID == nil)
+        .help(title)
         .accessibilityLabel("Add \(title)")
         .accessibilityIdentifier("effect.add.\(kind.rawValue)")
     }
