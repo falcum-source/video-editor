@@ -100,7 +100,7 @@ final class CaptionNameScopeTests: XCTestCase {
         let title = try XCTUnwrap(project.track(track)?.clips.first)
         var history = History(project)
         func name(_ range: ExportRange = .whole) -> String? {
-            store.exportSpeakerNames(in: history.project, track: track, range: range)[0]
+            store.captionSources.names(in: history.project, track: track, range: range)[0]
         }
         for clip in [source, title] {
             _ = try history.perform("Split") { try $0.split(clip.id, at: Time(seconds: 0.56)) }
@@ -140,7 +140,7 @@ final class CaptionNameScopeTests: XCTestCase {
         let track = try project.addCaptions(timed: Project.timedCaptionLines(words, frameRate: project.settings.frameRate))
         let second = TranscriptStore(folder: folder, media: project.media)
         func name(_ store: TranscriptStore) -> String? {
-            store.exportSpeakerNames(in: project, track: track, range: .whole)[0]
+            store.captionSources.names(in: project, track: track, range: .whole)[0]
         }
         XCTAssertEqual(name(second), "Private")
         file.speakers = ["Guest"]
@@ -161,7 +161,7 @@ final class CaptionNameScopeTests: XCTestCase {
         let first = TranscriptStore(folder: folder)
         try first.save(Transcript(mediaID: UUID(), locale: "en", words: [], speakers: ["Anna"]))
         let second = TranscriptStore(folder: folder)
-        func name() -> String? { second.exportSpeakerNames(in: project, track: track, range: .whole)[0] }
+        func name() -> String? { second.captionSources.names(in: project, track: track, range: .whole)[0] }
         XCTAssertEqual(name(), "Anna")
         try first.save(Transcript(mediaID: UUID(), locale: "en", words: [], speakers: ["Guest"]))
         XCTAssertNil(name())

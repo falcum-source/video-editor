@@ -69,13 +69,14 @@ final class CaptionNameExportTests: XCTestCase {
         XCTAssertTrue(text().contains("<v Private>"))
         let alias = try DialogueSpeakerNames(folder: store.folder(project.id), sequence: nil, track: track)
         try alias.replacing(0, with: "Guest")
-        let preview = model.subtitlePreview(format: .webVTT, track: track, keepStyling: false,
-                                            range: .whole, speakerVoices: true)
+        let preview = try model.subtitleRequest(format: .webVTT, track: track, keepStyling: false,
+                                                range: .whole, speakerVoices: true).render()
         XCTAssertTrue(preview.text.contains("<v Guest>"))
         try DialogueSpeakerNames(folder: store.folder(project.id), sequence: nil, track: track).replacing(0, with: "")
         let copy = model.subtitleText(format: .webVTT, track: track, speakerVoices: true, reviewedNames: preview.names)
         XCTAssertTrue(copy.contains("<v Speaker 1>"))
-        let url = try model.exportSubtitles(format: .webVTT, track: track, speakerVoices: true, reviewedNames: preview.names)
+        XCTAssertEqual(preview.checkedText(), copy)
+        let url = try model.exportSubtitles(preview: preview, format: .webVTT)
         defer { CaptionExport.finishSharing(url) }
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), copy)
         let other = TranscriptStore(folder: model.transcripts.folder)

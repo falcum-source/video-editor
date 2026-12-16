@@ -168,58 +168,36 @@ extension EditorModel {
         }
     }
 
-    private func subtitleSpeakerNames(on track: UUID?, range: ExportRange) -> [Int: String] {
-        // A damaged local file may have held a pseudonym. Use numbered
-        // labels to keep the original person's name private in that case.
-        var names: [Int: String] = [:]
-        if let id = track ?? CaptionExport.selection(in: rootProject.captionTracks, explicit: nil)?.id,
-           let local = try? DialogueSpeakerNames(folder: store.folder(rootProject.id), sequence: nil, track: id) {
-            names = transcripts.exportSpeakerNames(in: rootProject, track: id, range: range).mapValues {
-                $0.components(separatedBy: .newlines).joined(separator: " ")
-            }
-            names.merge(local.values) { _, chosen in chosen }
-        }
-        for index in 0..<64 where names[index] == nil { names[index] = "Speaker \(index + 1)" }
-        return names
-    }
-
-    /// Restrict names to the last reviewed values at the point of disclosure.
-    /// Removing a pseudonym in another window must not expose the underlying name.
-    func subtitlePreview(format: SubtitleFormat, track: UUID?, keepStyling: Bool, range: ExportRange,
-                         speakerVoices: Bool, reviewedNames: [Int: String]? = nil)
-    -> (text: String, names: [Int: String], hasCues: Bool) {
-        var names: [Int: String] = [:]
-        if format == .webVTT && speakerVoices {
-            names = subtitleSpeakerNames(on: track, range: range)
-            if let reviewedNames {
-                for index in 0..<64 where names[index] != reviewedNames[index] {
-                    names[index] = "Speaker \(index + 1)"
-                }
-            }
-        }
-        let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range, speakerNames: names)
-        let cues = CaptionExport.cues(in: rootProject, options: options)
-        return (SubtitleWriter.text(cues, format: format), names, !cues.isEmpty)
+    func subtitleRequest(format: SubtitleFormat, track: UUID?, keepStyling: Bool, range: ExportRange,
+                         speakerVoices: Bool) -> SubtitlePreview.Request {
+        SubtitlePreview.Request(project: rootProject, folder: store.folder(rootProject.id),
+                                sources: transcripts.captionSources, format: format, track: track,
+                                keepStyling: keepStyling, range: range, speakerVoices: speakerVoices)
     }
 
     /// The captions as SRT, WebVTT or a transcript. A nil track selects the top captions track.
     func subtitleText(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
                       range: ExportRange = .whole, speakerVoices: Bool = false,
                       reviewedNames: [Int: String]? = nil) -> String {
-        subtitlePreview(format: format, track: track, keepStyling: keepStyling, range: range,
-                        speakerVoices: speakerVoices, reviewedNames: reviewedNames).text
+        let request = subtitleRequest(format: format, track: track, keepStyling: keepStyling, range: range,
+                                      speakerVoices: speakerVoices)
+        return (try? request.render(reviewedNames: reviewedNames).checkedText()) ?? ""
     }
 
     /// Write the subtitle text in UTF-8 for sharing. Throws when there are no captions to write.
     func exportSubtitles(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
                          range: ExportRange = .whole, speakerVoices: Bool = false,
                          reviewedNames: [Int: String]? = nil) throws -> URL {
-        let result = subtitlePreview(format: format, track: track, keepStyling: keepStyling, range: range,
-                                     speakerVoices: speakerVoices, reviewedNames: reviewedNames)
-        guard result.hasCues else {
+        let request = subtitleRequest(format: format, track: track, keepStyling: keepStyling, range: range,
+                                      speakerVoices: speakerVoices)
+        return try exportSubtitles(preview: request.render(reviewedNames: reviewedNames), format: format)
+    }
+
+    func exportSubtitles(preview: SubtitlePreview, format: SubtitleFormat) throws -> URL {
+        guard preview.hasCues else {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }
-        return try CaptionExport.write(result.text, name: EditorModel.fileName(for: rootProject.name), format: format)
+        return try CaptionExport.write(preview.checkedText(), name: EditorModel.fileName(for: rootProject.name), format: format)
     }
 
     // MARK: Chapters
