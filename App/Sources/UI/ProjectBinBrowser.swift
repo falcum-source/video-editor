@@ -213,7 +213,12 @@ private struct BinList: View {
         let duration = model.rootProject.settings.frameRate.timecode(item.duration)
         return Button {
             guard !model.isDragging else { return }
-            model.placeItem(item.id)
+            if source.isEmptySequence {
+                model.player.pause()
+                model.openSequence(source.id)
+            } else {
+                model.placeItem(item.id)
+            }
         } label: {
             HStack(spacing: 6) {
                 BinThumbnail(model: model, source: source, range: item.sourceRange)
@@ -241,14 +246,15 @@ private struct BinList: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                Image(systemName: "plus").foregroundStyle(.tint).font(.caption)
+                Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus").foregroundStyle(.tint).font(.caption)
             }
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 46)
             .background(Color(red: 0.137, green: 0.153, blue: 0.196), in: .rect(cornerRadius: 5))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Add \(item.name) at playhead")
+        .accessibilityLabel(source.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
+        .disabled(source.isEmptySequence && !model.canManageSequences)
         .accessibilityValue(item.duration > .zero ? "\(kind), \(duration)" : kind)
         .disabled(item.isSubclip && item.sourceRange == nil)
     }

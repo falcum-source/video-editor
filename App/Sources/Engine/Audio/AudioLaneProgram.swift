@@ -32,7 +32,12 @@ struct AudioLaneProgram: Sendable {
         /// The strip's slot in `meters` (track and submix strips during playback); nil: not metered here.
         var meterSlot: Int? = nil
 
-        var doesSomething: Bool { !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil }
+        var gainAutomation: Animatable? = nil
+        var panAutomation: Animatable? = nil
+
+        var doesSomething: Bool {
+            !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil || gainAutomation != nil || panAutomation != nil
+        }
     }
 
     /// In time order, never overlapping.
@@ -118,21 +123,40 @@ final class AudioLaneRenderer {
         let count = min(count, format.channels, AudioFormat.maxChannels)
         guard count > 0, frames > 0, flicksPerSample > 0 else { return }
         renderClips(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
-        renderStages(channels, count: count, frames: frames, start: start)
+        renderStages(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
     }
 
     /// The mixer stages, in order: effects (settings at the block's start: a block is a few milliseconds), gain,
     /// pan, then the strip's meter (as `MixPath.render`).
     private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
-                              start: Time) {
+                              start: Time, flicksPerSample: Double) {
         let stages = program.stages
         for s in stages.indices {
             for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
-            let gain = stages[s].gain
-            if gain != 1 { for c in 0..<count { VectorOps.scale(channels[c], gain, frames) } }
-            if let pan = stagePans[s], count >= 2 {
-                VectorOps.scale(channels[0], pan.left, frames)
-                VectorOps.scale(channels[1], pan.right, frames)
+            let stage = stages[s]
+            if let curve = stage.gainAutomation {
+                // The tap clock also accounts for playback rate and seeks. Evaluate
+                // each sample so a fade never steps at audio buffer boundaries.
+                for i in 0..<frames {
+                    let time = start + Time(flicks: Int64((Double(i) * flicksPerSample).rounded()))
+                    let gain = Float(curve.value(at: time))
+                    for c in 0..<count { channels[c][i] *= gain }
+                }
+            } else if stage.gain != 1 {
+                for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
+            }
+            if count >= 2 {
+                if let curve = stage.panAutomation {
+                    for i in 0..<frames {
+                        let time = start + Time(flicks: Int64((Double(i) * flicksPerSample).rounded()))
+                        let pan = Mixer.panGains(curve.value(at: time))
+                        channels[0][i] *= Float(pan.left)
+                        channels[1][i] *= Float(pan.right)
+                    }
+                } else if let pan = stagePans[s] {
+                    VectorOps.scale(channels[0], pan.left, frames)
+                    VectorOps.scale(channels[1], pan.right, frames)
+                }
             }
             if let slot = stages[s].meterSlot, let meters = program.meters {
                 meters.add(slot: slot, channels: channels, count: count, frames: frames, momentaryPower: 0)
