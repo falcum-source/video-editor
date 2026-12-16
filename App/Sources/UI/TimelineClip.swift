@@ -200,7 +200,7 @@ final class TimelineClip: UIControl {
         let layout = drawing
         if !audioOnly, item.kind == .video || item.kind == .image {
             Self.thumbnailRuns(in: slice, count: layout.tileCount, still: item.kind == .image) { sample, tiles in
-                model.timelineThumbnail(for: item, at: sample) { [weak self] image in
+                model.timelineThumbnail(for: item, at: sample.time, exact: sample.exact) { [weak self] image in
                     guard let self, self.request == token, let image else { return }
                     for index in tiles { self.images[index] = image }
                     self.setNeedsDisplay(self.drawing.tiles(tiles).integral)
@@ -224,15 +224,14 @@ final class TimelineClip: UIControl {
     // A still has one cached picture. At high zoom several consecutive video tiles also
     // share one sample. Ask once per run so each picture needs just one callback.
     private static func thumbnailRuns(in slice: TimelineMediaSlice, count: Int, still: Bool,
-                                      visit: (Time, Range<Int>) -> Void) {
-        if still {
-            visit(.zero, 0..<count)
+                                      visit: (ThumbnailSample, Range<Int>) -> Void) {
+        if still || slice.clip.freeze {
+            visit(ThumbnailSample(still ? .zero : slice.clip.sourceStart, exact: !still), 0..<count)
             return
         }
-        let step = ThumbnailCache.step.flicks
-        func sample(_ index: Int) -> Time {
-            let source = slice.sample(index, of: count)
-            return Time(flicks: source.flicks / step * step)
+        let range = slice.clip.sourceRange
+        func sample(_ index: Int) -> ThumbnailSample {
+            ThumbnailSample.tile(at: slice.sample(index, of: count), in: range, reversed: slice.clip.reversed)
         }
         var first = 0
         var current = sample(0)

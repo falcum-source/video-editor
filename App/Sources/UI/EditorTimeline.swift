@@ -1114,7 +1114,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if let pan = activeRecognizer as? UIPanGestureRecognizer { pan.view?.layer.opacity = 1 }
         activeRecognizer = nil
         ghost.isHidden = true
-        trimReadout.isHidden = true
+        trimReadout.hide()
         let name = placement.map { $0.copying ? "Duplicate" : "Move clips" } ?? drag.name
         placement = nil
         let committed = editSession?.finish(model, action: cancel ? nil : name) == true
