@@ -233,7 +233,8 @@ final class TitleRenderer {
         if layout.dialogue, state.box == nil,
            state.words.allSatisfy({ $0.rotation == 0 && $0.offsetX == 0 && $0.offsetY == 0 }) {
             bounds = DialogueBounds.raster(ink: layout.dialogueInk, words: layout.wordRects,
-                                            states: state.words, height: f, legacy: legacy)
+                                            states: state.words, height: f, legacy: legacy,
+                                            padding: dialogue?.padding ?? 0.65)
         } else {
             // Room around the words for their outline, the highlight box and their movement.
             let biggest = state.words.map(\.scale).max() ?? 1
@@ -282,7 +283,8 @@ final class TitleRenderer {
                 if legacy || ws.blur > 0 {
                     let ink = layout.dialogue ? layout.dialogueInk[w] : rect
                     DialogueDrawing.expose(in: cg, rect: rect, ink: ink, height: f,
-                                           scale: ws.scale, blur: legacy ? nil : ws.blur) {
+                                           scale: ws.scale, blur: legacy ? nil : ws.blur,
+                                           padding: dialogue?.padding ?? 0.65) {
                         dialogue?.paint(in: cg, pieces: pieces, lineWidth: lineWidth)
                         face()
                     }

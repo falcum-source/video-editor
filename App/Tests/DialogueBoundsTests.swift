@@ -4,6 +4,18 @@ import XCTest
 @testable import Editor
 
 final class DialogueBoundsTests: XCTestCase {
+    func testSharedSoftShadowFitsTheRasterDuringWordSnap() {
+        let title = CaptionStyle.gameDialogue.style.title
+        let height: CGFloat = 110
+        let margin = CGFloat(title.outlineWidth + 3 * title.shadowRadius +
+            max(abs(title.shadowOffsetX), abs(title.shadowOffsetY)))
+        let word = CGRect(x: 0, y: 0, width: 166, height: 110)
+        let ink = word.insetBy(dx: 2, dy: -12)
+        let raster = DialogueBounds.raster(ink: [ink], words: [word],
+            states: [TitleWordState(scale: 1.05, blur: 1)], height: height, legacy: false, padding: margin)
+        XCTAssertTrue(raster.contains(ink.insetBy(dx: -height * margin, dy: -height * margin)))
+    }
+
     func testEveryExposureIncludesAccentOverhangAndGlow() {
         for width: CGFloat in [390, 2160, 3840] {
             let height = width * 0.031

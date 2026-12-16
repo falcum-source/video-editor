@@ -41,7 +41,7 @@ final class GameDialogueTests: XCTestCase {
         XCTAssertEqual(titles.map(\.displayText), ["RED.", "CYAN.", "CUSTOM.", "UNKNOWN."])
         XCTAssertEqual(titles.map(\.outline), [GameDialogue.palette[0], GameDialogue.palette[1], custom, GameDialogue.palette[0]])
         XCTAssertEqual(titles.map { $0.animation.outStyle }, [.none, .fade, .fade, .fade])
-        XCTAssertEqual(titles.map(GameDialogue.glows), [false, true, false, false])
+        XCTAssertTrue(titles.allSatisfy { !GameDialogue.glows($0) })
         XCTAssertTrue(titles.allSatisfy { GameDialogue.matches($0) && $0.color == .white && $0.background == .clear })
         XCTAssertTrue(clips.allSatisfy { $0.transform.x == 0 && $0.transform.y == 0.30 })
         XCTAssertEqual(GameDialogue.color(for: Int.min), GameDialogue.palette[0])
@@ -88,7 +88,7 @@ final class GameDialogueTests: XCTestCase {
             XCTAssertEqual(title.shadowRadius, shared.shadowRadius)
             XCTAssertEqual(title.glowRadius, shared.glowRadius)
             XCTAssertEqual(GameDialogue.title(for: i).shadow, shared.shadow)
-            XCTAssertEqual(title.glow != nil, i == 1)
+            XCTAssertNil(title.glow)
             XCTAssertEqual(title.extrudeOffsetX, 0.05)
             XCTAssertEqual(title.extrudeOffsetY, 0.05)
         }

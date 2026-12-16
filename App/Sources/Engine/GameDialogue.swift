@@ -27,7 +27,6 @@ enum GameDialogue {
     }
 
     private static func glow(_ ink: RGBA) -> RGBA? {
-        if ink == legacyCyan { return RGBA(ink.red, ink.green, ink.blue, 0.75) }
         return preset.style.speakerStyles.first { $0.outline == ink }?.glow
     }
 

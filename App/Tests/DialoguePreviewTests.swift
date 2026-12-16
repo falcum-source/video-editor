@@ -37,7 +37,7 @@ final class DialoguePreviewTests: XCTestCase {
     func testSampleUsesTwoRealPopsAndOneStaticFrameWithReducedMotion() {
         let look = GameDialogue.title(for: 1)
         let moving = DialoguePreview(look: look, animated: true)
-        XCTAssertTrue(GameDialogue.glows(moving.title))
+        XCTAssertFalse(GameDialogue.glows(moving.title))
         XCTAssertEqual(moving.times.count, 8)
         XCTAssertEqual(moving.fade, GameDialogue.fade)
         let frames = moving.times.map { GameDialogue.frame(moving.title, at: $0, clipDuration: DialoguePreview.duration) }

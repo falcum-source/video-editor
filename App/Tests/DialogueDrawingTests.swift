@@ -62,8 +62,15 @@ final class DialogueDrawingTests: XCTestCase {
         XCTAssertTrue(a.contains { $0.w == 255 && $0.x > 190 && $0.y < 60 && $0.z < 70 })
         XCTAssertTrue(a.contains { $0.w > 245 && (45...170).contains($0.x) && $0.y < 40 && $0.z < 50 })
         XCTAssertTrue(b.contains { $0.w == 255 && $0.x < 70 && $0.y > 165 && $0.z > 185 })
-        let glow = b.filter { (10...140).contains($0.w) && Int($0.z) > Int($0.x) + 5 }
-        XCTAssertGreaterThan(glow.count, 100)
+        XCTAssertNil(cyan.glow)
+        XCTAssertEqual(cyan.shadow, red.shadow)
+        // The soft shadow is neutral for both speakers. Their silhouette
+        // must agree even at partially transparent antialiased edges.
+        XCTAssertEqual(a.map(\.w), b.map(\.w))
+        var custom = cyan
+        custom.glow = cyan.outline
+        XCTAssertFalse(b == (try draw(custom, preview: true)))
+        XCTAssertTrue(b == (try draw(cyan, preview: true)))
         XCTAssertTrue(a.contains { (4...100).contains($0.w) && $0.x < 3 && $0.y < 3 && $0.z < 3 })
         XCTAssertTrue(a == (try draw(red, preview: false)))
         XCTAssertTrue(b == (try draw(cyan, preview: false)))

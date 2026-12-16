@@ -23,12 +23,12 @@ enum DialogueBounds {
                width: rect.width * s, height: rect.height * s)
     }
 
-    /// Before the outer pop transform. Reserve the stroke, three glow
-    /// radii and antialiasing on all sides, including on the outer sample.
+    /// Before the outer pop transform. Reserve the stroke, soft shadow or
+    /// legacy glow and antialiasing, including on the outer shutter sample.
     static func layer(ink: CGRect, word: CGRect, height: CGFloat, scale: CGFloat,
-                      blur: Double? = nil) -> CGRect {
+                      blur: Double? = nil, padding: CGFloat = 0.65) -> CGRect {
         let delta = blur.map { shutter(blur: $0, extent: word, height: height) } ?? spread(scale)
-        let pad = height * 0.65 + 2
+        let pad = height * padding + 2
         let bounds = delta == 0 ? ink : scaled(ink, about: word, by: 1 + delta)
             .union(scaled(ink, about: word, by: 1 - delta))
         return bounds.insetBy(dx: -pad, dy: -pad)
@@ -36,14 +36,15 @@ enum DialogueBounds {
 
     /// No backing pixels for words that have not been spoken yet.
     static func raster(ink: [CGRect], words: [CGRect], states: [TitleWordState], height: CGFloat,
-                       legacy: Bool = true) -> CGRect {
+                       legacy: Bool = true, padding: CGFloat = 0.65) -> CGRect {
         var result = CGRect.null
         for (i, word) in words.enumerated() where !word.isNull && !ink[i].isNull {
             let state = i < states.count ? states[i] : TitleWordState()
             guard state.opacity > 0.001, state.scale > 0.001,
                   state.visibleCharacters != 0 || state.nextCharacterOpacity > 0.001 else { continue }
             let scale = CGFloat(state.scale)
-            let layer = layer(ink: ink[i], word: word, height: height, scale: scale, blur: legacy ? nil : state.blur)
+            let layer = layer(ink: ink[i], word: word, height: height, scale: scale,
+                              blur: legacy ? nil : state.blur, padding: padding)
             result = result.union(scaled(layer, about: word, by: scale))
         }
         return result.isNull ? .null : result.integral

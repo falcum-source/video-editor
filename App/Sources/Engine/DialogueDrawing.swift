@@ -47,7 +47,9 @@ struct DialogueDrawing {
     let depth: CGColor
     let glow: CGColor?
     let height: CGFloat
-    private let shade = UIColor.black.withAlphaComponent(0.5).cgColor
+    let padding: CGFloat
+    private let shade: CGColor
+    private let shadeRadius: CGFloat
     private let offset: CGSize
     private let shadeOffset: CGSize
 
@@ -56,16 +58,24 @@ struct DialogueDrawing {
     /// alpha from the regular title path, including any fading characters.
     init?(_ title: TitleContent, layout: TitleLayout, state: TitleFrameState) {
         let old = title.animation.inStyle == .wordPop
+        let preset = GameDialogue.preset.style.title
+        let shared = title.shadow == preset.shadow && title.shadowRadius == preset.shadowRadius &&
+            title.shadowOffsetX == preset.shadowOffsetX && title.shadowOffsetY == preset.shadowOffsetY
         guard layout.dialogue, let outline = title.outline, outline.alpha == 1,
               let extrusion = old ? title.shadow : title.extrude, extrusion.alpha == 1,
               title.color.alpha == 1, title.highlight == nil, title.emphasisColor == nil,
               state.words.allSatisfy({ $0.visibleCharacters == nil }),
               layout.pieces.allSatisfy({ $0.glyphs != nil }),
-              old || (title.shadow == RGBA(0, 0, 0, 0.5) && title.shadowRadius == 0.10
+              old || shared || (title.shadow == RGBA(0, 0, 0, 0.5) && title.shadowRadius == 0.10
                       && title.shadowOffsetX == 0 && title.shadowOffsetY == 0.09),
               title.glow == nil || title.glowRadius == 0.18 else { return nil }
         let f = layout.fontSize
         height = f
+        shade = old ? UIColor.black.withAlphaComponent(0.5).cgColor : UIColor(title.shadow ?? .clear).cgColor
+        let radius: CGFloat = old ? 0.10 : CGFloat(title.shadowRadius)
+        shadeRadius = radius * f
+        let distance = old ? 0.09 : max(abs(title.shadowOffsetX), abs(title.shadowOffsetY))
+        padding = max(0.65, CGFloat(title.outlineWidth + distance) + 3 * radius)
         offset = CGSize(width: (old ? title.shadowOffsetX : title.extrudeOffsetX) * f,
                         height: (old ? title.shadowOffsetY : title.extrudeOffsetY) * f)
         shadeOffset = old ? CGSize(width: 0, height: 0.04 * f)
@@ -87,7 +97,7 @@ struct DialogueDrawing {
             cg.saveGState()
             cg.translateBy(x: offset.width, y: offset.height)
             // The shadow is relative to the face, not the extrusion.
-            cg.setShadow(offset: shadeOffset, blur: height * 0.10, color: shade)
+            cg.setShadow(offset: shadeOffset, blur: shadeRadius, color: shade)
             cg.setStrokeColor(depth)
             cg.setFillColor(depth)
             cg.addPath(piece.path)
@@ -105,13 +115,14 @@ struct DialogueDrawing {
     }
 
     static func expose(in cg: CGContext, rect: CGRect, ink: CGRect, height: CGFloat,
-                       scale: CGFloat, blur: Double?, paintSample: () -> Void) {
+                       scale: CGFloat, blur: Double?, padding: CGFloat, paintSample: () -> Void) {
         // The caller has applied the instantaneous word transform. Integrate
         // a short, centred shutter in that coordinate system. Only the word
         // that is popping needs three samples. Others stay crisp.
         let spread = blur.map { DialogueBounds.shutter(blur: $0, extent: rect, height: height) } ?? DialogueBounds.spread(scale)
         guard spread > 0.0001 else { return paintSample() }
-        let region = DialogueBounds.layer(ink: ink, word: rect, height: height, scale: scale, blur: blur)
+        let region = DialogueBounds.layer(ink: ink, word: rect, height: height, scale: scale, blur: blur,
+                                          padding: padding)
         cg.saveGState()
         cg.beginTransparencyLayer(in: region, auxiliaryInfo: nil)
         cg.setBlendMode(.plusLighter)
