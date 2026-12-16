@@ -19,6 +19,7 @@ pub mod audio_only;
 mod driver;
 pub mod encoders;
 mod frame_copy;
+pub(crate) mod mp4_text;
 mod gif;
 pub mod stills;
 pub mod options;
@@ -203,7 +204,18 @@ impl ExportJob {
     /// As `start`, with the finer choices (file type, bitrate, key frames, 10-bit, colour tags, sound, hardware).
     /// Settings `EncodeOptions::resolve` refuses end the job at once with its reason.
     pub fn start_with(project: Project, media_folder: PathBuf, output: PathBuf, settings: ExportSettings, options: EncodeOptions) -> ExportJob {
-        ExportJob::spawn(output, move |output, s| run(&project, &media_folder, output, settings.checked(), options, s))
+        ExportJob::spawn(output, move |output, s| {
+            let settings = settings.checked();
+            run(&project, &media_folder, output, settings.clone(), options, s)?;
+            // Soft subtitles and chapters go into the finished file. If they can't, the video is still good: it is kept,
+            // and the encoder's notes say what is missing.
+            if let Err(why) = mp4_text::embed(&project, output, mp4_text::Embed { range: settings.range, subtitles: options.embed_subtitles, chapters: options.embed_chapters }) {
+                let mut note = s.encoder.lock();
+                let said = format!("subtitles and chapters not added: {why}");
+                *note = Some(match note.take() { Some(n) => format!("{n}; {said}"), None => said });
+            }
+            Ok(())
+        })
     }
 
     /// Runs `work` on the export's thread: the file at `output` is replaced, and deleted if the work fails.
