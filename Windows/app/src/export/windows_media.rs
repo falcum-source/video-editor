@@ -398,6 +398,7 @@ struct CardVideo {
     reader: IMFSourceReader,
     share: Arc<CardShare>,
     format: VideoFormat,
+    yuv: crate::render::gpu::Yuv,
     next: Option<(IMFSample, Time)>,
     pending: Option<IMFSample>,
     shown: Option<CardFrame>,
@@ -413,7 +414,8 @@ impl CardVideo {
         if degrees % 360 != 0 { return Err(windows::core::Error::empty()); }
         let format = video_format(&reader)?;
         seek(&reader, plan::to_100ns(from))?;
-        Ok(CardVideo { path: path.to_path_buf(), reader, share, format, next: None, pending: None, shown: None, ended: false,
+        let yuv = crate::media::yuv_of(&reader);
+        Ok(CardVideo { path: path.to_path_buf(), reader, share, format, yuv, next: None, pending: None, shown: None, ended: false,
                        fallback: None })
     }
 
@@ -452,7 +454,7 @@ impl VideoSource for CardVideo {
         if let Some(sample) = self.pending.take() {
             let (x, y, w, h) = self.format.crop;
             let crop = crate::media::Crop { x: x as u32, y: y as u32, w: w as u32, h: h as u32 };
-            match self.share.share(&sample, crop) {
+            match self.share.share(&sample, crop, self.yuv) {
                 Some(c) => self.shown = Some(c),
                 None => {
                     // Not shareable after all: the same file, read into memory, from here.

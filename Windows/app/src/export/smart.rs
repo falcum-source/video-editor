@@ -87,7 +87,10 @@ pub fn parts(project: &Project, folder: &Path, settings: &ExportSettings, option
     let mut drawn: Vec<TimeRange> = vec![];
     for track in project.tracks.iter().filter(|t| shown(t)) {
         for clip in &track.clips {
-            if clip.end() > range.start && clip.start < range.end() { clips.push(clip); }
+            // A switched-off clip shows nothing: its stretch is encoded (black), never copied from its file.
+            if clip.end() > range.start && clip.start < range.end() {
+                if clip.enabled { clips.push(clip); } else { drawn.push(clip.range()); }
+            }
             if let Some(tr) = clip.transition_in {
                 drawn.push(TimeRange::new(clip.start - tr.duration, Time(tr.duration.0 * 2)));
             }

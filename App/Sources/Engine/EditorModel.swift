@@ -181,7 +181,8 @@ final class EditorModel: ObservableObject {
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
-        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true))
+        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true),
+                                      media: exportOnly ? [] : project.media)
         history = History(project)
         versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.
@@ -366,16 +367,27 @@ final class EditorModel: ObservableObject {
 
     func undo() {
         guard history.canUndo || dragStart != nil else { return }
-        // The history gives up a drag that is going on before it steps back.
-        dragStart = nil
-        history.undo()
-        projectChanged()
+        var next = history
+        next.undo()
+        restoreHistory(next)
     }
 
     func redo() {
         guard history.canRedo || dragStart != nil else { return }
+        var next = history
+        next.redo()
+        restoreHistory(next)
+    }
+
+    private func restoreHistory(_ next: History) {
+        do {
+            try transcripts.followRelinkHistory(from: history.project, to: next.project)
+        } catch {
+            message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
+            return
+        }
         dragStart = nil
-        history.redo()
+        history = next
         projectChanged()
     }
 
@@ -490,6 +502,7 @@ final class EditorModel: ObservableObject {
         }
         projectChanged()
         prepareReversedMedia()
+        warnAboutMutedCensors()
         isOpen = true
         // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift),
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
@@ -497,6 +510,19 @@ final class EditorModel: ObservableObject {
             await self.fillMediaDetails()
             await self.fillAudioStreams()
         }
+    }
+
+    // Only on opening the editor. Preview rebuilds must not interrupt editing.
+    private func warnAboutMutedCensors() {
+        guard message == nil else { return }
+        let protected = rootProject.censoredMediaIDs
+        guard !protected.isEmpty else { return }
+        let muted = rootProject.media.filter { item in
+            protected.contains(item.id) && library.entry(item.id)?.matchesCensorTracks(of: item) == false
+        }
+        guard let first = muted.first else { return }
+        let source = muted.count == 1 ? "“\(first.name)”" : "\(muted.count) recordings"
+        message = "Audio muted for \(source) because the tracks changed. Restore the original media and reopen the project to keep censored words hidden."
     }
 
     @MainActor

@@ -251,6 +251,50 @@ final class ExchangeExportTests: XCTestCase {
         XCTAssertEqual(p.markers.map(\.name), ["Wave", "Chapter"])
     }
 
+    /// A typical project through Premiere XML and FCPXML and back: tracks, clips, speed, transitions, markers, a
+    /// title, opacity and position, fades, and opacity and volume keyframes all come back, with nothing to warn about.
+    func testATypicalProjectRoundTripsThroughPremiereAndFinalCutXML() throws {
+        var p = sample().project
+        // On City (its file from frame 300 on): opacity on the picture, volume on its sound.
+        p.tracks[0].clips[1].keyframes.opacity = [Keyframe(time: fr(310), value: 1), Keyframe(time: fr(350), value: 0.2)]
+        p.tracks[3].clips[1].keyframes.volume = [Keyframe(time: fr(310), value: 1), Keyframe(time: fr(350), value: 0.3)]
+        struct Point: Equatable { var frame: Int64; var value: Double }
+        func points(_ list: [Keyframe]) -> [Point] {
+            list.map { Point(frame: $0.time.flicks / fr(1).flicks, value: ($0.value * 1000).rounded() / 1000) }
+        }
+        for format in [ExchangeFormat.xmeml, .fcpxml] {
+            let out = ExchangeExporter.export(p, format: format)
+            XCTAssertEqual(out.warnings, [], "\(format)")
+            let back = try reimport(out)
+            XCTAssertEqual(back.warnings, [], "\(format)")
+            let q = back.project
+            XCTAssertEqual(q.problems(), [])
+            XCTAssertEqual(clips(q, .video), clips(p, .video), "\(format)")
+            XCTAssertEqual(q.markers.map(\.time), [fr(45), fr(90)])
+            XCTAssertEqual(q.markers.map(\.name), ["Wave", "Chapter"])
+            let v = q.videoTracks
+            let city = v[0].clips[1]
+            XCTAssertEqual(city.transitionIn?.kind, .crossDissolve, "\(format)")
+            XCTAssertEqual(city.transitionIn?.duration, fr(30), "\(format)")
+            XCTAssertEqual(v[0].clips[2].speed, 2)
+            XCTAssertEqual(points(city.keyframes.opacity), [Point(frame: 310, value: 1), Point(frame: 350, value: 0.2)], "\(format)")
+            // The sound's volume: on City's own sound clip (Premiere), or on City itself (Final Cut keeps them together).
+            let sound = q.audioTracks.flatMap(\.clips).first { $0.mediaID == city.mediaID } ?? city
+            XCTAssertEqual(points(sound.keyframes.volume), [Point(frame: 310, value: 1), Point(frame: 350, value: 0.3)], "\(format)")
+            let logo = v[1].clips[0]
+            XCTAssertEqual(logo.opacity, 0.75, accuracy: 1e-9)
+            XCTAssertEqual(logo.transform.x, 0.1, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.y, -0.2, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.scale, 0.5, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.rotation, 30, accuracy: 1e-6)
+            XCTAssertEqual(v[2].clips[0].title?.text, "Hello world")
+            XCTAssertEqual(v[2].clips[0].title?.fontName, "HelveticaNeue-Bold")
+            let song = q.audioTracks.flatMap(\.clips).first { q.mediaItem($0.mediaID)?.kind == .audio }!
+            XCTAssertEqual(song.start, fr(30))
+            XCTAssertEqual(song.fadeIn, fr(15))
+        }
+    }
+
     func testXMEMLLinksSpeedAndTransitionEdges() throws {
         let out = ExchangeExporter.export(sample().project, format: .xmeml).text
         let root = try XMLTree.parse(Data(out.utf8))

@@ -272,7 +272,8 @@ impl EditorScreen {
             "captions" => self.maximized = Some(Panel::Captions),
             "sound-review" => self.sound_review.set_up_demo(&self.editor, false),
             "sound-review-sync" => self.sound_review.set_up_demo(&self.editor, true),
-            "title-styles" | "graphic-styles" => self.maximized = Some(Panel::EffectControls),
+            // Effect Controls filling the window: the keyframes scene's clip, every card open.
+            "title-styles" | "graphic-styles" | "inspector" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);

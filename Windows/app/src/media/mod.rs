@@ -38,7 +38,7 @@ mod windows_impl;
 use windows_impl as imp;
 /// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
 #[cfg(windows)]
-pub(crate) use windows_impl::CardShare;
+pub(crate) use windows_impl::{yuv_of, CardShare};
 /// This app's use of the graphics card's own memory and the share Windows lets it have, in bytes.
 #[cfg(windows)]
 pub(crate) use windows_impl::video_memory;
@@ -118,12 +118,15 @@ pub struct Frame {
     pub time: Time,
 }
 
-/// A decoded picture left on the graphics card: an NV12 texture (BT.709, video range) of `Frame`'s size, on the
+/// A decoded picture left on the graphics card: an NV12 texture (colours as `yuv` says) of `Frame`'s size, on the
 /// device given to `FrameServer::send_to_card`. Draw it with render::gpu's `LayerSource::Nv12Texture`. The
 /// decoder reuses the texture once every copy of this is dropped.
 #[derive(Clone, Debug)]
 pub struct CardFrame {
     pub texture: wgpu::Texture,
+    /// How the file's colours were stored: a full-range file (screen and game recordings often are) read as video
+    /// range looks far too contrasty.
+    pub yuv: crate::render::gpu::Yuv,
     /// Held while the picture is in use; the decoder's pool watches it.
     #[allow(dead_code)] // held, never read
     pub keep: Arc<()>,
@@ -366,13 +369,15 @@ pub struct AudioLevels {
     pub tracks: Vec<[f64; 2]>,
     /// Each submix's, by its place in the mixer (dBFS, left and right).
     pub submixes: Vec<[f64; 2]>,
+    /// Each send's, what it takes to its submix, by `mix::send_order`.
+    pub sends: Vec<[f64; 2]>,
 }
 
 impl AudioLevels {
     pub const FLOOR: f64 = -90.0;
     pub fn silent() -> AudioLevels {
         let c = ChannelLevel { peak: Self::FLOOR, rms: Self::FLOOR };
-        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![] }
+        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![], sends: vec![] }
     }
 }
 

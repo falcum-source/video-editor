@@ -36,6 +36,7 @@ enum CompositionBuilder {
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
+        let protectedAudio = project.censoredMediaIDs
 
         for (trackIndex, track) in flat.tracks.enumerated() {
             // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
@@ -89,7 +90,7 @@ enum CompositionBuilder {
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
                 // The file's sound track(s) the clip plays (`Clip.audioStream`; the first for older projects).
                 if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   flat.playsOwnSound(clip) {
+                   flat.playsOwnSound(clip), !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
                     for k in paths.indices {
                         for (n, source) in media.audio(for: clip).enumerated() {
                             let l = lane + 2 * n

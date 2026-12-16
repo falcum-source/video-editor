@@ -95,6 +95,7 @@ extension EditorModel {
     /// The preview can still play a gap. Do not silently publish that gap as the finished movie.
     func validateExportSources(_ project: Project, range: TimeRange, video: Bool, audio: Bool) throws {
         let flat = project.flattenedForPlayback()
+        let protectedAudio = project.censoredMediaIDs
         var checked = Set<UUID>()
         let partial = range.start > .zero || range.end < flat.duration
         for (index, track) in flat.tracks.enumerated() {
@@ -138,6 +139,9 @@ extension EditorModel {
                         throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
                     }
                     checked.insert(item.id)
+                }
+                if needsSound, protectedAudio.contains(item.id), let source, !source.matchesCensorTracks(of: item) {
+                    throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
                 }
                 // Missing reversed copies intentionally step through held pictures and
                 // omit audio in the preview. Never use that fallback for finished media.

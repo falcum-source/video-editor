@@ -164,8 +164,7 @@ final class HighlightLibrary {
     }
 
     /// Forgets what is in memory (the files stay).
-    func forget(_ mediaID: UUID) {
-        let file = Self.fileName(mediaID)
-        signals = signals.filter { $0.key.lastPathComponent != file }
+    func forget(_ mediaID: UUID, in folder: URL) {
+        signals[folder.appendingPathComponent(Self.fileName(mediaID))] = nil
     }
 }
