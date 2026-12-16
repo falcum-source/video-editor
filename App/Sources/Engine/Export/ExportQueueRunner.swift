@@ -29,6 +29,8 @@ final class ExportQueueRunner: ObservableObject {
     let outputFolder: URL
     let background: ExportBackgroundTime
 
+    private let applicationState: @MainActor () -> UIApplication.State
+    private let launch: @MainActor (EditorModel, ExportSettings, URL) -> ExportJob
     private var loaded = false
     private var unreadableQueue = false
     private var runningID: UUID?
@@ -37,14 +39,18 @@ final class ExportQueueRunner: ObservableObject {
     private var watching: Set<AnyCancellable> = []
     /// Kept for the runner's life (the app's one lives as long as the app; the blocks hold it weakly).
     private var observers: [NSObjectProtocol] = []
-    /// The app went to the background while the running export was going on: a failure then is an interruption.
+    /// A renderer error while in the background may be a system interruption.
     private var leftDuringExport = false
     /// The system ended the continued-processing task: the running export is stopped and starts again later.
     private var stoppedBySystem = false
     /// The last tap that started or resumed the queue (for the continued-processing task, which needs one).
     private var userStarted = false
 
-    init(store: ProjectStore, folder: URL, outputFolder: URL) {
+    init(store: ProjectStore, folder: URL, outputFolder: URL,
+         applicationState: @escaping @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState },
+         launch: @escaping @MainActor (EditorModel, ExportSettings, URL) -> ExportJob = { $0.export(settings: $1, to: $2) }) {
+        self.applicationState = applicationState
+        self.launch = launch
         self.store = store
         self.folder = folder
         self.outputFolder = outputFolder
@@ -54,7 +60,11 @@ final class ExportQueueRunner: ObservableObject {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pump() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.leftDuringExport = false
+                if self.canRetrySave { self.retrySave() } else { self.pump() }
+            }
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
                                             queue: .main) { [weak self] _ in
@@ -174,9 +184,18 @@ final class ExportQueueRunner: ObservableObject {
         pump()
     }
 
+    /// Only retry writes from a queue that was successfully loaded. An unreadable
+    /// file may contain newer jobs and must never be replaced by the empty list.
+    var canRetrySave: Bool { persistenceWarning != nil && !unreadableQueue }
+
+    func retrySave() {
+        guard canRetrySave, save() else { return }
+        pump()
+    }
+
     /// The finished file of an export, if it is still there.
     func fileURL(for item: ExportQueueItem) -> URL? {
-        guard case .finished(let name) = item.status, !name.isEmpty, !name.contains("/"),
+        guard case .finished(let name) = item.status, !name.isEmpty, !name.unicodeScalars.contains("/"),
               name != ".", name != "..", isDirectory(outputFolder) else { return nil }
         let url = outputFolder.appendingPathComponent(name, isDirectory: false)
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -189,17 +208,22 @@ final class ExportQueueRunner: ObservableObject {
 
     // MARK: Running
 
-    /// Starts the next export when nothing runs. In the background too: it opens its media and then waits, paused,
-    /// unless the system lets the app draw there (`ExportJob.rendersInBackground`).
+    /// A background restart without GPU permission would spend another attempt
+    /// before the first frame can render. Becoming active pumps the queue again.
     private func pump() {
         guard loaded, runningID == nil else { return }
+        guard persistenceWarning == nil else { background.end(success: false); return }
+        guard !queue.hasPending || applicationState() != .background || background.allowsGPU else {
+            background.end(success: false)
+            return
+        }
         // Both folders serve the whole batch. A file named “Exports” in Files must
         // not cost every job a full render, a discarded movie and a failed attempt.
         if queue.hasPending {
             do {
                 try prepareDirectory(outputFolder)
                 try prepareDirectory(renderingFolder)
-                destinationWarning = nil
+                if !queue.isPaused { destinationWarning = nil }
             } catch {
                 queue.isPaused = true
                 save()
@@ -209,18 +233,23 @@ final class ExportQueueRunner: ObservableObject {
             }
         }
         guard let item = queue.next else {
-            background.end(success: true)
+            background.end(success: destinationWarning == nil)
             return
         }
         run(item)
     }
 
     private func run(_ item: ExportQueueItem) {
+        let waiting = queue
         queue.start(item.id)
         queue.setOutputName(item.id, stagingURL(for: item).lastPathComponent)
-        save()
+        guard save() else {
+            queue = waiting
+            background.end(success: false)
+            return
+        }
         runningID = item.id
-        leftDuringExport = UIApplication.shared.applicationState == .background
+        leftDuringExport = applicationState() == .background
         stoppedBySystem = false
         let position = (queue.currentBatch.firstIndex { $0.id == item.id } ?? 0) + 1
         let subtitle = "\(item.title) · \(position) of \(queue.currentBatch.count)"
@@ -240,7 +269,7 @@ final class ExportQueueRunner: ObservableObject {
         let model = EditorModel(project: project, store: store, exportOnly: true)
         runningURL = url
         runningModel = model
-        let job = model.export(settings: item.settings, to: url)
+        let job = launch(model, item.settings, url)
         job.rendersInBackground = background.allowsGPU
         self.job = job
         watching = []
@@ -261,8 +290,8 @@ final class ExportQueueRunner: ObservableObject {
             } catch is CancellationError {
                 self.finishRun(item.id, failure: nil)
             } catch {
-                self.finishRun(item.id, failure: job.state.failureMessage ?? ExportError.message(for: error),
-                               interrupted: self.leftDuringExport || job.wasInterruptedInBackground)
+                self.failed(item.id, error: error, message: job.state.failureMessage,
+                            suspended: self.leftDuringExport || job.wasInterruptedInBackground)
             }
         }
     }
@@ -288,11 +317,31 @@ final class ExportQueueRunner: ObservableObject {
             queue.finish(id, fileName: destination.lastPathComponent)
         } catch {
             try? FileManager.default.removeItem(at: file)
-            return finishRun(id, failure: ExportError.message(for: error))
+            return failed(id, error: error)
         }
         ExportNotifications.post(title: "Export finished", body: "\(item.projectName): \(item.title) is ready in Files › Destinova Studio › Exports.",
                                  id: id.uuidString)
         endRun()
+    }
+
+    private func failed(_ id: UUID, error: Error, message: String? = nil, suspended: Bool = false) {
+        guard let index = queue.items.firstIndex(where: { $0.id == id }), queue.items[index].status == .running,
+              !stoppedBySystem else { return finishRun(id, failure: nil) }
+        if ExportError.isStorageFull(error) {
+            // Keep this snapshot (including any corrected size pass) and every
+            // following job waiting, with their source files held for Resume.
+            queue.items[index].status = .waiting
+            queue.items[index].progress = 0
+            queue.items[index].attempts = max(0, queue.items[index].attempts - 1)
+            queue.isPaused = true
+            let warning = "Not enough storage. Free up space, then resume the queue."
+            destinationWarning = warning
+            ExportNotifications.post(title: "Export queue paused", body: warning, id: id.uuidString)
+            endRun()
+            return
+        }
+        finishRun(id, failure: message ?? ExportError.message(for: error),
+                  interrupted: suspended && ExportError.canRestartAfterSuspension(error))
     }
 
     /// The export ended without a file: cancelled (`failure` nil), failed, or interrupted by the system.
@@ -339,16 +388,24 @@ final class ExportQueueRunner: ObservableObject {
 
     private var queueFile: URL { folder.appendingPathComponent("queue.json", isDirectory: false) }
 
-    private func save() {
-        guard loaded, !unreadableQueue else { return }
+    @discardableResult
+    private func save() -> Bool {
+        guard loaded, !unreadableQueue else { return false }
         store.exportSources.deferCleanup()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try ExportQueue.encode(queue).write(to: queueFile, options: .atomic)
             store.exportSources.saved(queue, rendering: runningModel?.rootProject)
-            if persistenceWarning != nil { persistenceWarning = nil }
+            if persistenceWarning != nil {
+                persistenceWarning = nil
+                // A move, cancel or history cleanup can also be the first write
+                // that succeeds. Don't leave other waiting jobs stranded.
+                Task { @MainActor [weak self] in self?.pump() }
+            }
+            return true
         } catch {
             persistenceWarning = "Couldn’t save the queue. Keep Studio open and check available storage."
+            return false
         }
     }
 
