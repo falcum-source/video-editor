@@ -18,6 +18,40 @@ final class TimelinePlacementTests: XCTestCase {
         return (p, first, second)
     }
 
+    func testDragPreviewPreservesEverySnappedFrameAndDetectsLaneChanges() throws {
+        let (original, first, _) = try fixture()
+        let rate = original.settings.frameRate
+        let scale = TimelineScale(rate: rate, duration: original.duration, pointsPerSecond: 480)
+        let drag = try XCTUnwrap(TimelineDrag(mode: .start, id: first.id, origin: .zero, project: original,
+                                              scale: scale, playhead: original.duration))
+        var last: TimelineDrag.Preview?
+        var latest = original
+        var updates = 0
+        for tick in 0...240 {
+            let x = CGFloat(min(tick, 240 - tick)) / 2
+            let preview = drag.preview(at: x, destination: nil)
+            XCTAssertTrue(preview.valid)
+            if preview != last || tick == 240 {
+                try drag.apply(to: &latest, track: preview.track, time: preview.time)
+                last = preview
+                updates += 1
+            }
+            var expected = original
+            try drag.apply(to: &expected, track: drag.originalTrack, x: x)
+            XCTAssertEqual(latest, expected)
+        }
+        XCTAssertEqual(latest, original)
+        XCTAssertLessThan(updates, 16)
+
+        let move = try XCTUnwrap(TimelineDrag(mode: .move, id: first.id, origin: .zero, project: original,
+                                              scale: scale, playhead: original.duration))
+        let home = move.preview(at: 0, destination: original.videoTracks[0])
+        XCTAssertTrue(home.valid)
+        XCTAssertNotEqual(home, move.preview(at: 0, destination: original.videoTracks[1]))
+        XCTAssertNotEqual(home, move.preview(at: 0, destination: nil))
+        XCTAssertFalse(move.preview(at: 0, destination: original.audioTracks[0]).valid)
+    }
+
     func testSplitEdgeDragRestoresLinkAtOriginAndHonoursLockedPartner() throws {
         var (project, first, _) = try fixture()
         let original = project
