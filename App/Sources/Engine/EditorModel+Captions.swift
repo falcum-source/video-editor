@@ -56,6 +56,7 @@ extension EditorModel {
         var words: [TranscribedWord] = []
         var gaps: [TimeRange] = []
         var failure: Error?
+        var provisional: Time?
         for (n, listening) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
@@ -99,6 +100,7 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
+                provisional = outcome.firstProvisional
                 gaps = SpeechPass.listeningGaps(outcome.possibleGaps + outcome.quietGaps, earlier: gaps, words: words)
                 // A silent full mix can follow speech detected on a voice-only pass.
                 if words.isEmpty, !gaps.isEmpty, outcome.failure == nil {
@@ -143,6 +145,12 @@ extension EditorModel {
                 message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             }
             retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            return false
+        }
+        if let provisional, !previous.isEmpty {
+            guard await sources.isCurrent(), !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            message = "Speech near \(rate.timecode(provisional)) was provisional. Kept your current captions. Check the audio and try again."
             return false
         }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)

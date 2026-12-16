@@ -27,6 +27,40 @@ final class InstalledSpeechTests: XCTestCase {
         XCTAssertFalse(InstalledSpeech.matches(requested, supported: local, installed: []))
     }
 
+    func testEmptyLastRequestReusesItsLocalFileOnlyWhenAnotherEngineCanHelp() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Requires iOS 26 speech attributes") }
+        let duration = Time(seconds: 56)
+        let chunks = SpeechPass.chunks(for: duration)
+        let last = try XCTUnwrap(chunks.last)
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: last.range.duration, words: [], onDevice: true,
+                                                 finalChunk: true).isEmpty)
+        let presence = SpeechPresence(loudestDB: -15, activeSeconds: 2, speechLikeSeconds: 1.4, seconds: 4)
+        var route = LocalSpeechRecovery()
+        var requests = 0
+        for (seconds, closing, local, speech) in [(4.0, false, true, presence), (4, true, false, presence),
+                                                  (4, true, true, SpeechPresence()), (7, true, true, presence),
+                                                  (1.5, true, true, presence)] {
+            let none = try await route.shortFinal(Time(seconds: seconds), last: closing, onDevice: local, presence: speech) {
+                requests += 1
+                return []
+            }
+            XCTAssertTrue(none.isEmpty)
+        }
+        XCTAssertEqual(requests, 0)
+        let answer = try await route.shortFinal(last.range.duration, last: true, onDevice: true, presence: presence) {
+            requests += 1
+            var words: [TranscribedWord] = []
+            try InstalledSpeech.append(self.timed("Oui", 0.5, 0.4), to: &words, duration: last.range.duration)
+            try InstalledSpeech.append(self.timed("हाँ", 3.1, 0.4), to: &words, duration: last.range.duration)
+            return words
+        }
+        let prior = TranscribedWord(text: "Oui", start: Time(seconds: 13.5), duration: Time(seconds: 0.4))
+        let joined = SpeechPass.join([(chunks[chunks.count - 2], [prior]), (last, answer)])
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(joined.map(\.text), ["Oui", "हाँ"])
+        XCTAssertEqual(joined.map(\.start), [Time(seconds: 52.5), Time(seconds: 55.1)])
+    }
+
     func testShortFinalGapKeepsLocalTimesUntilJoined() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("Requires iOS 26 speech attributes") }
         let duration = Time(seconds: 56)

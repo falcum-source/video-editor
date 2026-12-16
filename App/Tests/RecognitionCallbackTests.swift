@@ -102,6 +102,80 @@ final class RecognitionCallbackTests: XCTestCase {
         }
     }
 
+    func testProvisionalPlaceholderCannotResetEarlierPhrasesOrPublishInventedWords() async throws {
+        let run = RunningRecognition()
+        let first = [word("Salut", 0.6, 0.4), word("早安", 1.3, 0.5)]
+        let answer = try await recognize(run) {
+            run.receive(first, final: false)
+            run.receive([word("placeholder", 0, 0)], final: false)
+            run.receive([word("placeholder", 0, 0), word("مرحبا", 6)], final: false)
+            run.receive([word("End.", 14.4)], final: true)
+            return {}
+        }
+        XCTAssertEqual(answer, first + [word("مرحبا", 6), word("End.", 14.4)])
+        // A timed phrase starting exactly at zero remains a valid revision.
+        let reset = RunningRecognition()
+        let replacement = try await recognize(reset) {
+            reset.receive(first, final: false)
+            reset.receive([word("New", 0, 0.2)], final: true)
+            return {}
+        }
+        XCTAssertEqual(replacement, [word("New", 0, 0.2)])
+    }
+
+    func testBlankFinalKeepsOnlyDistinctTimedDraftsForReviewAfterJoining() async throws {
+        let run = RunningRecognition()
+        let draft = [word("Welcome", 0.6, 0.35), word("End", 13.2, 0.4)]
+        var evidence: [TranscribedWord] = []
+        do {
+            _ = try await recognize(run) {
+                run.receive(draft, final: false)
+                run.receive([], final: true)
+                run.receive([word("late", 0.1)], final: true)
+                return {}
+            }
+            XCTFail("An empty final cannot confirm provisional words")
+        } catch let partial as RunningRecognition.BlankFinal {
+            evidence = partial.words
+        }
+        XCTAssertEqual(evidence, draft)
+        let duration = Time(seconds: 56)
+        let chunks = SpeechPass.chunks(for: duration)
+        let confirmed = SpeechPass.join([(chunks[1], [word("Fin.", 0.2, 0.4)])])
+        let merged = SpeechPass.reviewed(confirmed: confirmed, provisional: [(chunks[0], evidence)], duration: duration)
+        XCTAssertEqual(merged.words, [draft[0]] + confirmed)
+        XCTAssertEqual(merged.review, [TimeRange(start: draft[0].start, duration: draft[0].duration)])
+        // A later request can recover all the words. A draft sharing even a
+        // brief edge, an untimed or weak word and out-of-window words cannot be added.
+        let weak = TranscribedWord(text: "guess", start: Time(seconds: 5), duration: Time(seconds: 1), confidence: 0.01)
+        let invalid = [word("untimed", 0, 0), word("edge", 0.4, 0.21), draft[0], weak, draft[1], word("late", 14.9, 0.2)]
+        let resolved = SpeechPass.reviewed(confirmed: merged.words, provisional: [(chunks[0], invalid)], duration: duration)
+        XCTAssertEqual(resolved.words, merged.words)
+        XCTAssertTrue(resolved.review.isEmpty)
+    }
+
+    func testProvisionalReviewGroupsRapidSpeechButNeverCrossesConfirmedReplies() throws {
+        let duration = Time(seconds: 15)
+        let chunk = try XCTUnwrap(SpeechPass.chunks(for: duration).first)
+        let draft = (0..<60).map { word("Syllable", Double($0) * 0.25, 0.2) }
+        let reply = word("No", 0.72, 0.02)
+        let result = SpeechPass.reviewed(confirmed: [reply], provisional: [(chunk, draft)], duration: duration)
+        XCTAssertEqual(result.words.count, 61)
+        XCTAssertEqual(result.review.count, 4)
+        XCTAssertTrue(result.review.allSatisfy { $0.duration <= Time(seconds: 6) && !$0.contains(reply.start) })
+        XCTAssertTrue(draft.allSatisfy { word in result.review.contains { $0.contains(word.start) } })
+    }
+
+    func testBlankFinalAfterOnlyPlaceholdersCanReceiveLocalRecovery() async throws {
+        let run = RunningRecognition()
+        let answer = try await recognize(run) {
+            run.receive([word("untimed", 0, 0)], final: false)
+            run.receive([], final: true)
+            return {}
+        }
+        XCTAssertTrue(answer.isEmpty)
+    }
+
     func testNoSpeechAfterPartialCannotCompleteAsEmptySuccess() async {
         let running = RunningRecognition()
         do {

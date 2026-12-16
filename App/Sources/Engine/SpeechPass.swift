@@ -151,6 +151,46 @@ struct SpeechPass {
     static func recovered(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
                           retaining original: [TranscribedWord], duration: Time) -> [TranscribedWord] {
         guard !pieces.isEmpty else { return original }
+        let additions = additions(from: pieces, retaining: original, duration: duration)
+        guard !additions.isEmpty else { return original }
+        return (original + additions).sorted { $0.start < $1.start }
+    }
+
+    /// Only timed, distinct words may fill an otherwise missing interval.
+    /// Join the confirmed answers first so even a later overlapping request
+    /// takes priority over a draft from an empty final.
+    static func reviewed(confirmed: [TranscribedWord],
+                         provisional: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
+                         duration: Time) -> (words: [TranscribedWord], review: [TimeRange]) {
+        guard !provisional.isEmpty else { return (confirmed, []) }
+        let valid = provisional.map { chunk, words in
+            (chunk, words.filter {
+                $0.start >= .zero && $0.duration > .zero && $0.end <= chunk.range.duration
+                    && !weak($0) && !token($0).isEmpty
+            })
+        }
+        let extra = additions(from: valid, retaining: confirmed, duration: duration, trimEdges: false)
+        guard !extra.isEmpty else { return (confirmed, []) }
+        // A withdrawn sentence needs one short review stop, not one per
+        // syllable. Never include a confirmed reply between two drafts.
+        var review: [TimeRange] = []
+        var next = 0
+        for word in extra {
+            if let last = review.last {
+                while next < confirmed.count && confirmed[next].end <= last.end { next += 1 }
+                if word.start - last.end <= Time(seconds: 0.35), word.end - last.start <= Time(seconds: 6),
+                   next == confirmed.count || confirmed[next].start >= word.end {
+                    review[review.count - 1] = TimeRange(start: last.start, end: max(last.end, word.end))
+                    continue
+                }
+            }
+            review.append(TimeRange(start: word.start, duration: word.duration))
+        }
+        return ((confirmed + extra).sorted { $0.start < $1.start }, review)
+    }
+
+    private static func additions(from pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
+                                  retaining original: [TranscribedWord], duration: Time, trimEdges: Bool = true) -> [TranscribedWord] {
         let jitter = Time(seconds: 0.15)
         var index = 0
         var previousEnd = Time.zero
@@ -170,13 +210,13 @@ struct SpeechPass {
                 limit = min(next.start, limit)
             }
             if word.end > limit {
-                guard word.end - limit <= jitter,
+                guard trimEdges, word.end - limit <= jitter,
                       word.duration.scaled(by: 0.5) <= limit - word.start else { continue }
                 word.duration = limit - word.start
             }
             additions.append(word)
         }
-        return (original + additions).sorted { $0.start < $1.start }
+        return additions
     }
 
     private(set) var words: [TranscribedWord] = []

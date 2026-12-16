@@ -11,6 +11,14 @@ struct LocalSpeechRecovery {
     private var unavailable = false
 
     @available(iOS 26.0, *)
+    mutating func shortFinal(_ duration: Time, last: Bool, onDevice: Bool, presence: SpeechPresence,
+                             operation: () async throws -> [TranscribedWord]) async throws -> [TranscribedWord] {
+        guard last, onDevice, duration >= Time(seconds: 2), duration <= Time(seconds: 6),
+              presence.mayHaveSpeech, !presence.isSilent else { return [] }
+        return try await tryInstalled(operation)
+    }
+
+    @available(iOS 26.0, *)
     mutating func tryInstalled(_ operation: () async throws -> [TranscribedWord]) async throws -> [TranscribedWord] {
         try Task.checkCancellation()
         guard !unavailable else { return [] }
